@@ -849,6 +849,15 @@ export class Relay {
     return true;
   }
 
+  /** Stops every running step of a project at once (the project is being deleted). */
+  stopProject(projectId: string, by = "uma pessoa") {
+    for (const r of this.running.values()) {
+      if (r.projectId !== projectId || r.abort.signal.aborted) continue;
+      r.stopped = { status: "cancelled", reason: `projeto excluído por ${by}` };
+      r.abort.abort();
+    }
+  }
+
   private async flushQueue(machineId: string) {
     if (!this.live.has(machineId)) return;
     const rows = (await this.db.pool.query("SELECT id, project_id FROM machine_queued_steps($1)", [machineId])).rows;

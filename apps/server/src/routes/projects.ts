@@ -112,6 +112,20 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     return { ...r.project, myRoles: r.roles };
   });
 
+  /** Deletes a project and all its records. The code in the agents' folders stays. */
+  app.delete<{ Params: { projectId: string } }>(`${P}/:projectId`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const r = await access(req, reply, req.params.projectId, "manage_project");
+    if (!r) return;
+    const { id, key, name } = r.project as { id: string; key: string; name: string };
+    relay.stopProject(id, req.user.name || req.user.email);
+    await db.tx(id, async (c) => {
+      await c.query("DELETE FROM projects WHERE id = $1", [id]);
+      await audit(c, null, "project.deleted", { userId: req.user.id, target: id, detail: { key, name } });
+    });
+    return { ok: true };
+  });
+
   app.get<{ Params: { projectId: string } }>(`${P}/:projectId/members`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "view"))) return;
