@@ -78,6 +78,7 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
         `SELECT m.id, m.hostname, m.paired_at, m.revoked_at, m.last_seen, m.info,
                 coalesce(array_agg(mp.project_id) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_ids
            FROM machines m LEFT JOIN machine_projects mp ON mp.machine_id = m.id
+          WHERE m.removed_at IS NULL
           GROUP BY m.id ORDER BY m.hostname`,
       )
     ).rows;
@@ -97,13 +98,32 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
     return { ok: true };
   });
 
+  /** Removes a machine from the list: revokes it, disconnects it and takes it off its projects. Its history stays. */
+  app.delete<{ Params: { machineId: string } }>("/api/machines/:machineId", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const n = await db.tx(null, async (c) => {
+      const r = await c.query(
+        "UPDATE machines SET revoked_at = coalesce(revoked_at, now()), removed_at = now() WHERE id = $1 AND removed_at IS NULL",
+        [req.params.machineId],
+      );
+      if (!r.rowCount) return 0;
+      await c.query("DELETE FROM machine_projects WHERE machine_id = $1", [req.params.machineId]);
+      await audit(c, null, "machine.removed", { userId: req.user.id, target: req.params.machineId });
+      return r.rowCount;
+    });
+    if (!n) return reply.code(404).send({ error: "máquina não encontrada" });
+    relay.disconnect(req.params.machineId);
+    return { ok: true };
+  });
+
   app.put<{ Params: { machineId: string } }>("/api/machines/:machineId/projects", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const body = z.object({ projectIds: z.array(Uuid).max(500) }).safeParse(req.body);
     if (!body.success || !Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });
     const ids = [...new Set(body.data.projectIds)];
     const ok = await db.tx(null, async (c) => {
-      const m = await c.query("SELECT 1 FROM machines WHERE id = $1", [req.params.machineId]);
+      const m = await c.query("SELECT 1 FROM machines WHERE id = $1 AND removed_at IS NULL", [req.params.machineId]);
       if (!m.rowCount) return false;
       const found = await c.query("SELECT count(*)::int AS n FROM user_projects($1) WHERE id = ANY($2)", [req.user.id, ids]);
       if (found.rows[0].n !== ids.length) return false;
