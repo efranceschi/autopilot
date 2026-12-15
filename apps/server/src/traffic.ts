@@ -89,7 +89,7 @@ export class ReadCache {
   ) {}
 
   static key(machineId: string, args: Record<string, unknown>) {
-    return JSON.stringify([machineId, args.path, args.offset ?? null, args.limit ?? null, args.encoding ?? "utf8", args.maxLineChars ?? null, args.maxBytes ?? null]);
+    return JSON.stringify([machineId, args.path, args.offset ?? null, args.limit ?? null, args.encoding ?? "utf8", args.maxLineChars ?? null, args.maxBytes ?? null, args.maxContentBytes ?? null, args.maxImageEdge ?? null]);
   }
 
   get(key: string) {

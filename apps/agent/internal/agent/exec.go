@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -46,11 +47,39 @@ type capture struct {
 	stream string
 	out    OutputFunc
 	carry  []byte // an incomplete UTF-8 sequence from the last write
+	full   *fullLog
+}
+
+// fullLog keeps the whole output of a command in a file on the machine, so
+// what the result leaves out can still be read there in parts.
+type fullLog struct {
+	mu   sync.Mutex
+	f    *os.File
+	size int64
+}
+
+// maxFullLog is the most kept of one command's output in its file.
+const maxFullLog = 50 << 20
+
+func (l *fullLog) write(p []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.size >= maxFullLog {
+		return
+	}
+	if n := int64(len(p)); l.size+n > maxFullLog {
+		p = p[:maxFullLog-l.size]
+	}
+	n, _ := l.f.Write(p)
+	l.size += int64(n)
 }
 
 func (c *capture) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.full != nil {
+		c.full.write(p)
+	}
 	c.buf = append(c.buf, p...)
 	if len(c.buf) > c.keep {
 		h := c.keep / 2
@@ -180,6 +209,19 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	}
 	stdout := &capture{keep: keep, stream: "stdout", out: onOutput}
 	stderr := &capture{keep: keep, stream: "stderr", out: onOutput}
+	var full *fullLog
+	var fullPath string
+	if a.SaveFullTo != "" && !a.Background {
+		// Inside the allowed folders, like any file this machine writes.
+		if real, err := o.checkPath(a.SaveFullTo); err == nil && os.MkdirAll(filepath.Dir(real), 0o755) == nil {
+			pruneOld(filepath.Dir(real), 24*time.Hour)
+			if f, err := os.OpenFile(real, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+				full, fullPath = &fullLog{f: f}, real
+				stdout.full, stderr.full = full, full
+				defer f.Close()
+			}
+		}
+	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if a.Stdin != nil {
 		cmd.Stdin = strings.NewReader(*a.Stdin)
@@ -251,7 +293,14 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	code, signal := exitCode(werr, cmd)
 	so, cut1 := clip(stdout.take(), a.MaxOutput)
 	se, cut2 := clip(stderr.take(), a.MaxOutput)
-	r := &ExecResult{Code: code, Signal: signal, Stdout: so, Stderr: se, Truncated: cut1 || cut2, DurationMs: time.Since(started).Milliseconds(), TimedOut: timedOut, liveCut: liveCut || onOutput == nil}
+	if full != nil {
+		full.f.Close()
+		if !cut1 && !cut2 {
+			os.Remove(fullPath) // nothing was left out: no file to keep
+			fullPath = ""
+		}
+	}
+	r := &ExecResult{FullOutput: fullPath, Code: code, Signal: signal, Stdout: so, Stderr: se, Truncated: cut1 || cut2, DurationMs: time.Since(started).Milliseconds(), TimedOut: timedOut, liveCut: liveCut || onOutput == nil}
 	if finalCwd.Len() > 0 {
 		if real, err := o.checkPath(finalCwd.String()); err == nil {
 			r.Cwd = real // outside the allowed folders: the next command starts where it was
@@ -315,5 +364,18 @@ func (o *Ops) KillJobs() {
 	for id, j := range o.jobs {
 		killTree(j.cmd)
 		delete(o.jobs, id)
+	}
+}
+
+// pruneOld removes the files of a folder of saved outputs older than age.
+func pruneOld(dir string, age time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > age {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 }

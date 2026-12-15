@@ -38,6 +38,8 @@ export const ExecArgs = z
      * arrived, the result leaves them out and says `streamed`. Older agents ignore it.
      */
     omitStreamed: z.boolean().optional(),
+    /** When the result has to cut the output, the whole of it stays in this file on the machine (up to 50 MB). */
+    saveFullTo: z.string().max(4096).optional(),
   })
   .refine((a) => Boolean(a.command) !== Boolean(a.argv), "give either command or argv");
 export const ExecResult = z.object({
@@ -54,6 +56,8 @@ export const ExecResult = z.object({
   jobId: z.string().optional(),
   /** stdout and stderr were sent live in full and are left out here (omitStreamed). */
   streamed: z.boolean().optional(),
+  /** The file on the machine with the whole output, when the result cut it (saveFullTo). */
+  fullOutput: z.string().optional(),
 });
 
 export const JobOutputArgs = z.object({ jobId: z.string().min(1).max(128) });
@@ -71,6 +75,10 @@ export const ReadFileArgs = z.object({
   ifSha256: z.string().max(128).optional(),
   /** Lines longer than this are cut on the machine (minified files). */
   maxLineChars: z.number().int().min(0).max(10_000_000).optional(),
+  /** Text: bytes of content at most (whole lines); the rest is read with offset. */
+  maxContentBytes: z.number().int().min(0).max(50 * 1024 * 1024).optional(),
+  /** base64: images larger than this on a side are shrunk on the machine (PNG, JPEG, GIF). */
+  maxImageEdge: z.number().int().min(0).max(100_000).optional(),
 });
 export const ReadFileResult = z.object({
   content: z.string(),
@@ -79,6 +87,10 @@ export const ReadFileResult = z.object({
   totalLines: z.number().optional(),
   /** The file still has the hash given in ifSha256: content is empty. */
   unchanged: z.boolean().optional(),
+  /** Set when the machine shrank an image (maxImageEdge): its type and size now. */
+  mimeType: z.string().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
 });
 
 export const WriteFileArgs = z.object({

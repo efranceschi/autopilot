@@ -341,6 +341,15 @@ func (o *Ops) readFile(a *ReadFileArgs) (*ReadFileResult, error) {
 		return r, nil
 	}
 	if a.Encoding == "base64" {
+		if a.MaxImageEdge > 0 {
+			if img := shrinkImage(buf, a.MaxImageEdge); img != nil {
+				r.Content, r.MimeType, r.Width, r.Height = b64(img.data), img.mime, img.width, img.height
+				return r, nil
+			}
+			if len(buf) > maxImageBytes {
+				return nil, fmt.Errorf("image too large to send (%d bytes) and not shrinkable here (PNG, JPEG and GIF are)", len(buf))
+			}
+		}
 		r.Content = b64(buf)
 		return r, nil
 	}
@@ -362,6 +371,16 @@ func (o *Ops) readFile(a *ReadFileArgs) (*ReadFileResult, error) {
 		for i, l := range shown {
 			if len(l) > a.MaxLineChars && utf8.RuneCountInString(l) > a.MaxLineChars {
 				shown[i] = string([]rune(l)[:a.MaxLineChars]) + "…"
+			}
+		}
+	}
+	if a.MaxContentBytes > 0 {
+		// Whole lines up to the limit (at least one): the rest is read with offset.
+		size := 0
+		for i, l := range shown {
+			if size += len(l) + 1; size > a.MaxContentBytes && i > 0 {
+				shown = shown[:i]
+				break
 			}
 		}
 	}
