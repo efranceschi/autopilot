@@ -18,7 +18,7 @@ import { registerLifecycleRoutes } from "./routes/lifecycle.js";
 import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerClaudeCredentialRoutes } from "./routes/claude-credential.js";
-import { AnthropicCredentials, SecretBox } from "./anthropic-credential.js";
+import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
 import type { PublicStep } from "./steps-repo.js";
@@ -53,15 +53,17 @@ export interface ServerOptions {
    */
   updates?: Omit<UpdaterOptions, "restart"> & { restart?: () => Promise<void> | void };
   /**
-   * 32-byte key that encrypts secrets stored in the database (the Anthropic
-   * API key, the OIDC issuer's private key). Default: a fresh key, so secrets
-   * saved by another process cannot be read (tests only).
+   * 32-byte key that encrypts secrets stored in the database (the Claude
+   * subscription token). Default: a fresh key, so secrets saved by another
+   * process cannot be read (tests only).
    */
   secretKey?: Buffer;
-  /** Anthropic API base URL for the credential test and Claude runs (tests point it at a fake). */
+  /** Anthropic API base URL for Claude runs (tests point it at a fake). */
   anthropicBaseUrl?: string;
   /** The environment credentials fall back to (default process.env). */
   anthropicEnv?: NodeJS.ProcessEnv;
+  /** How "Testar" checks the credential (default: one turn of Claude Code). */
+  credentialProbe?: CredentialProbe;
 }
 
 export interface SessionUser {
@@ -103,9 +105,9 @@ export async function buildServer(opts: ServerOptions) {
   /** Tells the pages that may view the project to reload its lifecycle. */
   const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
   const credentials = new AnthropicCredentials(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
-    issuer: () => opts.publicUrl,
     baseUrl: opts.anthropicBaseUrl,
     env: opts.anthropicEnv,
+    probe: opts.credentialProbe,
   });
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
@@ -117,7 +119,7 @@ export async function buildServer(opts: ServerOptions) {
     maxConcurrentSteps: opts.maxConcurrentSteps,
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
-    claudeCredential: (dir) => credentials.forRun(dir),
+    claudeCredential: () => credentials.forRun(),
   });
   const engine: Engine = new Engine({
     db,

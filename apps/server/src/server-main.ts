@@ -20,15 +20,15 @@ function signingKeyPem() {
 }
 
 /**
- * Encrypts the secrets kept in the database (the Anthropic API key, the OIDC
- * issuer key). Losing it means setting the Anthropic credential again.
+ * Encrypts the secrets kept in the database (the Claude subscription token).
+ * Losing it means saving the token again.
  */
 function secretKey() {
   const file = resolve(process.env.AUTOPILOT_SECRET_KEY_FILE ?? "data/secret.key");
   if (!existsSync(file)) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, randomBytes(32).toString("base64") + "\n", { mode: 0o600 });
-    console.log(`created the secret key at ${file} (back it up with the database: it decrypts the stored Anthropic credential)`);
+    console.log(`created the secret key at ${file} (back it up with the database: it decrypts the stored Claude token)`);
   }
   const key = Buffer.from(readFileSync(file, "utf8").trim(), "base64");
   if (key.length !== 32) throw new Error(`${file} must hold 32 bytes in base64`);
