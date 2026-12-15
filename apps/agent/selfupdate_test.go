@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFetchAgentChecksTheHash(t *testing.T) {
@@ -49,6 +50,42 @@ func TestFetchAgentChecksTheHash(t *testing.T) {
 	}
 	if _, _, err := fetchAgent(srv.URL+"/outro", t.TempDir()); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("esperava o erro do servidor, veio %v", err)
+	}
+}
+
+func TestFetchAgentWaitsForPublication(t *testing.T) {
+	bin := []byte("v2")
+	sum := sha256.Sum256(bin)
+	pending := 2
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pending > 0 {
+			pending--
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, "a versão 0.3.0+abc do agente ainda está sendo publicada", http.StatusServiceUnavailable)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			fmt.Fprint(w, hex.EncodeToString(sum[:]))
+			return
+		}
+		w.Write(bin)
+	}))
+	defer srv.Close()
+	var waits []time.Duration
+	sleep = func(d time.Duration) { waits = append(waits, d) }
+	defer func() { sleep = time.Sleep }()
+	if _, _, err := fetchAgent(srv.URL, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 2 || waits[0] != 7*time.Second {
+		t.Fatalf("esperas %v", waits)
+	}
+
+	pending = 100
+	publishTries = 3
+	defer func() { publishTries = 20 }()
+	if _, _, err := fetchAgent(srv.URL, t.TempDir()); err == nil || !strings.Contains(err.Error(), "Agent binaries") {
+		t.Fatalf("esperava desistir, veio %v", err)
 	}
 }
 

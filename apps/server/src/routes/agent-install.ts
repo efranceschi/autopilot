@@ -44,6 +44,10 @@ function sourceHash() {
 
 /** Go was not found: building is not an option on this server. */
 export class NoGoError extends Error {}
+/** The release for this version is not published yet (CI runs for a few minutes after a merge). */
+export class PendingReleaseError extends Error {
+  readonly pending = true;
+}
 
 /** Builds one target with the Go toolchain into `outDir`. */
 export async function buildAgent(os: string, arch: string, outDir: string, version: string) {
@@ -117,6 +121,11 @@ export class AgentBinaries {
         try {
           await this.download(name, dir);
         } catch (d) {
+          if (d instanceof PendingReleaseError)
+            throw new PendingReleaseError(
+              `a versão ${version} do agente ainda está sendo publicada (o GitHub Actions leva uns 2 minutos depois do merge): tente de novo em instantes. ` +
+                `Se demorar mais de 10 minutos, veja o workflow "Agent binaries" do repositório (${(d as Error).message}).`,
+            );
           throw new Error(
             `não há binário do agente para ${os}/${arch} na versão ${version}: ${(e as Error).message}, e o download da versão publicada falhou (${(d as Error).message}). ` +
               "Instale o Go 1.24+ no servidor, ou gere os binários com 'pnpm build:agent' e aponte AUTOPILOT_AGENT_DIST para a pasta.",
@@ -131,7 +140,7 @@ export class AgentBinaries {
     const base = `${this.opts.releasesUrl!.replace(/\/+$/, "")}/agent-${this.hash}`;
     const get = async (file: string) => {
       const res = await fetch(`${base}/${file}`, { signal: AbortSignal.timeout(120_000) });
-      if (res.status === 404) throw new Error(`${base}/${file} ainda não existe (a publicação desta versão pode levar alguns minutos depois do merge)`);
+      if (res.status === 404) throw new PendingReleaseError(`${base}/${file} ainda não existe`);
       if (!res.ok) throw new Error(`${base}/${file}: HTTP ${res.status}`);
       return Buffer.from(await res.arrayBuffer());
     };
@@ -181,10 +190,20 @@ esac
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 printf '\\033[1m==>\\033[0m Baixando o agente (%s/%s) de %s\\n' "$OS" "$ARCH" "$SERVER"
-if ! curl -fsSL "$SERVER/agent/download/$OS/$ARCH.sha256" -o "$TMP/sha256"; then
-  curl -sSL "$SERVER/agent/download/$OS/$ARCH.sha256" >&2 || true
+# Right after a merge the new version can still be publishing: wait for it (up to 10 min).
+TRIES=0
+while :; do
+  HTTP=$(curl -sSL -o "$TMP/sha256" -w '%{http_code}' "$SERVER/agent/download/$OS/$ARCH.sha256") || HTTP=000
+  [ "$HTTP" = 200 ] && break
+  if [ "$HTTP" = 503 ] && [ "$TRIES" -lt 20 ] && grep -q "sendo publicada" "$TMP/sha256"; then
+    TRIES=$((TRIES + 1))
+    printf '    a versão nova do agente ainda está sendo publicada; tentando de novo em 30 s (%s/20)\n' "$TRIES"
+    sleep 30
+    continue
+  fi
+  cat "$TMP/sha256" >&2 || true
   die "o servidor não conseguiu entregar o agente para $OS/$ARCH (motivo acima)"
-fi
+done
 curl -fsSL "$SERVER/agent/download/$OS/$ARCH" -o "$TMP/autopilot-agent"
 WANT=$(cut -c1-64 "$TMP/sha256")
 if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$TMP/autopilot-agent" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$TMP/autopilot-agent" | cut -d' ' -f1); fi
@@ -215,7 +234,15 @@ New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 try {
   $Exe = Join-Path $Dir "autopilot-agent.exe"
   Write-Host "==> Baixando o agente (windows/$Arch) de $Server"
-  $Want = (Invoke-RestMethod "$Server/agent/download/windows/$Arch.sha256").Trim().Substring(0, 64)
+  # Right after a merge the new version can still be publishing: wait for it (up to 10 min).
+  for ($i = 1; ; $i++) {
+    try { $Want = (Invoke-RestMethod "$Server/agent/download/windows/$Arch.sha256").Trim().Substring(0, 64); break }
+    catch {
+      $Detail = "$($_.ErrorDetails.Message)"
+      if ($i -le 20 -and $Detail -match "sendo publicada") { Write-Host "    a versão nova do agente ainda está sendo publicada; tentando de novo em 30 s ($i/20)"; Start-Sleep -Seconds 30 }
+      else { if ($Detail) { Write-Host $Detail }; throw }
+    }
+  }
   Invoke-WebRequest -UseBasicParsing "$Server/agent/download/windows/$Arch" -OutFile $Exe
   $Got = (Get-FileHash $Exe -Algorithm SHA256).Hash.ToLower()
   if ($Got -ne $Want) { throw "O arquivo baixado não confere (sha256 $Got); tente de novo" }
@@ -262,6 +289,8 @@ export function registerAgentInstallRoutes({ app, opts }: AppContext) {
       b = await bins.get(req.params.os, arch);
     } catch (e) {
       req.log.error(`download do agente ${req.params.os}/${arch}: ${(e as Error).message}`);
+      // A version still being published: the installer and 'autopilot-agent update' wait and try again.
+      if (e instanceof PendingReleaseError) reply.header("retry-after", "30");
       return reply
         .code(/não suportado/.test((e as Error).message) ? 404 : 503)
         .header("content-type", "text/plain; charset=utf-8")
