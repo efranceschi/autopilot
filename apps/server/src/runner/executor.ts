@@ -1,6 +1,7 @@
 import { posix, win32 } from "node:path";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
+import type { RunCredential } from "../anthropic-credential.js";
 
 /**
  * What a step tells the people watching it. `stdout`/`stderr` is what a command
@@ -31,6 +32,11 @@ export interface StepContext {
   emit(kind: EventKind, text: string): void;
   askQuestions(questions: Question[]): Promise<AskAnswer>;
   askPermission(tool: string, detail: string): Promise<boolean>;
+  /**
+   * The Anthropic credential for a Claude run, given the run's private folder;
+   * null when the server has none. Absent: the server's own environment.
+   */
+  claudeCredential?: (dir: string) => Promise<RunCredential | null>;
 }
 
 export interface StepOutcome {

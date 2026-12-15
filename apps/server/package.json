@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.347",
+    "@anthropic-ai/sdk": "^1.21.0",
     "@auto-pilot/protocol": "workspace:*",
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^11.0.0",

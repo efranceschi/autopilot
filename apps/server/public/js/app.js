@@ -30,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map() };
+const state = { me: null, claude: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map() };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -187,6 +187,7 @@ async function boot() {
   $("adminBadge").hidden = !isAdmin();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
   try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
+  await refreshClaudeStatus();
   connectWs();
   route();
 }
@@ -211,6 +212,7 @@ function parseRoute() {
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
   if (parts[0] === "people" && isAdmin()) return { page: "people" };
   if (parts[0] === "updates" && isAdmin()) return { page: "updates" };
+  if (parts[0] === "claude" && isAdmin()) return { page: "claude" };
   return { page: "projects" };
 }
 async function route() {
@@ -227,6 +229,7 @@ async function route() {
   if (r.page === "machines") return renderMachines();
   if (r.page === "people") return renderPeople();
   if (r.page === "updates") return renderUpdates();
+  if (r.page === "claude") return renderClaudeCredential();
   if (sameProject) return renderProject(true);
   return openProject(r.id);
 }
@@ -258,7 +261,7 @@ function renderProjects() {
   const body = state.projects.length ? grid : card({}, empty("folder", "Nenhum projeto ainda",
     isAdmin() ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
     isAdmin() ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
-  setView(head, formCard, body);
+  setView(head, isAdmin() ? credentialBanner() : null, formCard, body);
 }
 function newProjectForm() {
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });
@@ -461,6 +464,130 @@ function renderUpdateProgress(head, s) {
   updatePoll = setTimeout(poll, 1500);
 }
 
+// ── Anthropic credential of the server ──
+// Errors a step fails with when the server has no credential, or the API refused it (anthropic-credential.ts).
+const CREDENTIAL_ERROR = /Sem credencial da Anthropic|A API da Anthropic recusou a credencial/;
+async function refreshClaudeStatus() {
+  try { state.claude = await api("GET", "/api/claude-credential/status"); } catch { state.claude = null; }
+}
+/** What to do about a credential error: a link for administrators, who to ask for everyone else. */
+function credentialFix(text) {
+  if (!text || !CREDENTIAL_ERROR.test(text)) return null;
+  return isAdmin() ? h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), "Abrir Credencial do Claude"))
+    : h("span", { class: "small muted", text: "Peça a um administrador do servidor para conferir a credencial da Anthropic." });
+}
+/** The overview's warning while the server has no credential. */
+function credentialBanner() {
+  const c = state.claude;
+  if (!c || c.configured) return null;
+  return alertBox("danger", "key", "O servidor está sem credencial da Anthropic",
+    h("span", { class: "small", text: "Os passos que usam o Claude vão falhar até ela ser configurada. O Claude roda no servidor, então o login do Claude Code nas máquinas não conta." }),
+    isAdmin() ? h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/claude" }, icon("key"), "Configurar credencial"))
+      : h("span", { class: "small muted", text: "Peça a um administrador do servidor para configurá-la." }));
+}
+
+const CRED_SOURCE = { api_key: "Chave de API", wif: "Workload Identity Federation", env: "Variáveis de ambiente do servidor" };
+async function renderClaudeCredential(lastTest) {
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Credencial do Claude" })), card({}, skeleton(4)));
+  let c;
+  try { c = await api("GET", "/api/admin/claude-credential"); } catch (e) { fail(e); return setView(errorCard(e, () => renderClaudeCredential())); }
+  if (state.route.page !== "claude") return;
+  state.claude = { configured: c.configured, source: c.source };
+  const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Credencial do Claude" }),
+    h("p", { class: "muted small prose", text: "O Claude roda neste servidor e usa uma credencial da Anthropic, a mesma para todos os projetos. O login do Claude Code nas máquinas não entra nessa conta: as máquinas só executam as ferramentas." })));
+
+  // Current state + test.
+  const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
+  const showTest = (t) => {
+    if (!t) return testOut.replaceChildren();
+    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? "Credencial funcionando" : "A credencial não funcionou",
+      h("span", { class: "small", text: t.message }), t.detail ? disclosure("Resposta da API", [codeBlock(t.detail, { copy: true, log: true })]) : null));
+  };
+  const testBtn = btn("Testar", () => act(testBtn, async () => showTest(await api("POST", "/api/admin/claude-credential/test", {}))), { variant: "secondary", ic: "refresh", disabled: !c.configured });
+  const removeBtn = c.source === "api_key" || c.source === "wif" ? btn("Remover", async () => {
+    if (!(await confirmDialog({ title: "Remover a credencial?", text: c.source === "api_key" ? "A chave de API é apagada do servidor. Os passos com Claude passam a falhar, a menos que o ambiente do servidor tenha uma credencial." : "A configuração de federação é apagada. A chave do emissor continua, então a regra no Claude Console segue válida se você configurar de novo.", ok: "Remover credencial" }))) return;
+    if (await act(removeBtn, () => api("DELETE", "/api/admin/claude-credential"), "Credencial removida.")) renderClaudeCredential();
+  }, { variant: "danger", size: "sm" }) : null;
+  const current = card({}, cardHead("Situação", testBtn, removeBtn),
+    !c.configured ? alertBox("danger", "alert", "Nenhuma credencial configurada", h("span", { class: "small", text: "Os passos que usam o Claude falham na hora, com um aviso que traz para esta página. Escolha abaixo como o servidor se autentica." }))
+      : h("dl", { class: "kv" },
+        h("dt", { text: "Método" }), h("dd", {}, badge("done", CRED_SOURCE[c.source] || c.source)),
+        c.apiKeyHint ? [h("dt", { text: "Chave" }), h("dd", { class: "mono", text: c.apiKeyHint })] : null,
+        c.wif ? [h("dt", { text: "Organização" }), h("dd", { class: "mono", text: c.wif.organizationId }),
+          h("dt", { text: "Regra" }), h("dd", { class: "mono", text: c.wif.federationRuleId }),
+          c.wif.workspaceId ? [h("dt", { text: "Workspace" }), h("dd", { class: "mono", text: c.wif.workspaceId })] : null,
+          c.wif.serviceAccountId ? [h("dt", { text: "Conta de serviço" }), h("dd", { class: "mono", text: c.wif.serviceAccountId })] : null] : null,
+        c.source === "env" ? [h("dt", { text: "Origem" }), h("dd", { class: "small", text: "ANTHROPIC_API_KEY ou outra variável no ambiente do processo. Salvar uma credencial aqui passa a valer no lugar dela." })] : null,
+        c.updatedAt ? [h("dt", { text: "Alterada" }), h("dd", { text: `${fmtDate(c.updatedAt)}${c.updatedBy ? ` por ${c.updatedBy}` : ""}` })] : null),
+    testOut);
+  showTest(lastTest);
+
+  // Choose the method.
+  let method = c.source === "wif" ? "wif" : "api_key";
+  const forms = h("div", { class: "stack" });
+  const opt = (key, label, desc) => h("button", { type: "button", class: "option", "aria-pressed": String(method === key), onclick: (e) => {
+    method = key; for (const x of e.currentTarget.parentElement.children) x.setAttribute("aria-pressed", String(x === e.currentTarget)); showForm();
+  } }, icon(key === "wif" ? "shield" : "key"), h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc })));
+  const chooser = h("div", { class: "options grid-2", role: "group", "aria-label": "Método de autenticação" },
+    opt("api_key", "Chave de API", "Uma chave sk-ant-... do Claude Console. É o caminho mais rápido. Fica cifrada no banco."),
+    opt("wif", "Workload Identity Federation", "Sem segredo guardado: o Auto Pilot assina um token curto e a Anthropic o troca por acesso. Precisa de um administrador da organização no Claude Console."));
+
+  const saved = async (button, path, body) => {
+    let view;
+    const ok = await act(button, async () => { view = await api("PUT", path, body); }, "Credencial salva. Testando…");
+    if (!ok) return;
+    let t;
+    try { t = await api("POST", "/api/admin/claude-credential/test", {}); } catch (e) { t = { ok: false, message: humanError(e)[0] }; }
+    renderClaudeCredential(t);
+  };
+
+  // API key.
+  const keyInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false, placeholder: "sk-ant-api03-…", required: true, minLength: 20 });
+  const keySave = btn(c.source === "api_key" ? "Trocar a chave e testar" : "Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
+  const keyForm = h("form", { class: "card stack", onsubmit: (e) => { e.preventDefault(); saved(keySave, "/api/admin/claude-credential/api-key", { apiKey: keyInput.value.trim() }); } },
+    cardHead("Chave de API"),
+    h("p", { class: "small muted prose", text: "Crie a chave no Claude Console (Settings, API keys), de preferência num workspace só do Auto Pilot, para acompanhar o gasto e limitar o acesso. O consumo dos passos é cobrado nessa conta." }),
+    h("a", { class: "small", href: "https://platform.claude.com/settings/keys", target: "_blank", rel: "noopener", text: "Abrir as chaves de API no Claude Console" }),
+    field("Chave de API", keyInput, c.apiKeyHint ? `A chave atual (${c.apiKeyHint}) é substituída.` : "Depois de salva, ela não aparece de novo, só o começo e o fim."),
+    h("div", {}, keySave));
+
+  // Workload Identity Federation.
+  const is = c.issuer;
+  const jwksText = JSON.stringify(is.jwks.keys, null, 2);
+  const kv = (label, value, mono = true) => [h("dt", { text: label }), h("dd", {}, h("span", { class: mono ? "mono" : "", style: "word-break:break-all", text: value }))];
+  const discovery = [h("p", { class: "small", text: "Tipo de JWKS: descoberta (discovery). A Anthropic busca as chaves neste endereço:" }), codeBlock(is.discoveryUrl)];
+  const inline = [h("p", { class: "small", text: "Tipo de JWKS: inline. Cole estas chaves públicas no campo de chaves do emissor:" }), codeBlock(jwksText)];
+  const step1 = card({}, cardHead("1. Registre o Auto Pilot como emissor"),
+    h("p", { class: "small muted prose", text: "No Claude Console, em Workload identity, crie um emissor (federation issuer) com estes dados. Só um administrador da organização na Anthropic consegue fazer isso." }),
+    h("dl", { class: "kv" }, ...kv("URL do emissor (issuer)", is.url)),
+    is.public ? [...discovery, disclosure("Servidor sem acesso pela internet? Use as chaves inline", inline)]
+      : [alertBox("warning", "info", "A Anthropic não alcança este endereço", h("span", { class: "small", text: "A descoberta exige HTTPS na porta 443 num nome público. Use as chaves inline: a Anthropic não acessa o servidor, só compara a URL do emissor com o token." })), ...inline],
+    h("p", { class: "xs muted", text: "Com chaves inline, se a chave do emissor um dia mudar, cole as novas aqui no Console. Com descoberta, a Anthropic busca sozinha." }));
+  const step2 = card({}, cardHead("2. Crie a conta de serviço e a regra"),
+    h("p", { class: "small muted prose", text: "Crie uma conta de serviço (por exemplo, autopilot), coloque-a no workspace que vai pagar os passos e crie uma regra de federação com:" }),
+    h("dl", { class: "kv" }, ...kv("Emissor", "o do passo 1", false), ...kv("Subject (sub)", is.subject), ...kv("Audience (aud)", is.audience), ...kv("Alvo", "a conta de serviço", false), ...kv("Escopo", "workspace:developer")),
+    h("p", { class: "xs muted", text: "Cada token que o Auto Pilot assina vale 15 minutos e só pode ser trocado uma vez. O acesso que a Anthropic devolve dura até o limite da regra e é renovado sozinho durante o passo." }));
+  const w = c.wif || {};
+  const org = h("input", { class: "input mono", required: true, value: w.organizationId || "", placeholder: "00000000-0000-0000-0000-000000000000", autocomplete: "off", spellcheck: false });
+  const rule = h("input", { class: "input mono", required: true, value: w.federationRuleId || "", placeholder: "fdrl_…", autocomplete: "off", spellcheck: false });
+  const wsp = h("input", { class: "input mono", value: w.workspaceId || "", placeholder: "wrkspc_…", autocomplete: "off", spellcheck: false });
+  const sa = h("input", { class: "input mono", value: w.serviceAccountId || "", placeholder: "svac_…", autocomplete: "off", spellcheck: false });
+  const wifSave = btn(c.source === "wif" ? "Salvar alterações e testar" : "Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
+  const step3 = h("form", { class: "card stack", onsubmit: (e) => { e.preventDefault(); saved(wifSave, "/api/admin/claude-credential/wif", { organizationId: org.value.trim(), federationRuleId: rule.value.trim(), workspaceId: wsp.value.trim(), serviceAccountId: sa.value.trim() }); } },
+    cardHead("3. Informe os IDs aqui"),
+    h("div", { class: "form-grid" },
+      field("ID da organização", org, "Em Settings, Organization no Claude Console."),
+      field("ID da regra de federação", rule, "Aparece ao criar a regra."),
+      field("ID do workspace (opcional)", wsp, "Obrigatório se a regra vale para mais de um workspace."),
+      field("ID da conta de serviço (opcional)", sa, "Se informado, precisa ser o alvo da regra.")),
+    h("div", {}, wifSave));
+  const wifForm = h("div", { class: "stack" }, step1, step2, step3);
+
+  function showForm() { forms.replaceChildren(method === "wif" ? wifForm : keyForm); }
+  showForm();
+  setView(head, current, card({}, cardHead(c.configured ? "Trocar o método" : "Como o servidor se autentica"), chooser), forms);
+}
+
 function errorCard(e, retry) {
   const [msg, detail] = humanError(e);
   return h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"),
@@ -579,7 +706,9 @@ function renderAttention(l) {
     items.push(h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"), h("div", { class: "alert-body" },
       h("span", { class: "alert-title", text: "O projeto está bloqueado" }),
       h("span", { class: "small", text: l.project.engine_note || "Um passo falhou." }),
-      h("span", { class: "small muted", text: canManage() ? "Corrija a causa (máquina offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
+      credentialFix(l.project.engine_note),
+      h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (canManage() ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
+        : canManage() ? "Corrija a causa (máquina offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
   }
   if (l.openCheckpoint) items.push(renderCheckpoint(pid, l.openCheckpoint));
   for (const s of state.steps.values()) for (const ask of s.asks.filter((a) => !a.answered)) items.push(renderAsk(s, ask));
@@ -642,7 +771,9 @@ function tabOverview(l) {
   // What runs right now comes first, also before the lifecycle starts (a diagnostic step).
   const now = nowRunning();
   const queue = queueCard();
-  const withNow = (x) => [queue, now, x].filter(Boolean);
+  // When the project is blocked for the credential, the blocked notice above already says it.
+  const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
+  const withNow = (x) => [cred, queue, now, x].filter(Boolean);
   if (pr.engine === "idle") {
     if (!canManage()) return withNow(card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Um Product Owner ou administrador descreve a ideia e inicia a concepção.")));
     const idea = h("textarea", { class: "textarea", rows: 6, required: true, minLength: 10 });
@@ -659,6 +790,7 @@ function tabOverview(l) {
       h("div", {}, submit)));
   }
   const out = [];
+  if (cred) out.push(cred);
   if (queue) out.push(queue);
   if (now) out.push(now);
   // Stage tracks: current phase open, others behind a disclosure.
@@ -1082,7 +1214,7 @@ function tabActivity() {
     const out = s.output !== undefined ? (s.output && s.output.prd_markdown ? s.output.prd_markdown : JSON.stringify(s.output, null, 2)) : "";
     const details = [];
     const errTitle = { timed_out: "O passo esgotou o tempo", cancelled: "O passo foi cancelado" }[s.state] || "O passo falhou";
-    if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }))));
+    if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }), credentialFix(s.error))));
     if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
     details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
       idleWarning(s), liveConsole(s, { tall: true })));

@@ -18,6 +18,7 @@ import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from 
 import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
+import type { RunCredential } from "./anthropic-credential.js";
 
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -54,6 +55,8 @@ export interface RelayOptions {
   reconnectGraceMs?: number;
   /** How long a question or permission waits for a person before the step times out (default 24 h). */
   askTimeoutMs?: number;
+  /** The Anthropic credential for one Claude run (`dir`: the run's private folder); null when the server has none. */
+  claudeCredential?: (dir: string) => Promise<RunCredential | null>;
 }
 
 /**
@@ -571,6 +574,7 @@ export class Relay {
         },
         askQuestions: (questions) => ask("question", { questions }),
         askPermission: async (tool, detail) => (await ask("permission", { tool, detail })).allow === true,
+        claudeCredential: this.opts.claudeCredential,
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);
