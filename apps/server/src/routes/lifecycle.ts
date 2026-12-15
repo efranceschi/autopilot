@@ -5,6 +5,7 @@ import { requireOrg, type AppContext } from "../app.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
+import { canProject } from "../permissions.js";
 import { audit } from "../steps-repo.js";
 
 type Params = { Params: { orgId: string; projectId: string } };
@@ -85,7 +86,7 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
       ).rows;
       const releases = (
         await c.query(
-          `SELECT id, seq, title, status, version, tag, review_markdown AS review, started_at AS "startedAt", released_at AS "releasedAt"
+          `SELECT id, seq, title, kind, status, version, tag, deploy, review_markdown AS review, started_at AS "startedAt", released_at AS "releasedAt"
              FROM releases WHERE project_id = $1 ORDER BY seq`,
           [projectId],
         )
@@ -98,7 +99,27 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
           [projectId],
         )
       ).rows;
-      return { project: p, releases, gates, stages, openCheckpoint: checkpoints.find((x) => x.status === "open") ?? null, checkpoints, artifacts, reviews, plan };
+      const issues = (
+        await c.query(
+          `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.created_at AS "createdAt",
+                  u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
+             FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id
+             LEFT JOIN releases r ON r.id = i.release_id
+            WHERE i.project_id = $1 ORDER BY i.seq DESC`,
+          [projectId],
+        )
+      ).rows;
+      // Cost and time per stage, from what the machines reported.
+      const costs = (
+        await c.query(
+          `SELECT coalesce(stage, 'avulso') AS stage, count(*)::int AS steps,
+                  round(coalesce(sum((usage->>'costUsd')::numeric), 0), 4)::float AS "costUsd",
+                  coalesce(sum((usage->>'durationMs')::bigint), 0)::bigint AS "durationMs"
+             FROM steps WHERE project_id = $1 GROUP BY 1 ORDER BY 3 DESC`,
+          [projectId],
+        )
+      ).rows;
+      return { project: p, issues, costs, releases, gates, stages, openCheckpoint: checkpoints.find((x) => x.status === "open") ?? null, checkpoints, artifacts, reviews, plan };
     });
   });
 
@@ -156,7 +177,12 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
     const Cmd = z.string().trim().max(500).optional();
     const body = z
-      .object({ parallel: z.number().int().min(1).max(6).optional(), commands: z.object({ build: Cmd, test: Cmd }).optional() })
+      .object({
+        parallel: z.number().int().min(1).max(6).optional(),
+        commands: z.object({ build: Cmd, test: Cmd }).optional(),
+        // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
+        deploy: z.object({ enabled: z.boolean() }).optional(),
+      })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     const settings = await db.tx(req.org!.orgId, async (c) => {
@@ -168,6 +194,43 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
       return r.rows[0].settings;
     });
     return settings;
+  });
+
+  // ---- issues (phase 4) ----
+  app.post<Params>(`${P}/issues`, async (req, reply) => {
+    const r = await guard(req as Req, reply, "comment");
+    if (!r) return;
+    const body = z
+      .object({
+        title: z.string().trim().min(3).max(300),
+        description: z.string().max(20_000).default(""),
+        kind: z.enum(["bug", "improvement", "change"]),
+        severity: z.enum(["critical", "high", "medium", "low"]).optional(),
+        class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(),
+      })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    // Only who manages the project may pick the class; others get dev-kit's proposal.
+    if (body.data.class && !canProject(req.org!.role, r.roles, "manage_project")) return reply.code(403).send({ error: "só o Product Owner escolhe a classe" });
+    let issue: unknown;
+    if (!(await run(reply, async () => (issue = await engine.reportIssue(req.org!.orgId, req.params.projectId, req.user!.id, body.data))))) return;
+    return reply.code(201).send(issue);
+  });
+
+  app.patch<{ Params: { orgId: string; projectId: string; issueId: string } }>(`${P}/issues/:issueId`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const body = z
+      .object({ class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(), reject: z.boolean().optional() })
+      .safeParse(req.body);
+    if (!body.success || !z.string().uuid().safeParse(req.params.issueId).success) return reply.code(400).send({ error: "dados inválidos" });
+    if (!(await run(reply, () => engine.reclassify(req.org!.orgId, req.params.projectId, req.params.issueId, req.user!.id, body.data)))) return;
+    return { ok: true };
+  });
+
+  app.post<Params>(`${P}/maintenance`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!(await run(reply, () => engine.openMaintenance(req.org!.orgId, req.params.projectId, req.user!.id)))) return;
+    return reply.code(201).send({ ok: true });
   });
 
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {

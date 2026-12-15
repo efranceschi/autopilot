@@ -6,7 +6,7 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 
 ## Estado atual
 
-**Fase 3 (construção e releases)**, sobre o motor de concepção e planejamento (fase 2), a plataforma (fase 1) e o spike (fase 0).
+**Fase 4 (operação)**, sobre a construção e as releases (fase 3), o motor de concepção e planejamento (fase 2), a plataforma (fase 1) e o spike (fase 0).
 
 | Pacote | O que faz |
 | --- | --- |
@@ -35,7 +35,16 @@ O que já funciona:
   - **Gate de QA** por marco: piso obrigatório (build, testes, nenhum segredo no diff), critério de saída do marco e revisão pontuada (spec, testes, segurança, qualidade, desempenho e a11y quando há interface) com corte de gate do preset (85 no padrão). Reprovado, vira tarefas de correção no mesmo marco; até 3 rodadas, depois uma pessoa decide (no modo autônomo, aceita sozinho só sem achado crítico/alto, com piso cumprido e segurança no mínimo). O gate aprende os comandos de build e teste do projeto.
   - **Release**: com todos os marcos fechados, o Claude escreve a revisão da release (entregas contra o PRD, riscos, como testar e reverter) e propõe a versão. **Só Aprovador (ou administrador) aprova**, mesmo no modo autônomo. Rejeitar cria um marco de correções na mesma release; aprovar faz o merge em `main` e cria a tag `v<versão>` com a revisão na mensagem.
 
-Ainda não: MFA, SSO, envio de e-mail, operação (fase 4: deploy, issues e hotfix).
+- **Operação**: issues com as classes de serviço do dev-kit. Quem tem papel no projeto (menos Leitor) abre; o servidor propõe a classe, e só o Product Owner muda ou rejeita.
+  - *expedite* (bug crítico ou alto): vira uma release de hotfix (patch) que passa na frente de tudo, com gate e aprovação.
+  - *current*: entra no marco em construção.
+  - *standard* e *intangible*: esperam uma release de manutenção, aberta pelo Product Owner ou, no modo autônomo, sozinha.
+  - *change*: reabre a concepção (o PRD é revisado com o pedido, e as especificações, as revisões, o plano e as confirmações rodam de novo). O novo plano mantém o que já foi construído e acrescenta releases só com o trabalho novo.
+  - Issues fecham quando a release delas é publicada.
+- **Deploy** (opcional, por projeto): depois da aprovação e da tag, a máquina roda o comando de deploy num checkout da tag, verifica a saúde e, se falhar, reverte para a tag anterior. Uma falha vira uma issue *expedite*. **O comando fica só na máquina** (`autopilot-agent deploy <projeto> --command "..." --health <url> --rollback "..."`): o servidor pede o deploy, mas nunca diz o que roda.
+- **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam.
+
+Ainda não: MFA, SSO, envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
 
 ## Como rodar
 
