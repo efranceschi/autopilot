@@ -24,7 +24,9 @@ const deployTail = 8000
 func git(ctx context.Context, cwd string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	// The project's folder may belong to another user than this agent's: git
+	// trusts it on the command line only (the person's git config stays as is).
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0="+cwd)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {

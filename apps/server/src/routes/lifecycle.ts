@@ -11,7 +11,7 @@ import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { diff, GitError, resolveBase } from "../runner/git.js";
+import { diff, ensureRepo, GitError, resolveBase, withLock } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 
@@ -180,6 +180,28 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
   });
 
   /**
+   * Makes the project's folder a git repository (with a first commit) before
+   * anything runs there, so a folder git cannot use stops the start with a
+   * clear reason instead of blocking the construction later. Returns that
+   * reason, or null (ready, or the agent is not reachable now: the
+   * construction prepares the folder itself then).
+   */
+  const prepareFolder = async (projectId: string) => {
+    const signal = AbortSignal.timeout(120_000);
+    try {
+      const r = await projectRemote(db, relay, projectId, signal);
+      if ("offline" in r) return null;
+      const base = await db.tx(projectId, async (c) =>
+        (await c.query<{ base: string | null }>("SELECT settings->>'baseBranch' AS base FROM projects WHERE id = $1", [projectId])).rows[0]?.base,
+      );
+      await withLock(r, r.cwd, () => ensureRepo(r, r.cwd, base ?? undefined));
+      return null;
+    } catch (e) {
+      return e instanceof GitError ? e.message : null;
+    }
+  };
+
+  /**
    * What is in the project's folder on its agent, before the lifecycle starts:
    * "empty" (a new project), "existing" (there is code: the page asks whether to
    * start from an idea or take it over) or "unknown" (no agent, or it is offline).
@@ -231,6 +253,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       return reply.code(400).send({ error: "descreva a ideia com pelo menos 10 caracteres" });
     }
     const data = { ...body.data, idea: body.data.idea || (body.data.mode === "operate" ? OPERATE : TAKE_OVER) };
+    const problem = await prepareFolder(req.params.projectId);
+    if (problem) return reply.code(409).send({ error: problem });
     if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
     return reply.code(201).send({ ok: true });
   });

@@ -20,8 +20,21 @@ export interface Remote {
   signal?: AbortSignal;
 }
 
+/**
+ * Git refuses a repository whose folder belongs to another user than the one
+ * running it ("dubious ownership"; reads then fail with "not in a git
+ * directory"). The project's folder is the one its administrator chose for
+ * this agent, so every git call there trusts that folder, and only it:
+ * a command-line setting, the person's git config stays untouched.
+ */
+export const trustFolder = (dir: string) => ({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: dir });
+
 export async function git(r: Remote, cwd: string, ...args: string[]) {
-  const res = await r.machine.call("exec", { argv: ["git", ...args], cwd, timeoutMs: 10 * 60 * 1000, maxOutput: 5_000_000 }, { signal: r.signal });
+  const res = await r.machine.call(
+    "exec",
+    { argv: ["git", ...args], cwd, env: trustFolder(cwd), timeoutMs: 10 * 60 * 1000, maxOutput: 5_000_000 },
+    { signal: r.signal },
+  );
   if (res.code !== 0) throw new GitError(`git ${args[0]}: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 2000)}`);
   return res.stdout.trim();
 }
@@ -59,6 +72,27 @@ export async function withLock<T>(r: Remote, ws: string, fn: () => Promise<T>): 
  * .git/info/exclude, which is never committed). Returns the base branch.
  */
 export async function ensureRepo(r: Remote, ws: string, base?: string) {
+  try {
+    await prepareRepo(r, ws, base);
+  } catch (e) {
+    throw new GitError(explainRepoError((e as Error).message));
+  }
+  return resolveBase(r, ws, base);
+}
+
+/** Why the project's folder could not become a repository, in words a person can act on. */
+export function explainRepoError(msg: string) {
+  if (/permission denied|read-only file system|operation not permitted|could not lock|unable to create/i.test(msg)) {
+    return "O agente não tem permissão para gravar na pasta do projeto. Dê permissão de escrita ao usuário do agente ou escolha outra pasta.";
+  }
+  if (/not found|no such file or directory.*git|executable file|exit 127/i.test(msg)) return "O git não está instalado na máquina do agente.";
+  if (/dubious ownership|not in a git directory/i.test(msg)) {
+    return "O git recusou a pasta do projeto porque ela pertence a outro usuário. Dê a pasta ao usuário do agente.";
+  }
+  return `Não foi possível preparar o repositório git da pasta do projeto: ${msg}`;
+}
+
+async function prepareRepo(r: Remote, ws: string, base?: string) {
   const fresh = !(await exists(r, r.path.join(ws, ".git")));
   if (fresh) await git(r, ws, "init", "-q", "-b", base ?? "main");
   if (!(await tryGit(r, ws, "config", "user.email"))) {
@@ -72,7 +106,6 @@ export async function ensureRepo(r: Remote, ws: string, base?: string) {
     await git(r, ws, "commit", "-q", "--allow-empty", "-m", "Início do projeto (Auto Pilot)");
   }
   await ignoreOwnFolder(r, ws);
-  return resolveBase(r, ws, base);
 }
 
 /** .autopilot/ (worktrees) never shows in `git status`: a line in .git/info/exclude. */

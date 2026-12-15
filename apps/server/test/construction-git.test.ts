@@ -4,13 +4,14 @@
  * files in the folder it is given.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync, existsSync } from "node:fs";
+import { chownSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepEnvelope } from "@auto-pilot/protocol";
 import { constructionExecutors } from "../src/runner/construction-executors.js";
+import { explainRepoError } from "../src/runner/git.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { isRiskyCommand } from "../src/runner/permissions.js";
 import { agentBuilt, localMachine } from "./agent.js";
@@ -207,6 +208,26 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     // Running it again (a retry after a crash) finds the PR merged and does not merge twice.
     await new Promise((r) => setTimeout(r, 1100)); // a new tag object would differ by its date
     expect(((await fin()).output as any).mainCommit).toBe(merged);
+  });
+
+  // A folder (not a repository yet) that belongs to another user: git calls it "dubious ownership"
+  // and, before the fix, `git config` failed with "not in a git directory" and blocked T-001.
+  it.skipIf(process.getuid?.() !== 0)("builds in a project folder that belongs to another user", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-other-")));
+    writeFileSync(join(ws, "index.html"), "<h1>oi</h1>\n");
+    chownSync(ws, 65534, 65534);
+    const ex = constructionExecutors(fakeClaude);
+    const r = await ex.implement_task(ctx(ws, "implement_task", implInput("T-001", "src/a.txt")));
+    expect((r.output as any).files).toEqual(["src/a.txt"]);
+    const git = (...a: string[]) => sh(ws, "-c", `safe.directory=${ws}`, ...a);
+    expect(git("log", "--format=%s", "main")).toBe("Início do projeto (Auto Pilot)");
+    expect(git("ls-tree", "-r", "--name-only", "release/R1").split("\n").sort()).toEqual([".gitignore", "index.html", "src/a.txt"]);
+  });
+
+  it("explains in plain words why the folder could not become a repository", () => {
+    expect(explainRepoError("git init: error: could not lock config file .git/config: Permission denied")).toMatch(/permissão para gravar/);
+    expect(explainRepoError('exec: "git": executable file not found in $PATH')).toMatch(/git não está instalado/);
+    expect(explainRepoError("git config: fatal: not in a git directory")).toMatch(/pertence a outro usuário/);
   });
 
   it("never lets Bash push, use sudo or pipe downloads into a shell", () => {
