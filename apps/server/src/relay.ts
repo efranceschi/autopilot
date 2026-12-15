@@ -110,6 +110,11 @@ export class Relay {
     this.sweeper.unref();
   }
 
+  /** Steps executing right now on this server (a restart interrupts them). */
+  get runningCount() {
+    return this.running.size;
+  }
+
   private closed = false;
 
   close() {

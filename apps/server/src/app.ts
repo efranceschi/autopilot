@@ -16,6 +16,8 @@ import { registerAdminRoutes } from "./routes/admin.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
 import { registerAgentInstallRoutes } from "./routes/agent-install.js";
+import { registerUpdateRoutes } from "./routes/update.js";
+import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
 import type { PublicStep } from "./steps-repo.js";
 
@@ -38,6 +40,12 @@ export interface ServerOptions {
   executors?: Executors;
   maxConcurrentSteps?: number;
   reconnectGraceMs?: number;
+  /**
+   * Updating the server from its git remote on the administration page.
+   * Absent: the page says updates are unavailable. `restart` defaults to
+   * restarting this process (update/restart.ts).
+   */
+  updates?: Omit<UpdaterOptions, "restart"> & { restart?: () => Promise<void> | void };
 }
 
 export interface SessionUser {
@@ -121,12 +129,24 @@ export async function buildServer(opts: ServerOptions) {
 
   app.get("/healthz", async () => ({ ok: true }));
 
-  const ctx = { app, db, relay, engine, opts, publicOrigin };
+  const updater = opts.updates
+    ? new Updater({
+        ...opts.updates,
+        // Closes the listener and the machines' connections first, so the new process can take the port.
+        restart: async () => {
+          await app.close();
+          await opts.updates!.restart?.();
+        },
+      })
+    : undefined;
+
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
   registerAgentInstallRoutes(ctx);
+  registerUpdateRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
@@ -141,7 +161,7 @@ export async function buildServer(opts: ServerOptions) {
   });
 
   app.addHook("onClose", async () => relay.close());
-  return { app, relay, engine };
+  return { app, relay, engine, updater };
 }
 
 export type AppContext = {
@@ -151,6 +171,7 @@ export type AppContext = {
   engine: Engine;
   opts: ServerOptions;
   publicOrigin: string;
+  updater?: Updater;
 };
 
 export async function projectRolesOf(db: Db, projectId: string, userIds: string[]) {

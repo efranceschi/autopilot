@@ -209,6 +209,7 @@ function parseRoute() {
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
   if (parts[0] === "people" && isAdmin()) return { page: "people" };
+  if (parts[0] === "updates" && isAdmin()) return { page: "updates" };
   return { page: "projects" };
 }
 async function route() {
@@ -224,6 +225,7 @@ async function route() {
   if (r.page === "projects") return renderProjects();
   if (r.page === "machines") return renderMachines();
   if (r.page === "people") return renderPeople();
+  if (r.page === "updates") return renderUpdates();
   if (sameProject) return renderProject(true);
   return openProject(r.id);
 }
@@ -347,6 +349,110 @@ async function renderPeople() {
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
     h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam projetos, pareiam máquinas e veem a auditoria; os papéis em cada projeto ficam nas configurações do projeto." }))),
     card({ class: "card-flush" }, table(["Nome", "E-mail", "Administrador", "Acesso"], rows)));
+}
+
+// ── Updates (server administrators) ──
+const shortSha = (sha) => (sha || "").slice(0, 10);
+function alertBox(kind, ic, title, ...body) {
+  return h("div", { class: `alert ${kind ? "alert-" + kind : ""}`.trim(), role: kind === "danger" ? "alert" : "status" }, icon(ic),
+    h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: title }), ...body));
+}
+function commitList(commits, more) {
+  const ul = h("ul", { class: "list" });
+  for (const c of commits) ul.append(h("li", {}, icon("branch"), h("div", { class: "grow" }, h("strong", { text: c.subject }),
+    h("div", { class: "xs muted" }, h("span", { class: "mono", text: shortSha(c.sha) }), ` · ${c.author} · ${fmtDate(c.date)}`))));
+  if (more > 0) ul.append(h("li", {}, h("span", { class: "small muted", text: `e mais ${more} commit(s)` })));
+  return ul;
+}
+let updatePoll = null;
+async function renderUpdates(check) {
+  clearTimeout(updatePoll);
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Atualizações" })), card({}, skeleton(4)));
+  let s;
+  try { s = await api("GET", "/api/admin/update"); } catch (e) { fail(e); return setView(errorCard(e, () => renderUpdates())); }
+  if (state.route.page !== "updates") return;
+  const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Atualizações" }),
+    h("p", { class: "muted small", text: "Busca a versão mais recente do Auto Pilot no repositório git do servidor, instala as dependências e reinicia. As migrações do banco rodam quando o servidor volta; se a versão nova não subir, o servidor volta sozinho para a anterior." })));
+  if (!s.available) return setView(head, alertBox("warning", "alert", "Atualização indisponível", h("span", { class: "small", text: "Este servidor não foi iniciado a partir de um checkout git com atualização configurada." })));
+  const job = s.job;
+  if (job.phase === "updating" || job.phase === "restarting" || (s.pending && job.phase !== "failed")) return renderUpdateProgress(head, s);
+
+  const notes = [];
+  if (!s.enabled) notes.push(alertBox("warning", "alert", "Atualização pela interface desligada", h("span", { class: "small", text: "O servidor roda com AUTOPILOT_UPDATES=off. Atualize pela linha de comando ou remova essa variável." })));
+  if (s.problem) notes.push(alertBox("danger", "alert", "Não foi possível ler o repositório do servidor", h("span", { class: "small mono", text: s.problem })));
+  if (s.dirty && s.dirty.length) notes.push(alertBox("warning", "alert", "Há arquivos alterados à mão no servidor",
+    h("span", { class: "small", text: "A atualização só roda num checkout limpo, para não apagar essas mudanças. Desfaça-as ou faça commit delas no repositório." }),
+    h("span", { class: "xs mono", text: s.dirty.slice(0, 8).join(", ") })));
+  const r = s.lastResult;
+  if (r && r.ok) notes.push(alertBox("success", "check-circle", "Última atualização concluída", h("span", { class: "small" }, "De ", h("span", { class: "mono", text: shortSha(r.from) }), " para ", h("span", { class: "mono", text: shortSha(r.to) }), ` em ${fmtDate(r.finishedAt)}.`)));
+  if (r && !r.ok) notes.push(alertBox("danger", "x-circle", r.rolledBack ? "A última atualização falhou e o servidor voltou para a versão anterior" : "A última atualização falhou",
+    h("span", { class: "small" }, `Em ${fmtDate(r.finishedAt)}, para `, h("span", { class: "mono", text: shortSha(r.to) }), r.rolledBack ? ". Nada mudou no servidor." : "."),
+    r.error ? disclosure("Detalhes do erro", [codeBlock(r.error, { copy: true, log: true })]) : null));
+
+  const cur = s.current;
+  const installed = card({}, cardHead("Versão instalada"),
+    cur ? h("dl", { class: "kv" },
+      h("dt", { text: "Commit" }), h("dd", {}, h("span", { class: "mono", text: shortSha(cur.sha) }), ` · ${cur.subject}`),
+      h("dt", { text: "Data" }), h("dd", { text: fmtDate(cur.date) }),
+      h("dt", { text: "Branch" }), h("dd", { class: "mono", text: s.branch || "?" }),
+      h("dt", { text: "Repositório" }), h("dd", { class: "mono", text: s.remote || "?" }),
+      h("dt", { text: "Dependências" }), h("dd", { class: "mono", text: s.install || "não instala" }))
+      : h("p", { class: "small muted", text: "Versão desconhecida." }));
+
+  const out = h("div", { class: "stack" });
+  const checkBtn = btn("Procurar atualizações", () => doCheck(), { variant: "secondary", ic: "refresh", disabled: !!s.problem });
+  const latest = card({}, cardHead("Versão mais recente", checkBtn), out);
+  const showCheck = (c) => {
+    if (!c) { out.replaceChildren(h("p", { class: "small muted", text: "Clique em Procurar atualizações para buscar a última versão no repositório." })); return; }
+    const when = h("p", { class: "xs muted", text: `Verificado em ${fmtDate(c.at)}.` });
+    if (c.ahead > 0) { out.replaceChildren(alertBox("warning", "alert", "O servidor tem commits que não estão no repositório", h("span", { class: "small", text: `${c.ahead} commit(s) locais. A atualização só avança a versão e não mistura histórico; resolva isso no servidor.` })), when); return; }
+    if (c.behind === 0) { out.replaceChildren(h("div", { class: "row" }, badge("done", "Atualizado"), h("span", { class: "small", text: "O servidor já está na versão mais recente." })), when); return; }
+    const go = btn(`Atualizar agora`, () => doApply(go, c), { variant: "primary", ic: "play", disabled: !s.enabled || (s.dirty && s.dirty.length > 0) });
+    out.replaceChildren(...[
+      h("div", { class: "row-between" }, h("div", { class: "row" }, badge("waiting", `${c.behind} ${c.behind === 1 ? "commit novo" : "commits novos"}`),
+        h("span", { class: "small" }, "até ", h("span", { class: "mono", text: shortSha(c.target) }))), go),
+      s.runningSteps ? alertBox("warning", "alert", `${s.runningSteps} passo(s) em andamento`, h("span", { class: "small", text: "O reinício interrompe esses passos; eles ficam como falhos e os projetos esperam Continuar." })) : null,
+      commitList(c.commits, c.behind - c.commits.length), when].filter(Boolean));
+  };
+  async function doCheck() {
+    await act(checkBtn, async () => { const c = await api("POST", "/api/admin/update/check", {}); s.lastCheck = c; showCheck(c); });
+  }
+  async function doApply(button, c) {
+    const ok = await confirmDialog({ title: "Atualizar o Auto Pilot?",
+      text: `O servidor avança ${c.behind} commit(s), instala as dependências se mudaram e reinicia. A página fica indisponível por alguns segundos${s.runningSteps ? `, e ${s.runningSteps} passo(s) em andamento serão interrompidos` : ""}.`, ok: "Atualizar e reiniciar" });
+    if (!ok) return;
+    let started = false;
+    await act(button, async () => {
+      try { await api("POST", "/api/admin/update/apply", { interruptRunning: true }); started = true; }
+      catch (e) { if (e.status === 409 && /mais recente/.test(e.message)) { await doCheck(); return; } throw e; }
+    });
+    if (started) renderUpdates();
+  }
+  showCheck(s.lastCheck);
+  setView(head, ...notes, installed, latest);
+  if (check) doCheck();
+}
+function renderUpdateProgress(head, s) {
+  const phase = s.job.phase === "restarting" ? "Reiniciando o servidor" : "Atualizando";
+  const target = s.pending ? s.pending.to : s.lastCheck && s.lastCheck.target;
+  setView(head, card({ class: "card-attention" }, cardHead(phase, badge("running", s.job.phase === "restarting" ? "reiniciando" : "em andamento")),
+    h("p", { class: "small" }, "Indo para ", h("span", { class: "mono", text: shortSha(target) }), ". Esta página recarrega sozinha quando o servidor voltar."),
+    s.job.log && s.job.log.length ? codeBlock(s.job.log.join("\n"), { copy: false, log: true }) : null));
+  const startedAt = Date.now();
+  const poll = async () => {
+    if (state.route.page !== "updates") return;
+    let n;
+    try { n = await api("GET", "/api/admin/update"); } catch (e) {
+      // The server is down while it restarts.
+      if (Date.now() - startedAt > 10 * 60_000) return setView(head, errorCard(e, () => renderUpdates()));
+      updatePoll = setTimeout(poll, 2000); return;
+    }
+    const done = !n.pending && n.job.phase !== "updating" && n.job.phase !== "restarting";
+    if (!done) { if (n.job.phase !== s.job.phase || (n.job.log || []).length !== (s.job.log || []).length) return renderUpdateProgress(head, n); updatePoll = setTimeout(poll, 1500); return; }
+    if (n.current && target && n.current.sha === target) { toast("Auto Pilot atualizado. Recarregando a página."); setTimeout(() => location.reload(), 1200); return; }
+    renderUpdates();
+  };
+  updatePoll = setTimeout(poll, 1500);
 }
 
 function errorCard(e, retry) {
