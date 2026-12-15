@@ -58,7 +58,20 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
   app.get(P, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     // Every project for an administrator; otherwise only those where the user has a role.
-    return (await db.pool.query("SELECT * FROM user_projects($1)", [req.user.id])).rows;
+    const projects = (await db.pool.query("SELECT * FROM user_projects($1)", [req.user.id])).rows as { id: string }[];
+    if (!projects.length) return projects;
+    // Each project's agent and whether it is connected now (a project runs on one agent).
+    const agents = (
+      await db.pool.query<{ project_id: string; id: string; hostname: string; lastSeen: Date | null }>(
+        `SELECT DISTINCT ON (mp.project_id) mp.project_id, m.id, m.hostname, m.last_seen AS "lastSeen"
+           FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+          WHERE mp.project_id = ANY($1::uuid[]) AND m.revoked_at IS NULL AND m.removed_at IS NULL
+          ORDER BY mp.project_id, m.hostname`,
+        [projects.map((p) => p.id)],
+      )
+    ).rows;
+    const byProject = new Map(agents.map(({ project_id, ...a }) => [project_id, { ...a, online: relay.isOnline(a.id) }]));
+    return projects.map((p) => ({ ...p, agent: byProject.get(p.id) ?? null }));
   });
 
   app.post(P, async (req, reply) => {

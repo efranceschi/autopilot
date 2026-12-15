@@ -269,11 +269,15 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect(listed.project_ids).toEqual([projectId]);
       expect(listed.projects).toEqual([{ id: projectId, key: "todo", name: "Todo", path: "clientes/loja" }]);
       expect(listed.project_paths).toEqual({ [projectId]: "clientes/loja" });
+      // The projects list shows each project's agent and whether it is connected.
+      const agentOf = async () => (await users.viewer!.c.get(`/api/projects`)).body.find((p: { id: string }) => p.id === projectId).agent;
+      expect(await agentOf()).toMatchObject({ id: cfg.agentId, online: false });
 
       const tunnel = cfg;
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
+      expect(await agentOf()).toMatchObject({ id: cfg.agentId, online: true });
 
       // Choosing the folder: the agent's folders are suggested, a new one is created only when asked.
       const folders = `/api/machines/${cfg.agentId}/folders`;

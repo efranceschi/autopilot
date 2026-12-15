@@ -58,6 +58,8 @@ export interface RelayOptions {
   askTimeoutMs?: number;
   /** The Anthropic credential for one Claude run; null when the server has none. */
   claudeCredential?: () => Promise<RunCredential | null>;
+  /** A machine connected (true) or went away (false). */
+  onMachineStatus?: (machineId: string, online: boolean) => void;
 }
 
 /**
@@ -296,6 +298,7 @@ export class Relay {
             this.live.get(machineId)?.ws.close(4009, "replaced by a newer connection");
             this.live.set(machineId, { ws, lastSeen: Date.now(), compressed: /permessage-deflate/.test(ws.extensions ?? "") });
             this.offlineSince.delete(machineId);
+            this.opts.onMachineStatus?.(machineId, true);
             await this.db.one("UPDATE machines SET last_seen = now() WHERE id = $1", [machineId]);
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
             await this.flushQueue(machineId);
@@ -318,6 +321,7 @@ export class Relay {
       if (machineId && this.live.get(machineId)?.ws === ws) {
         this.live.delete(machineId);
         this.offlineSince.set(machineId, Date.now());
+        this.opts.onMachineStatus?.(machineId, false);
         this.notifyMachineQueue(machineId);
       }
     });
@@ -376,6 +380,7 @@ export class Relay {
         l.ws.terminate();
         this.live.delete(id);
         this.offlineSince.set(id, now);
+        this.opts.onMachineStatus?.(id, false);
         this.notifyMachineQueue(id);
       }
     }

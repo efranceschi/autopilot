@@ -110,6 +110,12 @@ export async function buildServer(opts: ServerOptions) {
   const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: { ...step, live: relay.liveInfo(step.stepId, step.machineId) } });
   /** Tells the pages that may view the project to reload its lifecycle. */
   const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
+  /** Tells the pages of each project that runs on the machine that its agent came or went. */
+  const notifyAgent = async (machineId: string, online: boolean) => {
+    if (!ui.size) return;
+    const rows = (await db.pool.query<{ project_id: string }>("SELECT project_id FROM machine_projects WHERE machine_id = $1", [machineId])).rows;
+    for (const r of rows) await broadcast(r.project_id, { type: "agent", projectId: r.project_id, machineId, online });
+  };
   const credentials = new AnthropicCredentials(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
     baseUrl: opts.anthropicBaseUrl,
     env: opts.anthropicEnv,
@@ -126,6 +132,7 @@ export async function buildServer(opts: ServerOptions) {
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
     claudeCredential: () => credentials.forRun(),
+    onMachineStatus: (machineId, online) => void notifyAgent(machineId, online).catch(() => {}),
   });
   const engine: Engine = new Engine({
     db,
