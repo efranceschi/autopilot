@@ -15,7 +15,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { mkdir, readFile, rename } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -42,6 +42,9 @@ function sourceHash() {
   return h.digest("hex").slice(0, 12);
 }
 
+/** Go was not found: building is not an option on this server. */
+export class NoGoError extends Error {}
+
 /** Builds one target with the Go toolchain into `outDir`. */
 export async function buildAgent(os: string, arch: string, outDir: string, version: string) {
   await mkdir(outDir, { recursive: true });
@@ -56,20 +59,31 @@ export async function buildAgent(os: string, arch: string, outDir: string, versi
     });
   } catch (e) {
     const err = e as { code?: string; stderr?: string; message: string };
-    if (err.code === "ENOENT") throw new Error("o servidor não tem o Go instalado para gerar o agente (instale o Go 1.24+ ou defina AUTOPILOT_AGENT_DIST)");
-    throw new Error(`falha ao gerar o agente para ${os}/${arch}: ${(err.stderr || err.message).slice(0, 2000)}`);
+    if (err.code === "ENOENT") throw new NoGoError("o Go não está instalado no servidor");
+    throw new Error(`falha ao gerar o agente para ${os}/${arch} com o Go: ${(err.stderr || err.message).slice(0, 2000)}`);
   }
   await rename(tmp, out);
   return out;
 }
 
+/** Where CI publishes the agent built from each version of its sources (tag agent-<hash>). */
+export const DEFAULT_RELEASES_URL = "https://github.com/efranceschi/autopilot/releases/download";
+
 type Binary = { path: string; sha256: string; name: string };
 
+const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+
+/**
+ * The agent binaries this server hands out, for the version of the agent
+ * sources it runs. Found, in order: AUTOPILOT_AGENT_DIST; built earlier;
+ * built now with Go; downloaded from the release CI published for this
+ * version (checked against its SHA256SUMS).
+ */
 export class AgentBinaries {
   private readonly cache = new Map<string, Promise<Binary>>();
   private hash: string | null = null;
 
-  constructor(private readonly opts: { distDir?: string; buildDir: string }) {}
+  constructor(private readonly opts: { distDir?: string; buildDir: string; releasesUrl?: string | null }) {}
 
   version() {
     this.hash ??= sourceHash();
@@ -90,14 +104,46 @@ export class AgentBinaries {
 
   private async load(os: string, arch: string): Promise<Binary> {
     const name = fileName(os, arch);
-    let path = this.opts.distDir ? join(this.opts.distDir, name) : "";
-    if (!path || !existsSync(path)) {
-      const version = this.version();
-      path = join(this.opts.buildDir, version.split("+")[1]!, name);
-      if (!existsSync(path)) await buildAgent(os, arch, join(this.opts.buildDir, version.split("+")[1]!), version);
+    const dist = this.opts.distDir ? join(this.opts.distDir, name) : "";
+    if (dist && existsSync(dist)) return { path: dist, sha256: sha256(await readFile(dist)), name };
+    const version = this.version();
+    const dir = join(this.opts.buildDir, this.hash!);
+    const path = join(dir, name);
+    if (!existsSync(path)) {
+      try {
+        await buildAgent(os, arch, dir, version);
+      } catch (e) {
+        if (!(e instanceof NoGoError) || !this.opts.releasesUrl) throw e;
+        try {
+          await this.download(name, dir);
+        } catch (d) {
+          throw new Error(
+            `não há binário do agente para ${os}/${arch} na versão ${version}: ${(e as Error).message}, e o download da versão publicada falhou (${(d as Error).message}). ` +
+              "Instale o Go 1.24+ no servidor, ou gere os binários com 'pnpm build:agent' e aponte AUTOPILOT_AGENT_DIST para a pasta.",
+          );
+        }
+      }
     }
-    const sha256 = createHash("sha256").update(await readFile(path)).digest("hex");
-    return { path, sha256, name };
+    return { path, sha256: sha256(await readFile(path)), name };
+  }
+
+  private async download(name: string, dir: string) {
+    const base = `${this.opts.releasesUrl!.replace(/\/+$/, "")}/agent-${this.hash}`;
+    const get = async (file: string) => {
+      const res = await fetch(`${base}/${file}`, { signal: AbortSignal.timeout(120_000) });
+      if (res.status === 404) throw new Error(`${base}/${file} ainda não existe (a publicação desta versão pode levar alguns minutos depois do merge)`);
+      if (!res.ok) throw new Error(`${base}/${file}: HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    };
+    const sums = (await get("SHA256SUMS")).toString("utf8");
+    const want = sums.split("\n").map((l) => l.trim().split(/\s+/)).find((f) => f[1]?.replace(/^\*/, "") === name)?.[0];
+    if (!want) throw new Error(`${name} não está em SHA256SUMS`);
+    const bin = await get(name);
+    if (sha256(bin) !== want) throw new Error(`${name} baixado não confere com SHA256SUMS`);
+    await mkdir(dir, { recursive: true });
+    const tmp = join(dir, `${name}.tmp-${process.pid}`);
+    await writeFile(tmp, bin, { mode: 0o755 });
+    await rename(tmp, join(dir, name));
   }
 }
 
@@ -135,7 +181,10 @@ esac
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 printf '\\033[1m==>\\033[0m Baixando o agente (%s/%s) de %s\\n' "$OS" "$ARCH" "$SERVER"
-curl -fsSL "$SERVER/agent/download/$OS/$ARCH.sha256" -o "$TMP/sha256" || die "o servidor não conseguiu entregar o agente para $OS/$ARCH"
+if ! curl -fsSL "$SERVER/agent/download/$OS/$ARCH.sha256" -o "$TMP/sha256"; then
+  curl -sSL "$SERVER/agent/download/$OS/$ARCH.sha256" >&2 || true
+  die "o servidor não conseguiu entregar o agente para $OS/$ARCH (motivo acima)"
+fi
 curl -fsSL "$SERVER/agent/download/$OS/$ARCH" -o "$TMP/autopilot-agent"
 WANT=$(cut -c1-64 "$TMP/sha256")
 if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$TMP/autopilot-agent" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$TMP/autopilot-agent" | cut -d' ' -f1); fi
@@ -195,7 +244,15 @@ export function registerAgentInstallRoutes({ app, opts }: AppContext) {
   const bins = new AgentBinaries({
     distDir: process.env.AUTOPILOT_AGENT_DIST ? resolve(process.env.AUTOPILOT_AGENT_DIST) : undefined,
     buildDir: resolve(process.env.AUTOPILOT_AGENT_BUILD_DIR ?? "data/agent-bin"),
+    releasesUrl: process.env.AUTOPILOT_AGENT_RELEASES_URL === "off" ? null : (process.env.AUTOPILOT_AGENT_RELEASES_URL ?? DEFAULT_RELEASES_URL),
   });
+  // Prepares the most common binary at startup, so the first install does not wait (and a problem shows in the log early).
+  if (opts.warmAgent ?? process.env.NODE_ENV !== "test") {
+    bins.get("linux", "amd64").then(
+      () => app.log.info(`agente ${bins.version()} pronto para download`),
+      (e) => app.log.error(`agente indisponível para download: ${(e as Error).message}`),
+    );
+  }
 
   app.get<{ Params: { os: string; arch: string } }>("/agent/download/:os/:arch", async (req, reply) => {
     const sha = req.params.arch.endsWith(".sha256");
@@ -204,8 +261,11 @@ export function registerAgentInstallRoutes({ app, opts }: AppContext) {
     try {
       b = await bins.get(req.params.os, arch);
     } catch (e) {
-      req.log.error(e);
-      return reply.code(/não suportado/.test((e as Error).message) ? 404 : 503).send({ error: (e as Error).message });
+      req.log.error(`download do agente ${req.params.os}/${arch}: ${(e as Error).message}`);
+      return reply
+        .code(/não suportado/.test((e as Error).message) ? 404 : 503)
+        .header("content-type", "text/plain; charset=utf-8")
+        .send(`${(e as Error).message}\n`);
     }
     if (sha) return reply.header("content-type", "text/plain; charset=utf-8").header("cache-control", "no-cache").send(`${b.sha256}  ${b.name}\n`);
     return reply
