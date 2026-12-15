@@ -116,7 +116,14 @@ export const EditFileResult = z.object({ sha256: z.string(), replacements: z.num
 
 /** Bytes a glob or grep answer may have (the machine stops there; default 100 KB). */
 const SearchBytes = z.number().int().min(1000).max(50_000_000).optional();
-export const GlobArgs = z.object({ pattern: z.string().min(1).max(1000), path: Path, limit: z.number().int().min(1).max(10_000).default(1000), maxBytes: SearchBytes });
+export const GlobArgs = z.object({
+  pattern: z.string().min(1).max(1000),
+  path: Path,
+  limit: z.number().int().min(1).max(10_000).default(1000),
+  maxBytes: SearchBytes,
+  /** Leaves out hidden files and does not walk into hidden folders (agents before this flag ignore it). */
+  skipHidden: z.boolean().optional(),
+});
 export const GlobResult = z.object({ files: z.array(z.string()), truncated: z.boolean() });
 
 export const GrepArgs = z.object({

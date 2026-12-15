@@ -43,13 +43,14 @@ func (o *Ops) glob(ctx context.Context, a *GlobArgs) (*GlobResult, error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		hidden := p != base && a.SkipHidden && strings.HasPrefix(d.Name(), ".")
 		if d.IsDir() {
-			if p != base && skipDirs[d.Name()] {
+			if p != base && (skipDirs[d.Name()] || hidden) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || hidden {
 			return nil
 		}
 		rel, _ := filepath.Rel(base, p)

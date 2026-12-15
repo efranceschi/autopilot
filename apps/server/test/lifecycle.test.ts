@@ -291,11 +291,12 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     }
     writeFileSync(join(allowed, "legado", ".env"), "X=1");
     expect((await owner.get(`${base}/lifecycle/workspace`)).body.state).toBe("empty");
-    mkdirSync(join(allowed, "legado", "src", ".cache"), { recursive: true });
-    writeFileSync(join(allowed, "legado", "src", ".cache", "x"), "x");
-    expect((await owner.get(`${base}/lifecycle/workspace`)).body.state).toBe("empty");
     writeFileSync(join(allowed, "legado", "package.json"), "{}");
     expect((await owner.get(`${base}/lifecycle/workspace`)).body).toEqual({ state: "existing" });
+    // A visible folder at the top is enough (one cheap listing, no walk).
+    const { base: b3 } = await newProject("pasta-src", { review: () => [] });
+    mkdirSync(join(allowed, "pasta-src", "src"), { recursive: true });
+    expect((await owner.get(`${b3}/lifecycle/workspace`)).body).toEqual({ state: "existing" });
     expect((await dev.get(`${base}/lifecycle/workspace`)).status).toBe(404);
 
     // From an idea, the idea is still required.
