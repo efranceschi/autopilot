@@ -533,6 +533,20 @@ export class Engine {
   /** Creates a step on the project's machine (an online one first). Returns null and blocks the project when there is none. */
   private async createStep(c: Client, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null> {
     const p = { id: projectId };
+    // A spending limit (settings.budget.limitUsd): no new step past it; the project waits for a person.
+    const limit = Number((await c.query("SELECT settings->'budget'->>'limitUsd' AS l FROM projects WHERE id = $1", [projectId])).rows[0]?.l ?? 0);
+    if (limit > 0) {
+      const spent = Number((await c.query("SELECT coalesce(sum((usage->>'costUsd')::numeric), 0) AS n FROM steps WHERE project_id = $1", [projectId])).rows[0].n);
+      if (spent >= limit) {
+        const brl = (n: number) => `US$ ${n.toFixed(2).replace(".", ",")}`;
+        await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [
+          projectId,
+          `O orçamento de ${brl(limit)} foi atingido (gasto: ${brl(spent)}). Aumente o limite em Configurações e continue.`,
+        ]);
+        await audit(c, projectId, "budget.reached", { target: projectId, detail: { limit, spent } });
+        return null;
+      }
+    }
     const machines = (
       await c.query(
         `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
@@ -556,7 +570,7 @@ export class Engine {
       )
     ).rows[0].id as string;
     const label = STAGES.find((x) => x.key === stage)?.label;
-    if (label) await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `${label}: ${type}`]);
+    if (label) await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, label]);
     await audit(c, projectId, "step.created", { target: id, detail: { type, stage, machineId, by: "engine" } });
     return id;
   }

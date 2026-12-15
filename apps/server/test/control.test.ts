@@ -21,7 +21,7 @@ let failLogin = true;
 const fakes: Record<string, Executor> = {
   interview: async (c) => {
     interviews.push(c.step.input);
-    return ok({ title: "Legado", brief_markdown: "# Brief", has_ui: false, codebase_markdown: "Node + Postgres" });
+    return { output: { title: "Legado", brief_markdown: "# Brief", has_ui: false, codebase_markdown: "Node + Postgres" }, usage: { costUsd: 1, durationMs: 10, turns: 1 } };
   },
   write_artifact: async (c) => ok({ title: "PRD", content_markdown: "# PRD v1", summary: "s", ...((c.step.input as any).kind === "prd" ? { has_ui: false } : {}) }),
   review_artifact: async () => ok({ findings: [], summary: "" }),
@@ -183,5 +183,26 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     }, 15000);
     expect(l.plan.find((t: any) => t.title === "Login").status).toBe("skipped");
     expect(l.plan.find((t: any) => t.title === "Perfil").status).toBe("done"); // its dependency was settled by skipping
+  });
+
+  it("stops at the spending limit until a person raises it, and changes presence later", async () => {
+    const { base } = await project("orcamento");
+    expect((await owner.patch(`${base}/settings`, { budget: { limitUsd: 0.5 } })).status).toBe(200);
+    expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "supervised" })).status).toBe(201);
+    let l = await until(async () => {
+      const x = (await owner.get(`${base}/lifecycle`)).body;
+      return x.project.engine === "blocked" && x;
+    }, 15000);
+    expect(l.project.engine_note).toBe("O orçamento de US$ 0,50 foi atingido (gasto: US$ 1,00). Aumente o limite em Configurações e continue.");
+    expect(l.stages.find((s: any) => s.key === "prd").status).toBe("pending");
+
+    // Raise the limit and switch to unattended: it goes on by itself up to the release.
+    expect((await owner.patch(`${base}/settings`, { budget: { limitUsd: 100 }, presence: "unattended" })).status).toBe(200);
+    expect((await owner.post(`${base}/lifecycle/resume`)).status).toBe(200);
+    l = await until(async () => {
+      const x = (await owner.get(`${base}/lifecycle`)).body;
+      return x.stages.find((s: any) => s.key === "prd").status === "done" && x;
+    }, 15000);
+    expect(l.project.presence).toBe("unattended");
   });
 });
