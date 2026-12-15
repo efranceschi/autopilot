@@ -14,9 +14,10 @@ import {
   GateOutput,
   ImplementClaudeOutput,
   ImplementInput,
+  ReleaseReviewClaudeOutput,
   ReleaseReviewInput,
-  ReleaseReviewOutput,
 } from "@auto-pilot/protocol";
+import { closeIssue, GitHubError, mergePr, openOrUpdatePr, prStatus, pushRef } from "./github.js";
 import type { z } from "zod";
 import type { Executor, StepContext } from "./executor.js";
 import {
@@ -170,7 +171,23 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
       ]
         .filter(Boolean)
         .join("\n\n");
-      return await claude(ctx, prompt, ReleaseReviewOutput, { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true });
+      const r = await claude(ctx, prompt, ReleaseReviewClaudeOutput, { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true });
+      if (!input.github) return r;
+      // The release goes to GitHub as a pull request: the team reviews it there and CI runs on it.
+      const out = r.output as z.infer<typeof ReleaseReviewClaudeOutput>;
+      const pr = await withLock(ctx, ws, async () => {
+        await pushRef(ctx, ws, input.releaseBranch);
+        return openOrUpdatePr(ctx, ws, {
+          base: baseBranch,
+          head: input.releaseBranch,
+          title: `Release R${input.release.seq}: ${input.release.title} (v${out.version})`,
+          body: `${out.review_markdown}\n\n---\n_Aberto pelo Auto Pilot. A aprovação da release no Auto Pilot faz o merge deste PR._`,
+        });
+      }).catch((e) => {
+        throw e instanceof GitHubError ? new Error(`Não foi possível abrir o PR no GitHub. ${e.message}`) : e;
+      });
+      ctx.emit("log", `pull request #${pr.number}: ${pr.url}`);
+      return { ...r, output: { ...out, pr } };
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, name)));
     }
@@ -185,6 +202,7 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
  */
 export const finalizeExecutor: Executor = async (ctx) => {
   const input = parseInput(FinalizeInput, ctx);
+  if (input.github) return finalizeOnGitHub(ctx, input, input.github.pr);
   const ws = ctx.cwd;
   return withLock(ctx, ws, async () => {
     const base = await ensureRepo(ctx, ws, input.baseBranch);
@@ -217,6 +235,56 @@ export const finalizeExecutor: Executor = async (ctx) => {
     return { output: { tag, mainCommit } };
   });
 };
+
+/**
+ * Publishes through the release's pull request: CI must have passed, GitHub
+ * merges it (branch protection and required reviews apply), and the tag is
+ * made on GitHub's merge commit and pushed. The local base branch follows
+ * when that is a fast-forward and does not touch the person's work.
+ */
+async function finalizeOnGitHub(ctx: StepContext, input: z.infer<typeof FinalizeInput>, n: number) {
+  const ws = ctx.cwd;
+  const why = (e: unknown) => (e instanceof GitHubError ? new Error(`GitHub: ${e.message}`) : e);
+  return withLock(ctx, ws, async () => {
+    const base = await ensureRepo(ctx, ws, input.baseBranch);
+    let st = await prStatus(ctx, ws, n).catch((e) => { throw why(e); });
+    if (st.state === "CLOSED") throw new Error(`O PR #${n} foi fechado no GitHub sem merge. Reabra-o e continue.`);
+    if (st.state === "OPEN") {
+      await pushRef(ctx, ws, input.releaseBranch).catch((e) => { throw why(e); });
+      st = await prStatus(ctx, ws, n).catch((e) => { throw why(e); });
+      if (st.checks.failed) throw new Error(`O CI falhou no PR #${n} (${st.checks.failedNames.slice(0, 5).join(", ")}). Corrija e continue.`);
+      if (st.checks.pending) throw new Error(`O CI ainda está rodando no PR #${n}. Continue quando ele terminar.`);
+      await mergePr(ctx, ws, n).catch((e) => {
+        throw new Error(`O GitHub não aceitou o merge do PR #${n}: ${(e as Error).message}. Resolva no GitHub e continue.`);
+      });
+      st = await prStatus(ctx, ws, n).catch((e) => { throw why(e); });
+    }
+    if (!st.mergeCommit) throw new Error(`O PR #${n} não informou o commit do merge.`);
+    await git(ctx, ws, "fetch", "-q", "origin", base);
+    const merged = st.mergeCommit;
+    // Follow GitHub on the local base branch only by fast-forward, and never over uncommitted work.
+    const local = await head(ctx, ws, `refs/heads/${base}`);
+    const ff = (await git(ctx, ws, "merge-base", "--is-ancestor", local, merged).then(() => true, () => false));
+    if (ff) {
+      if ((await currentBranch(ctx, ws)) !== base) await git(ctx, ws, "update-ref", `refs/heads/${base}`, merged, local);
+      else if (!(await dirtyFiles(ctx, ws)).length) await git(ctx, ws, "merge", "--ff-only", "-q", merged);
+      else ctx.emit("log", `${base} local não foi atualizado: há alterações não salvas no checkout`);
+    }
+    const tag = `v${input.version}`;
+    const message = `Release ${tag}`;
+    // A retry keeps the tag it already made (a new tag object could not be pushed over the old one).
+    const tagged = await git(ctx, ws, "rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`).catch(() => null);
+    if (tagged !== merged) await git(ctx, ws, "tag", "-a", "-f", tag, "-m", input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, merged);
+    await pushRef(ctx, ws, `refs/tags/${tag}`).catch((e) => { throw why(e); });
+    for (const i of input.closeIssues) {
+      await closeIssue(ctx, ws, i.number, `Resolvida na release ${tag} (PR #${n}), como ${i.key} no Auto Pilot.`).catch((e) =>
+        ctx.emit("log", `issue #${i.number} not closed: ${(e as Error).message}`),
+      );
+    }
+    ctx.emit("log", `released ${tag} at ${merged.slice(0, 10)} via PR #${n}`);
+    return { output: { tag, mainCommit: merged } };
+  });
+}
 
 /** Asks the machine to deploy; what runs is configured only on the machine. */
 export const deployExecutor: Executor = async (ctx) => {

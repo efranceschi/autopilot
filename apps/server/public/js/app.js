@@ -1014,7 +1014,7 @@ function renderCheckpoint(pid, cp) {
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title }), h("span", { class: "grow" }), h("span", { class: "badge badge-muted", text: `Decide: ${ROLES[who]}` })),
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
   const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
-  if (rel) c.append(h("div", {}, btn("Ver mudanças da release", () => releaseChanges(rel), { ic: "branch" })));
+  if (rel) c.append(h("div", { class: "stack-sm" }, prLine(rel), h("div", {}, btn("Ver mudanças da release", () => releaseChanges(rel), { ic: "branch" }))));
   if (!allowed) { c.append(h("p", { class: "small muted", text: `Aguardando ${ROLES[who]} ou um administrador. Você será avisado aqui quando houver novidade.` })); return c; }
   const note = h("textarea", { class: "textarea", rows: 3 });
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? "O que precisa mudar" : "Mudanças pedidas", note, "Obrigatório para rejeitar ou pedir mudanças. Volta ao autor e passa por nova revisão.") : null;
@@ -1212,6 +1212,24 @@ function changesDialog({ eyebrow, title, load, adjust }) {
   d.showModal(); close.focus();
   load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick)].filter(Boolean)))
     .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
+}
+/** The release's pull request: a link, and its checks and review as GitHub sees them now. */
+function prLine(rel) {
+  if (!rel || !rel.pr) return null;
+  const status = h("span", { class: "xs muted", text: "consultando o GitHub…" });
+  api("GET", `/api/projects/${state.project.id}/releases/${rel.id}/pr`).then((p) => {
+    const c = p.checks, bits = [];
+    if (p.state === "MERGED") bits.push("merge feito");
+    else if (p.state === "CLOSED") bits.push("fechado sem merge");
+    if (c.failed) bits.push(`CI falhou (${c.failedNames.slice(0, 3).join(", ")})`);
+    else if (c.pending) bits.push("CI rodando");
+    else if (c.passed) bits.push("CI passou");
+    if (p.reviewDecision === "APPROVED") bits.push("revisão aprovada");
+    else if (p.reviewDecision === "CHANGES_REQUESTED") bits.push("revisão pediu mudanças");
+    status.textContent = bits.join(" · ");
+    status.className = `xs ${c.failed || p.reviewDecision === "CHANGES_REQUESTED" ? "text-danger" : "muted"}`;
+  }).catch((e) => { status.textContent = humanError(e)[0]; });
+  return h("div", { class: "row" }, icon("branch", "icon-sm"), safeLink(rel.pr.url, `PR #${rel.pr.number} no GitHub`), status);
 }
 const canAdjust = (t) => canRunSteps() && t.commit && ["building", "reviewing"].includes(t.releaseStatus);
 function taskChanges(t) {
@@ -1452,6 +1470,7 @@ function tabBacklog(l) {
           rel && t.releaseStatus !== "planned" ? btn("Ver mudanças", () => releaseChanges(rel), { size: "sm", ic: "branch" }) : null));
       const relBits = [relHead];
       if (t.releaseGoal) relBits.push(h("p", { class: "muted prose small", text: t.releaseGoal }));
+      if (rel && rel.pr) relBits.push(h("div", { class: "row small" }, icon("branch", "icon-sm"), safeLink(rel.pr.url, `PR #${rel.pr.number} no GitHub`)));
       if (rel && rel.deploy) relBits.push(h("p", { class: "small", text: rel.deploy.skipped ? "Sem deploy neste agente." : rel.deploy.deployed ? "Deploy no ar." : rel.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
       if (rel && rel.review) relBits.push(disclosure("Revisão da release", h("div", { class: "summary md-box" }, mdView(rel.review))));
       out.push(h("div", { class: "stack-sm" }, ...relBits));
@@ -1521,9 +1540,20 @@ function tabQuality(l) {
 function tabIssues(l) {
   const pid = state.project.id;
   const out = [];
+  const buttons = h("div", { class: "row" });
+  if (canManage() && l.project.engine !== "idle" && l.project.settings && l.project.settings.github && l.project.settings.github.enabled) {
+    const imp = btn("Importar do GitHub", () => act(imp, async () => {
+      const r = await api("POST", `/api/projects/${pid}/issues/import`);
+      toast(r.imported ? `${r.imported} issue(s) importada(s).` : "Nenhuma issue nova no GitHub."); await refreshLifecycle();
+    }), { variant: "secondary", ic: "branch" });
+    buttons.append(imp);
+  }
+  if (canManage() && l.issues.some((i) => i.status === "open" && i.class !== "change")) {
+    const b = btn("Abrir release de manutenção", () => act(b, async () => { await api("POST", `/api/projects/${pid}/maintenance`); await refreshLifecycle(); }, "Release de manutenção aberta."), { variant: "secondary", ic: "tag" });
+    buttons.append(b);
+  }
   const head = h("div", { class: "row-between" }, h("p", { class: "muted small prose", text: "Bugs, melhorias e mudanças de escopo. O servidor propõe a classe de serviço; o Product Owner pode mudar ou rejeitar." }),
-    canManage() && l.issues.some((i) => i.status === "open" && i.class !== "change")
-      ? (() => { const b = btn("Abrir release de manutenção", () => act(b, async () => { await api("POST", `/api/projects/${pid}/maintenance`); await refreshLifecycle(); }, "Release de manutenção aberta."), { variant: "secondary", ic: "tag" }); return b; })() : null);
+    buttons.children.length ? buttons : null);
   out.push(head);
   if (l.project.engine !== "idle" && canReport()) {
     const title = h("input", { class: "input", required: true });
@@ -1553,7 +1583,8 @@ function tabIssues(l) {
       }, { variant: "ghost", size: "sm" });
       actions.append(sel, rej);
     }
-    return h("tr", {}, td("Issue", h("span", { class: "mono", text: i.key })),
+    return h("tr", {}, td("Issue", h("div", { class: "stack-sm", style: "gap:0" }, h("span", { class: "mono", text: i.key }),
+        i.external && i.external.url ? safeLink(i.external.url, `#${i.external.number}`) : null)),
       td("Título", h("div", {}, h("div", { text: i.title }), i.description ? h("div", { class: "xs muted", text: i.description.slice(0, 140) + (i.description.length > 140 ? "…" : "") }) : null)),
       td("Tipo", h("span", { class: "small muted", text: `${{ bug: "bug", improvement: "melhoria", change: "mudança" }[i.kind] || i.kind}${i.severity ? " · " + SEVERITY[i.severity] : ""}` })),
       td("Classe", h("span", { class: `badge ${i.class === "expedite" ? "badge-danger" : "badge-muted"}`, text: i.class })),
@@ -2400,6 +2431,22 @@ function tabSettings(l) {
     h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),
     codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`),
     h("div", {}, save)));
+
+  // Repository: base branch and GitHub
+  const baseIn = h("input", { class: "input mono", placeholder: "main", value: st.baseBranch || "" });
+  const gh = h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) });
+  const saveRepo = btn("Salvar repositório", null, { variant: "primary", type: "submit" });
+  out.push(h("form", { class: "card stack", onsubmit: async (e) => {
+    e.preventDefault();
+    await act(saveRepo, async () => {
+      await api("PATCH", `/api/projects/${pid}/settings`, { ...(baseIn.value.trim() ? { baseBranch: baseIn.value.trim() } : {}), github: { enabled: gh.checked } });
+      await refreshLifecycle();
+    }, "Repositório salvo.");
+  } }, cardHead("Repositório"),
+    h("div", { class: "form-grid" }, field("Branch base", baseIn, "Vazio: a branch padrão do repositório.")),
+    h("label", { class: "check" }, gh, "Publicar as releases por pull request no GitHub"),
+    h("p", { class: "small muted", text: "Precisa do GitHub CLI (gh) autenticado na máquina do agente." }),
+    h("div", {}, saveRepo)));
 
   // Diagnostic: ad-hoc step
   const type = h("select", { class: "select" }, h("option", { value: "echo", text: "echo (teste de conexão)" }), h("option", { value: "write_prd", text: "write_prd" }));

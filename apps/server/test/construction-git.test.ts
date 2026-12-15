@@ -4,7 +4,8 @@
  * files in the folder it is given.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -155,6 +156,57 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/x");
     expect(readFileSync(join(ws, "app.txt"), "utf8")).toBe("v1 editando\n");
     expect(sh(ws, "rev-list", "-n", "1", "v0.1.0")).toBe(sh(ws, "rev-parse", "master"));
+  });
+
+  it("publishes through GitHub: pushes the release, opens its PR, waits for CI, merges there and pushes the tag", async () => {
+    const origin = realpathSync(mkdtempSync(join(tmpdir(), "ap-origin-")));
+    sh(origin, "init", "-q", "--bare", "-b", "main");
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    sh(ws, "init", "-q", "-b", "main");
+    sh(ws, "config", "user.email", "dev@example.com");
+    sh(ws, "config", "user.name", "Dev");
+    writeFileSync(join(ws, "app.txt"), "v1\n");
+    sh(ws, "add", "-A");
+    sh(ws, "commit", "-qm", "inicial");
+    sh(ws, "remote", "add", "origin", origin);
+    sh(ws, "push", "-q", "-u", "origin", "main");
+    // The fake gh on PATH, for the agent's commands.
+    const bin = mkdtempSync(join(tmpdir(), "ap-bin-"));
+    symlinkSync(fileURLToPath(new URL("./fixtures/fake-gh", import.meta.url)), join(bin, "gh"));
+    const state = mkdtempSync(join(tmpdir(), "ap-gh-"));
+    Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: state, FAKE_GH_ORIGIN: origin });
+
+    const ex = constructionExecutors(fakeClaude);
+    await ex.implement_task(ctx(ws, "implement_task", implInput("T-001", "src/a.txt")));
+    const rev = await ex.release_review(ctx(ws, "release_review", {
+      releaseBranch: "release/R1", release: { seq: 1, title: "MVP" }, milestones: [], sources: [], github: true,
+    }));
+    expect((rev.output as any).pr).toEqual({ number: 7, url: "https://github.com/acme/app/pull/7" });
+    expect(sh(origin, "rev-parse", "release/R1")).toBe(sh(ws, "rev-parse", "release/R1"));
+    expect(readFileSync(join(state, "body"), "utf8")).toContain("# Revisão");
+    expect(readFileSync(join(state, "calls"), "utf8")).toContain("pr create --base main --head release/R1 --title Release R1: MVP (v0.1.0)");
+
+    const fin = (closeIssues: object[] = []) =>
+      ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0", notes: "# Revisão", github: { pr: 7 }, closeIssues }));
+    writeFileSync(join(state, "checks"), '[{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]');
+    await expect(fin()).rejects.toThrow(/CI falhou no PR #7 \(test\)/);
+    writeFileSync(join(state, "checks"), '[{"name":"test","status":"IN_PROGRESS","conclusion":""}]');
+    await expect(fin()).rejects.toThrow(/ainda está rodando/);
+    expect(existsSync(join(state, "merge"))).toBe(false);
+
+    writeFileSync(join(state, "checks"), '[{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"context":"lint","state":"SUCCESS"}]');
+    const out = (await fin([{ number: 12, key: "I-001" }])).output as any;
+    const merged = readFileSync(join(state, "merge"), "utf8").trim();
+    expect(out).toEqual({ tag: "v0.1.0", mainCommit: merged });
+    expect(sh(origin, "rev-parse", "main")).toBe(merged);
+    expect(sh(origin, "rev-list", "-n", "1", "v0.1.0")).toBe(merged); // the tag went to GitHub
+    expect(sh(ws, "rev-parse", "main")).toBe(merged); // local main followed by fast-forward
+    expect(readFileSync(join(ws, "src", "a.txt"), "utf8")).toBe("T-001\n");
+    expect(readFileSync(join(state, "closed"), "utf8").trim()).toBe("12");
+
+    // Running it again (a retry after a crash) finds the PR merged and does not merge twice.
+    await new Promise((r) => setTimeout(r, 1100)); // a new tag object would differ by its date
+    expect(((await fin()).output as any).mainCommit).toBe(merged);
   });
 
   it("never lets Bash push, use sudo or pipe downloads into a shell", () => {

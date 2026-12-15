@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# A stand-in for the GitHub CLI in tests. State lives in $FAKE_GH_STATE:
+# pr (OPEN|MERGED), body, merge (oid), checks (statusCheckRollup JSON), closed, calls.
+set -e
+S="$FAKE_GH_STATE"
+echo "$*" >> "$S/calls"
+url="https://github.com/acme/app/pull/7"
+case "$1 $2" in
+  "pr list")
+    if [ -f "$S/pr" ] && [ "$(cat "$S/pr")" = OPEN ]; then echo "[{\"number\":7,\"url\":\"$url\"}]"; else echo "[]"; fi ;;
+  "pr create") cat > "$S/body"; echo OPEN > "$S/pr"; echo "$url" ;;
+  "pr edit") cat > "$S/body" ;;
+  "pr view")
+    state=$(cat "$S/pr" 2>/dev/null || echo OPEN)
+    merge=null; [ -f "$S/merge" ] && merge="{\"oid\":\"$(cat "$S/merge")\"}"
+    checks=$(cat "$S/checks" 2>/dev/null || echo "[]")
+    echo "{\"number\":7,\"url\":\"$url\",\"state\":\"$state\",\"mergeCommit\":$merge,\"reviewDecision\":\"APPROVED\",\"statusCheckRollup\":$checks}" ;;
+  "pr merge")
+    tmp=$(mktemp -d); git clone -q "$FAKE_GH_ORIGIN" "$tmp/c"; cd "$tmp/c"
+    git -c user.email=gh@x -c user.name=gh merge -q --no-ff -m "Merge pull request #7" origin/release/R1
+    git push -q origin HEAD:main; git rev-parse HEAD > "$S/merge"; echo MERGED > "$S/pr" ;;
+  "issue list") echo '[{"number":12,"title":"Erro no login","body":"quebra","url":"https://github.com/acme/app/issues/12","labels":[{"name":"bug"}]}]' ;;
+  "issue close") echo "$3" >> "$S/closed" ;;
+  *) echo "fake gh: $*" >&2; exit 1 ;;
+esac

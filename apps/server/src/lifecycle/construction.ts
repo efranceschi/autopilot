@@ -33,6 +33,8 @@ export interface ProjectSettings {
   deploy?: { enabled?: boolean };
   /** The branch releases come from and merge into; learned from the repository on the first task. */
   baseBranch?: string;
+  /** Releases go to GitHub as pull requests and are published by merging them (gh on the machine). */
+  github?: { enabled?: boolean };
 }
 
 /** The base branch for step inputs, when the project knows it (the agent detects it otherwise). */
@@ -100,7 +102,7 @@ export class Construction {
           stage === "release_review"
             ? await this.releaseReviewInput(c, p, release, branch)
             : stage === "finalize_release"
-              ? { ...baseOf(p), releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" }
+              ? await this.finalizeInput(c, p, release, branch)
               : { version: release.version, tag: release.tag, ...(previousTag ? { previousTag } : {}) };
         return this.started(await this.host.createStep(c, p.id, stage, stage, input, { releaseId: release.id }));
       }
@@ -218,8 +220,8 @@ export class Construction {
         if (!ok) return this.blockOn(c, p.id, `Revisão da release: ${err}`);
         const o = parse(ReleaseReviewOutput, s.output);
         const r = (await c.query("SELECT seq FROM releases WHERE id = $1", [s.stage_meta.releaseId])).rows[0];
-        await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3 WHERE id = $1", [
-          s.stage_meta.releaseId, o.version, o.review_markdown,
+        await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3, pr = coalesce($4::jsonb, pr) WHERE id = $1", [
+          s.stage_meta.releaseId, o.version, o.review_markdown, o.pr ? JSON.stringify(o.pr) : null,
         ]);
         await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", `Release R${r.seq} (versão ${o.version})\n\n${o.summary}`);
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${r.seq}`);
@@ -310,15 +312,15 @@ export class Construction {
     c: Client,
     projectId: string,
     userId: string | null,
-    i: { title: string; description: string; kind: "bug" | "improvement" | "change"; severity?: "critical" | "high" | "medium" | "low"; class?: IssueClass },
+    i: NewIssue,
   ) {
     const cls: IssueClass = i.class ?? proposeClass(i.kind, i.severity);
     const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM issues WHERE project_id = $1", [projectId])).rows[0].n as number;
     const issue = (
       await c.query(
-        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId],
+        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, external)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId, i.external ? JSON.stringify(i.external) : null],
       )
     ).rows[0] as IssueRow;
     await audit(c, projectId, "issue.reported", { userId, target: issue.id, detail: { key: issue.key, class: cls } });
@@ -558,6 +560,26 @@ export class Construction {
       sources: (await this.host.sources(c, p.id)).filter((d) => d.kind === "prd"),
       ...(prev?.version ? { previousVersion: prev.version } : {}),
       ...(rejection?.note ? { rejection: rejection.note } : {}),
+      github: !!p.settings.github?.enabled,
+    };
+  }
+
+  private async finalizeInput(c: Client, p: ConstructionProject, release: { id: string; version: string; review_markdown: string | null; pr: { number: number } | null }, branch: string) {
+    const viaGitHub = p.settings.github?.enabled && release.pr?.number;
+    const closeIssues = viaGitHub
+      ? (
+          await c.query(
+            "SELECT key, (external->>'number')::int AS number FROM issues WHERE release_id = $1 AND external->>'source' = 'github' ORDER BY seq",
+            [release.id],
+          )
+        ).rows
+      : [];
+    return {
+      ...baseOf(p),
+      releaseBranch: branch,
+      version: release.version,
+      notes: release.review_markdown ?? "",
+      ...(viaGitHub ? { github: { pr: release.pr!.number }, closeIssues } : {}),
     };
   }
 
@@ -630,6 +652,16 @@ async function insertTask(
       [projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null],
     )
   ).rows[0].id as string;
+}
+
+export interface NewIssue {
+  title: string;
+  description: string;
+  kind: "bug" | "improvement" | "change";
+  severity?: "critical" | "high" | "medium" | "low";
+  class?: IssueClass;
+  /** Where it came from, when imported (GitHub). */
+  external?: { source: "github"; number: number; url: string };
 }
 
 export type IssueClass = "expedite" | "current" | "standard" | "intangible" | "change";
