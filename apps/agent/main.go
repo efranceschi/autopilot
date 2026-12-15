@@ -27,6 +27,7 @@ const usage = `autopilot-agent <comando>
   policy [--risky ask|deny] [--sandbox none|bwrap]
                              comandos arriscados (sudo, git push, ssh...) e isolamento dos comandos
   run                        conecta ao servidor e executa o que ele pede, dentro da política desta máquina
+  update [--check] [--force]  baixa do servidor a versão atual do agente, confere o hash, instala e reinicia o serviço
   status                     mostra a configuração desta máquina
   version                    mostra a versão`
 
@@ -198,6 +199,8 @@ func run(args []string) error {
 		return agent.ServeStdio(context.Background(), agent.NewOps(cfg, ""), os.Stdin, os.Stdout)
 	case "setup":
 		return setup(args)
+	case "update":
+		return selfUpdate(args)
 	case "help", "--help", "-h":
 		fmt.Println(usage)
 	default:

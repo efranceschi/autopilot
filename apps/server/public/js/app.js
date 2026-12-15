@@ -293,7 +293,7 @@ async function renderMachines() {
         codeBlock(c.install.unix),
         disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
         disclosure("Já tem o agente instalado?", [codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`)]),
-        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. A máquina aparece aqui assim que conectar. Para atualizar o agente depois, rode o mesmo comando sem o código." })));
+        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. A máquina aparece aqui assim que conectar. Para atualizar o agente depois, rode autopilot-agent update na máquina." })));
     });
   }, { variant: "primary", ic: "plus" }) : null;
   const online = ms.filter((m) => m.online && !m.revoked_at).length;
