@@ -22,7 +22,14 @@ export async function loadStep(c: Client, stepId: string) {
          FROM step_asks WHERE step_id = $1 ORDER BY created_at`,
       [stepId],
     )
-  ).rows.map((a) => ({ ...a, questions: a.payload.questions ?? [], tool: a.payload.tool, detail: a.payload.detail }));
+  ).rows.map((a) => ({
+    ...a,
+    // A finished step answers nothing more: its leftover asks are closed.
+    answered: a.answered || FINAL_STATES.includes(s.state),
+    questions: a.payload.questions ?? [],
+    tool: a.payload.tool,
+    detail: a.payload.detail,
+  }));
   return {
     stepId: s.id as string,
     projectId: s.project_id as string,

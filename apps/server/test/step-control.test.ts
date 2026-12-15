@@ -138,6 +138,11 @@ describe.skipIf(!pgUp || !agentBuilt())("running steps", () => {
     const unanswered = await final(await send("ask"));
     expect(unanswered.state).toBe("timed_out");
     expect(unanswered.error).toMatch(/pergunta sem resposta/);
+    // Its ask is closed: the page stops showing it, and a late click gets the step as it is now.
+    expect(unanswered.asks.every((a: { answered: boolean }) => a.answered)).toBe(true);
+    const late = await owner.post(`/api/projects/${projectId}/steps/${unanswered.stepId}/answers`, { askId: unanswered.asks[0].askId, answers: { "Segue?": "Sim" } });
+    expect(late.status).toBe(409);
+    expect(late.body.step.asks[0].answered).toBe(true);
   });
 
   it("runs a failed step again as a new attempt", async () => {
