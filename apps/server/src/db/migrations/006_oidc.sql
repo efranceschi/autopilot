@@ -1,5 +1,5 @@
--- New accounts come only from an OpenID Connect provider. Accounts created
--- before this keep their password; OIDC accounts have none.
+-- Access is only through an OpenID Connect provider: no password sign-up or
+-- login. Old password hashes stay unused; OIDC accounts have none.
 ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
 ALTER TABLE users ADD COLUMN oidc_issuer text, ADD COLUMN oidc_subject text;
 ALTER TABLE users ADD CONSTRAINT users_oidc_identity UNIQUE (oidc_issuer, oidc_subject);

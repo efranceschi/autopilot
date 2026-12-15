@@ -1,14 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import {
-  AttemptLimiter,
-  DUMMY_HASH_PROMISE,
-  SESSION_COOKIE,
-  SESSION_TTL_MS,
-  hashToken,
-  newToken,
-  verifyPassword,
-} from "../auth.js";
+import { SESSION_COOKIE, SESSION_TTL_MS, hashToken, newToken } from "../auth.js";
 import { requireUser, type AppContext } from "../app.js";
 import { OidcProvider, type OidcIdentity } from "../oidc.js";
 import { audit } from "../steps-repo.js";
@@ -17,12 +9,8 @@ const OIDC_COOKIE = "ap_oidc";
 
 class InviteRefused extends Error {}
 
-const Email = z.string().trim().toLowerCase().email().max(254);
-
-const LoginBody = z.object({ email: Email, password: z.string().min(1).max(200) });
 
 export function registerAuthRoutes({ app, db, opts }: AppContext) {
-  const limiter = new AttemptLimiter();
   const secure = opts.publicUrl.startsWith("https://");
   const oidc = opts.oidc ? new OidcProvider(opts.oidc) : null;
   // Read at request time: tests learn the port only after listen().
@@ -43,10 +31,10 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     });
   }
 
-  // New accounts come only from the OIDC provider (see /api/auth/oidc/*).
-  app.post("/api/auth/signup", async (_req, reply) =>
-    reply.code(403).send({ error: "novas contas só pelo login OIDC" }),
-  );
+  // Only OIDC (see /api/auth/oidc/*): no password sign-up or login, also for accounts made before it.
+  for (const path of ["/api/auth/signup", "/api/auth/login"]) {
+    app.post(path, async (_req, reply) => reply.code(403).send({ error: "entre pelo login OIDC" }));
+  }
 
   app.get("/api/auth/config", async () => ({
     oidc: oidc ? { label: oidc.label } : null,
@@ -127,7 +115,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     if (!id.email) return { error: "o provedor não informou o e-mail" };
     if (!id.emailVerified) return { error: "o provedor não confirmou o e-mail" };
 
-    // An account from before OIDC (or one whose provider changed) with the same verified e-mail.
+    // An account from before OIDC with the same verified e-mail: from now on it enters only through OIDC.
     const byEmail = await db.one<{ id: string; disabled: boolean; oidc_issuer: string | null }>(
       "SELECT id, disabled_at IS NOT NULL AS disabled, oidc_issuer FROM users WHERE email = $1",
       [id.email],
@@ -172,25 +160,6 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
       throw e;
     });
   }
-
-  app.post("/api/auth/login", async (req, reply) => {
-    const body = LoginBody.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const key = `${body.data.email}|${req.ip}`;
-    if (!limiter.allowed(key)) return reply.code(429).send({ error: "muitas tentativas; tente de novo em alguns minutos" });
-    const u = await db.one<{ id: string; password_hash: string }>(
-      "SELECT id, password_hash FROM users WHERE email = $1 AND disabled_at IS NULL",
-      [body.data.email],
-    );
-    const ok = await verifyPassword(body.data.password, u?.password_hash ?? (await DUMMY_HASH_PROMISE));
-    if (!u || !ok) {
-      limiter.fail(key);
-      return reply.code(401).send({ error: "e-mail ou senha incorretos" });
-    }
-    limiter.reset(key);
-    await startSession(req, reply, u.id);
-    return { userId: u.id };
-  });
 
   app.post("/api/auth/logout", async (req, reply) => {
     const token = req.cookies[SESSION_COOKIE];

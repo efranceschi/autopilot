@@ -7,7 +7,6 @@ import { pair } from "../../agent/src/pair.js";
 import { Tunnel } from "../../agent/src/tunnel.js";
 import { allowRoot } from "../../agent/src/config.js";
 import { canProject } from "../src/permissions.js";
-import { hashPassword } from "../src/auth.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 import { startMockIdp } from "./oidc-mock.js";
 
@@ -67,7 +66,7 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
       expect((await again.get("/api/me")).body.user.id).toBe(first.userId);
       const row = await env.db.one("SELECT password_hash FROM users WHERE id = $1", [first.userId]);
       expect(row.password_hash).toBeNull();
-      expect((await srv.client().post("/api/auth/login", { email: "carla@example.com", password: "anything at all" })).status).toBe(401);
+      expect((await srv.client().post("/api/auth/login", { email: "carla@example.com", password: "anything at all" })).status).toBe(403);
     });
 
     it("refuses a callback that this browser did not start (login CSRF) and replays", async () => {
@@ -92,18 +91,13 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
       expect(await env.db.one("SELECT 1 FROM users WHERE email = 'unverified@example.com'")).toBeUndefined();
     });
 
-    it("keeps password login for accounts made before OIDC, rate-limited, and links them by verified e-mail", async () => {
+    it("refuses password login even for accounts made before OIDC, and links them by verified e-mail", async () => {
       const old = await env.db.one<{ id: string }>(
-        "INSERT INTO users(email, name, password_hash) VALUES ('bruno@example.com', 'bruno', $1) RETURNING id",
-        [await hashPassword("correct horse battery")],
+        "INSERT INTO users(email, name, password_hash) VALUES ('bruno@example.com', 'bruno', 'scrypt$32768$8$1$c2FsdA$aGFzaA') RETURNING id",
       );
       const c = srv.client();
-      expect((await c.post("/api/auth/login", { email: "bruno@example.com", password: "wrong password!" })).status).toBe(401);
-      expect((await c.post("/api/auth/login", { email: "bruno@example.com", password: "correct horse battery" })).status).toBe(200);
-      expect((await c.get("/api/me")).status).toBe(200);
-      const g = srv.client();
-      for (let i = 0; i < 10; i++) await g.post("/api/auth/login", { email: "nobody@example.com", password: "guess guess guess" });
-      expect((await g.post("/api/auth/login", { email: "nobody@example.com", password: "guess guess guess" })).status).toBe(429);
+      expect((await c.post("/api/auth/login", { email: "bruno@example.com", password: "correct horse battery" })).status).toBe(403);
+      expect((await c.get("/api/me")).status).toBe(401);
 
       const sso = srv.client();
       expect(await sso.oidcLogin("bruno@example.com")).toBe("/");
@@ -141,10 +135,10 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
     });
 
     it("refuses cross-origin state changes", async () => {
-      const r = await fetch(srv.base + "/api/auth/login", {
+      const r = await fetch(srv.base + "/api/auth/logout", {
         method: "POST",
         headers: { "content-type": "application/json", origin: "https://evil.example" },
-        body: JSON.stringify({ email: "a@b.co", password: "x" }),
+        body: "{}",
       });
       expect(r.status).toBe(403);
     });

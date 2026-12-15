@@ -39,16 +39,7 @@
       <p id="orgNameRow"><input name="org" placeholder="organização (1º acesso)"></p>
       <button id="ssoButton">Entrar com SSO</button>
     </form>
-    <p class="muted">Contas novas só são criadas pelo login da sua organização.</p>
-  </section>
-  <section>
-    <h2>Entrar com senha</h2>
-    <p class="muted">Só para contas criadas antes do SSO.</p>
-    <form id="loginForm">
-      <p><input name="email" type="email" placeholder="e-mail" required autocomplete="username"></p>
-      <p><input name="password" type="password" placeholder="senha" required autocomplete="current-password"></p>
-      <button>Entrar</button>
-    </form>
+    <p class="muted">O acesso é só pelo login da sua organização.</p>
   </section>
 </div>
 
@@ -455,10 +446,6 @@ function connectWs() {
   state.ws = ws;
 }
 
-$("loginForm").onsubmit = async (e) => {
-  e.preventDefault(); const f = new FormData(e.target);
-  try { await api("POST", "/api/auth/login", { email: f.get("email"), password: f.get("password") }); say(""); boot(); } catch (err) { say(err.message); }
-};
 $("ssoForm").onsubmit = (e) => { const o = e.target.elements.org; if (!o.value) o.disabled = true; };
 $("newProject").onsubmit = async (e) => {
   e.preventDefault(); const f = new FormData(e.target);
