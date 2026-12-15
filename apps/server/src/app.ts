@@ -6,7 +6,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
-import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { canProject, type ProjectRole } from "./permissions.js";
 import type { OidcOptions } from "./oidc.js";
 import { Relay } from "./relay.js";
@@ -17,6 +17,8 @@ import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
 import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { registerUpdateRoutes } from "./routes/update.js";
+import { registerClaudeCredentialRoutes } from "./routes/claude-credential.js";
+import { AnthropicCredentials, SecretBox } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
 import type { PublicStep } from "./steps-repo.js";
@@ -50,6 +52,16 @@ export interface ServerOptions {
    * restarting this process (update/restart.ts).
    */
   updates?: Omit<UpdaterOptions, "restart"> & { restart?: () => Promise<void> | void };
+  /**
+   * 32-byte key that encrypts secrets stored in the database (the Anthropic
+   * API key, the OIDC issuer's private key). Default: a fresh key, so secrets
+   * saved by another process cannot be read (tests only).
+   */
+  secretKey?: Buffer;
+  /** Anthropic API base URL for the credential test and Claude runs (tests point it at a fake). */
+  anthropicBaseUrl?: string;
+  /** The environment credentials fall back to (default process.env). */
+  anthropicEnv?: NodeJS.ProcessEnv;
 }
 
 export interface SessionUser {
@@ -90,6 +102,11 @@ export async function buildServer(opts: ServerOptions) {
   const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: { ...step, live: relay.liveInfo(step.stepId, step.machineId) } });
   /** Tells the pages that may view the project to reload its lifecycle. */
   const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
+  const credentials = new AnthropicCredentials(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
+    issuer: () => opts.publicUrl,
+    baseUrl: opts.anthropicBaseUrl,
+    env: opts.anthropicEnv,
+  });
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
     heartbeatSec: opts.heartbeatSec,
@@ -100,6 +117,7 @@ export async function buildServer(opts: ServerOptions) {
     maxConcurrentSteps: opts.maxConcurrentSteps,
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
+    claudeCredential: (dir) => credentials.forRun(dir),
   });
   const engine: Engine = new Engine({
     db,
@@ -146,13 +164,14 @@ export async function buildServer(opts: ServerOptions) {
       })
     : undefined;
 
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater };
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
+  registerClaudeCredentialRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
@@ -167,7 +186,7 @@ export async function buildServer(opts: ServerOptions) {
   });
 
   app.addHook("onClose", async () => relay.close());
-  return { app, relay, engine, updater };
+  return { app, relay, engine, updater, credentials };
 }
 
 export type AppContext = {
@@ -178,6 +197,7 @@ export type AppContext = {
   opts: ServerOptions;
   publicOrigin: string;
   updater?: Updater;
+  credentials: AnthropicCredentials;
 };
 
 export async function projectRolesOf(db: Db, projectId: string, userIds: string[]) {

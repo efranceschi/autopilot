@@ -57,7 +57,7 @@ A interface (`apps/server/public`) segue o design system do projeto: tokens em `
 
 ## Como rodar
 
-Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor, com uma credencial da Anthropic no ambiente do servidor (`ANTHROPIC_API_KEY`, por enquanto uma só para todo o servidor). O servidor não precisa do Go: os binários do agente vêm de `AUTOPILOT_AGENT_DIST` (gerados com `pnpm build:agent`), ou são gerados com o Go 1.24+ se ele estiver instalado (dependências no `vendor/`, sem rede), ou são baixados da release `agent-<hash>` que o GitHub Actions publica a cada mudança do agente no main, conferidos pelo `SHA256SUMS` (`AUTOPILOT_AGENT_RELEASES_URL` muda a origem; `off` desliga). O servidor prepara o binário de Linux amd64 ao subir e registra no log se não conseguir. Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
+Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor. A credencial da Anthropic, uma só para todo o servidor, é configurada por um administrador na página **Credencial do Claude** (veja abaixo). O servidor não precisa do Go: os binários do agente vêm de `AUTOPILOT_AGENT_DIST` (gerados com `pnpm build:agent`), ou são gerados com o Go 1.24+ se ele estiver instalado (dependências no `vendor/`, sem rede), ou são baixados da release `agent-<hash>` que o GitHub Actions publica a cada mudança do agente no main, conferidos pelo `SHA256SUMS` (`AUTOPILOT_AGENT_RELEASES_URL` muda a origem; `off` desliga). O servidor prepara o binário de Linux amd64 ao subir e registra no log se não conseguir. Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
 
 ```bash
 pnpm install
@@ -75,7 +75,9 @@ export AUTOPILOT_OIDC_LABEL=Google                     # texto do botão (opcion
 # opcionais: AUTOPILOT_OIDC_SCOPES (padrão "openid email profile"),
 # AUTOPILOT_OIDC_ALLOWED_DOMAINS=empresa.com,outra.com,
 # AUTOPILOT_OIDC_TRUST_EMAIL=true só para provedores que não enviam email_verified mas são donos dos e-mails
-export ANTHROPIC_API_KEY=...                  # o Claude roda aqui, não nas máquinas
+# a credencial da Anthropic se configura na interface (Credencial do Claude);
+# ANTHROPIC_API_KEY no ambiente ainda vale quando a página não tem nenhuma
+# AUTOPILOT_SECRET_KEY_FILE (padrão data/secret.key): criada no primeiro start; cifra a credencial guardada no banco, guarde-a junto do backup
 # AUTOPILOT_SIGNING_KEY_FILE (padrão data/signing-key.pem): criada no primeiro start; guarde-a, as máquinas só confiam nela
 pnpm dev:server
 # abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
@@ -96,6 +98,15 @@ Sem terminal (ou com `--yes`), valem as opções `--mode service|manual`, `--use
 Atribua a máquina ao projeto, abra o projeto, escolha `write_prd`, descreva a aplicação e envie. As perguntas do Claude aparecem no cartão do passo para quem tem papel no projeto.
 
 Para expor o servidor fora da rede local, coloque-o atrás de um proxy com TLS e defina `AUTOPILOT_PUBLIC_URL=https://...`; o cookie passa a ser `Secure` e os agentes usam `wss://`.
+
+## Credencial do Claude
+
+O Claude roda no servidor, então é o servidor que precisa de credencial da Anthropic; o login do Claude Code na máquina de quem usa não entra nessa conta. Um administrador a configura na página **Credencial do Claude**, de um destes dois jeitos:
+
+- **Chave de API** (`sk-ant-...`, criada no Claude Console). Fica cifrada no banco (AES-256-GCM) com a chave de `AUTOPILOT_SECRET_KEY_FILE`, que fica fora do banco; a página só mostra o começo e o fim dela.
+- **Workload Identity Federation**, sem segredo guardado. O Auto Pilot é o emissor OIDC: publica `/.well-known/openid-configuration` e `/.well-known/jwks.json` e assina, a cada execução, um token curto (ES256, `sub` `autopilot-server`, `aud` `https://api.anthropic.com`, uso único). O Claude Code troca esse token por um token de acesso da Anthropic sozinho. No Claude Console, registre o emissor com a URL pública do servidor (por descoberta, se ela for HTTPS na porta 443 e acessível da internet; senão, com as chaves coladas, modo *inline*, que a página mostra prontas), crie uma regra para o `sub` acima, ligada a uma conta de serviço, e informe na página o ID da organização, o da regra e, se a regra valer para mais de um workspace, o do workspace.
+
+*Testar* confere a credencial com uma chamada que não gasta tokens (lista um modelo). Sem credencial, os passos com Claude falham na hora com um aviso que leva à página, e a Visão geral dos projetos mostra o mesmo aviso. Se a página estiver vazia, vale o que estiver no ambiente do servidor (`ANTHROPIC_API_KEY` e afins), como antes.
 
 ## Atualizar o servidor
 

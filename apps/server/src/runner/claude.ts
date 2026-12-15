@@ -11,6 +11,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
+import { MissingCredentialError, REJECTED_CREDENTIAL } from "../anthropic-credential.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -106,6 +107,20 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
+  // Credential files stay out of Claude's folder, in one only this process can read.
+  const credDir = await mkdtemp(join(tmpdir(), "autopilot-cred-"));
+  let credential: Awaited<ReturnType<NonNullable<StepContext["claudeCredential"]>>> | undefined;
+  try {
+    credential = ctx.claudeCredential ? await ctx.claudeCredential(credDir) : undefined;
+  } catch (e) {
+    await rm(credDir, { recursive: true, force: true });
+    throw e;
+  }
+  if (credential === null) {
+    await rm(credDir, { recursive: true, force: true });
+    throw new MissingCredentialError();
+  }
+  if (credential) ctx.emit("status", `Anthropic credential: ${{ api_key: "API key (server settings)", wif: "Workload Identity Federation", env: "server environment" }[credential.source]}`);
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
@@ -124,6 +139,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
         outputFormat: { type: "json_schema", schema: outputSchema(output) },
         stderr,
+        env: credential?.env,
         settingSources: [],
         systemPrompt: systemPrompt(root, platform, await projectInstructions(ctx, root)),
       },
@@ -137,6 +153,11 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         } else if (msg.type === "system" && msg.subtype === "api_retry") {
           const why = msg.no_response ? `no response in ${msg.no_response.waited_ms} ms` : `HTTP ${msg.error_status ?? "?"} ${msg.error ?? ""}`;
           ctx.emit("log", `API call failed (${why}); retry ${msg.attempt}/${msg.max_retries} in ${Math.round(msg.retry_delay_ms / 1000)} s`);
+          // A refused credential does not get better by retrying: fail now, with the way out.
+          if (msg.error_status === 401) {
+            abortController.abort();
+            throw new Error(`${REJECTED_CREDENTIAL}\n\nHTTP 401 ${msg.error ?? ""}`.trim());
+          }
         } else if (msg.type === "assistant") {
           if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
           for (const block of msg.message.content) {
@@ -173,10 +194,18 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
       const err = e as Error;
       if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;
+      if (credentialRejected(err.message) && !err.message.startsWith(REJECTED_CREDENTIAL)) err.message = `${REJECTED_CREDENTIAL}\n\n${err.message}`;
       throw err;
     }
     throw new Error("Claude run ended without a result");
   } finally {
+    await credential?.dispose();
     await rm(scratch, { recursive: true, force: true });
+    await rm(credDir, { recursive: true, force: true });
   }
+}
+
+/** Claude Code's ways of saying the API refused (or never got) a credential. */
+export function credentialRejected(message: string) {
+  return /invalid api key|not logged in|please run \/login|authentication_error|oauth token has expired|invalid x-api-key|\b401\b|federation|token exchange/i.test(message);
 }
