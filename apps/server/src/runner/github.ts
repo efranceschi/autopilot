@@ -4,7 +4,7 @@
  * token. A project opts in (settings.github.enabled), which is the person's
  * approval for pushing Auto Pilot's own branches (release/*) and tags.
  */
-import type { Remote } from "./git.js";
+import { type Remote, trustFolder } from "./git.js";
 
 export class GitHubError extends Error {}
 
@@ -13,7 +13,7 @@ async function run(r: Remote, cwd: string, argv: string[], opts: { stdin?: strin
   try {
     res = await r.machine.call(
       "exec",
-      { argv, cwd, timeoutMs: 5 * 60 * 1000, maxOutput: 2_000_000, ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}), approved: !!opts.approved },
+      { argv, cwd, env: trustFolder(cwd), timeoutMs: 5 * 60 * 1000, maxOutput: 2_000_000, ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}), approved: !!opts.approved },
       { signal: r.signal },
     );
   } catch (e) {

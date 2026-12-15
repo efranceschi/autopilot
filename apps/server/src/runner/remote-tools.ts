@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
+import { trustFolder } from "./git.js";
 import { MachineError } from "./machine.js";
 
 export const REMOTE_SERVER = "maquina";
@@ -182,6 +183,8 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
             {
               command: a.command,
               cwd: state.shellCwd,
+              // git works in the project even when its folder belongs to another user.
+              env: trustFolder(state.root),
               timeoutMs: a.timeout ?? 120_000,
               trackCwd: true,
               background: a.run_in_background ?? false,
