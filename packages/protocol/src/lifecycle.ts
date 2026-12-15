@@ -111,6 +111,8 @@ export const PlanRelease = z.object({
 export const WritePlanInput = z.object({
   ...Common,
   sources: z.array(SourceDoc).max(10),
+  /** What was already built or started (kept as is); a replan plans only the rest. */
+  delivered: z.string().max(100_000).optional(),
   previous: SourceDoc.optional(),
   findings: z.array(Finding).max(200).default([]),
   changeRequest: z.string().max(20_000).optional(),
@@ -191,7 +193,12 @@ export const GateOutput = z.object({
 export const ReleaseReviewInput = z.object({
   ...Common,
   releaseBranch: GitRef,
-  release: z.object({ seq: z.number().int(), title: z.string().max(200), goal: z.string().max(2000).default("") }),
+  release: z.object({
+    seq: z.number().int(),
+    title: z.string().max(200),
+    goal: z.string().max(2000).default(""),
+    kind: z.enum(["normal", "hotfix", "maintenance"]).default("normal"),
+  }),
   milestones: z.array(z.object({ label: z.string(), title: z.string(), gate: z.string().max(2000).default("") })).max(50),
   sources: z.array(SourceDoc).max(10),
   previousVersion: z.string().max(40).optional(),
@@ -206,9 +213,24 @@ export const ReleaseReviewOutput = z.object({
 export const FinalizeInput = z.object({ releaseBranch: GitRef, version: z.string().regex(/^\d+\.\d+\.\d+$/), notes: z.string().max(200_000).default("") });
 export const FinalizeOutput = z.object({ tag: z.string().max(80), mainCommit: z.string().max(64) });
 
+// ---- operation (phase 4) -------------------------------------------------------------
+/**
+ * Deploys a released version. The command, health check and rollback are set
+ * on the machine itself (autopilot-agent deploy ...), never sent by the server.
+ */
+export const DeployInput = z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/), tag: z.string().max(80), previousTag: z.string().max(80).optional() });
+export const DeployOutput = z.object({
+  deployed: z.boolean(),
+  skipped: z.boolean().default(false),
+  healthy: z.boolean().optional(),
+  rolledBack: z.boolean().default(false),
+  log: z.string().max(20_000).default(""),
+});
+
 export const CONSTRUCTION_IO = {
   implement_task: { input: ImplementInput, output: ImplementOutput },
   qa_gate: { input: GateInput, output: GateOutput },
   release_review: { input: ReleaseReviewInput, output: ReleaseReviewOutput },
   finalize_release: { input: FinalizeInput, output: FinalizeOutput },
+  deploy_release: { input: DeployInput, output: DeployOutput },
 } as const;

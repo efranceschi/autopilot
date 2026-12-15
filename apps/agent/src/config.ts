@@ -13,6 +13,22 @@ export interface AgentConfig {
   /** Folders the owner of this machine allowed workspaces in. The server cannot change this list. */
   allowedRoots: string[];
   maxParallelSteps: number;
+  /**
+   * Deploys per project key, set only on this machine (autopilot-agent deploy):
+   * the server can ask for a deploy but never says what runs.
+   */
+  deploy?: Record<string, DeployTarget>;
+}
+
+export interface DeployTarget {
+  /** Shell command run in a checkout of the release tag. Gets AUTOPILOT_VERSION, AUTOPILOT_TAG, AUTOPILOT_PREVIOUS_TAG. */
+  command: string;
+  /** URL that must answer 2xx after the deploy. */
+  healthUrl?: string;
+  /** Command that puts the previous version back (run in a checkout of the previous tag). */
+  rollback?: string;
+  healthTries?: number;
+  healthDelayMs?: number;
 }
 
 export function agentHome() {

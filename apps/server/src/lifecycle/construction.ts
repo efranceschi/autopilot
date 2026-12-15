@@ -9,14 +9,14 @@
  * Everything here runs inside the engine's transaction, with the project row
  * locked; nothing is kept in memory.
  */
-import { FinalizeOutput, GateOutput, ImplementOutput, ReleaseReviewOutput, type Finding } from "@auto-pilot/protocol";
+import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, ReleaseReviewOutput, type Finding } from "@auto-pilot/protocol";
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { MAX_REVIEW_ROUNDS } from "./flow.js";
 import { CUTOFFS, DIMENSION_MIN, scoreReview, type Preset } from "./scoring.js";
 
-export const CONSTRUCTION_STAGES = ["implement", "qa_gate", "release_review", "finalize_release"] as const;
+export const CONSTRUCTION_STAGES = ["implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 export const MAX_FIX_ROUNDS = MAX_REVIEW_ROUNDS;
 
 export interface ConstructionProject {
@@ -24,7 +24,7 @@ export interface ConstructionProject {
   presence: "supervised" | "unattended";
   quality_preset: Preset;
   language: string;
-  settings: { parallel?: number; commands?: { build?: string; test?: string } };
+  settings: { parallel?: number; commands?: { build?: string; test?: string }; deploy?: { enabled?: boolean } };
 }
 
 /** What the engine gives this module. */
@@ -45,11 +45,25 @@ export class Construction {
   /** One move of construction. `stop` ends the engine loop. */
   async act(c: Client, orgId: string, p: ConstructionProject): Promise<ActResult> {
     const release = (
-      await c.query("SELECT * FROM releases WHERE project_id = $1 AND status <> 'released' ORDER BY seq LIMIT 1", [p.id])
+      await c.query(
+        "SELECT * FROM releases WHERE project_id = $1 AND status <> 'released' ORDER BY (kind = 'hotfix') DESC, seq LIMIT 1",
+        [p.id],
+      )
     ).rows[0];
     if (!release) {
+      // Queued maintenance work: unattended projects open the maintenance release themselves.
+      const queued = await queuedIssues(c, p.id);
+      if (queued.length && p.presence === "unattended") {
+        await this.openMaintenance(c, orgId, p.id, null);
+        return { dispatch: [], stop: false };
+      }
       await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [p.id]);
-      await this.host.setEngine(c, p.id, "done", "Todas as releases foram entregues.");
+      await this.host.setEngine(
+        c,
+        p.id,
+        "done",
+        queued.length ? `Todas as releases foram entregues. ${queued.length} issue(s) na fila: abra uma release de manutenção.` : "Todas as releases foram entregues.",
+      );
       await audit(c, orgId, "lifecycle.construction_done", { target: p.id });
       return { dispatch: [], stop: true };
     }
@@ -64,13 +78,19 @@ export class Construction {
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${release.seq}`);
         return { dispatch: [], stop: true };
       case "reviewing":
-      case "finalizing": {
-        const stage = release.status === "reviewing" ? "release_review" : "finalize_release";
+      case "finalizing":
+      case "deploying": {
+        const stage = ({ reviewing: "release_review", finalizing: "finalize_release", deploying: "deploy_release" } as const)[release.status as "reviewing"];
         if (await this.hasRunning(c, p.id, stage, "releaseId", release.id)) return { dispatch: [], stop: true };
+        const previousTag = (
+          await c.query("SELECT tag FROM releases WHERE project_id = $1 AND status = 'released' AND tag IS NOT NULL ORDER BY released_at DESC LIMIT 1", [p.id])
+        ).rows[0]?.tag as string | undefined;
         const input =
           stage === "release_review"
             ? await this.releaseReviewInput(c, p, release, branch)
-            : { releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" };
+            : stage === "finalize_release"
+              ? { releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" }
+              : { version: release.version, tag: release.tag, ...(previousTag ? { previousTag } : {}) };
         return this.started(await this.host.createStep(c, orgId, p.id, stage, stage, input, { releaseId: release.id }));
       }
     }
@@ -189,10 +209,32 @@ export class Construction {
       case "finalize_release": {
         if (!ok) return this.blockOn(c, orgId, p.id, `Publicação da release: ${err}`);
         const o = parse(FinalizeOutput, s.output);
-        await c.query("UPDATE releases SET status = 'released', tag = $2, main_commit = $3, released_at = now() WHERE id = $1", [
-          s.stage_meta.releaseId, o.tag, o.mainCommit,
-        ]);
-        await audit(c, orgId, "release.released", { target: s.stage_meta.releaseId, detail: { tag: o.tag } });
+        await c.query("UPDATE releases SET tag = $2, main_commit = $3 WHERE id = $1", [s.stage_meta.releaseId, o.tag, o.mainCommit]);
+        if (p.settings.deploy?.enabled) {
+          await c.query("UPDATE releases SET status = 'deploying' WHERE id = $1", [s.stage_meta.releaseId]);
+          return true;
+        }
+        await this.markReleased(c, orgId, s.stage_meta.releaseId!, o.tag);
+        return true;
+      }
+      case "deploy_release": {
+        if (!ok) return this.blockOn(c, orgId, p.id, `Deploy: ${err}`);
+        const o = parse(DeployOutput, s.output);
+        const r = (await c.query("UPDATE releases SET deploy = $2 WHERE id = $1 RETURNING seq, tag", [s.stage_meta.releaseId, JSON.stringify(o)])).rows[0];
+        await audit(c, orgId, o.skipped ? "deploy.skipped" : o.deployed ? "deploy.succeeded" : "deploy.failed", {
+          target: s.stage_meta.releaseId,
+          detail: { tag: r.tag, healthy: o.healthy, rolledBack: o.rolledBack },
+        });
+        await this.markReleased(c, orgId, s.stage_meta.releaseId!, r.tag);
+        if (!o.deployed && !o.skipped) {
+          // A failed deploy is a critical bug in delivered work: it becomes an expedite issue (a hotfix).
+          await this.reportIssue(c, orgId, p.id, null, {
+            title: `Deploy de ${r.tag} falhou${o.rolledBack ? " (revertido)" : ""}`,
+            description: o.log.slice(-4000),
+            kind: "bug",
+            severity: "critical",
+          });
+        }
         return true;
       }
     }
@@ -235,6 +277,113 @@ export class Construction {
       await c.query("UPDATE releases SET status = 'building', version = NULL, review_markdown = NULL WHERE id = $1", [id]);
       await audit(c, orgId, "release.rejected", { target: id, detail: { note } });
     }
+  }
+
+  // ---- operation (phase 4): issues -------------------------------------------------
+
+  /**
+   * Records an issue and routes it by class of service: expedite opens a hotfix
+   * release; current joins the milestone being built; standard and intangible
+   * wait for the next maintenance release; change is handled by the engine
+   * (it reopens conception). Returns the issue.
+   */
+  async reportIssue(
+    c: Client,
+    orgId: string,
+    projectId: string,
+    userId: string | null,
+    i: { title: string; description: string; kind: "bug" | "improvement" | "change"; severity?: "critical" | "high" | "medium" | "low"; class?: IssueClass },
+  ) {
+    const cls: IssueClass = i.class ?? proposeClass(i.kind, i.severity);
+    const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM issues WHERE project_id = $1", [projectId])).rows[0].n as number;
+    const issue = (
+      await c.query(
+        `INSERT INTO issues(org_id, project_id, key, seq, title, description, kind, severity, class, reported_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [orgId, projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId],
+      )
+    ).rows[0] as IssueRow;
+    await audit(c, orgId, "issue.reported", { userId, target: issue.id, detail: { key: issue.key, class: cls } });
+    await this.route(c, orgId, projectId, issue);
+    return issue;
+  }
+
+  /** Applies an issue's class (also after a person reclassifies it). */
+  async route(c: Client, orgId: string, projectId: string, issue: IssueRow) {
+    if (issue.class === "expedite") return this.openHotfix(c, orgId, projectId, issue);
+    if (issue.class === "current") {
+      const ms = (
+        await c.query(
+          `SELECT m.id, m.release_id FROM milestones m JOIN releases r ON r.id = m.release_id
+            WHERE m.project_id = $1 AND m.status = 'active' AND r.status = 'building' ORDER BY r.seq, m.seq LIMIT 1`,
+          [projectId],
+        )
+      ).rows[0];
+      if (ms) {
+        const taskId = await insertTask(c, orgId, projectId, ms.id, { title: `${issue.key}: ${issue.title}`, description: issue.description, kind: issue.kind === "bug" ? "fix" : "feature", origin: { issue: issue.key }, issueId: issue.id });
+        await c.query("UPDATE issues SET status = 'scheduled', task_id = $2, release_id = $3 WHERE id = $1", [issue.id, taskId, ms.release_id]);
+      }
+      // No milestone being built: it waits in the queue like a standard issue.
+    }
+  }
+
+  /** A hotfix: its own release (one milestone, one task), built ahead of everything else, released as a patch. */
+  private async openHotfix(c: Client, orgId: string, projectId: string, issue: IssueRow) {
+    const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
+    const plan = (await c.query("SELECT coalesce(max(plan_version), 1) AS v FROM releases WHERE project_id = $1", [projectId])).rows[0].v as number;
+    const rid = (
+      await c.query(
+        "INSERT INTO releases(org_id, project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,$3,$4,$5,$6,'hotfix') RETURNING id",
+        [orgId, projectId, seq, `Hotfix ${issue.key}`, issue.title, plan],
+      )
+    ).rows[0].id as string;
+    const ms = (
+      await c.query(
+        `INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check)
+         VALUES ($1,$2,$3,1,$4,$5,$6) RETURNING id`,
+        [orgId, projectId, rid, `Hotfix ${issue.key}`, issue.title, "O problema não acontece mais e um teste automatizado prova isso"],
+      )
+    ).rows[0].id as string;
+    const taskId = await insertTask(c, orgId, projectId, ms, { title: `${issue.key}: ${issue.title}`, description: issue.description, kind: "fix", origin: { issue: issue.key }, issueId: issue.id });
+    await c.query("UPDATE issues SET status = 'scheduled', task_id = $2, release_id = $3 WHERE id = $1", [issue.id, taskId, rid]);
+    await audit(c, orgId, "release.hotfix_opened", { target: rid, detail: { issue: issue.key } });
+  }
+
+  /** A maintenance release with the queued standard and intangible issues, one milestone. Returns null when the queue is empty. */
+  async openMaintenance(c: Client, orgId: string, projectId: string, userId: string | null) {
+    const queued = await queuedIssues(c, projectId);
+    if (!queued.length) return null;
+    const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
+    const plan = (await c.query("SELECT coalesce(max(plan_version), 1) AS v FROM releases WHERE project_id = $1", [projectId])).rows[0].v as number;
+    const rid = (
+      await c.query(
+        "INSERT INTO releases(org_id, project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,$3,'Manutenção',$4,$5,'maintenance') RETURNING id",
+        [orgId, projectId, seq, `${queued.length} issue(s) da fila`, plan],
+      )
+    ).rows[0].id as string;
+    const ms = (
+      await c.query(
+        `INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check)
+         VALUES ($1,$2,$3,1,'Manutenção',$4,'Cada issue da fila está resolvida e coberta por teste') RETURNING id`,
+        [orgId, projectId, rid, queued.map((q) => q.key).join(", ")],
+      )
+    ).rows[0].id as string;
+    for (const q of queued) {
+      const taskId = await insertTask(c, orgId, projectId, ms, { title: `${q.key}: ${q.title}`, description: q.description, kind: q.kind === "bug" ? "fix" : "feature", origin: { issue: q.key }, issueId: q.id, cls: q.class === "intangible" ? "intangible" : "standard" });
+      await c.query("UPDATE issues SET status = 'scheduled', task_id = $2, release_id = $3 WHERE id = $1", [q.id, taskId, rid]);
+    }
+    await audit(c, orgId, "release.maintenance_opened", { userId, target: rid, detail: { issues: queued.map((q) => q.key) } });
+    return rid;
+  }
+
+  async hasOpenHotfix(c: Client, projectId: string) {
+    return !!(await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND kind = 'hotfix' AND status <> 'released' LIMIT 1", [projectId])).rowCount;
+  }
+
+  private async markReleased(c: Client, orgId: string, releaseId: string, tag: string) {
+    await c.query("UPDATE releases SET status = 'released', released_at = now() WHERE id = $1", [releaseId]);
+    await c.query("UPDATE issues SET status = 'done', closed_at = now() WHERE release_id = $1 AND status = 'scheduled'", [releaseId]);
+    await audit(c, orgId, "release.released", { target: releaseId, detail: { tag } });
   }
 
   /** Blocked tasks of the open milestone get another try. */
@@ -319,7 +468,7 @@ export class Construction {
     return ["spec", "tests", "security", "code_quality", "performance", ...(hasUi ? ["a11y"] : [])];
   }
 
-  private async releaseReviewInput(c: Client, p: ConstructionProject, release: { id: string; seq: number; title: string; goal: string }, branch: string) {
+  private async releaseReviewInput(c: Client, p: ConstructionProject, release: { id: string; seq: number; title: string; goal: string; kind: string }, branch: string) {
     const ms = (
       await c.query(
         `SELECT m.label, m.title, (SELECT 'nota ' || g.overall || ' / ' || g.cutoff || CASE WHEN g.passed THEN ' (passou)' ELSE ' (aceito sem passar)' END
@@ -336,7 +485,7 @@ export class Construction {
       language: p.language,
       autoAnswer: true,
       releaseBranch: branch,
-      release: { seq: release.seq, title: release.title, goal: release.goal },
+      release: { seq: release.seq, title: release.title, goal: release.goal, kind: release.kind },
       milestones: ms.map((m) => ({ label: m.label ?? "", title: m.title, gate: m.gate ?? "" })),
       sources: (await this.host.sources(c, p.id)).filter((d) => d.kind === "prd"),
       ...(prev?.version ? { previousVersion: prev.version } : {}),
@@ -366,7 +515,7 @@ export class Construction {
         ? (await c.query("SELECT status FROM tasks WHERE id = $1", [id])).rows[0]?.status === "doing"
         : s.stage === "qa_gate"
           ? (await c.query("SELECT status FROM milestones WHERE id = $1", [id])).rows[0]?.status === "qa"
-          : ["reviewing", "finalizing"].includes((await c.query("SELECT status FROM releases WHERE id = $1", [id])).rows[0]?.status);
+          : ["reviewing", "finalizing", "deploying"].includes((await c.query("SELECT status FROM releases WHERE id = $1", [id])).rows[0]?.status);
     return status;
   }
 
@@ -399,11 +548,44 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   return r.data;
 }
 
-async function insertTask(c: Client, orgId: string, projectId: string, milestoneId: string, t: { title: string; description: string; kind: "fix" | "feature"; origin: object }) {
+async function insertTask(
+  c: Client,
+  orgId: string,
+  projectId: string,
+  milestoneId: string,
+  t: { title: string; description: string; kind: "fix" | "feature"; origin: object; issueId?: string; cls?: string },
+) {
   const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
-  await c.query(
-    `INSERT INTO tasks(org_id, project_id, milestone_id, key, seq, title, description, class, kind, origin)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'current',$8,$9)`,
-    [orgId, projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.kind, JSON.stringify(t.origin)],
-  );
+  return (
+    await c.query(
+      `INSERT INTO tasks(org_id, project_id, milestone_id, key, seq, title, description, class, kind, origin, issue_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [orgId, projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null],
+    )
+  ).rows[0].id as string;
+}
+
+export type IssueClass = "expedite" | "current" | "standard" | "intangible" | "change";
+export interface IssueRow {
+  id: string;
+  key: string;
+  title: string;
+  description: string;
+  kind: "bug" | "improvement" | "change";
+  severity: string | null;
+  class: IssueClass;
+  status: string;
+}
+
+/** dev-kit's proposal: a critical or high bug is a hotfix; other bugs and improvements wait for maintenance; a change reopens conception. */
+export function proposeClass(kind: string, severity?: string | null): IssueClass {
+  if (kind === "change") return "change";
+  if (kind === "bug" && (severity === "critical" || severity === "high")) return "expedite";
+  return "standard";
+}
+
+async function queuedIssues(c: Client, projectId: string): Promise<IssueRow[]> {
+  return (
+    await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class IN ('standard', 'intangible', 'current') ORDER BY seq", [projectId])
+  ).rows;
 }

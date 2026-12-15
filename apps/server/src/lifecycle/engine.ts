@@ -18,7 +18,7 @@ import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
-import { CONSTRUCTION_STAGES, Construction, ConstructionOutputError, type StepRow } from "./construction.js";
+import { CONSTRUCTION_STAGES, Construction, ConstructionOutputError, type IssueClass, type IssueRow, type StepRow } from "./construction.js";
 
 export interface EngineDeps {
   db: Db;
@@ -37,7 +37,7 @@ interface ProjectRow {
   language: string;
   idea: string | null;
   engine: string;
-  settings: { parallel?: number; commands?: { build?: string; test?: string } };
+  settings: { parallel?: number; commands?: { build?: string; test?: string }; deploy?: { enabled?: boolean } };
 }
 
 interface StageRow {
@@ -171,6 +171,108 @@ export class Engine {
     return this.advance(orgId, projectId);
   }
 
+  // ---- operation (phase 4) ---------------------------------------------------------
+
+  async reportIssue(
+    orgId: string,
+    projectId: string,
+    userId: string,
+    i: { title: string; description: string; kind: "bug" | "improvement" | "change"; severity?: "critical" | "high" | "medium" | "low"; class?: IssueClass },
+  ) {
+    const issue = await this.deps.db.tx(orgId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes de abrir issues");
+      const issue = await this.construction.reportIssue(c, orgId, projectId, userId, i);
+      await this.afterRouting(c, orgId, p, issue);
+      return (await c.query("SELECT * FROM issues WHERE id = $1", [issue.id])).rows[0];
+    });
+    await this.advance(orgId, projectId);
+    return issue;
+  }
+
+  /** A person changes an open issue's class, or rejects it. */
+  async reclassify(orgId: string, projectId: string, issueId: string, userId: string, change: { class?: IssueClass; reject?: boolean }) {
+    await this.deps.db.tx(orgId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const issue = (await c.query("SELECT * FROM issues WHERE id = $1 AND project_id = $2", [issueId, projectId])).rows[0] as IssueRow | undefined;
+      if (!issue) throw new EngineError("issue não encontrada", 404);
+      if (issue.status !== "open") throw new EngineError("só issues na fila podem mudar");
+      if (change.reject) {
+        await c.query("UPDATE issues SET status = 'rejected', closed_at = now() WHERE id = $1", [issueId]);
+        await audit(c, orgId, "issue.rejected", { userId, target: issueId });
+        return;
+      }
+      if (!change.class) return;
+      await c.query("UPDATE issues SET class = $2 WHERE id = $1", [issueId, change.class]);
+      await audit(c, orgId, "issue.reclassified", { userId, target: issueId, detail: { from: issue.class, to: change.class } });
+      const updated = { ...issue, class: change.class };
+      await this.construction.route(c, orgId, projectId, updated);
+      await this.afterRouting(c, orgId, p, updated);
+    });
+    await this.advance(orgId, projectId);
+  }
+
+  async openMaintenance(orgId: string, projectId: string, userId: string) {
+    await this.deps.db.tx(orgId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      const id = await this.construction.openMaintenance(c, orgId, projectId, userId);
+      if (!id) throw new EngineError("não há issues na fila");
+      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+    });
+    await this.advance(orgId, projectId);
+  }
+
+  /** After an issue is routed: a change reopens conception; work wakes a finished project. */
+  private async afterRouting(c: Client, orgId: string, p: ProjectRow, issue: IssueRow) {
+    if (issue.class === "change") await this.reopenForChange(c, orgId, p.id, issue);
+    const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
+    if (queued && p.engine === "done") {
+      // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
+      if (p.presence === "unattended") await c.query("UPDATE projects SET engine = 'running' WHERE id = $1", [p.id]);
+      else {
+        const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
+        await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} issue(s) na fila: abra uma release de manutenção.`]);
+      }
+    }
+    const wakes = issue.class === "expedite" || issue.class === "change";
+    if (wakes && (p.engine === "done" || p.engine === "waiting")) {
+      // Waiting projects go back to their checkpoint by themselves; done ones start working again.
+      await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
+    }
+  }
+
+  /**
+   * A scope change: the PRD is revised with the change request, and every
+   * stage after it (specs, reviews, plan, confirmations) runs again on top of
+   * the current documents. The plan keeps what was built and adds the new work.
+   */
+  private async reopenForChange(c: Client, orgId: string, projectId: string, issue: IssueRow) {
+    const what = `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`;
+    const from = STAGES.findIndex((s) => s.key === "prd");
+    for (const st of STAGES.slice(from)) {
+      const row = await stageRow(c, projectId, st.key);
+      if (!row) continue;
+      if (row.status === "skipped") continue; // UX/UI come back if the revised PRD has an interface
+      let data: StageData = {};
+      if (st.kind === "produce") {
+        data = {
+          changeRequest:
+            st.doc === "prd"
+              ? what
+              : st.doc === "plan"
+                ? `${what}\n\nPlaneje só o trabalho novo que esta mudança pede, como novas releases; o que já foi construído fica como está.`
+                : `Atualize este documento para refletir a mudança ${issue.key}, já incorporada ao PRD: ${issue.title}`,
+        };
+      } else if (st.kind === "review") {
+        data = { baseRound: row.round };
+      }
+      await setStage(c, projectId, st.key, { status: "pending", data });
+    }
+    await c.query("UPDATE issues SET status = 'scheduled' WHERE id = $1", [issue.id]);
+    await audit(c, orgId, "lifecycle.reopened", { target: projectId, detail: { issue: issue.key } });
+  }
+
   /** Called by the relay when a step reaches a final state. */
   async onStepFinal(orgId: string, stepId: string) {
     const projectId = await this.deps.db.tx(orgId, async (c) => {
@@ -215,6 +317,13 @@ export class Engine {
       for (let guard = 0; guard < 50; guard++) {
         const p = await lockProject(c, projectId);
         if (p.engine !== "running") break;
+        // A hotfix skips the line: it goes before conception work and before other releases.
+        if (await this.construction.hasOpenHotfix(c, projectId)) {
+          const r = await this.construction.act(c, orgId, p);
+          out.push(...r.dispatch);
+          if (r.stop) break;
+          continue;
+        }
         const stages = await stageRows(c, projectId);
         const next = stages.find((s) => s.status !== "done" && s.status !== "skipped");
         if (!next) {
@@ -227,7 +336,11 @@ export class Engine {
           if (r.stop) break;
           continue;
         }
-        if (next.status === "running" || next.status === "waiting") break;
+        if (next.status === "waiting") {
+          await c.query("UPDATE projects SET engine = 'waiting', engine_note = $2 WHERE id = $1", [projectId, `Aguardando: ${stageByKey(next.stage).label}`]);
+          break;
+        }
+        if (next.status === "running") break;
         if (next.status === "failed") {
           await c.query("UPDATE projects SET engine = 'blocked' WHERE id = $1", [projectId]);
           break;
@@ -265,7 +378,10 @@ export class Engine {
         sources,
         ...(previous && row.data.changeRequest ? { previous, changeRequest: row.data.changeRequest } : {}),
       };
-      if (stage.doc === "plan") return this.newStep(c, orgId, p, stage.key, "write_plan", input, {});
+      if (stage.doc === "plan") {
+        const delivered = await deliveredSummary(c, p.id);
+        return this.newStep(c, orgId, p, stage.key, "write_plan", delivered ? { ...input, delivered } : input, {});
+      }
       return this.newStep(c, orgId, p, stage.key, "write_artifact", { ...input, kind: stage.doc }, {});
     }
 
@@ -593,18 +709,26 @@ async function planSummary(c: Client, projectId: string) {
   return lines.join("\n");
 }
 
-/** Replaces the project's plan tables with a new plan version. */
+/**
+ * Writes a plan version. Releases already started (and hotfix or maintenance
+ * releases) are kept; the planned ones are replaced by the new plan, numbered
+ * after the kept ones. Scope changes that came in are attached to the first
+ * new release, so they close when it ships.
+ */
 async function writePlan(c: Client, orgId: string, projectId: string, version: number, plan: z.infer<typeof WritePlanOutput>) {
-  await c.query("DELETE FROM releases WHERE project_id = $1", [projectId]);
-  let n = 0;
+  await c.query("DELETE FROM releases WHERE project_id = $1 AND status = 'planned' AND kind = 'normal'", [projectId]);
+  const offset = (await c.query("SELECT coalesce(max(seq), 0) AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
+  let n = (await c.query("SELECT coalesce(max(seq), 0) AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
+  let firstNew: string | undefined;
   const keyOf = new Map<string, string>();
   const pending: { id: string; deps: string[] }[] = [];
   for (const [ri, r] of plan.releases.entries()) {
     const releaseId = (
       await c.query("INSERT INTO releases(org_id, project_id, seq, title, goal, plan_version) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id", [
-        orgId, projectId, ri + 1, r.title, r.goal, version,
+        orgId, projectId, offset + ri + 1, r.title, r.goal, version,
       ])
     ).rows[0].id;
+    firstNew ??= releaseId;
     for (const [mi, m] of r.milestones.entries()) {
       const milestoneId = (
         await c.query("INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id", [
@@ -630,4 +754,22 @@ async function writePlan(c: Client, orgId: string, projectId: string, version: n
     const keys = p.deps.map((d) => keyOf.get(d)).filter((k): k is string => !!k);
     if (keys.length) await c.query("UPDATE tasks SET depends_on = $2 WHERE id = $1", [p.id, JSON.stringify(keys)]);
   }
+  if (firstNew) {
+    await c.query("UPDATE issues SET release_id = $2 WHERE project_id = $1 AND class = 'change' AND status = 'scheduled'", [projectId, firstNew]);
+  }
+}
+
+/** What a replan must keep: releases already started or delivered, with their milestones and tasks. */
+async function deliveredSummary(c: Client, projectId: string) {
+  const rows = (
+    await c.query(
+      `SELECT r.seq, r.title, r.status, r.version, m.title AS milestone, string_agg(t.key || ' ' || t.title, '; ' ORDER BY t.seq) AS tasks
+         FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
+        WHERE r.project_id = $1 AND (r.status <> 'planned' OR r.kind <> 'normal')
+        GROUP BY r.seq, r.title, r.status, r.version, m.seq, m.title ORDER BY r.seq, m.seq`,
+      [projectId],
+    )
+  ).rows;
+  if (!rows.length) return undefined;
+  return rows.map((r) => `R${r.seq} ${r.title} (${r.status}${r.version ? ` ${r.version}` : ""}) — ${r.milestone}: ${r.tasks ?? ""}`).join("\n");
 }

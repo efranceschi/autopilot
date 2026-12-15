@@ -115,6 +115,8 @@ const ENGINE = { idle: "não iniciado", running: "trabalhando", waiting: "aguard
 const TASK = { todo: "a fazer", doing: "em andamento", review: "em revisão", done: "feita", blocked: "bloqueada" };
 const MS = { planned: "planejado", active: "em construção", qa: "no gate", closed: "fechado" };
 const REL = { planned: "planejada", building: "em construção", reviewing: "em revisão", awaiting_approval: "aguardando aprovação", finalizing: "publicando", released: "publicada" };
+const CLASS = { expedite: "expedite (hotfix)", current: "current (marco atual)", standard: "standard (manutenção)", intangible: "intangible (polimento)", change: "change (mudança de escopo)" };
+const ISSUE = { open: "na fila", scheduled: "agendada", done: "resolvida", rejected: "rejeitada" };
 const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
 const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
 const state = { me: null, org: null, project: null, steps: new Map(), ws: null };
@@ -273,7 +275,8 @@ async function loadLifecycle() {
     const viewer = el("pre", { hidden: true });
     const row = el("p", {}, "Releases: ");
     for (const r of l.releases) {
-      row.append(el("span", { textContent: `R${r.seq} ${r.title}: ${REL[r.status]}${r.version ? ` (${r.tag || "v" + r.version})` : ""} ` }));
+      const dep = r.deploy ? (r.deploy.skipped ? ", sem deploy nesta máquina" : r.deploy.deployed ? ", no ar" : r.deploy.rolledBack ? ", deploy falhou (revertido)" : ", deploy falhou") : "";
+      row.append(el("span", { textContent: `R${r.seq} ${r.title}: ${REL[r.status]}${r.version ? ` (${r.tag || "v" + r.version})` : ""}${dep} ` }));
       if (r.review) row.append(el("button", { textContent: "revisão", onclick: () => { viewer.hidden = false; viewer.textContent = r.review; } }));
     }
     box.append(row, viewer);
@@ -303,16 +306,60 @@ async function loadLifecycle() {
     box.append(el("h3", { textContent: "Gates de QA" }), el("table", {}, tb));
   }
 
+  box.append(renderIssues(pid, l));
+
+  if (l.costs.length) {
+    const tb = el("tbody");
+    for (const c of l.costs) tb.append(el("tr", {}, el("td", { textContent: c.stage }), el("td", { textContent: String(c.steps) }),
+      el("td", { textContent: `US$ ${Number(c.costUsd).toFixed(2)}` }), el("td", { className: "muted", textContent: `${Math.round(Number(c.durationMs) / 60000)} min` })));
+    box.append(el("h3", { textContent: "Custos por etapa" }), el("table", {}, el("thead", {}, el("tr", {}, ...["Etapa", "Passos", "Custo", "Tempo"].map(t => el("th", { textContent: t })))), tb));
+  }
+
   if (canManage()) {
     const st = p.settings || {};
     const par = el("input", { type: "number", min: 1, max: 6, value: st.parallel || 2, style: "width:4rem" });
     const build = el("input", { placeholder: "comando de build", value: (st.commands && st.commands.build) || "" });
     const test = el("input", { placeholder: "comando de testes", value: (st.commands && st.commands.test) || "" });
+    const deploy = el("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
     box.append(el("h3", { textContent: "Construção" }), el("p", {}, "Tarefas ao mesmo tempo ", par, " ", build, " ", test, " ",
       el("button", { textContent: "Salvar", onclick: async () => {
-        try { await api("PATCH", O(`/projects/${pid}/settings`), { parallel: Number(par.value), commands: { build: build.value, test: test.value } }); say("Configuração salva."); }
-        catch (e) { say(e.message); } } })));
+        try { await api("PATCH", O(`/projects/${pid}/settings`), { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked } }); say("Configuração salva."); }
+        catch (e) { say(e.message); } } })),
+      el("p", {}, el("label", {}, deploy, " Fazer deploy depois de cada release aprovada"),
+        el("span", { className: "muted", textContent: ` (o comando fica na máquina: autopilot-agent deploy ${p.key} --command "..." --health <url> --rollback "...")` })));
   }
+}
+
+function renderIssues(pid, l) {
+  const box = el("div");
+  box.append(el("h3", { textContent: "Issues" }));
+  const canReport = isAdmin() || myRoles().some(r => r !== "viewer");
+  if (l.project.engine !== "idle" && canReport) {
+    const title = el("input", { placeholder: "título", style: "width:40%" });
+    const kind = el("select", {}, el("option", { value: "bug", textContent: "bug" }), el("option", { value: "improvement", textContent: "melhoria" }), el("option", { value: "change", textContent: "mudança de escopo" }));
+    const sev = el("select", {}, ...["", "critical", "high", "medium", "low"].map(v => el("option", { value: v, textContent: v || "gravidade" })));
+    const desc = el("textarea", { placeholder: "o que acontece, como reproduzir, o que se espera" });
+    box.append(el("p", {}, title, " ", kind, " ", sev, " ", el("button", { textContent: "Abrir issue", onclick: async () => {
+      try { const i = await api("POST", O(`/projects/${pid}/issues`), { title: title.value, description: desc.value, kind: kind.value, ...(sev.value ? { severity: sev.value } : {}) });
+        say(`${i.key} aberta como ${CLASS[i.class]}.`); loadLifecycle(); } catch (e) { say(e.message); } } })), desc);
+  }
+  if (canManage() && l.issues.some(i => i.status === "open" && i.class !== "change")) box.append(el("button", { textContent: "Abrir release de manutenção com a fila", onclick: async () => {
+    try { await api("POST", O(`/projects/${pid}/maintenance`)); say(""); loadLifecycle(); } catch (e) { say(e.message); } } }));
+  if (!l.issues.length) return box;
+  const tb = el("tbody");
+  for (const i of l.issues) {
+    const actions = el("td");
+    if (canManage() && i.status === "open") {
+      const sel = el("select", {}, ...Object.entries(CLASS).map(([v, t]) => el("option", { value: v, textContent: t, selected: v === i.class })));
+      sel.onchange = async () => { try { await api("PATCH", O(`/projects/${pid}/issues/${i.id}`), { class: sel.value }); loadLifecycle(); } catch (e) { say(e.message); } };
+      actions.append(sel, el("button", { textContent: "Rejeitar", onclick: async () => { try { await api("PATCH", O(`/projects/${pid}/issues/${i.id}`), { reject: true }); loadLifecycle(); } catch (e) { say(e.message); } } }));
+    }
+    tb.append(el("tr", {}, el("td", { textContent: i.key }), el("td", { textContent: i.title, title: i.description }),
+      el("td", { className: "muted", textContent: `${i.kind}${i.severity ? " · " + i.severity : ""} · ${CLASS[i.class]}` }),
+      el("td", { textContent: `${ISSUE[i.status]}${i.taskKey ? " · " + i.taskKey : ""}${i.releaseSeq ? " · R" + i.releaseSeq : ""}` }), actions));
+  }
+  box.append(el("table", {}, tb));
+  return box;
 }
 
 function renderCheckpoint(pid, cp) {

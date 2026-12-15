@@ -19,6 +19,7 @@ export const STEP_TYPES = [
   "qa_gate",
   "release_review",
   "finalize_release",
+  "deploy_release",
 ] as const;
 export const StepType = z.enum(STEP_TYPES);
 export type StepType = z.infer<typeof StepType>;

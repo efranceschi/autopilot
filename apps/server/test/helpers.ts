@@ -31,11 +31,14 @@ export async function freshDatabase() {
   const name = `autopilot_test_${randomBytes(6).toString("hex")}`;
   const admin = new pg.Client({ connectionString: SUPER });
   await admin.connect();
+  // Test files run in parallel: one of them at a time sets up the shared roles.
+  await admin.query("SELECT pg_advisory_lock(424242)");
   for (const [role, pw] of [["autopilot_owner", OWNER_PW], ["autopilot_app", APP_PW]] as const) {
     const exists = await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role]);
     if (!exists.rowCount) await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD '${pw}'`);
     else await admin.query(`ALTER ROLE ${role} LOGIN PASSWORD '${pw}'`);
   }
+  await admin.query("SELECT pg_advisory_unlock(424242)");
   await admin.query(`CREATE DATABASE ${name} OWNER autopilot_owner`);
   await admin.end();
   await migrate(withDb(SUPER, name, "autopilot_owner", OWNER_PW));
