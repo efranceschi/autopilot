@@ -3,472 +3,101 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1E2638">
 <title>Auto Pilot</title>
-<style>
-  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-  body { max-width: 1040px; margin: 1.5rem auto; padding: 0 1rem; line-height: 1.45; }
-  header { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
-  section { border: 1px solid #8884; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
-  h1 { font-size: 1.4rem; margin: 0; } h2 { font-size: 1.1rem; margin-top: 0; } h3 { font-size: 1rem; }
-  pre { white-space: pre-wrap; background: #8881; padding: .5rem; border-radius: 6px; max-height: 320px; overflow: auto; }
-  .muted { opacity: .7; } .online { color: #2a7; } .offline { color: #c44; } .err { color: #c44; }
-  .ask { border-left: 3px solid #c80; padding-left: .75rem; margin: .5rem 0; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-  button { margin: .2rem .3rem .2rem 0; } input, select, textarea { margin: .2rem 0; }
-  textarea { width: 100%; min-height: 4rem; }
-  table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: .25rem .4rem; border-bottom: 1px solid #8883; }
-  .stages { display: flex; flex-wrap: wrap; gap: .3rem; padding: 0; list-style: none; }
-  .stages li { border: 1px solid #8885; border-radius: 999px; padding: .1rem .6rem; font-size: .85rem; }
-  .st-done { background: #2a72; } .st-running { background: #28c3; } .st-waiting { background: #c803; } .st-failed { background: #c443; } .st-skipped { opacity: .5; text-decoration: line-through; }
-  .checkpoint { border: 2px solid #c80; }
-  [hidden] { display: none !important; }
-</style>
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/ui.css">
 </head>
 <body>
-<header>
-  <h1>Auto Pilot</h1>
-  <div id="who"></div>
-</header>
-<p id="msg" class="err"></p>
+<a class="skip-link" href="#main">Pular para o conteúdo</a>
 
-<div id="authView" hidden class="grid">
-  <section>
-    <h2 id="ssoTitle">Entrar</h2>
-    <form id="ssoForm" action="/api/auth/oidc/start" method="get">
-      <input type="hidden" name="invite" id="ssoInvite" disabled>
-      <p id="orgNameRow"><input name="org" placeholder="organização (1º acesso)"></p>
-      <button id="ssoButton">Entrar com SSO</button>
-    </form>
-    <p class="muted">O acesso é só pelo login da sua organização.</p>
-  </section>
-</div>
-
-<div id="appView" hidden>
-  <section>
-    <label>Organização <select id="orgSel"></select></label>
-    <span id="orgRole" class="muted"></span>
-  </section>
-
-  <div class="grid">
-    <section>
-      <h2>Projetos</h2>
-      <ul id="projects"></ul>
-      <form id="newProject" data-admin>
-        <h3>Novo projeto</h3>
-        <input name="key" placeholder="chave (ex.: app-tarefas)" required pattern="[a-z0-9][a-z0-9-]{1,39}">
-        <input name="name" placeholder="nome" required>
-        <button>Criar</button>
-      </form>
-    </section>
-    <section>
-      <h2>Máquinas</h2>
-      <ul id="machines"></ul>
-      <div data-admin>
-        <button id="newCode">Gerar código de pareamento</button>
-        <p id="codeOut"></p>
-      </div>
-    </section>
+<!-- Boot: skeleton until we know whether there is a session -->
+<div id="bootView" class="auth-panel" aria-busy="true" aria-label="Carregando">
+  <div class="auth-card stack">
+    <span class="skeleton sk-title"></span><span class="skeleton sk-line"></span><span class="skeleton sk-block"></span>
   </div>
-
-  <section data-admin>
-    <h2>Membros</h2>
-    <table><tbody id="members"></tbody></table>
-    <form id="inviteForm">
-      <h3>Convidar</h3>
-      <input name="email" type="email" placeholder="e-mail" required>
-      <select name="role"><option value="member">membro</option><option value="admin">administrador</option></select>
-      <button>Gerar convite</button>
-    </form>
-    <p id="inviteOut"></p>
-  </section>
-
-  <section id="projectView" hidden>
-    <h2 id="projectTitle"></h2>
-    <p class="muted" id="projectRoles"></p>
-    <div id="projectMembersBox">
-      <h3>Papéis no projeto</h3>
-      <table><tbody id="projectMembers"></tbody></table>
-    </div>
-    <div id="lifecycle"></div>
-    <h3>Passo avulso</h3>
-    <select id="typeSel"><option value="write_prd">write_prd</option><option value="echo">echo</option></select>
-    <textarea id="desc" placeholder="Descreva a aplicação (entrada do passo)"></textarea>
-    <button id="sendStep">Enviar passo</button>
-    <h3>Atividade</h3>
-    <div id="steps"></div>
-  </section>
 </div>
 
-<script>
-const STATUS = { pending: "a fazer", running: "em andamento", waiting: "aguardando você", done: "feito", skipped: "não se aplica", failed: "falhou" };
-const PHASES = { conception: "Concepção", planning: "Planejamento", construction: "Construção", stable: "Estável" };
-const ENGINE = { idle: "não iniciado", running: "trabalhando", waiting: "aguardando decisão", blocked: "bloqueado", done: "concluído" };
-const TASK = { todo: "a fazer", doing: "em andamento", review: "em revisão", done: "feita", blocked: "bloqueada" };
-const MS = { planned: "planejado", active: "em construção", qa: "no gate", closed: "fechado" };
-const REL = { planned: "planejada", building: "em construção", reviewing: "em revisão", awaiting_approval: "aguardando aprovação", finalizing: "publicando", released: "publicada" };
-const CLASS = { expedite: "expedite (hotfix)", current: "current (marco atual)", standard: "standard (manutenção)", intangible: "intangible (polimento)", change: "change (mudança de escopo)" };
-const ISSUE = { open: "na fila", scheduled: "agendada", done: "resolvida", rejected: "rejeitada" };
-const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
-const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
-const state = { me: null, org: null, project: null, steps: new Map(), ws: null };
-const $ = (id) => document.getElementById(id);
-const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
-const say = (m) => { $("msg").textContent = m || ""; };
+<!-- Sign-in: Z pattern (value proposition top left, action bottom right) -->
+<div id="authView" class="auth" hidden>
+  <section class="auth-hero" aria-labelledby="heroTitle">
+    <div class="row">
+      <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="/icons.svg#i-logo"/></svg></span>
+      <strong>Auto Pilot</strong>
+    </div>
+    <div class="stack">
+      <h1 id="heroTitle">Da ideia à release, com agentes e você no controle.</h1>
+      <p>O Auto Pilot conduz a concepção, o plano, a construção e a operação das suas aplicações. As máquinas executam; você decide nos pontos que importam.</p>
+    </div>
+    <ul class="auth-points">
+      <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-hand"/></svg><span>Para nas confirmações e pergunta a quem tem o papel certo.</span></li>
+      <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-gauge"/></svg><span>Revisões e gates pontuados antes de cada entrega.</span></li>
+      <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg><span>Organizações isoladas e comandos arriscados sempre autorizados por uma pessoa.</span></li>
+    </ul>
+  </section>
+  <main class="auth-panel" id="main-auth">
+    <div class="card auth-card">
+      <div class="stack-sm">
+        <h2 id="ssoTitle">Entrar</h2>
+        <p class="muted small" id="ssoLead">Use a conta da sua organização.</p>
+      </div>
+      <div id="loginError" class="alert alert-danger" role="alert" hidden>
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-alert"/></svg>
+        <div class="alert-body"><span class="alert-title">Não foi possível entrar</span><span id="loginErrorText" class="small"></span></div>
+      </div>
+      <form id="ssoForm" class="stack" action="/api/auth/oidc/start" method="get">
+        <input type="hidden" name="invite" id="ssoInvite" disabled>
+        <div class="field" id="orgNameRow">
+          <label for="orgName">Nome da organização <span class="muted">(opcional)</span></label>
+          <input class="input" id="orgName" name="org" autocomplete="organization">
+          <span class="hint">Só no primeiro acesso, para criar a sua organização.</span>
+        </div>
+        <button class="btn btn-primary" id="ssoButton">Entrar com SSO</button>
+      </form>
+    </div>
+  </main>
+</div>
 
-async function api(method, path, body) {
-  const r = await fetch(path, { method, credentials: "same-origin",
-    headers: body !== undefined ? { "content-type": "application/json" } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || String(r.status)), { status: r.status });
-  return j;
-}
-const O = (p = "") => `/api/orgs/${state.org.id}${p}`;
-const isAdmin = () => state.org && (state.org.role === "owner" || state.org.role === "admin");
-const invite = new URLSearchParams(location.search).get("invite");
-const loginError = new URLSearchParams(location.search).get("login_error");
+<!-- App shell -->
+<div id="appView" class="shell" hidden>
+  <nav class="brand" aria-label="Início"><a href="#/projects" class="row" style="color:inherit;text-decoration:none"><span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="/icons.svg#i-logo"/></svg></span><span class="brand-name">Auto Pilot</span></a></nav>
+  <header class="topbar">
+    <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
+    <label class="visually-hidden" for="orgSel">Organização</label>
+    <select class="select" id="orgSel" style="width:auto;max-width:240px"></select>
+    <span class="badge badge-muted" id="orgRole"></span>
+    <span class="grow"></span>
+    <span class="live-dot" id="liveDot" data-state="idle" role="status"><span class="live-text" id="liveText">Conectando</span></span>
+    <span class="avatar" id="avatar" aria-hidden="true"></span>
+    <span class="small user-name" id="userName"></span>
+    <button class="btn btn-ghost btn-icon" id="logoutBtn" aria-label="Sair" title="Sair"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-logout"/></svg></button>
+  </header>
+  <nav class="sidenav" id="sidenav" aria-label="Principal">
+    <a href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
+    <a href="#/machines" data-nav="machines" title="Máquinas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Máquinas</span></a>
+    <a href="#/members" data-nav="members" data-admin title="Membros"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Membros</span></a>
+  </nav>
+  <main class="main" id="main" tabindex="-1">
+    <div class="main-inner" id="view"></div>
+  </main>
+</div>
 
-async function boot() {
-  try { state.me = await api("GET", "/api/me"); } catch { state.me = null; }
-  if (!state.me) {
-    $("authView").hidden = false; $("appView").hidden = true; $("who").textContent = "";
-    const cfg = await api("GET", "/api/auth/config").catch(() => ({}));
-    if (cfg.oidc) $("ssoButton").textContent = `Entrar com ${cfg.oidc.label}`;
-    else { $("ssoButton").disabled = true; $("ssoButton").textContent = "SSO não configurado"; }
-    if (invite) {
-      $("ssoTitle").textContent = "Aceitar convite"; $("orgNameRow").hidden = true;
-      $("ssoInvite").value = invite; $("ssoInvite").disabled = false;
-    }
-    return;
-  }
-  if (invite) { try { await api("POST", "/api/invites/accept", { token: invite }); state.me = await api("GET", "/api/me"); } catch (e) { say(e.message); } history.replaceState(null, "", "/"); }
-  $("authView").hidden = true; $("appView").hidden = false;
-  $("who").replaceChildren(`${state.me.user.name} `, el("button", { textContent: "Sair", onclick: async () => { await api("POST", "/api/auth/logout", {}); location.reload(); } }));
-  const sel = $("orgSel"); sel.replaceChildren(...state.me.orgs.map(o => el("option", { value: o.id, textContent: o.name })));
-  sel.onchange = () => selectOrg(sel.value);
-  if (state.me.orgs[0]) await selectOrg(state.me.orgs[0].id);
-}
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="visually-hidden" id="announcer" aria-live="polite"></div>
 
-async function selectOrg(id) {
-  state.org = state.me.orgs.find(o => o.id === id); state.project = null; $("projectView").hidden = true;
-  $("orgRole").textContent = `· seu papel: ${state.org.role}`;
-  for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
-  await Promise.all([loadProjects(), loadMachines(), isAdmin() ? loadMembers() : null]);
-  connectWs();
-}
+<dialog class="dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+  <form method="dialog">
+    <div class="dialog-body">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText" class="muted"></p>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" value="cancel">Cancelar</button>
+      <button class="btn btn-danger-solid" value="ok" id="confirmOk"></button>
+    </div>
+  </form>
+</dialog>
 
-async function loadProjects() {
-  const ps = await api("GET", O("/projects"));
-  $("projects").replaceChildren(...ps.map(p => el("li", {}, el("a", { href: "#", textContent: p.name, onclick: (e) => { e.preventDefault(); openProject(p.id); } }),
-    el("span", { className: "muted", textContent: ` ${p.key} ${p.my_roles.map(r => ROLES[r]).join(", ")}` }))));
-  state.projects = ps;
-}
-
-async function loadMachines() {
-  const ms = await api("GET", O("/machines"));
-  $("machines").replaceChildren(...ms.map(m => {
-    const li = el("li", {}, el("strong", { textContent: m.hostname }), " ",
-      el("span", { className: m.revoked_at ? "offline" : m.online ? "online" : "offline", textContent: m.revoked_at ? "revogada" : m.online ? "online" : "offline" }));
-    if (isAdmin() && !m.revoked_at) {
-      const box = el("div", { className: "muted" }, "Projetos: ");
-      for (const p of state.projects || []) {
-        const cb = el("input", { type: "checkbox", checked: m.project_ids.includes(p.id) });
-        cb.onchange = async () => {
-          const ids = [...box.querySelectorAll("input")].map((c, i) => c.checked ? state.projects[i].id : null).filter(Boolean);
-          try { await api("PUT", O(`/machines/${m.id}/projects`), { projectIds: ids }); } catch (e) { say(e.message); }
-        };
-        box.append(el("label", {}, cb, p.key, " "));
-      }
-      li.append(box, el("button", { textContent: "Revogar", onclick: async () => { if (confirmRevoke(m)) { await api("POST", O(`/machines/${m.id}/revoke`), {}); loadMachines(); } } }));
-    }
-    return li;
-  }));
-}
-function confirmRevoke(m) { return window.confirm(`Revogar ${m.hostname}? A máquina será desconectada e precisará ser pareada de novo.`); }
-
-async function loadMembers() {
-  const ms = await api("GET", O("/members"));
-  state.members = ms;
-  $("members").replaceChildren(...ms.map(m => el("tr", {}, el("td", { textContent: m.name }), el("td", { textContent: m.email }), el("td", { textContent: m.role }))));
-}
-
-async function openProject(id) {
-  const p = await api("GET", O(`/projects/${id}`));
-  state.project = p; state.steps.clear(); $("projectView").hidden = false;
-  $("projectTitle").textContent = `${p.name} (${p.key})`;
-  $("projectRoles").textContent = p.myRoles.length ? `Seus papéis: ${p.myRoles.map(r => ROLES[r]).join(", ")}` : "Você vê este projeto como administrador.";
-  await loadProjectMembers();
-  for (const s of await api("GET", O(`/projects/${id}/steps`))) state.steps.set(s.stepId, s);
-  renderSteps();
-  await loadLifecycle();
-}
-
-const myRoles = () => (state.project && state.project.myRoles) || [];
-const canManage = () => isAdmin() || myRoles().includes("product_owner");
-
-async function loadLifecycle() {
-  if (!state.project) return;
-  const pid = state.project.id;
-  let l;
-  try { l = await api("GET", O(`/projects/${pid}/lifecycle`)); } catch (e) { say(e.message); return; }
-  if (!state.project || state.project.id !== pid) return;
-  const box = $("lifecycle"); box.replaceChildren(el("h3", { textContent: "Ciclo de vida" }));
-  const p = l.project;
-  if (p.engine === "idle") {
-    if (!canManage()) { box.append(el("p", { className: "muted", textContent: "O ciclo de vida ainda não começou." })); return; }
-    const idea = el("textarea", { placeholder: "Descreva a ideia da aplicação: o problema, quem usa, o que ela precisa fazer" });
-    const presence = el("select", {}, el("option", { value: "supervised", textContent: "Supervisionado: para nas confirmações e pergunta a você" }),
-      el("option", { value: "unattended", textContent: "Autônomo: decide pela recomendação e não espera" }));
-    const preset = el("select", {}, el("option", { value: "standard", textContent: "Qualidade padrão (corte 80 nos documentos)" }),
-      el("option", { value: "prototype", textContent: "Protótipo (corte 70)" }), el("option", { value: "premium", textContent: "Premium (corte 88)" }));
-    box.append(idea, el("p", {}, presence, " ", preset), el("button", { textContent: "Iniciar concepção", onclick: async () => {
-      try { await api("POST", O(`/projects/${pid}/lifecycle/start`), { idea: idea.value, presence: presence.value, preset: preset.value }); say(""); loadLifecycle(); }
-      catch (e) { say(e.message); } } }));
-    return;
-  }
-  const status = el("p", {}, el("strong", { textContent: `Fase: ${PHASES[p.phase]}` }), ` · ${ENGINE[p.engine]}`,
-    el("span", { className: "muted", textContent: p.engine_note ? ` · ${p.engine_note}` : "" }),
-    el("span", { className: "muted", textContent: ` · ${p.presence === "unattended" ? "autônomo" : "supervisionado"}, ${p.quality_preset}` }));
-  box.append(status);
-  if (p.engine === "blocked" && canManage()) box.append(el("button", { textContent: "Continuar", onclick: async () => {
-    try { await api("POST", O(`/projects/${pid}/lifecycle/resume`)); say(""); loadLifecycle(); } catch (e) { say(e.message); } } }));
-
-  for (const phase of ["conception", "planning"]) {
-    const ul = el("ul", { className: "stages" });
-    for (const st of l.stages.filter(x => x.phase === phase)) {
-      const extra = st.kind === "review" && st.round ? ` (rodada ${st.round})` : "";
-      ul.append(el("li", { className: `st-${st.status}`, title: st.error || STATUS[st.status], textContent: `${st.label}${extra}: ${STATUS[st.status]}${st.forced ? " (aceito sem passar)" : ""}` }));
-    }
-    box.append(el("div", { className: "muted", textContent: PHASES[phase] }), ul);
-  }
-
-  if (l.openCheckpoint) box.append(renderCheckpoint(pid, l.openCheckpoint));
-
-  if (l.artifacts.length) {
-    const viewer = el("pre", { hidden: true });
-    const row = el("p", {}, "Documentos: ");
-    const order = Object.keys(DOCS);
-    for (const a of l.artifacts.sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind))) {
-      row.append(el("button", { textContent: `${DOCS[a.kind]} v${a.version}`, onclick: async () => {
-        try { const d = await api("GET", O(`/projects/${pid}/artifacts/${a.kind}/${a.version}`)); viewer.hidden = false; viewer.textContent = d.content; }
-        catch (e) { say(e.message); } } }));
-    }
-    box.append(row, viewer);
-  }
-
-  if (l.reviews.length) {
-    const findings = el("pre", { hidden: true });
-    const tb = el("tbody");
-    for (const r of l.reviews) {
-      tb.append(el("tr", {}, el("td", { textContent: `${r.target} #${r.round}` }), el("td", { textContent: `${r.overall} / ${r.cutoff}` }),
-        el("td", { textContent: r.passed ? "passou" : "não passou" }), el("td", { className: "muted", textContent: (r.reasons || []).join("; ") }),
-        el("td", {}, el("button", { textContent: `${r.findingCount} achado(s)`, onclick: async () => {
-          try { const d = await api("GET", O(`/projects/${pid}/reviews/${r.target}/${r.round}`)); findings.hidden = false;
-            findings.textContent = d.findings.map(f => `[${f.id}] ${f.severity} · ${f.dimension} · ${f.artifact} ${f.section}\n  ${f.title}\n  ${f.detail}\n  → ${f.suggestion}`).join("\n\n") || "Nenhum achado.";
-          } catch (e) { say(e.message); } } }))));
-    }
-    box.append(el("h3", { textContent: "Revisões" }), el("table", {}, el("thead", {}, el("tr", {}, ...["Revisão", "Nota / corte", "Resultado", "Motivos", ""].map(t => el("th", { textContent: t })))), tb), findings);
-  }
-
-  if (l.releases.length) {
-    const viewer = el("pre", { hidden: true });
-    const row = el("p", {}, "Releases: ");
-    for (const r of l.releases) {
-      const dep = r.deploy ? (r.deploy.skipped ? ", sem deploy nesta máquina" : r.deploy.deployed ? ", no ar" : r.deploy.rolledBack ? ", deploy falhou (revertido)" : ", deploy falhou") : "";
-      row.append(el("span", { textContent: `R${r.seq} ${r.title}: ${REL[r.status]}${r.version ? ` (${r.tag || "v" + r.version})` : ""}${dep} ` }));
-      if (r.review) row.append(el("button", { textContent: "revisão", onclick: () => { viewer.hidden = false; viewer.textContent = r.review; } }));
-    }
-    box.append(row, viewer);
-  }
-
-  if (l.plan.length) {
-    const tb = el("tbody");
-    let last = "";
-    for (const t of l.plan) {
-      const head = `${t.releaseSeq}.${t.milestoneSeq}`;
-      if (head !== last) {
-        const ms = t.milestoneStatus ? ` · ${MS[t.milestoneStatus]}${t.fixRound ? `, ${t.fixRound} rodada(s) de correção` : ""}${t.forced ? ", aceito sem passar" : ""}` : "";
-        tb.append(el("tr", {}, el("th", { colSpan: 5, textContent: `R${t.releaseSeq} · ${t.release} — ${t.label || "M" + head}: ${t.milestone}${t.exitCheck ? ` (saída: ${t.exitCheck})` : ""}${ms}` })));
-        last = head;
-      }
-      if (t.key) tb.append(el("tr", {}, el("td", { textContent: t.key }), el("td", { textContent: (t.kind === "fix" ? "(correção) " : "") + t.title }),
-        el("td", { className: `st-${t.status === "done" ? "done" : t.status === "doing" ? "running" : t.status === "blocked" ? "failed" : "pending"}`, textContent: TASK[t.status] || t.status, title: t.blockedReason || "" }),
-        el("td", { className: "muted", textContent: `${t.class} · ${t.estimate || "-"}` }), el("td", { className: "muted", textContent: (t.dependsOn || []).length ? `depois de ${t.dependsOn.join(", ")}` : (t.commit ? t.commit.slice(0, 10) : "") })));
-    }
-    box.append(el("h3", { textContent: "Backlog e marcos" }), el("table", {}, tb));
-  }
-
-  if (l.gates.length) {
-    const tb = el("tbody");
-    for (const g of l.gates) tb.append(el("tr", {}, el("td", { textContent: `${g.label} #${g.round}` }), el("td", { textContent: `${g.overall} / ${g.cutoff}` }),
-      el("td", { textContent: g.passed ? "passou" : "não passou" }), el("td", { className: "muted", textContent: (g.reasons || []).join("; ") })));
-    box.append(el("h3", { textContent: "Gates de QA" }), el("table", {}, tb));
-  }
-
-  box.append(renderIssues(pid, l));
-
-  if (l.costs.length) {
-    const tb = el("tbody");
-    for (const c of l.costs) tb.append(el("tr", {}, el("td", { textContent: c.stage }), el("td", { textContent: String(c.steps) }),
-      el("td", { textContent: `US$ ${Number(c.costUsd).toFixed(2)}` }), el("td", { className: "muted", textContent: `${Math.round(Number(c.durationMs) / 60000)} min` })));
-    box.append(el("h3", { textContent: "Custos por etapa" }), el("table", {}, el("thead", {}, el("tr", {}, ...["Etapa", "Passos", "Custo", "Tempo"].map(t => el("th", { textContent: t })))), tb));
-  }
-
-  if (canManage()) {
-    const st = p.settings || {};
-    const par = el("input", { type: "number", min: 1, max: 6, value: st.parallel || 2, style: "width:4rem" });
-    const build = el("input", { placeholder: "comando de build", value: (st.commands && st.commands.build) || "" });
-    const test = el("input", { placeholder: "comando de testes", value: (st.commands && st.commands.test) || "" });
-    const deploy = el("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
-    box.append(el("h3", { textContent: "Construção" }), el("p", {}, "Tarefas ao mesmo tempo ", par, " ", build, " ", test, " ",
-      el("button", { textContent: "Salvar", onclick: async () => {
-        try { await api("PATCH", O(`/projects/${pid}/settings`), { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked } }); say("Configuração salva."); }
-        catch (e) { say(e.message); } } })),
-      el("p", {}, el("label", {}, deploy, " Fazer deploy depois de cada release aprovada"),
-        el("span", { className: "muted", textContent: ` (o comando fica na máquina: autopilot-agent deploy ${p.key} --command "..." --health <url> --rollback "...")` })));
-  }
-}
-
-function renderIssues(pid, l) {
-  const box = el("div");
-  box.append(el("h3", { textContent: "Issues" }));
-  const canReport = isAdmin() || myRoles().some(r => r !== "viewer");
-  if (l.project.engine !== "idle" && canReport) {
-    const title = el("input", { placeholder: "título", style: "width:40%" });
-    const kind = el("select", {}, el("option", { value: "bug", textContent: "bug" }), el("option", { value: "improvement", textContent: "melhoria" }), el("option", { value: "change", textContent: "mudança de escopo" }));
-    const sev = el("select", {}, ...["", "critical", "high", "medium", "low"].map(v => el("option", { value: v, textContent: v || "gravidade" })));
-    const desc = el("textarea", { placeholder: "o que acontece, como reproduzir, o que se espera" });
-    box.append(el("p", {}, title, " ", kind, " ", sev, " ", el("button", { textContent: "Abrir issue", onclick: async () => {
-      try { const i = await api("POST", O(`/projects/${pid}/issues`), { title: title.value, description: desc.value, kind: kind.value, ...(sev.value ? { severity: sev.value } : {}) });
-        say(`${i.key} aberta como ${CLASS[i.class]}.`); loadLifecycle(); } catch (e) { say(e.message); } } })), desc);
-  }
-  if (canManage() && l.issues.some(i => i.status === "open" && i.class !== "change")) box.append(el("button", { textContent: "Abrir release de manutenção com a fila", onclick: async () => {
-    try { await api("POST", O(`/projects/${pid}/maintenance`)); say(""); loadLifecycle(); } catch (e) { say(e.message); } } }));
-  if (!l.issues.length) return box;
-  const tb = el("tbody");
-  for (const i of l.issues) {
-    const actions = el("td");
-    if (canManage() && i.status === "open") {
-      const sel = el("select", {}, ...Object.entries(CLASS).map(([v, t]) => el("option", { value: v, textContent: t, selected: v === i.class })));
-      sel.onchange = async () => { try { await api("PATCH", O(`/projects/${pid}/issues/${i.id}`), { class: sel.value }); loadLifecycle(); } catch (e) { say(e.message); } };
-      actions.append(sel, el("button", { textContent: "Rejeitar", onclick: async () => { try { await api("PATCH", O(`/projects/${pid}/issues/${i.id}`), { reject: true }); loadLifecycle(); } catch (e) { say(e.message); } } }));
-    }
-    tb.append(el("tr", {}, el("td", { textContent: i.key }), el("td", { textContent: i.title, title: i.description }),
-      el("td", { className: "muted", textContent: `${i.kind}${i.severity ? " · " + i.severity : ""} · ${CLASS[i.class]}` }),
-      el("td", { textContent: `${ISSUE[i.status]}${i.taskKey ? " · " + i.taskKey : ""}${i.releaseSeq ? " · R" + i.releaseSeq : ""}` }), actions));
-  }
-  box.append(el("table", {}, tb));
-  return box;
-}
-
-function renderCheckpoint(pid, cp) {
-  const div = el("section", { className: "checkpoint" });
-  const title = { confirm: "Sua confirmação", rounds_exhausted: "Rodadas esgotadas: decida", release: "Aprovação da release" }[cp.kind];
-  div.append(el("h3", { textContent: title }), el("pre", { textContent: cp.summary }));
-  const who = cp.kind === "release" ? "approver" : "product_owner";
-  const allowed = isAdmin() || myRoles().includes(who);
-  if (!allowed) { div.append(el("p", { className: "muted", textContent: `Aguardando ${ROLES[who]}.` })); return div; }
-  const note = el("textarea", { placeholder: cp.kind === "release" ? "O que precisa mudar (obrigatório para rejeitar)" : "Mudanças pedidas (obrigatório para pedir mudanças)" });
-  for (const o of cp.options) div.append(el("button", { textContent: o.label, onclick: async () => {
-    try { await api("POST", O(`/projects/${pid}/checkpoints/${cp.id}/decide`), { decision: o.id, note: note.value || undefined }); say(""); loadLifecycle(); }
-    catch (e) { say(e.message); } } }));
-  if (cp.kind !== "rounds_exhausted") div.append(note);
-  return div;
-}
-
-async function loadProjectMembers() {
-  const canManage = isAdmin() || state.project.myRoles.includes("product_owner");
-  $("projectMembersBox").hidden = !canManage;
-  if (!canManage) return;
-  const current = new Map((await api("GET", O(`/projects/${state.project.id}/members`))).map(m => [m.id, m.roles]));
-  const people = state.members || (await api("GET", O("/members")));
-  $("projectMembers").replaceChildren(...people.map(u => {
-    const row = el("tr", {}, el("td", { textContent: u.name }));
-    const td = el("td");
-    for (const [role, label] of Object.entries(ROLES)) {
-      const cb = el("input", { type: "checkbox", checked: (current.get(u.id) || []).includes(role) });
-      cb.onchange = async () => {
-        const roles = [...td.querySelectorAll("input")].map((c, i) => c.checked ? Object.keys(ROLES)[i] : null).filter(Boolean);
-        try { await api("PUT", O(`/projects/${state.project.id}/members/${u.id}`), { roles }); } catch (e) { say(e.message); }
-      };
-      td.append(el("label", {}, cb, label, " "));
-    }
-    row.append(td); return row;
-  }));
-}
-
-function renderSteps() {
-  const box = $("steps"); box.replaceChildren();
-  for (const s of [...state.steps.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))) {
-    const card = el("section");
-    card.append(el("h3", { textContent: `${s.type} · ${s.state}` }), el("div", { className: "muted", textContent: s.stepId }));
-    for (const ask of s.asks.filter(a => !a.answered)) card.append(renderAsk(s, ask));
-    const log = s.events.map(e => `[${e.kind}] ${e.text}`).join("\n");
-    if (log) card.append(el("pre", { textContent: log }));
-    if (s.output !== undefined) card.append(el("pre", { textContent: s.output && s.output.prd_markdown ? s.output.prd_markdown : JSON.stringify(s.output, null, 2) }));
-    if (s.error) card.append(el("pre", { textContent: "Erro: " + s.error }));
-    box.append(card);
-  }
-}
-
-function renderAsk(step, ask) {
-  const div = el("div", { className: "ask" });
-  const send = async (answers, allow) => {
-    try { const s = await api("POST", O(`/projects/${step.projectId}/steps/${step.stepId}/answers`), { askId: ask.askId, answers, allow }); state.steps.set(s.stepId, s); renderSteps(); }
-    catch (e) { say(e.message); }
-  };
-  if (ask.kind === "permission") {
-    div.append(el("p", { textContent: `Permissão: ${ask.tool} ${ask.detail || ""}` }),
-      el("button", { textContent: "Permitir", onclick: () => send({}, true) }), el("button", { textContent: "Negar", onclick: () => send({}, false) }));
-    return div;
-  }
-  const answers = {};
-  for (const q of ask.questions) {
-    const p = el("p", {}, el("strong", { textContent: q.question }));
-    const chosen = el("span", { className: "muted" });
-    for (const o of q.options) p.append(el("br"), el("button", { textContent: o.label, type: "button", onclick: () => { answers[q.question] = o.label; chosen.textContent = " → " + o.label; } }),
-      el("span", { className: "muted", textContent: o.description }));
-    p.append(el("br"), el("input", { placeholder: "ou responda com suas palavras", oninput: (e) => { answers[q.question] = e.target.value; } }), chosen);
-    div.append(p);
-  }
-  div.append(el("button", { textContent: "Enviar respostas", onclick: () => send(answers) }));
-  return div;
-}
-
-function connectWs() {
-  if (state.ws) { state.ws.onclose = null; state.ws.close(); }
-  const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui?org=${state.org.id}`);
-  ws.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
-    if (m.type === "step" && state.project && m.data.projectId === state.project.id) { state.steps.set(m.data.stepId, m.data); renderSteps(); }
-    if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) loadLifecycle();
-  };
-  ws.onclose = () => setTimeout(() => state.org && connectWs(), 2000);
-  state.ws = ws;
-}
-
-$("ssoForm").onsubmit = (e) => { const o = e.target.elements.org; if (!o.value) o.disabled = true; };
-$("newProject").onsubmit = async (e) => {
-  e.preventDefault(); const f = new FormData(e.target);
-  try { await api("POST", O("/projects"), { key: f.get("key"), name: f.get("name") }); e.target.reset(); await loadProjects(); await loadMachines(); } catch (err) { say(err.message); }
-};
-$("newCode").onclick = async () => {
-  try {
-    const c = await api("POST", O("/pairing-codes"), {});
-    $("codeOut").replaceChildren("Na máquina: ", el("code", { textContent: `autopilot-agent pair ${c.serverUrl} ${c.code}` }), el("span", { className: "muted", textContent: " (10 minutos, uso único)" }));
-  } catch (err) { say(err.message); }
-};
-$("inviteForm").onsubmit = async (e) => {
-  e.preventDefault(); const f = new FormData(e.target);
-  try { const r = await api("POST", O("/invites"), { email: f.get("email"), role: f.get("role") });
-    $("inviteOut").replaceChildren("Envie este link (vale 7 dias): ", el("code", { textContent: r.inviteUrl })); e.target.reset(); } catch (err) { say(err.message); }
-};
-$("sendStep").onclick = async () => {
-  try { const s = await api("POST", O(`/projects/${state.project.id}/steps`), { type: $("typeSel").value, input: { description: $("desc").value } });
-    state.steps.set(s.stepId, s); renderSteps(); say(""); } catch (err) { say(err.message); }
-};
-
-if (loginError) { say(loginError); history.replaceState(null, "", "/"); }
-boot();
-</script>
+<script src="/js/app.js"></script>
 </body>
 </html>
