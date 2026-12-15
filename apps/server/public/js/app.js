@@ -30,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, claude: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), stepsTotal: 0, activity: { page: 1, ids: null, loading: false, error: null }, ws: null, route: null, pendingRefresh: false, openSteps: new Map() };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, claude: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), stepsTotal: 0, activity: { page: 1, ids: null, loading: false, error: null }, ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -1042,6 +1042,107 @@ function renderAsk(step, ask) {
     h("p", { class: "small muted", text: `Passo ${step.type}. Escolha uma opção ou escreva a resposta.` }), ...qs, h("div", {}, submit));
 }
 
+// ── Construction board ──
+// One glance at the moment of the project: what is being built, what waits, what is done. Details open on a click.
+const BOARD_COLS = [
+  { id: "todo", label: "A fazer", match: (t) => t.status === "todo" || t.status === "blocked" },
+  { id: "doing", label: "Fazendo", match: (t) => t.status === "doing" },
+  { id: "review", label: "Em revisão", match: (t) => t.status === "review" },
+  { id: "done", label: "Pronto", match: (t) => t.status === "done" },
+];
+function constructionMoment(rel, ms, tasks, l) {
+  if (!rel) return null;
+  const mine = l.openCheckpoint && l.openCheckpoint.kind === "release";
+  if (rel.releaseStatus === "awaiting_approval") return { tone: "attention", ic: "hand", text: mine ? "A release espera sua aprovação" : "A release espera aprovação" };
+  if (rel.releaseStatus === "reviewing") return { tone: "info", ic: "gauge", text: "Revisando a release antes da aprovação" };
+  if (rel.releaseStatus === "finalizing") return { tone: "info", ic: "tag", text: "Publicando a release" };
+  if (rel.releaseStatus === "released") return { tone: "success", ic: "check-circle", text: `Release ${rel.releaseSeq} publicada` };
+  if (l.project.engine === "blocked") return { tone: "danger", ic: "alert", text: "Construção parada: veja o que precisa de você" };
+  if (ms && ms.milestoneStatus === "qa") return { tone: "info", ic: "gauge", text: `Gate de qualidade de ${ms.label || "marco"} · ${ms.milestone}` };
+  const doing = tasks.filter((t) => t.status === "doing");
+  if (doing.length) return { tone: "info", ic: "activity", text: `Construindo ${doing.length === 1 ? doing[0].title : `${doing.length} tarefas`}` };
+  return { tone: "muted", ic: "clock", text: "Esperando a próxima tarefa" };
+}
+function taskDialog(t, l) {
+  let d = $("taskDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "taskDialog", "aria-labelledby": "taskDialogTitle" }); document.body.append(d); }
+  const rows = [
+    ["Estado", badge(t.status, TASK[t.status] || t.status)],
+    ["Marco", h("span", { text: `${t.label || ""} ${t.milestone}`.trim() })],
+    ["Classe · estimativa", h("span", { text: `${t.class} · ${t.estimate || "–"}` })],
+    (t.dependsOn || []).length ? ["Depende de", h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
+    t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
+    t.blockedReason ? ["Por que parou", h("span", { text: t.blockedReason })] : null,
+  ].filter(Boolean);
+  const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: "Critérios de aceite" }),
+    h("ul", { class: "md" }, ...t.acceptance.map((a) => h("li", {}, mdInline(typeof a === "string" ? a : a.text || a.criterion || JSON.stringify(a)))))) : null;
+  const close = btn("Fechar", () => d.close(), { variant: "secondary" });
+  d.replaceChildren(h("div", { class: "dialog-body" },
+    h("div", {}, h("span", { class: "xs muted mono", text: t.key }), h("h2", { id: "taskDialogTitle", text: t.title })),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc),
+    h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"), close));
+  d.showModal(); close.focus();
+}
+function boardCard(t, l) {
+  const blocked = t.status === "blocked";
+  return h("li", {}, h("button", { type: "button", class: `bcard${blocked ? " bcard-blocked" : ""}${t.status === "doing" ? " bcard-doing" : ""}`, onclick: () => taskDialog(t, l),
+    "aria-label": `${t.key}: ${t.title}${blocked ? " (bloqueada)" : ""}. Ver detalhes` },
+    h("span", { class: "bcard-title", text: t.title }),
+    h("span", { class: "bcard-meta" }, h("span", { class: "mono", text: t.key }),
+      t.kind === "fix" ? h("span", { class: "bcard-tag", text: "correção" }) : null,
+      blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), "bloqueada") : null,
+      t.status === "doing" ? h("span", { class: "spinner", "aria-hidden": "true" }) : null)));
+}
+function constructionBoard(l) {
+  const tasks = l.plan.filter((t) => t.key);
+  if (!tasks.length) return null;
+  const releases = [...new Set(l.plan.map((t) => t.releaseSeq))];
+  const relSeq = releases.find((r) => l.plan.some((t) => t.releaseSeq === r && t.releaseStatus !== "released")) ?? releases[releases.length - 1];
+  const relRows = l.plan.filter((t) => t.releaseSeq === relSeq);
+  const rel = relRows[0];
+  const milestones = [];
+  for (const t of relRows) if (!milestones.some((m) => m.milestoneSeq === t.milestoneSeq)) milestones.push(t);
+  const cur = milestones.find((m) => m.milestoneStatus === "active" || m.milestoneStatus === "qa") || milestones.find((m) => m.milestoneStatus !== "closed") || milestones[milestones.length - 1];
+  const scope = state.boardScope === "release" ? "release" : "milestone";
+  const shown = relRows.filter((t) => t.key && (scope === "release" || t.milestoneSeq === cur.milestoneSeq));
+  const relTasks = relRows.filter((t) => t.key);
+  const done = relTasks.filter((t) => t.status === "done").length;
+  const pct = relTasks.length ? Math.round((done / relTasks.length) * 100) : 0;
+  const moment = constructionMoment(rel, cur, shown, l);
+
+  const journey = h("ol", { class: "journey", "aria-label": `Marcos da release ${relSeq}` }, ...milestones.map((m) => {
+    const st = m.milestoneStatus === "closed" ? "done" : m === cur ? "current" : "todo";
+    return h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
+      st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
+      st === "current" ? h("span", { class: "jname", text: m.milestone }) : null);
+  }));
+  const scopePick = h("div", { class: "segmented", role: "group", "aria-label": "Mostrar tarefas de" },
+    ...[["milestone", `Marco ${cur.label || ""}`.trim()], ["release", "Release inteira"]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(scope === id),
+      onclick: () => { state.boardScope = id; localStorage.setItem("autopilot.boardScope", id); scheduleRender(); } }, label)));
+  const cols = BOARD_COLS.map((c) => {
+    let items = shown.filter(c.match);
+    if (c.id === "todo") items = items.sort((a, b) => (b.status === "blocked") - (a.status === "blocked"));
+    const extra = c.id === "done" && items.length > 5 ? items.length - 5 : 0;
+    const list = c.id === "done" ? items.slice(-5) : items;
+    const qa = c.id === "review" && cur.milestoneStatus === "qa" && scope === "milestone" ? h("li", {}, h("a", { class: "bcard bcard-gate", href: `#/p/${state.project.id}/quality` },
+      h("span", { class: "bcard-title" }, icon("gauge", "icon-sm"), " Gate de qualidade"), h("span", { class: "bcard-meta", text: cur.fixRound ? `${cur.fixRound} rodada(s) de correção` : "testes e revisão do marco" }))) : null;
+    return h("section", { class: `bcol bcol-${c.id}`, "aria-label": `${c.label}: ${items.length}` },
+      h("h3", { class: "bcol-head" }, h("span", { text: c.label }), h("span", { class: "bcol-count num", text: String(items.length + (qa ? 1 : 0)) })),
+      items.length || qa ? h("ul", { class: "bcol-list" }, qa, ...list.map((t) => boardCard(t, l)),
+        extra ? h("li", {}, h("a", { class: "bcol-more small", href: `#/p/${state.project.id}/backlog`, text: `e mais ${extra}` })) : null)
+        : h("p", { class: "bcol-empty xs muted", text: "Nada aqui" }));
+  });
+  return card({ class: "board-card" },
+    h("div", { class: "board-head" },
+      h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("span", { class: "eyebrow", text: `Release ${relSeq} · ${rel.release}` }),
+        h("h2", { class: `moment moment-${moment.tone}` }, icon(moment.ic), h("span", { text: moment.text }))),
+      scopePick),
+    h("div", { class: "board-progress" }, journey,
+      h("div", { class: "row-between xs muted" }, h("span", { text: `${done} de ${relTasks.length} tarefas prontas na release` }), h("span", { class: "num", text: `${pct}%` })),
+      h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progresso da release" }, h("span", { style: `width:${pct}%` }))),
+    h("div", { class: "board" }, ...cols));
+}
+
 // ── Tab: overview ──
 function tabOverview(l) {
   const pid = state.project.id, pr = l.project;
@@ -1068,6 +1169,9 @@ function tabOverview(l) {
   }
   const out = [];
   if (cred) out.push(cred);
+  // In construction the board comes first: the moment of the project at a glance.
+  const board = constructionBoard(l);
+  if (board) out.push(board);
   if (queue) out.push(queue);
   if (now) out.push(now);
   // Stage tracks: current phase open, others behind a disclosure.
@@ -1416,6 +1520,8 @@ function describeCommand(cmd) {
     [/\b(vitest|jest|pytest|mocha|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|\btest\b)/, "Rodou os testes", "Rodando os testes", "gauge"],
     [/\b(tsc|build|compile|make|cargo build|go build|webpack|vite build)\b/, "Compilou o projeto", "Compilando o projeto", "layers"],
     [/\b(npm|pnpm|yarn|pip|bundle|go mod|cargo) (install|i|add|ci|get|download)\b|\bpnpm install\b/, "Instalou dependências", "Instalando dependências", "plus"],
+    [/\b(npm|pnpm|yarn|bun) (run )?(dev|start|serve|preview)\b|\b(vite|next dev|uvicorn|flask run|rails s|python -m http\.server)\b/, "Subiu o servidor de desenvolvimento", "Servidor de desenvolvimento", "server"],
+    [/\b(watch|--watch|nodemon)\b/, "Acompanhou mudanças nos arquivos", "Acompanhando mudanças nos arquivos", "refresh"],
     [/\b(eslint|prettier|lint|ruff|black|gofmt)\b/, "Conferiu o estilo do código", "Conferindo o estilo do código", "check"],
     [/^git push\b/, "Enviou ao repositório remoto", "Enviando ao repositório remoto", "branch"],
     [/^git (commit|add)\b/, "Registrou mudanças no git", "Registrando mudanças no git", "branch"],
@@ -1449,48 +1555,85 @@ function describeTool(text) {
 }
 const GROUP_DONE = { read: (n) => `Leu ${n} arquivos`, change: (n) => `Alterou ${n} arquivos`, search: (n) => `Fez ${n} buscas`, follow: (n) => `Acompanhou um comando ${n} vezes` };
 
-/** Turns raw events into a short story: actions (grouped), Claude's notes, problems and the totals. */
+/** Turns raw events into a short story: actions (grouped), Claude's notes, problems and the totals.
+ * Also follows what runs beside the main line: subagents (their events carry "#<id> ") and commands in the background. */
 function summarizeEvents(events) {
   const items = [], open = [];
   const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0 };
+  const agents = new Map(), jobs = new Map();
   let finished = null;
+  const agentFor = (id) => {
+    let ag = agents.get(id);
+    if (!ag) { ag = { type: "agent", id, desc: "Subagente", status: "running", actions: [], open: [], note: null }; agents.set(id, ag); }
+    return ag;
+  };
+  const closeAction = (a, text) => {
+    if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
+    a.status = "ok";
+    let m;
+    if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text))) {
+      a.status = "bg"; a.job = m[1].replace(/\.$/, "");
+      jobs.set(a.job, { id: a.job, cmd: a.arg, desc: describeCommand(a.arg), status: "running", code: null, owner: a.owner || null });
+    } else if (a.followJob && jobs.has(a.followJob)) {
+      const j = jobs.get(a.followJob);
+      if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; }
+    } else if (a.killJob && jobs.has(a.killJob) && /^Parado/.test(text)) jobs.get(a.killJob).status = "killed";
+  };
   for (const e of events) {
+    let text = e.text || "", owner = null, m;
+    if ((m = /^#([A-Za-z0-9]{1,8}) /.exec(text))) { owner = m[1]; text = text.slice(m[0].length); }
+    const ag = owner ? agentFor(owner) : null;
     if (e.kind === "tool_use") {
-      const d = describeTool(e.text);
-      const a = { type: "action", ...d, status: "running", at: e.at };
+      if ((m = /^agent#([A-Za-z0-9]{1,8}): (.*)$/.exec(text))) {
+        const sub = agentFor(m[1]); sub.desc = m[2]; sub.at = e.at;
+        (ag ? ag.actions : items).push(sub);
+        continue;
+      }
+      const d = describeTool(text);
+      const a = { type: "action", ...d, status: "running", at: e.at, owner };
+      if (/^bash_output: /.test(text)) a.followJob = d.arg;
+      if (/^kill_shell: /.test(text)) a.killJob = d.arg;
+      if (ag) { ag.actions.push(a); ag.open.push(a); if (d.command) stats.commands++; continue; }
       if (d.command) stats.commands++; if (d.group === "read") stats.read++; if (d.group === "change") stats.changed.add(d.arg); if (d.group === "search") stats.searches++;
+      // Following a background command is shown on the command itself, not as a step of its own.
+      if (a.followJob) { open.push(a); continue; }
       const last = items[items.length - 1];
       if (d.group && last && last.type === "group" && last.group === d.group) { last.actions.push(a); }
       else if (d.group && last && last.type === "action" && last.group === d.group) { items[items.length - 1] = { type: "group", group: d.group, icon: d.icon, actions: [last, a] }; }
       else items.push(a);
       open.push(a);
     } else if (e.kind === "tool_result") {
-      const a = open.shift();
-      if (!a) continue;
-      if (/^falhou/.test(e.text)) { a.status = "fail"; a.detail = e.text.replace(/^falhou:?\s*/, "") || null; stats.failures++; }
-      else a.status = "ok";
+      if ((m = /^agent#([A-Za-z0-9]{1,8}) (ok|falhou)(?::\s*(.*))?/s.exec(text))) {
+        const sub = agentFor(m[1]); sub.status = m[2] === "ok" ? "ok" : "fail"; sub.detail = m[3] || null;
+        if (sub.status === "fail") stats.failures++;
+        continue;
+      }
+      const a = ag ? ag.open.shift() : open.shift();
+      if (a) closeAction(a, text);
     } else if (e.kind === "stderr") {
       const a = open[0] || items.filter((x) => x.type === "action" && x.command).pop();
-      if (a) a.stderr = ((a.stderr || "") + e.text).split("\n").filter((l) => l.trim()).slice(-3).join("\n");
+      if (a) a.stderr = ((a.stderr || "") + text).split("\n").filter((l) => l.trim()).slice(-3).join("\n");
     } else if (e.kind === "assistant_text") {
+      if (ag) { ag.note = text; continue; }
       const last = items[items.length - 1];
-      if (last && last.type === "note") last.text = e.text; else items.push({ type: "note", text: e.text });
+      if (last && last.type === "note") last.text = text; else items.push({ type: "note", text });
     } else if (e.kind === "log") {
-      const t = e.text;
-      let m;
+      const t = text;
       if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: "Uma pessoa precisava autorizar este comando, e ele não rodou", detail: m[1].replace(/^bash: /, "") });
       else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: "A API do Claude falhou e foi tentada de novo", detail: t });
       else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", tone: "warning", text: "Ferramentas remotas indisponíveis", detail: t });
       else if (/^assistant error/.test(t)) items.push({ type: "problem", text: "O Claude relatou um erro", detail: t });
     } else if (e.kind === "status") {
-      const m = /^Claude finished: (\w+) after (\d+) turn\(s\), (\d+) s, US\$ ([\d.]+)/.exec(e.text);
-      if (m) finished = { ok: m[1] === "success", turns: Number(m[2]), seconds: Number(m[3]), cost: Number(m[4]) };
+      const f = /^Claude finished: (\w+) after (\d+) turn\(s\), (\d+) s, US\$ ([\d.]+)/.exec(text);
+      if (f) finished = { ok: f[1] === "success", turns: Number(f[2]), seconds: Number(f[3]), cost: Number(f[4]) };
     }
   }
   for (const it of items) if (it.type === "group") it.status = it.actions.some((a) => a.status === "fail") ? "fail" : it.actions.some((a) => a.status === "running") ? "running" : "ok";
-  return { items, stats, finished };
+  return { items, stats, finished, agents: [...agents.values()], jobs: [...jobs.values()] };
 }
 function itemTitle(it) {
+  if (it.type === "agent") return it.status === "running" ? `Subagente trabalhando: ${it.desc}` : it.status === "fail" ? `Subagente falhou: ${it.desc}` : `Subagente concluiu: ${it.desc}`;
+  if (it.status === "bg") return `${it.done} em segundo plano`;
   if (it.type === "group") {
     const n = it.actions.length;
     return it.status === "running" ? it.actions[n - 1].doing : GROUP_DONE[it.group](n);
@@ -1499,12 +1642,48 @@ function itemTitle(it) {
   return it.status === "fail" ? `${it.done}: falhou` : it.done;
 }
 const STATUS_ICON = { ok: "check-circle", fail: "x-circle", running: "pulse" };
+const JOB_STATE = { running: "rodando", ok: "terminou", fail: "falhou", killed: "parado" };
+/** A subagent in the story: its task, where it stands, and (opened) every action it took. */
+function agentItem(it, live) {
+  const status = it.status === "running" && !live ? "stopped" : it.status;
+  const doing = [...it.actions].reverse().find((a) => a.status === "running");
+  const n = it.actions.length;
+  const body = h("ol", { class: "timeline timeline-sub" }, ...it.actions.map((a) => a.type === "agent" ? agentItem(a, live) : timelineItem(a, live)));
+  const summary = h("span", { class: "tl-sub-sum" }, `${n} ${n === 1 ? "ação" : "ações"}`, doing && status === "running" ? ` · agora: ${doing.doing}` : "");
+  return h("li", { class: `tl-item tl-agent tl-${status}` },
+    h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon("users", "icon-sm")),
+    h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, itemTitle(it), status === "stopped" ? h("span", { class: "tl-stopped", text: "interrompido" }) : null),
+      it.note && status !== "running" ? h("div", { class: "tl-say md" }, mdBlocks(it.note)) : null,
+      it.status === "fail" && it.detail ? h("p", { class: "tl-meta tl-fail-detail mono", text: it.detail }) : null,
+      n ? (() => { const d = disclosure(summary, body, { open: state.openAgents.has(it.id) }); d.addEventListener("toggle", () => { if (d.open) state.openAgents.add(it.id); else state.openAgents.delete(it.id); }); return d; })() : h("p", { class: "xs muted", text: status === "running" ? "Começando…" : "Nenhuma ação registrada." })),
+    status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
+}
+/** What runs beside the main line right now, or ran in this step: subagents and background commands, with their state. */
+function parallelPanel(sum, live) {
+  const rows = [];
+  for (const ag of sum.agents) {
+    const st = ag.status === "running" && !live ? "stopped" : ag.status;
+    rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon(st === "ok" ? "check-circle" : st === "fail" ? "x-circle" : "minus-circle", "icon-sm"),
+      h("span", { class: "par-main" }, h("span", { class: "small", text: ag.desc }), h("span", { class: "xs muted", text: `Subagente · ${{ running: "trabalhando", ok: "concluído", fail: "falhou", stopped: "interrompido" }[st]} · ${ag.actions.length} ${ag.actions.length === 1 ? "ação" : "ações"}` }))));
+  }
+  for (const j of sum.jobs) {
+    const st = j.status === "running" && !live ? "unknown" : j.status;
+    rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
+      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? "Comando" : j.desc.doing }), h("span", { class: "xs muted mono", title: j.cmd, text: j.cmd }),
+        h("span", { class: "xs muted", text: `Segundo plano · ${st === "unknown" ? "sem notícia desde o fim do passo" : JOB_STATE[st]}${j.code && j.code !== "0" ? ` (saída ${j.code})` : ""}` }))));
+  }
+  if (!rows.length) return null;
+  const running = sum.agents.filter((a) => a.status === "running").length + sum.jobs.filter((j) => j.status === "running").length;
+  return h("section", { class: "parallel", "aria-label": "Em paralelo" },
+    h("p", { class: "eyebrow", text: live && running ? `Em paralelo agora · ${running}` : "Em paralelo neste passo" }), h("ul", { class: "par-list" }, ...rows));
+}
 function timelineItem(it, live) {
+  if (it.type === "agent") return agentItem(it, live);
   if (it.type === "note") return h("li", { class: "tl-item tl-note" }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("sparkle", "icon-sm")),
     h("div", { class: "tl-body" }, h("div", { class: "tl-say md" }, mdBlocks(it.text))));
   if (it.type === "problem") return h("li", { class: `tl-item tl-problem tl-${it.tone || "danger"}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("alert", "icon-sm")),
     h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: it.text }), it.detail ? h("p", { class: "tl-meta mono", text: it.detail }) : null));
-  const status = it.status === "running" && !live ? "stopped" : it.status;
+  const status = it.status === "running" && !live ? "stopped" : it.status === "bg" ? "ok" : it.status;
   const meta = [];
   if (it.type === "group") meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
     it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
@@ -1523,6 +1702,8 @@ function statChips(sum, s) {
   if (st.read) chips.push([`${st.read} ${st.read === 1 ? "arquivo lido" : "arquivos lidos"}`, "file"]);
   if (st.changed.size) chips.push([`${st.changed.size} ${st.changed.size === 1 ? "arquivo alterado" : "arquivos alterados"}`, "file"]);
   if (st.searches) chips.push([`${st.searches} ${st.searches === 1 ? "busca" : "buscas"}`, "list"]);
+  if (sum.agents.length) chips.push([`${sum.agents.length} ${sum.agents.length === 1 ? "subagente" : "subagentes"}`, "users"]);
+  if (sum.jobs.length) chips.push([`${sum.jobs.length} em segundo plano`, "clock"]);
   if (st.failures) chips.push([`${st.failures} ${st.failures === 1 ? "falha" : "falhas"} no caminho`, "alert"]);
   if (sum.finished) chips.push([`US$ ${sum.finished.cost.toFixed(2).replace(".", ",")}`, "tag"]);
   if (!chips.length) return null;
@@ -1540,7 +1721,7 @@ function fillTimeline(box, s) {
   const limit = Number(box.dataset.tail) || 0;
   const items = limit ? sum.items.slice(-limit) : sum.items;
   const hidden = sum.items.length - items.length;
-  const kids = [statChips(sum, s)];
+  const kids = [statChips(sum, s), parallelPanel(sum, live)];
   if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? "Esperando a máquina começar…" : "Nenhuma ação registrada." }));
   else kids.push(h("ol", { class: "timeline", "aria-label": `O que ${stepLabel(s)} fez` },
     hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? "etapa anterior" : "etapas anteriores"}` }))) : null,

@@ -63,10 +63,25 @@ export function outputSchema(output: z.ZodType) {
 export function toolSummary(name: string, input: unknown) {
   if (!input || typeof input !== "object") return name;
   const o = input as Record<string, unknown>;
-  const main = o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.description ?? o.prompt;
+  const main = o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
   if (typeof main !== "string") return name;
   const line = main.replace(/\s+/g, " ").trim();
   return `${name}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
+}
+
+/** Claude Code's tools that start a subagent. */
+export const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
+/** A short, stable id for a tool call (the last 8 characters of its id). */
+export const shortId = (id: string) => id.replace(/[^A-Za-z0-9]/g, "").slice(-8);
+/** The tag in front of what a subagent does: "#<id> ", empty for the main agent. */
+export const subTag = (parent: string | null | undefined) => (parent ? `#${shortId(parent)} ` : "");
+/** A subagent starting: "agent#<id>: <description> (<type>)". */
+export function agentSummary(id: string, input: unknown) {
+  const o = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const what = typeof o.description === "string" ? o.description : typeof o.prompt === "string" ? o.prompt : "subagente";
+  const type = typeof o.subagent_type === "string" && o.subagent_type !== "general-purpose" ? ` (${o.subagent_type})` : "";
+  const line = what.replace(/\s+/g, " ").trim();
+  return `agent#${shortId(id)}: ${line.length > 160 ? `${line.slice(0, 160)}…` : line}${type}`;
 }
 
 /**
@@ -149,19 +164,25 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           }
         } else if (msg.type === "assistant") {
           if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
+          // What a subagent does is tagged with the agent's id ("#ab12cd34 read: …"), so the page can group it under that agent.
+          const sub = subTag(msg.parent_tool_use_id);
           for (const block of msg.message.content) {
-            if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", block.text);
+            if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", sub + block.text);
             if (block.type === "tool_use") {
               const name = shortName(block.name) ?? block.name;
               toolNames.set(block.id, name);
-              ctx.emit("tool_use", toolSummary(name, block.input));
+              if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_use", sub + agentSummary(block.id, block.input));
+              else ctx.emit("tool_use", sub + toolSummary(name, block.input));
             }
           }
         } else if (msg.type === "user" && Array.isArray(msg.message.content)) {
+          const sub = subTag(msg.parent_tool_use_id);
           for (const block of msg.message.content) {
             if (block.type !== "tool_result") continue;
             const name = toolNames.get(block.tool_use_id) ?? "";
-            ctx.emit("tool_result", resultSummary(name, resultText(block.content), block.is_error === true));
+            const isError = block.is_error === true;
+            if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_result", `${sub}agent#${shortId(block.tool_use_id)} ${isError ? `falhou: ${resultText(block.content).slice(0, 500)}` : "ok"}`);
+            else ctx.emit("tool_result", sub + resultSummary(name, resultText(block.content), isError));
           }
         } else if (msg.type === "result") {
           const usage = { costUsd: msg.total_cost_usd, durationMs: msg.duration_ms, turns: msg.num_turns };
