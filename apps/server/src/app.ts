@@ -19,6 +19,7 @@ import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerClaudeCredentialRoutes } from "./routes/claude-credential.js";
+import { registerNotificationRoutes } from "./routes/notifications.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
@@ -52,7 +53,11 @@ export interface ServerOptions {
    * Absent: the page says updates are unavailable. `restart` defaults to
    * restarting this process (update/restart.ts).
    */
-  updates?: Omit<UpdaterOptions, "restart"> & { restart?: () => Promise<void> | void };
+  updates?: Omit<UpdaterOptions, "restart"> & {
+    restart?: () => Promise<void> | void;
+    /** Looks for a new version on the remote this often, so the bell can tell administrators. 0 or absent: only when someone checks. */
+    checkEveryMs?: number;
+  };
   /**
    * 32-byte key that encrypts secrets stored in the database (the Claude
    * subscription token). Default: a fresh key, so secrets saved by another
@@ -180,6 +185,7 @@ export async function buildServer(opts: ServerOptions) {
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
   registerClaudeCredentialRoutes(ctx);
+  registerNotificationRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
@@ -193,7 +199,34 @@ export async function buildServer(opts: ServerOptions) {
     socket.on("close", () => ui.delete(client));
   });
 
-  app.addHook("onClose", async () => relay.close());
+  // Looks for a new version now and then; when there is one, the administrators' bells reload.
+  let checkTimer: NodeJS.Timeout | undefined;
+  const everyMs = opts.updates?.checkEveryMs ?? 0;
+  if (updater?.enabled && everyMs > 0) {
+    let lastTarget: string | null = null;
+    const checkNow = async () => {
+      if (updater.busy) return;
+      try {
+        const c = await updater.check();
+        if (c.behind > 0 && c.target !== lastTarget) {
+          const text = JSON.stringify({ type: "notifications" });
+          for (const t of ui) if (t.user.isAdmin) t.ws.send(text);
+        }
+        lastTarget = c.target;
+      } catch (e) {
+        app.log.warn({ err: e }, "periodic update check failed");
+      }
+    };
+    checkTimer = setTimeout(function tick() {
+      void checkNow().finally(() => { checkTimer = setTimeout(tick, everyMs); checkTimer.unref(); });
+    }, Math.min(60_000, everyMs));
+    checkTimer.unref();
+  }
+
+  app.addHook("onClose", async () => {
+    clearTimeout(checkTimer);
+    await relay.close();
+  });
   return { app, relay, engine, updater, credentials };
 }
 

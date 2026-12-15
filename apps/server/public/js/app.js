@@ -208,7 +208,7 @@ function mdView(text, { maxHeight } = {}) {
 // ── Feedback ──
 function toast(text, kind = "success", detail) {
   const t = h("div", { class: "toast", "data-kind": kind, role: kind === "error" ? "alert" : "status" },
-    icon(kind === "error" ? "alert" : "check-circle"),
+    icon(kind === "error" ? "alert" : kind === "attention" ? "bell" : "check-circle"),
     h("div", { class: "toast-body" }, text, detail ? h("div", { class: "toast-detail", text: detail }) : null),
     btn("", () => t.remove(), { variant: "ghost", size: "sm", ic: "x", ariaLabel: "Fechar aviso" }));
   $("toasts").append(t);
@@ -294,6 +294,7 @@ async function boot() {
   try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
   await refreshClaudeStatus();
   connectWs();
+  bellStart();
   route();
 }
 
@@ -2031,6 +2032,7 @@ function connectWs() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === "step" || m.type === "lifecycle") dashboardPoke();
+    bellPoke(m);
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
       if (!before) state.stepsTotal += 1;
