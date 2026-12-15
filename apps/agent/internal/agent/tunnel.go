@@ -201,6 +201,8 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 			for _, m := range pending {
 				t.deliver(m)
 			}
+			// Tells the server at once what still runs here (it may have restarted meanwhile).
+			t.deliver(t.heartbeatNow())
 		case "tool.call":
 			go t.runCall(sctx, f.Payload, f.Sig)
 		case "tool.cancel":
@@ -217,6 +219,16 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 
 func nowMs() float64 { return float64(time.Now().UnixNano()) / 1e6 }
 
+func (t *Tunnel) heartbeatNow() heartbeatMsg {
+	t.mu.Lock()
+	calls := make([]string, 0, len(t.running))
+	for id := range t.running {
+		calls = append(calls, id)
+	}
+	t.mu.Unlock()
+	return heartbeatMsg{Type: "heartbeat", RunningCalls: len(calls), Calls: calls, Jobs: t.Ops.RunningJobs()}
+}
+
 func (t *Tunnel) heartbeat(ctx context.Context, c *websocket.Conn, sec int) {
 	tick := time.NewTicker(time.Duration(sec) * time.Second)
 	defer tick.Stop()
@@ -225,10 +237,7 @@ func (t *Tunnel) heartbeat(ctx context.Context, c *websocket.Conn, sec int) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			t.mu.Lock()
-			n := len(t.running)
-			t.mu.Unlock()
-			if t.send(ctx, c, heartbeatMsg{Type: "heartbeat", RunningCalls: n}) != nil {
+			if t.send(ctx, c, t.heartbeatNow()) != nil {
 				return
 			}
 		}

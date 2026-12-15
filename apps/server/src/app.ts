@@ -42,6 +42,8 @@ export interface ServerOptions {
   executors?: Executors;
   maxConcurrentSteps?: number;
   reconnectGraceMs?: number;
+  /** How long a question waits for a person before its step times out. */
+  askTimeoutMs?: number;
   /**
    * Updating the server from its git remote on the administration page.
    * Absent: the page says updates are unavailable. `restart` defaults to
@@ -97,6 +99,7 @@ export async function buildServer(opts: ServerOptions) {
     signingKey,
     maxConcurrentSteps: opts.maxConcurrentSteps,
     reconnectGraceMs: opts.reconnectGraceMs,
+    askTimeoutMs: opts.askTimeoutMs,
   });
   const engine: Engine = new Engine({
     db,

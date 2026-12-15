@@ -88,6 +88,7 @@ func (c *capture) take() string {
 }
 
 type job struct {
+	stepID  *string
 	cmd     *exec.Cmd
 	stdout  *capture
 	stderr  *capture
@@ -114,7 +115,7 @@ func exitCode(err error, cmd *exec.Cmd) (*int, *string) {
 	return &c, nil
 }
 
-func (o *Ops) exec(ctx context.Context, a *ExecArgs, onOutput OutputFunc) (*ExecResult, error) {
+func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput OutputFunc) (*ExecResult, error) {
 	cwd, err := o.checkPath(a.Cwd)
 	if err != nil {
 		return nil, err
@@ -197,7 +198,7 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, onOutput OutputFunc) (*Exec
 	}
 
 	if a.Background {
-		j := &job{cmd: cmd, stdout: stdout, stderr: stderr, done: make(chan struct{}), running: true}
+		j := &job{stepID: stepID, cmd: cmd, stdout: stdout, stderr: stderr, done: make(chan struct{}), running: true}
 		stdout.out, stderr.out = nil, nil
 		go func() {
 			err := cmd.Wait()
@@ -276,6 +277,19 @@ func (o *Ops) jobKill(a *JobArgs) map[string]bool {
 	}
 	killTree(j.cmd)
 	return map[string]bool{"killed": true}
+}
+
+// RunningJobs lists the background commands still running, with the step that started each.
+func (o *Ops) RunningJobs() []jobInfo {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := []jobInfo{}
+	for id, j := range o.jobs {
+		if j.running {
+			out = append(out, jobInfo{JobID: id, StepID: j.stepID})
+		}
+	}
+	return out
 }
 
 // KillJobs stops every background command (the agent is stopping).

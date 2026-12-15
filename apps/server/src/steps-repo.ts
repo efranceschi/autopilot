@@ -1,12 +1,13 @@
 import type { Client } from "./db/db.js";
 
-export const FINAL_STATES = ["succeeded", "failed", "cancelled"];
+export const FINAL_STATES = ["succeeded", "failed", "cancelled", "timed_out"];
+export type FinalState = "succeeded" | "failed" | "cancelled" | "timed_out";
 
 /** A step as the API and the web page see it. Caller must be inside the step's project. */
 export async function loadStep(c: Client, stepId: string) {
   const s = (
     await c.query(
-      `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.attempt, s.input, s.state,
+      `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.attempt, s.input, s.state,
               s.output, s.error, s.usage, s.created_by, s.created_at, s.finished_at
          FROM steps s JOIN projects p ON p.id = s.project_id WHERE s.id = $1`,
       [stepId],
@@ -27,6 +28,8 @@ export async function loadStep(c: Client, stepId: string) {
     projectKey: s.project_key as string,
     machineId: s.machine_id as string,
     type: s.type as string,
+    /** Lifecycle stage the step belongs to; null for a step sent by hand. */
+    stage: (s.stage as string | null) ?? null,
     attempt: s.attempt as number,
     input: s.input,
     state: s.state as string,
