@@ -13,7 +13,7 @@ const ISSUE = { open: "na fila", scheduled: "agendada", done: "resolvida", rejec
 const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
 const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
 const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "baixa" };
-const STEP_STATE = { queued: "na fila", dispatched: "enviado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
+const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
   ["overview", "Visão geral", "layers"], ["backlog", "Backlog", "list"], ["quality", "Qualidade", "gauge"],
   ["issues", "Issues", "bug"], ["activity", "Atividade", "activity"], ["settings", "Configurações", "settings"],
@@ -21,7 +21,7 @@ const TABS = [
 
 // Tone + icon for every status we show. A status is never color alone.
 const TONE = {
-  done: ["success", "check-circle"], released: ["success", "check-circle"], closed: ["success", "check-circle"], passed: ["success", "check-circle"],
+  done: ["success", "check-circle"], succeeded: ["success", "check-circle"], released: ["success", "check-circle"], closed: ["success", "check-circle"], passed: ["success", "check-circle"],
   running: ["info", "pulse"], doing: ["info", "pulse"], building: ["info", "pulse"], active: ["info", "pulse"], finalizing: ["info", "pulse"], dispatched: ["info", "pulse"],
   waiting: ["accent", "hand"], awaiting_approval: ["accent", "hand"], review: ["warning", "clock"], reviewing: ["warning", "clock"], qa: ["warning", "gauge"],
   failed: ["danger", "x-circle"], blocked: ["danger", "alert"], notpassed: ["danger", "x-circle"], rejected: ["muted", "minus-circle"],
@@ -30,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false };
+const state = { me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map() };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -163,6 +163,7 @@ async function api(method, path, body) {
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
 const myRoles = () => (state.project && state.project.myRoles) || [];
 const canManage = () => isAdmin() || myRoles().includes("product_owner");
+const canRunSteps = () => isAdmin() || myRoles().some((r) => r === "developer" || r === "product_owner");
 const canReport = () => isAdmin() || myRoles().some((r) => r !== "viewer");
 const initials = (n) => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0].toUpperCase()).join("");
 const fmtDate = (d) => d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "";
@@ -638,22 +639,26 @@ function renderAsk(step, ask) {
 // ── Tab: overview ──
 function tabOverview(l) {
   const pid = state.project.id, pr = l.project;
+  // What runs right now comes first, also before the lifecycle starts (a diagnostic step).
+  const now = nowRunning();
+  const withNow = (x) => [now, x].filter(Boolean);
   if (pr.engine === "idle") {
-    if (!canManage()) return card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Um Product Owner ou administrador descreve a ideia e inicia a concepção."));
+    if (!canManage()) return withNow(card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Um Product Owner ou administrador descreve a ideia e inicia a concepção.")));
     const idea = h("textarea", { class: "textarea", rows: 6, required: true, minLength: 10 });
     const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado" }), h("option", { value: "unattended", text: "Autônomo" }));
     const preset = h("select", { class: "select" }, h("option", { value: "standard", text: "Padrão (corte 80)" }), h("option", { value: "prototype", text: "Protótipo (corte 70)" }), h("option", { value: "premium", text: "Premium (corte 88)" }));
     const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
-    return h("form", { class: "card stack", onsubmit: async (e) => {
+    return withNow(h("form", { class: "card stack", onsubmit: async (e) => {
       e.preventDefault();
       await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: idea.value, presence: presence.value, preset: preset.value }); await refreshLifecycle(); }, "Concepção iniciada.");
     } }, cardHead("Comece pela ideia"),
       h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
       field("Ideia da aplicação", idea, "O problema, quem usa e o que a aplicação precisa fazer."),
       h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
-      h("div", {}, submit));
+      h("div", {}, submit)));
   }
   const out = [];
+  if (now) out.push(now);
   // Stage tracks: current phase open, others behind a disclosure.
   const phases = ["conception", "planning"];
   const trackFor = (phase) => {
@@ -851,21 +856,127 @@ function tabIssues(l) {
   return out;
 }
 
+// ── Live console ──
+// A step's log as it happens: what Claude says, each tool it calls, and what
+// commands print on the machine, appended line by line without redrawing the page.
+const ACTIVE = new Set(["dispatched", "running", "waiting"]);
+const isActive = (s) => ACTIVE.has(s.state);
+const STEP_TYPE = { echo: "Teste de conexão", write_prd: "Escrever PRD", interview: "Entrevista", write_artifact: "Escrever documento", review_artifact: "Revisar documento", write_plan: "Escrever plano", implement_task: "Implementar tarefa", qa_gate: "Gate de qualidade", release_review: "Revisão da release", finalize_release: "Publicar release", deploy_release: "Deploy" };
+const stepLabel = (s) => STEP_TYPE[s.type] || s.type;
+const elapsed = (from, to) => {
+  const sec = Math.max(0, Math.round(((to ? new Date(to) : new Date()) - new Date(from)) / 1000));
+  return sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+};
+
+function consoleLine(e) {
+  switch (e.kind) {
+    case "stdout": case "stderr": return null; // joined into the output block
+    case "tool_use": {
+      const i = e.text.indexOf(": ");
+      return h("div", { class: "cl cl-tool" }, h("span", { class: "cl-tool-name", text: i > 0 ? e.text.slice(0, i) : e.text }), i > 0 ? h("span", { class: "cl-tool-arg", text: e.text.slice(i + 2) }) : null);
+    }
+    case "tool_result": return h("div", { class: `cl cl-result${/^falhou/.test(e.text) ? " cl-fail" : ""}`, text: e.text });
+    case "assistant_text": return h("div", { class: "cl cl-say", text: e.text });
+    case "log": return h("div", { class: `cl cl-log${/fail|error|denied|erro|falhou|recusad/i.test(e.text) ? " cl-fail" : ""}`, text: e.text });
+    default: return h("div", { class: "cl cl-status", text: e.text });
+  }
+}
+function appendToConsole(box, e) {
+  if (e.kind === "stdout" || e.kind === "stderr") {
+    let out = box.lastElementChild;
+    if (!out || !out.classList.contains("cl-out")) { out = h("pre", { class: "cl cl-out" }); box.append(out); }
+    const last = out.lastElementChild;
+    if (last && last.dataset.kind === e.kind) last.append(e.text);
+    else out.append(h("span", { "data-kind": e.kind, class: e.kind === "stderr" ? "cl-err" : null, text: e.text }));
+  } else {
+    const line = consoleLine(e);
+    if (line) box.append(line);
+  }
+  box.dataset.seq = String(e.seq);
+}
+const nearBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+/** The console of one step. `tail`: only the last N events (the overview's summary). */
+function liveConsole(s, { tail, tall } = {}) {
+  const box = h("div", { class: `console${tall ? " console-tall" : ""}`, role: "log", "aria-live": "off", "aria-label": `Execução de ${stepLabel(s)}`, "data-console": s.stepId, tabindex: "0" });
+  const events = tail ? s.events.slice(-tail) : s.events;
+  for (const e of events) appendToConsole(box, e);
+  if (!s.events.length) box.append(h("div", { class: "cl cl-status", text: isActive(s) ? "Esperando a máquina começar…" : "Sem registro." }));
+  // Opens at the end; keeps following new lines while the reader stays at the end.
+  box.dataset.follow = "1";
+  box.addEventListener("scroll", () => { box.dataset.follow = nearBottom(box) ? "1" : "0"; });
+  requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  return box;
+}
+/** A new line from the server: into the step and into every console showing it. */
+function onStepEvent(stepId, e) {
+  const s = state.steps.get(stepId);
+  if (!s || s.events.some((x) => x.seq === e.seq)) return;
+  s.events.push(e);
+  s.events.sort((a, b) => a.seq - b.seq);
+  for (const box of document.querySelectorAll(`[data-console="${stepId}"]`)) {
+    if (Number(box.dataset.seq || -1) > e.seq) continue;
+    const placeholder = box.querySelector(".cl-status:only-child");
+    if (placeholder && placeholder.textContent.startsWith("Esperando")) placeholder.remove();
+    appendToConsole(box, e);
+    if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight;
+  }
+  for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
+}
+/** What the step is doing now, in one line. */
+function lastAction(s) {
+  for (let i = s.events.length - 1; i >= 0; i--) {
+    const e = s.events[i];
+    if (e.kind === "tool_use") return e.text;
+    if (e.kind === "assistant_text") return e.text.split("\n")[0].slice(0, 160);
+    if (e.kind === "status") return e.text;
+  }
+  return "Começando…";
+}
+function stopButton(s) {
+  if (!canRunSteps() || !isActive(s)) return null;
+  const b = btn("Parar", async () => {
+    if (!(await confirmDialog({ title: "Parar este passo?", text: `${stepLabel(s)} será cancelado na máquina. O comando em andamento é interrompido.`, ok: "Parar" }))) return;
+    await act(b, () => api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/cancel`), "Pedido de parada enviado.");
+  }, { size: "sm", variant: "secondary", ic: "x" });
+  return b;
+}
+// The overview card: what runs right now, with the end of its console.
+function nowRunning() {
+  const active = [...state.steps.values()].filter(isActive).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  if (!active.length) return null;
+  const pid = state.project.id;
+  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), "Executando agora"),
+    h("a", { class: "btn btn-secondary btn-sm", href: `#/p/${pid}/activity` }, "Ver tudo em Atividade")));
+  for (const s of active.slice(0, 3)) {
+    c.append(h("div", { class: "stack-sm" },
+      h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
+        h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }), h("span", { class: "grow" }), stopButton(s)),
+      h("p", { class: "small muted now-last", "data-last": s.stepId, text: lastAction(s) }),
+      liveConsole(s, { tail: 200 })));
+  }
+  return c;
+}
+setInterval(() => { for (const el of document.querySelectorAll("[data-since]")) el.textContent = `há ${elapsed(el.dataset.since)}`; }, 1000);
+
 // ── Tab: activity ──
 function tabActivity() {
   const steps = [...state.steps.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!steps.length) return card({}, empty("activity", "Nenhum passo executado", "Cada passo que uma máquina executa (entrevista, documento, tarefa, gate) aparece aqui com o log."));
   const list = h("ul", { class: "list" });
   for (const s of steps.slice(0, 100)) {
-    const log = s.events.map((e) => `[${e.kind}] ${e.text}`).join("\n");
     const out = s.output !== undefined ? (s.output && s.output.prd_markdown ? s.output.prd_markdown : JSON.stringify(s.output, null, 2)) : "";
     const details = [];
     if (s.error) details.push(h("div", { class: "alert alert-danger" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "O passo falhou" }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }))));
-    if (log) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Log" }), codeBlock(log, { copy: false, log: true })));
+    details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), stopButton(s)), liveConsole(s, { tall: true })));
     if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Saída" }), codeBlock(out)));
-    const summary = h("span", { class: "row grow" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "mono small", text: s.type }),
-      h("span", { class: "xs muted", text: fmtDate(s.createdAt) }));
-    list.append(h("li", { style: "display:block" }, details.length ? disclosure(summary, details) : h("div", { class: "row", style: "min-height:var(--control-md);padding:0 var(--space-3)" }, summary)));
+    const took = isActive(s) ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
+    const summary = h("span", { class: "row grow" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
+      h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took);
+    // Running steps open by themselves; what the reader opens or closes stays so across live updates.
+    const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : isActive(s);
+    const d = disclosure(summary, details, { open });
+    d.addEventListener("toggle", () => state.openSteps.set(s.stepId, d.open));
+    list.append(h("li", { style: "display:block" }, d));
   }
   return card({ class: "card-flush" }, cardHead("Passos recentes", h("span", { class: "xs muted", text: `${steps.length} no total` })), list);
 }
@@ -956,6 +1067,7 @@ function connectWs() {
       if (m.data.asks.some((a) => !a.answered) && !(before && before.asks.some((a) => !a.answered))) announce("Nova pergunta aguardando você.");
       scheduleRender();
     }
+    if (m.type === "step_event" && state.project && m.projectId === state.project.id) onStepEvent(m.stepId, m.event);
     if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) refreshLifecycle();
   };
   ws.onclose = () => { setLive(false); setTimeout(() => state.me && connectWs(), 2000); };

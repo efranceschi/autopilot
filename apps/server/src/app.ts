@@ -91,6 +91,7 @@ export async function buildServer(opts: ServerOptions) {
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
     heartbeatSec: opts.heartbeatSec,
+    onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }).catch(() => {}),
     onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     executors: opts.executors ?? defaultExecutors(),
     signingKey,

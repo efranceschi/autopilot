@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import type { Executor } from "../src/runner/executor.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
@@ -16,7 +17,16 @@ const echo: Executor = async (ctx) => {
   const file = ctx.path.join(ctx.cwd, "nota.txt");
   await ctx.machine.call("write_file", { path: file, content: String(ctx.step.input.description ?? "") });
   const out: string[] = [];
-  const r = await ctx.machine.call("exec", { command: "cat nota.txt; echo; uname -s", cwd: ctx.cwd }, { onOutput: (_s, c) => out.push(c) });
+  const r = await ctx.machine.call(
+    "exec",
+    { command: "cat nota.txt; echo; uname -s; echo aviso >&2", cwd: ctx.cwd },
+    {
+      onOutput: (stream, c) => {
+        out.push(c);
+        ctx.emit(stream, c);
+      },
+    },
+  );
   let refused = "";
   try {
     await ctx.machine.call("read_file", { path: "/etc/hostname" });
@@ -56,6 +66,15 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     tunnel.start();
     await until(() => srv.relay.isOnline(cfg.agentId));
 
+    // A page open on the project gets each log line as it happens.
+    const page = new WebSocket(`${srv.base.replace(/^http/, "ws")}/v1/ui`, { headers: { cookie: owner.cookie } });
+    const live: { kind: string; text: string }[] = [];
+    page.on("message", (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === "step_event") live.push(m.event);
+    });
+    await new Promise((r) => page.once("open", r));
+
     const created = await owner.post(`/api/projects/${projectId}/steps`, { type: "echo", input: { description: "olá" } });
     const path = `/api/projects/${projectId}/steps/${created.body.stepId}`;
     const done = await until(async () => {
@@ -67,6 +86,13 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     expect(done.output.streamed).toContain("olá");
     expect(done.output.refused).toMatch(/outside the folders allowed/);
     expect(readFileSync(join(root, "notas", "nota.txt"), "utf8")).toBe("olá");
+    // Command output is stored per stream and reached the page while the step ran.
+    const stored = (k: string) => done.events.filter((e: { kind: string }) => e.kind === k).map((e: { text: string }) => e.text).join("");
+    expect(stored("stdout")).toMatch(/^olá\n\w+\n$/);
+    expect(stored("stderr")).toBe("aviso\n");
+    await until(() => live.some((e) => e.kind === "stderr"));
+    expect(live.filter((e) => e.kind === "stdout").map((e) => e.text).join("")).toBe(stored("stdout"));
+    page.close();
     const audit = readFileSync(join(cfg.home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(audit.map((a) => [a.op, a.ok])).toEqual([["workspace", true], ["write_file", true], ["exec", true], ["read_file", false]]);
   });

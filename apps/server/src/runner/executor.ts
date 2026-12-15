@@ -2,7 +2,14 @@ import { posix, win32 } from "node:path";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
 
-export type EventKind = "status" | "assistant_text" | "tool_use" | "log";
+/**
+ * What a step tells the people watching it. `stdout`/`stderr` is what a command
+ * prints on the machine, as it prints it; `tool_result` is a tool's answer, cut short.
+ */
+export type EventKind = "status" | "assistant_text" | "tool_use" | "tool_result" | "stdout" | "stderr" | "log";
+
+/** Kinds that arrive in many small pieces: the relay joins them before storing. */
+export const STREAM_KINDS: readonly EventKind[] = ["stdout", "stderr"];
 
 export interface AskAnswer {
   answers: Record<string, string>;

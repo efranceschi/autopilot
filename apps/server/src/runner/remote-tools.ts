@@ -166,8 +166,6 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
       },
       async (a) =>
         guard(async () => {
-          const chunks: string[] = [];
-          let size = 0;
           const r = await m.call(
             "exec",
             {
@@ -180,10 +178,8 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
             },
             {
               signal,
-              onOutput: (_s, c) => {
-                if (size < 4000) chunks.push(c);
-                size += c.length;
-              },
+              // Shown live on the step's page while the command runs.
+              onOutput: (stream, c) => ctx.emit(stream, c),
             },
           );
           if (r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Leia a saída com bash_output.`);

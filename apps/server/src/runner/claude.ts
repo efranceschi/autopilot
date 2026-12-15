@@ -11,7 +11,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
-import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools } from "./remote-tools.js";
+import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
   /** Claude Code tool names: Read, Write, Edit, Glob, Grep, Bash, AskUserQuestion. */
@@ -68,6 +68,21 @@ export function toolSummary(name: string, input: unknown) {
   return `${name}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
 }
 
+/**
+ * One line for the live console of what a tool answered. A command's output was
+ * already shown as it printed, so only how it ended is repeated.
+ */
+export function resultSummary(tool: string, content: string, isError: boolean) {
+  const t = content.trim();
+  if (tool === "bash") {
+    const end = t.split("\n").at(-1) ?? "";
+    if (/^Rodando em segundo plano/.test(t)) return t;
+    return isError ? `falhou ${/^\(.*\)$/.test(end) ? end : ""}`.trim() : "ok";
+  }
+  const cut = t.length > 1500 ? `${t.slice(0, 1500)}… (${t.length} caracteres)` : t;
+  return isError ? `falhou: ${cut}` : cut || "ok";
+}
+
 function resultText(content: unknown) {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map((c) => (c && typeof c === "object" && "text" in c ? String(c.text) : "")).join("\n");
@@ -89,6 +104,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const state = new RunState(root);
   const { server } = remoteTools(ctx, state, o.tools);
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
+  /** tool_use id → our tool name, to describe each answer. */
+  const toolNames = new Map<string, string>();
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
@@ -124,11 +141,17 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
           for (const block of msg.message.content) {
             if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", block.text);
-            if (block.type === "tool_use") ctx.emit("tool_use", toolSummary(block.name, block.input));
+            if (block.type === "tool_use") {
+              const name = shortName(block.name) ?? block.name;
+              toolNames.set(block.id, name);
+              ctx.emit("tool_use", toolSummary(name, block.input));
+            }
           }
         } else if (msg.type === "user" && Array.isArray(msg.message.content)) {
           for (const block of msg.message.content) {
-            if (block.type === "tool_result" && block.is_error) ctx.emit("log", `tool failed: ${resultText(block.content).slice(0, 2000)}`);
+            if (block.type !== "tool_result") continue;
+            const name = toolNames.get(block.tool_use_id) ?? "";
+            ctx.emit("tool_result", resultSummary(name, resultText(block.content), block.is_error === true));
           }
         } else if (msg.type === "result") {
           const usage = { costUsd: msg.total_cost_usd, durationMs: msg.duration_ms, turns: msg.num_turns };
