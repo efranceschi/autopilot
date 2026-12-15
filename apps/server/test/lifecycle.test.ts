@@ -153,6 +153,13 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       return steps.find((s: any) => s.type === "interview" && s.asks.some((a: any) => !a.answered));
     });
     const ask = step.asks.find((a: any) => !a.answered);
+    // Paged listing: one page and the total; an invalid page is refused.
+    const page = (await owner.get(`${base}/steps?limit=1&offset=0`)).body;
+    expect(page).toMatchObject({ limit: 1, offset: 0 });
+    expect(page.items).toHaveLength(1);
+    expect(page.total).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(page.active)).toBe(true);
+    expect((await owner.get(`${base}/steps?limit=0`)).status).toBe(400);
     expect((await owner.post(`${base}/steps/${step.stepId}/answers`, { askId: ask.askId, answers: { "Qual plataforma?": "Mobile" } })).status).toBe(200);
 
     // Brief -> PRD -> review (fails, revision, passes) -> Confirm PRD.
@@ -161,6 +168,15 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       return x.openCheckpoint?.stage === "prd_checkpoint" && x;
     });
     expect(l.project).toMatchObject({ phase: "conception", engine: "waiting" });
+    // The dashboard shows the decision to whoever may take it, and nothing of the project to someone without access.
+    const dash = (await owner.get("/api/dashboard")).body;
+    const row = dash.projects.find((x: any) => x.id === id);
+    expect(row).toMatchObject({ phase: "conception", engine: "waiting", decision: { stage: "prd_checkpoint", mine: true } });
+    expect(dash.needsYou.some((n: any) => n.projectId === id && n.kind === "decision")).toBe(true);
+    expect(dash.totals.projects).toBeGreaterThanOrEqual(1);
+    const devDash = (await dev.get("/api/dashboard")).body;
+    expect(devDash.projects.some((x: any) => x.id === id)).toBe(false);
+    expect(devDash.machines).toBeNull();
     expect(l.reviews.map((r: any) => [r.target, r.round, r.passed, r.overall])).toEqual([
       ["prd", 1, false, 93], // 5 dimensions: clarity 69 (high), spec 98 (low), three at 100
       ["prd", 2, true, 100],

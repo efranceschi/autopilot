@@ -7,6 +7,7 @@ import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit } from "../steps-repo.js";
+import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
 
 type Params = { Params: { projectId: string } };
 
@@ -119,7 +120,10 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
           [projectId],
         )
       ).rows;
-      return { project: p, issues, costs, releases, gates, stages, openCheckpoint: checkpoints.find((x) => x.status === "open") ?? null, checkpoints, artifacts, reviews, plan };
+      // A "rounds exhausted" decision shows the scores and the open findings of the last round, not only the text summary.
+      const openCheckpoint = checkpoints.find((x) => x.status === "open") ?? null;
+      if (openCheckpoint?.kind === "rounds_exhausted") openCheckpoint.review = await lastRound(c, projectId, openCheckpoint.stage);
+      return { project: p, issues, costs, releases, gates, stages, openCheckpoint, checkpoints, artifacts, reviews, plan };
     });
   });
 
@@ -252,4 +256,26 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     if (!ok) return;
     return { ok: true };
   });
+}
+
+const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
+
+/** Scores and findings of the last round behind a checkpoint: a document review, or the QA gate of a milestone ("gate:<id>"). */
+async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows: any[] }> }, projectId: string, stage: string) {
+  const gate = stage.startsWith("gate:");
+  const def = STAGES.find((s) => s.key === stage);
+  const target = gate || !def || def.kind !== "review" ? null : def.target;
+  if (!gate && !target) return null;
+  const row = gate
+    ? (await c.query("SELECT round, overall, cutoff, scores, findings FROM gates WHERE project_id = $1 AND milestone_id = $2 ORDER BY round DESC LIMIT 1", [projectId, stage.slice(5)])).rows[0]
+    : (await c.query("SELECT round, overall, cutoff, scores, findings FROM reviews WHERE project_id = $1 AND target = $2 ORDER BY round DESC LIMIT 1", [projectId, target])).rows[0];
+  if (!row) return null;
+  const scores = Object.entries((row.scores ?? {}) as Record<string, number>).map(([dimension, score]) => {
+    const min = DIMENSION_MIN[dimension] ?? DEFAULT_MIN;
+    return { dimension, score, min, ok: score >= min };
+  });
+  const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string }[])
+    .slice()
+    .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
+  return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings };
 }
