@@ -298,6 +298,26 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect(srv.relay.isOnline(cfg.agentId)).toBe(false);
     });
 
+    it("an administrator removes a machine: it leaves the list, is disconnected and loses its projects", async () => {
+      const code = (await owner.post(`/api/pairing-codes`)).body.code;
+      const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
+      tunnels.push(cfg);
+      expect((await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] })).status).toBe(200);
+      cfg.start();
+      await until(() => srv.relay.isOnline(cfg.agentId));
+      expect((await users.dev!.c.req("DELETE", `/api/machines/${cfg.agentId}`)).status).toBe(403);
+      expect((await owner.req("DELETE", `/api/machines/${cfg.agentId}`)).status).toBe(200);
+      await until(() => !srv.relay.isOnline(cfg.agentId));
+      const list = (await owner.get(`/api/machines`)).body;
+      expect(list.map((m: { id: string }) => m.id)).not.toContain(cfg.agentId);
+      expect((await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [] })).status).toBe(404);
+      expect((await owner.req("DELETE", `/api/machines/${cfg.agentId}`)).status).toBe(404);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(srv.relay.isOnline(cfg.agentId)).toBe(false);
+      const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
+      expect(audit).toContain("machine.removed");
+    });
+
     it("pairing codes are single use", async () => {
       const code = (await owner.post(`/api/pairing-codes`)).body.code;
       await pairOnly(srv.base, code);

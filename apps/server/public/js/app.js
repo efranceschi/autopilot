@@ -306,6 +306,11 @@ async function renderMachines() {
     const st = m.revoked_at ? badge("rejected", "Revogada") : m.online ? badge("done", "Online") : badge("failed", "Offline");
     const li = h("li", {}, icon("server"), h("div", { class: "grow" }, h("strong", { text: m.hostname }),
       h("div", { class: "xs muted", text: m.project_ids.length ? `${m.project_ids.length} projeto(s): ${state.projects.filter((p) => m.project_ids.includes(p.id)).map((p) => p.key).join(", ")}` : "Nenhum projeto atribuído" })), st);
+    const removeBtn = isAdmin() ? btn("Remover", async () => {
+      if (!(await confirmDialog({ title: `Remover ${m.hostname}?`, text: "A máquina sai da lista, é desconectada e perde o pareamento e os projetos atribuídos. O histórico dos passos que ela rodou continua. Para usá-la de novo, será preciso instalar o agente com um novo código.", ok: "Remover máquina" }))) return;
+      if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), "Máquina removida.")) renderMachines();
+    }, { variant: m.revoked_at ? "secondary" : "danger", size: "sm" }) : null;
+    if (isAdmin() && m.revoked_at) li.append(removeBtn);
     if (isAdmin() && !m.revoked_at) {
       const boxes = state.projects.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p.id, checked: m.project_ids.includes(p.id) }), h("span", { class: "mono", text: p.key })));
       const save = btn("Salvar projetos", async () => {
@@ -316,9 +321,9 @@ async function renderMachines() {
         if (!(await confirmDialog({ title: `Revogar ${m.hostname}?`, text: "A máquina é desconectada na hora e não volta sozinha. Para usá-la de novo, será preciso pareá-la outra vez.", ok: "Revogar máquina" }))) return;
         if (await act(revoke, () => api("POST", `/api/machines/${m.id}/revoke`, {}), "Máquina revogada.")) renderMachines();
       }, { variant: "danger", size: "sm" });
-      li.append(h("div", { style: "flex-basis:100%" }, disclosure("Projetos atribuídos e revogação", [
+      li.append(h("div", { style: "flex-basis:100%" }, disclosure("Projetos atribuídos, revogação e remoção", [
         state.projects.length ? h("div", { class: "row" }, ...boxes) : h("p", { class: "small muted", text: "Crie um projeto para atribuí-lo à máquina." }),
-        h("div", { class: "row-between" }, save, revoke)])));
+        h("div", { class: "row-between" }, save, h("div", { class: "row" }, revoke, removeBtn))])));
     }
     list.append(li);
   }
