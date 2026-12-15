@@ -42,7 +42,6 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
 
   const OidcStartQuery = z.object({
     invite: z.string().min(20).max(200).optional(),
-    org: z.string().trim().min(1).max(120).optional(),
     login_hint: z.string().max(254).optional(),
   });
 
@@ -59,9 +58,9 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     }
     await db.one("DELETE FROM oidc_logins WHERE expires_at < now()");
     await db.one(
-      `INSERT INTO oidc_logins(state, nonce, code_verifier, invite_token, org_name, expires_at)
-       VALUES ($1, $2, $3, $4, $5, now() + interval '10 minutes')`,
-      [login.state, login.nonce, login.codeVerifier, q.data.invite ?? null, q.data.org ?? null],
+      `INSERT INTO oidc_logins(state, nonce, code_verifier, invite_token, expires_at)
+       VALUES ($1, $2, $3, $4, now() + interval '10 minutes')`,
+      [login.state, login.nonce, login.codeVerifier, q.data.invite ?? null],
     );
     // Binds the callback to this browser, so nobody can log a victim into their own account.
     reply.setCookie(OIDC_COOKIE, login.state, { httpOnly: true, sameSite: "lax", secure, path: "/api/auth/oidc", maxAge: 600 });
@@ -78,8 +77,8 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     const state = typeof query.state === "string" ? query.state : "";
     const cookie = req.cookies[OIDC_COOKIE];
     if (!state || !cookie || cookie !== state) return fail("login expirado; tente de novo");
-    const pending = await db.one<{ nonce: string; code_verifier: string; invite_token: string | null; org_name: string | null }>(
-      "DELETE FROM oidc_logins WHERE state = $1 AND expires_at > now() RETURNING nonce, code_verifier, invite_token, org_name",
+    const pending = await db.one<{ nonce: string; code_verifier: string; invite_token: string | null }>(
+      "DELETE FROM oidc_logins WHERE state = $1 AND expires_at > now() RETURNING nonce, code_verifier, invite_token",
       [state],
     );
     if (!pending) return fail("login expirado; tente de novo");
@@ -93,7 +92,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
       return fail("não foi possível validar o login");
     }
 
-    const r: { userId: string } | { error: string } = await signInOidc(id, pending.invite_token, pending.org_name);
+    const r: { userId: string } | { error: string } = await signInOidc(id, pending.invite_token);
     if ("error" in r) return fail(r.error);
     reply.clearCookie(OIDC_COOKIE, { path: "/api/auth/oidc" });
     await startSession(req, reply, r.userId);
@@ -101,7 +100,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   });
 
   /** Finds, links or (by policy) creates the account for a verified OIDC identity. */
-  async function signInOidc(id: OidcIdentity, inviteToken: string | null, orgName: string | null) {
+  async function signInOidc(id: OidcIdentity, inviteToken: string | null) {
     const linked = await db.one<{ id: string; disabled: boolean }>(
       "SELECT id, disabled_at IS NOT NULL AS disabled FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2",
       [id.issuer, id.subject],
@@ -138,21 +137,25 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     const email = id.email;
     const name = id.name || email.split("@")[0]!;
     return db.tx(null, async (c) => {
+      // The very first account administers the server.
+      await c.query("SELECT pg_advisory_xact_lock(4243)");
       const user = (
-        await c.query<{ id: string }>(
-          "INSERT INTO users(email, name, oidc_issuer, oidc_subject) VALUES ($1, $2, $3, $4) RETURNING id",
+        await c.query<{ id: string; is_admin: boolean }>(
+          `INSERT INTO users(email, name, oidc_issuer, oidc_subject, is_admin)
+           VALUES ($1, $2, $3, $4, NOT EXISTS (SELECT 1 FROM users)) RETURNING id, is_admin`,
           [email, name, id.issuer, id.subject],
         )
       ).rows[0]!;
-      let orgId: string | null;
+      let projectId: string | null = null;
       if (inviteToken) {
-        orgId = (await c.query("SELECT accept_invite($1, $2) AS org", [hashToken(inviteToken), user.id])).rows[0]?.org ?? null;
-        if (!orgId) throw new InviteRefused(); // rolls the new user back
-      } else {
-        orgId = (await c.query("SELECT create_org($1, $2) AS org", [orgName ?? `${name} (pessoal)`, user.id])).rows[0].org;
+        projectId = (await c.query("SELECT accept_invite($1, $2) AS project", [hashToken(inviteToken), user.id])).rows[0]?.project ?? null;
+        if (!projectId) throw new InviteRefused(); // rolls the new user back
       }
-      await c.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
-      await audit(c, orgId!, "user.joined", { userId: user.id, target: email, detail: { via: "oidc", invited: !!inviteToken } });
+      await audit(c, projectId, "user.joined", {
+        userId: user.id,
+        target: email,
+        detail: { via: "oidc", invited: !!inviteToken, admin: user.is_admin },
+      });
       return { userId: user.id };
     }).catch((e) => {
       if (e instanceof InviteRefused) return { error: "convite inválido, expirado ou de outro e-mail" };
@@ -170,16 +173,16 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
 
   app.get("/api/me", async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    const orgs = (await db.pool.query("SELECT org_id AS id, name, role FROM user_orgs($1)", [req.user.id])).rows;
-    return { user: req.user, orgs };
+    return { user: req.user };
   });
 
   app.post("/api/invites/accept", async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const token = z.object({ token: z.string().min(20).max(200) }).safeParse(req.body);
     if (!token.success) return reply.code(400).send({ error: "dados inválidos" });
-    const org = (await db.one<{ org: string | null }>("SELECT accept_invite($1, $2) AS org", [hashToken(token.data.token), req.user.id]))?.org;
-    if (!org) return reply.code(403).send({ error: "convite inválido, expirado ou de outro e-mail" });
-    return { orgId: org };
+    const project = (await db.one<{ project: string | null }>("SELECT accept_invite($1, $2) AS project", [hashToken(token.data.token), req.user.id]))
+      ?.project;
+    if (!project) return reply.code(403).send({ error: "convite inválido, expirado ou de outro e-mail" });
+    return { projectId: project };
   });
 }

@@ -32,14 +32,14 @@
     <ul class="auth-points">
       <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-hand"/></svg><span>Para nas confirmações e pergunta a quem tem o papel certo.</span></li>
       <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-gauge"/></svg><span>Revisões e gates pontuados antes de cada entrega.</span></li>
-      <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg><span>Organizações isoladas e comandos arriscados sempre autorizados por uma pessoa.</span></li>
+      <li><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg><span>Cada projeto isolado dos outros e comandos arriscados sempre autorizados por uma pessoa.</span></li>
     </ul>
   </section>
   <main class="auth-panel" id="main-auth">
     <div class="card auth-card">
       <div class="stack-sm">
         <h2 id="ssoTitle">Entrar</h2>
-        <p class="muted small" id="ssoLead">Use a conta da sua organização.</p>
+        <p class="muted small" id="ssoLead">Use a sua conta de login único (SSO).</p>
       </div>
       <div id="loginError" class="alert alert-danger" role="alert" hidden>
         <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-alert"/></svg>
@@ -47,11 +47,6 @@
       </div>
       <form id="ssoForm" class="stack" action="/api/auth/oidc/start" method="get">
         <input type="hidden" name="invite" id="ssoInvite" disabled>
-        <div class="field" id="orgNameRow">
-          <label for="orgName">Nome da organização <span class="muted">(opcional)</span></label>
-          <input class="input" id="orgName" name="org" autocomplete="organization">
-          <span class="hint">Só no primeiro acesso, para criar a sua organização.</span>
-        </div>
         <button class="btn btn-primary" id="ssoButton">Entrar com SSO</button>
       </form>
     </div>
@@ -63,9 +58,7 @@
   <nav class="brand" aria-label="Início"><a href="#/projects" class="row" style="color:inherit;text-decoration:none"><span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="/icons.svg#i-logo"/></svg></span><span class="brand-name">Auto Pilot</span></a></nav>
   <header class="topbar">
     <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
-    <label class="visually-hidden" for="orgSel">Organização</label>
-    <select class="select" id="orgSel" style="width:auto;max-width:240px"></select>
-    <span class="badge badge-muted" id="orgRole"></span>
+    <span class="badge badge-muted" id="adminBadge" title="Cria projetos, pareia máquinas e gerencia pessoas" hidden>Administrador</span>
     <span class="grow"></span>
     <span class="live-dot" id="liveDot" data-state="idle" role="status"><span class="live-text" id="liveText">Conectando</span></span>
     <span class="avatar" id="avatar" aria-hidden="true"></span>
@@ -74,8 +67,8 @@
   </header>
   <nav class="sidenav" id="sidenav" aria-label="Principal">
     <a href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
-    <a href="#/machines" data-nav="machines" title="Máquinas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Máquinas</span></a>
-    <a href="#/members" data-nav="members" data-admin title="Membros"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Membros</span></a>
+    <a href="#/machines" data-nav="machines" data-admin title="Máquinas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Máquinas</span></a>
+    <a href="#/people" data-nav="people" data-admin title="Pessoas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Pessoas</span></a>
   </nav>
   <main class="main" id="main" tabindex="-1">
     <div class="main-inner" id="view"></div>

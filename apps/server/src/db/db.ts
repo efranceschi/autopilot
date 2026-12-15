@@ -5,10 +5,10 @@ import pg from "pg";
 export type Client = pg.PoolClient;
 
 /**
- * Database access. `tx(orgId, fn)` runs fn in a transaction with
- * app.org_id set, so RLS only shows rows of that organization; with a
- * null org only global tables (users, sessions) and the SECURITY DEFINER
- * functions are usable.
+ * Database access. `tx(projectId, fn)` runs fn in a transaction with
+ * app.project_id set, so RLS only shows rows of that project; with a null
+ * project only global tables (users, sessions, machines, audit) and the
+ * SECURITY DEFINER functions are usable.
  */
 export class Db {
   constructor(readonly pool: pg.Pool) {}
@@ -17,11 +17,11 @@ export class Db {
     return new Db(new pg.Pool({ connectionString: url, max }));
   }
 
-  async tx<T>(orgId: string | null, fn: (c: Client) => Promise<T>): Promise<T> {
+  async tx<T>(projectId: string | null, fn: (c: Client) => Promise<T>): Promise<T> {
     const c = await this.pool.connect();
     try {
       await c.query("BEGIN");
-      if (orgId) await c.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
+      if (projectId) await c.query("SELECT set_config('app.project_id', $1, true)", [projectId]);
       const out = await fn(c);
       await c.query("COMMIT");
       return out;
@@ -33,7 +33,7 @@ export class Db {
     }
   }
 
-  /** One statement outside any organization (global tables and definer functions only). */
+  /** One statement outside any project (global tables and definer functions only). */
   async one<T = any>(sql: string, params: unknown[] = []): Promise<T | undefined> {
     const r = await this.pool.query(sql, params);
     return r.rows[0] as T | undefined;

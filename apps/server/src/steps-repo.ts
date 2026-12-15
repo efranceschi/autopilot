@@ -2,7 +2,7 @@ import type { Client } from "./db/db.js";
 
 export const FINAL_STATES = ["succeeded", "failed", "cancelled"];
 
-/** A step as the API and the web page see it. Caller must be inside the step's org. */
+/** A step as the API and the web page see it. Caller must be inside the step's project. */
 export async function loadStep(c: Client, stepId: string) {
   const s = (
     await c.query(
@@ -44,12 +44,12 @@ export type PublicStep = NonNullable<Awaited<ReturnType<typeof loadStep>>>;
 
 export async function audit(
   c: Client,
-  orgId: string,
+  projectId: string | null,
   action: string,
   opts: { userId?: string | null; machineId?: string | null; target?: string; detail?: Record<string, unknown> } = {},
 ) {
   await c.query(
-    "INSERT INTO audit_log(org_id, actor_user_id, actor_machine_id, action, target, detail) VALUES ($1,$2,$3,$4,$5,$6)",
-    [orgId, opts.userId ?? null, opts.machineId ?? null, action, opts.target ?? null, JSON.stringify(opts.detail ?? {})],
+    "INSERT INTO audit_log(project_id, actor_user_id, actor_machine_id, action, target, detail) VALUES ($1,$2,$3,$4,$5,$6)",
+    [projectId, opts.userId ?? null, opts.machineId ?? null, action, opts.target ?? null, JSON.stringify(opts.detail ?? {})],
   );
 }

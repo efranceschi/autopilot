@@ -1,0 +1,139 @@
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import { PairRequest } from "@auto-pilot/protocol";
+import { requireAdmin, type AppContext } from "../app.js";
+import { audit } from "../steps-repo.js";
+
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const Uuid = z.string().uuid();
+
+/**
+ * Server administration: people, machines and the audit log. Only server
+ * administrators reach these routes; projects have their own (routes/projects.ts).
+ */
+export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
+  // ---- people ----
+  app.get("/api/users", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    return (
+      await db.pool.query(
+        `SELECT id, email, name, is_admin AS "isAdmin", disabled_at IS NOT NULL AS disabled, created_at
+           FROM users ORDER BY name`,
+      )
+    ).rows;
+  });
+
+  app.patch<{ Params: { userId: string } }>("/api/users/:userId", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const body = z.object({ isAdmin: z.boolean().optional(), disabled: z.boolean().optional() }).safeParse(req.body);
+    if (!body.success || !Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const target = req.params.userId;
+    if (target === req.user.id && (body.data.isAdmin === false || body.data.disabled === true)) {
+      return reply.code(409).send({ error: "peça a outro administrador para mudar o seu acesso" });
+    }
+    const result = await db.tx(null, async (c) => {
+      // Serializes concurrent changes, so the server never ends up without an administrator.
+      await c.query("SELECT pg_advisory_xact_lock(4243)");
+      const cur = (await c.query("SELECT is_admin FROM users WHERE id = $1", [target])).rows[0];
+      if (!cur) return "not_found";
+      const losesAdmin = cur.is_admin && (body.data.isAdmin === false || body.data.disabled === true);
+      if (losesAdmin) {
+        const n = (await c.query("SELECT count(*)::int AS n FROM users WHERE is_admin AND disabled_at IS NULL")).rows[0].n;
+        if (n <= 1) return "last_admin";
+      }
+      if (body.data.isAdmin !== undefined) await c.query("UPDATE users SET is_admin = $2 WHERE id = $1", [target, body.data.isAdmin]);
+      if (body.data.disabled !== undefined) {
+        await c.query("UPDATE users SET disabled_at = CASE WHEN $2 THEN coalesce(disabled_at, now()) END WHERE id = $1", [target, body.data.disabled]);
+        if (body.data.disabled) await c.query("DELETE FROM sessions WHERE user_id = $1", [target]);
+      }
+      await audit(c, null, "user.changed", { userId: req.user.id, target, detail: body.data });
+      return "ok";
+    });
+    if (result === "not_found") return reply.code(404).send({ error: "pessoa não encontrada" });
+    if (result === "last_admin") return reply.code(409).send({ error: "o servidor precisa de pelo menos um administrador" });
+    return { ok: true };
+  });
+
+  // ---- machines ----
+  app.post("/api/pairing-codes", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    let code = "";
+    for (const b of randomBytes(8)) code += CODE_ALPHABET[b % CODE_ALPHABET.length];
+    const row = await db.tx(null, async (c) => {
+      const r = await c.query(
+        "INSERT INTO pairing_codes(code, created_by, expires_at) VALUES ($1,$2, now() + interval '10 minutes') RETURNING code, expires_at",
+        [code, req.user.id],
+      );
+      await audit(c, null, "machine.pairing_code_created", { userId: req.user.id });
+      return r.rows[0];
+    });
+    return reply.code(201).send({ code: row.code, expiresAt: row.expires_at, serverUrl: opts.publicUrl });
+  });
+
+  app.get("/api/machines", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const rows = (
+      await db.pool.query(
+        `SELECT m.id, m.hostname, m.paired_at, m.revoked_at, m.last_seen, m.info,
+                coalesce(array_agg(mp.project_id) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_ids
+           FROM machines m LEFT JOIN machine_projects mp ON mp.machine_id = m.id
+          GROUP BY m.id ORDER BY m.hostname`,
+      )
+    ).rows;
+    return rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
+  });
+
+  app.post<{ Params: { machineId: string } }>("/api/machines/:machineId/revoke", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const n = await db.tx(null, async (c) => {
+      const r = await c.query("UPDATE machines SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL", [req.params.machineId]);
+      if (r.rowCount) await audit(c, null, "machine.revoked", { userId: req.user.id, target: req.params.machineId });
+      return r.rowCount;
+    });
+    if (!n) return reply.code(404).send({ error: "máquina não encontrada" });
+    relay.disconnect(req.params.machineId);
+    return { ok: true };
+  });
+
+  app.put<{ Params: { machineId: string } }>("/api/machines/:machineId/projects", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const body = z.object({ projectIds: z.array(Uuid).max(500) }).safeParse(req.body);
+    if (!body.success || !Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const ids = [...new Set(body.data.projectIds)];
+    const ok = await db.tx(null, async (c) => {
+      const m = await c.query("SELECT 1 FROM machines WHERE id = $1", [req.params.machineId]);
+      if (!m.rowCount) return false;
+      const found = await c.query("SELECT count(*)::int AS n FROM user_projects($1) WHERE id = ANY($2)", [req.user.id, ids]);
+      if (found.rows[0].n !== ids.length) return false;
+      await c.query("DELETE FROM machine_projects WHERE machine_id = $1", [req.params.machineId]);
+      for (const pid of ids) {
+        await c.query("INSERT INTO machine_projects(machine_id, project_id) VALUES ($1,$2)", [req.params.machineId, pid]);
+      }
+      await audit(c, null, "machine.projects_set", { userId: req.user.id, target: req.params.machineId, detail: { projectIds: ids } });
+      return true;
+    });
+    if (!ok) return reply.code(404).send({ error: "máquina ou projeto não encontrado" });
+    return { ok: true };
+  });
+
+  app.get("/api/audit", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    return (await db.pool.query("SELECT * FROM audit_log ORDER BY id DESC LIMIT 200")).rows;
+  });
+
+  // ---- pairing (called by the agent, authorized by the one-time code) ----
+  app.post("/api/agents/pair", async (req, reply) => {
+    const body = PairRequest.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "invalid request" });
+    const r = await db.one<{ machine_id: string | null }>("SELECT pair_machine($1, $2, $3) AS machine_id", [
+      body.data.code,
+      body.data.publicKey,
+      body.data.hostname,
+    ]);
+    if (!r?.machine_id) return reply.code(403).send({ error: "invalid or expired code" });
+    const machineId = r.machine_id;
+    await db.tx(null, (c) => audit(c, null, "machine.paired", { machineId, detail: { hostname: body.data.hostname } }));
+    return { agentId: machineId, wsUrl: opts.publicUrl.replace(/^http/, "ws") + "/v1/agent" };
+  });
+}
