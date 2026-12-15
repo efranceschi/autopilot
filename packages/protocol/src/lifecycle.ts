@@ -49,6 +49,11 @@ export const InterviewOutput = z.object({
   title: z.string().min(1).max(200),
   brief_markdown: z.string().min(1).max(200_000),
   has_ui: z.boolean(),
+  /**
+   * Brownfield: what the survey of the existing code found (stack, structure,
+   * features, data, tests, how to run). Empty for a new project.
+   */
+  codebase_markdown: z.string().max(200_000).default(""),
 });
 
 // ---- write_artifact (prd, architecture, ux, ui) ---------------------------------

@@ -1188,8 +1188,8 @@ function tabOverview(l) {
       e.preventDefault();
       await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: idea.value, presence: presence.value, preset: preset.value }); await refreshLifecycle(); }, "Concepção iniciada.");
     } }, cardHead("Comece pela ideia"),
-      h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
-      field("Ideia da aplicação", idea, "O problema, quem usa e o que a aplicação precisa fazer."),
+      h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Se a pasta do projeto já tem código, ele estuda o projeto primeiro e só pergunta o que o código não responde." }),
+      field("Ideia da aplicação ou o que mudar", idea, "Projeto novo: o problema, quem usa e o que a aplicação precisa fazer. Projeto existente: o que você quer mudar, adicionar ou corrigir."),
       h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
       h("div", {}, submit)));
   }

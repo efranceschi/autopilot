@@ -68,7 +68,7 @@ export function producerOf(doc: DocKind) {
 
 /** Step limits per step type (turns and seconds). */
 export const STEP_LIMITS: Record<string, { maxTurns: number; timeoutSec: number }> = {
-  interview: { maxTurns: 60, timeoutSec: 4 * 3600 },
+  interview: { maxTurns: 120, timeoutSec: 4 * 3600 },
   write_artifact: { maxTurns: 40, timeoutSec: 3600 },
   review_artifact: { maxTurns: 30, timeoutSec: 3600 },
   write_plan: { maxTurns: 50, timeoutSec: 3600 },

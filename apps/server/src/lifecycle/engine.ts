@@ -485,7 +485,10 @@ export class Engine {
     switch (s.type) {
       case "interview": {
         const o = parse(InterviewOutput, s.output);
-        await insertArtifact(c, projectId, "brief", { title: o.title, content: o.brief_markdown, summary: "", data: { has_ui: o.has_ui } }, s.id);
+        // Brownfield: the survey of the code travels with the brief, so every later document sees it.
+        const existing = o.codebase_markdown.trim();
+        const content = existing ? `${o.brief_markdown.trimEnd()}\n\n---\n\n# Código existente\n\n${existing}` : o.brief_markdown;
+        await insertArtifact(c, projectId, "brief", { title: o.title, content, summary: "", data: { has_ui: o.has_ui, existing: Boolean(existing) } }, s.id);
         await setStage(c, projectId, stage.key, { status: "done", data: {} });
         return;
       }

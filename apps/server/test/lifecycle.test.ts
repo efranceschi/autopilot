@@ -45,7 +45,9 @@ const fakes: Record<string, Executor> = {
       const q = "Qual plataforma?";
       answer = (await ctx.askQuestions([{ question: q, header: "Plataforma", multiSelect: false, options: [{ label: "Web (Recomendado)", description: "" }, { label: "Mobile", description: "" }] }])).answers[q]!;
     }
-    return { output: { title: "Tarefas", brief_markdown: `# Brief\nIdeia: ${ctx.step.input.idea}\nPlataforma: ${answer}`, has_ui: true } };
+    // The "auto" project stands for an existing codebase: the survey comes with the brief.
+    const codebase_markdown = ctx.step.projectId === "auto" ? "Stack: Node 22, Fastify; src/routes/*.ts" : "";
+    return { output: { title: "Tarefas", brief_markdown: `# Brief\nIdeia: ${ctx.step.input.idea}\nPlataforma: ${answer}`, has_ui: true, codebase_markdown } };
   },
   write_artifact: async (ctx) => {
     const input = ctx.step.input as any;
@@ -267,6 +269,10 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     ]);
     const interview = calls.find((c) => c.project === "auto" && c.type === "interview");
     expect(interview!.input.autoAnswer).toBe(true);
+    // Brownfield: every later document sees the survey of the existing code through the brief.
+    const prd = calls.find((c) => c.project === "auto" && c.type === "write_artifact" && c.input.kind === "prd");
+    const brief = prd!.input.sources.find((d: any) => d.kind === "brief");
+    expect(brief.content).toMatch(/# Código existente\n\nStack: Node 22, Fastify/);
   });
 
   it("a failed step blocks the project until someone resumes it", async () => {

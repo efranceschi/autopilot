@@ -1,0 +1,74 @@
+import { posix } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const runs: { prompt: string; tools: string[] }[] = [];
+vi.mock("../src/runner/claude.js", () => ({
+  runClaude: async (_ctx: unknown, prompt: string, _schema: unknown, o: { tools: string[] }) => {
+    runs.push({ prompt, tools: o.tools });
+    const existing = prompt.includes("ALREADY HAS CODE");
+    return { output: { title: "Loja", brief_markdown: "# Brief", has_ui: true, codebase_markdown: existing ? "# Código\nNode 22" : "" } };
+  },
+}));
+
+const { hasExistingCode, lifecycleExecutors } = await import("../src/runner/lifecycle-executors.js");
+
+function fakeCtx(files: string[]) {
+  const written: Record<string, string> = {};
+  const logs: string[] = [];
+  const ctx: any = {
+    step: { id: "s1", projectId: "p", type: "interview", input: { idea: "Adicionar exportação CSV", language: "pt-BR", autoAnswer: false } },
+    cwd: "/ws/loja",
+    path: posix,
+    signal: new AbortController().signal,
+    emit: (_k: string, t: string) => logs.push(t),
+    machine: {
+      id: "m",
+      call: async (op: string, args: any) => {
+        if (op === "glob") return { files: files.map((f) => posix.join(args.path, f)), truncated: false };
+        if (op === "write_file") {
+          written[args.path] = args.content;
+          return { sha256: "", size: 0 };
+        }
+        throw new Error(`unexpected ${op}`);
+      },
+    },
+  };
+  return { ctx, written, logs };
+}
+
+describe("brownfield interview", () => {
+  beforeEach(() => {
+    runs.length = 0;
+  });
+
+  it("tells an existing project from a new one, ignoring what Auto Pilot writes itself", async () => {
+    expect(await hasExistingCode(fakeCtx([]).ctx)).toBe(false);
+    expect(await hasExistingCode(fakeCtx([".gitignore", "docs/brief.md", "docs/prd.md"]).ctx)).toBe(false);
+    expect(await hasExistingCode(fakeCtx(["docs/brief.md", "package.json"]).ctx)).toBe(true);
+    expect(await hasExistingCode(fakeCtx(["docs/manual.md"]).ctx)).toBe(true);
+    const broken = fakeCtx([]).ctx;
+    broken.machine.call = async () => {
+      throw new Error("offline");
+    };
+    expect(await hasExistingCode(broken)).toBe(false);
+  });
+
+  it("studies the code before asking, and exports the survey to docs/codebase.md", async () => {
+    const { ctx, written, logs } = fakeCtx(["package.json", "src/index.ts"]);
+    await lifecycleExecutors.interview(ctx);
+    expect(runs[0]!.prompt).toMatch(/ALREADY HAS CODE/);
+    expect(runs[0]!.prompt).toMatch(/NEVER ask what the code already answers/);
+    expect(runs[0]!.prompt).toMatch(/at most 2 rounds/);
+    expect(logs.join("\n")).toMatch(/projeto existente/);
+    expect(written["/ws/loja/docs/brief.md"]).toBe("# Brief\n");
+    expect(written["/ws/loja/docs/codebase.md"]).toBe("# Código\nNode 22\n");
+  });
+
+  it("interviews from the idea when the folder is empty", async () => {
+    const { ctx, written } = fakeCtx([]);
+    await lifecycleExecutors.interview(ctx);
+    expect(runs[0]!.prompt).not.toMatch(/ALREADY HAS CODE/);
+    expect(runs[0]!.prompt).toMatch(/at most 4 rounds/);
+    expect(Object.keys(written)).toEqual(["/ws/loja/docs/brief.md"]);
+  });
+});
