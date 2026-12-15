@@ -211,7 +211,7 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     ]);
     const design = calls.find((c) => c.project === "tarefas" && c.type === "review_artifact" && c.input.target === "design");
     expect(design!.input.artifacts.map((a: any) => a.kind)).toEqual(["architecture", "ux", "ui"]);
-    expect(l.openCheckpoint.summary).toMatch(/Marco 1.2: Tarefas \(1 tarefa/);
+    expect(l.openCheckpoint.summary).toMatch(/\*\*1\.2 Tarefas\*\* · 1 tarefa\b/);
 
     // Asking for changes sends the plan back with the note, and reviews it again.
     const cp2 = l.openCheckpoint.id;

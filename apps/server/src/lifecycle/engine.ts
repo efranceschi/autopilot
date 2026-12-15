@@ -802,12 +802,30 @@ async function planSummary(c: Client, projectId: string) {
       [projectId],
     )
   ).rows;
+  return planMarkdown(rows);
+}
+
+/** "Release 1 — Base" → "Base": the plan often repeats the number in the title, which the summary already shows. */
+function bareTitle(title: string, word: string, num: string) {
+  const re = new RegExp(`^\\s*${word}\\s+${num.replace(".", "\\.")}\\s*[—–:-]\\s*`, "i");
+  return String(title ?? "").replace(re, "").trim();
+}
+
+/** The plan as Markdown for the confirmation card: a heading per release, a line per milestone, its exit check under it. */
+export function planMarkdown(rows: { rseq: number; release: string; mseq: number; milestone: string; exit_check?: string | null; tasks: number }[]) {
   const lines: string[] = [];
   let last = -1;
   for (const r of rows) {
-    if (r.rseq !== last) lines.push(`Release ${r.rseq}: ${r.release}`);
+    if (r.rseq !== last) {
+      if (lines.length) lines.push("");
+      lines.push(`### Release ${r.rseq} — ${bareTitle(r.release, "Release", String(r.rseq)) || r.release}`, "");
+    }
     last = r.rseq;
-    lines.push(`  Marco ${r.rseq}.${r.mseq}: ${r.milestone} (${r.tasks} tarefa(s))${r.exit_check ? ` — saída: ${r.exit_check}` : ""}`);
+    const num = `${r.rseq}.${r.mseq}`;
+    const tasks = `${r.tasks} ${r.tasks === 1 ? "tarefa" : "tarefas"}`;
+    lines.push(`- **${num} ${bareTitle(r.milestone, "Marco", num) || r.milestone}** · ${tasks}`);
+    const exit = String(r.exit_check ?? "").replace(/\s+/g, " ").trim();
+    if (exit) lines.push(`  - Saída: ${exit}`);
   }
   return lines.join("\n");
 }
