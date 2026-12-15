@@ -15,7 +15,7 @@ import {
 import { STEP_LIMITS } from "./lifecycle/flow.js";
 import type { Db } from "./db/db.js";
 import { FINAL_STATES, audit, loadStep, type PublicStep } from "./steps-repo.js";
-import { pathFor, type AskAnswer, type EventKind, type StepContext } from "./runner/executor.js";
+import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 
@@ -23,12 +23,28 @@ export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type StepNotifier = (step: PublicStep) => void;
+/** One line of a step's log, as stored. */
+export interface StepEvent {
+  seq: number;
+  kind: EventKind;
+  text: string;
+  at: string;
+}
+/** Called for each line a running step adds to its log (sent to the pages without the whole step). */
+export type StepEventNotifier = (projectId: string, stepId: string, event: StepEvent) => void;
+
+/** Command output is stored in pieces of at most this size, or every FLUSH_MS. */
+const STREAM_PIECE = 8 * 1024;
+const FLUSH_MS = 250;
+/** Command output kept per step; past it the log says so and drops the rest. */
+const STREAM_LIMIT = 2 * 1024 * 1024;
 /** Called once a step reached a final state (after it was stored). */
 export type StepFinalHook = (projectId: string, stepId: string) => void;
 
 export interface RelayOptions {
   heartbeatSec?: number;
   onFinal?: StepFinalHook;
+  onEvent?: StepEventNotifier;
   executors: Executors;
   /** Ed25519 private key that signs every call; machines pin its public half. */
   signingKey: KeyObject;
@@ -329,9 +345,38 @@ export class Relay {
     const record = (fn: () => Promise<unknown>) => {
       writes = writes.then(fn).then(
         () => undefined,
-        () => undefined,
+        (e) => {
+          if (!this.closed) console.error(`step ${s.stepId}: could not record: ${(e as Error).message}`);
+        },
       );
       return writes;
+    };
+    const put = (kind: EventKind, text: string) => {
+      const n = seq++;
+      void record(() => this.recordEvent(projectId, s.stepId, n, kind, text));
+    };
+    // Command output comes in many small chunks: joined per stream, stored a few times a second.
+    let pending: { kind: EventKind; text: string } | null = null;
+    let flushTimer: NodeJS.Timeout | null = null;
+    let streamed = 0;
+    const flush = () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      flushTimer = null;
+      if (pending) put(pending.kind, pending.text);
+      pending = null;
+    };
+    const stream = (kind: EventKind, text: string) => {
+      if (streamed >= STREAM_LIMIT) return;
+      streamed += text.length;
+      if (streamed >= STREAM_LIMIT) text += `\n[saída cortada: mais de ${STREAM_LIMIT / 1024 / 1024} MB neste passo]\n`;
+      if (pending && pending.kind !== kind) flush();
+      pending = { kind, text: (pending?.text ?? "") + text };
+      while (pending && pending.text.length >= STREAM_PIECE) {
+        const rest = pending.text.slice(STREAM_PIECE);
+        put(kind, pending.text.slice(0, STREAM_PIECE));
+        pending = rest ? { kind, text: rest } : null;
+      }
+      if (pending && !flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
     };
     const limits = STEP_LIMITS[s.type] ?? { maxTurns: 30, timeoutSec: 1800 };
     const timer = setTimeout(() => r.abort.abort(), limits.timeoutSec * 1000);
@@ -356,8 +401,9 @@ export class Relay {
         path: pathFor(ws.platform),
         signal: r.abort.signal,
         emit: (kind: EventKind, text: string) => {
-          const n = seq++;
-          void record(() => this.recordEvent(projectId, s.stepId, n, kind, text.slice(0, 16_000)));
+          if (STREAM_KINDS.includes(kind)) return stream(kind, text);
+          flush();
+          put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
         askPermission: async (tool, detail) => (await ask("permission", { tool, detail })).allow === true,
@@ -371,6 +417,7 @@ export class Relay {
       console.error(`step ${s.stepId} (${s.type}, project ${s.projectKey}, machine ${s.machineId}) ${result.status}: ${result.error}`);
     } finally {
       clearTimeout(timer);
+      flush();
       this.slots.release();
     }
     await writes;
@@ -392,10 +439,18 @@ export class Relay {
     return step;
   }
 
-  private recordEvent(projectId: string, stepId: string, seq: number, kind: EventKind, text: string) {
-    return this.write(projectId, stepId, (c) =>
-      c.query("INSERT INTO step_events(project_id, step_id, seq, kind, text) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [projectId, stepId, seq, kind, text]),
-    );
+  /** Stores one log line of an unfinished step and sends just that line to the pages. */
+  private async recordEvent(projectId: string, stepId: string, seq: number, kind: EventKind, text: string) {
+    const at = await this.db.tx(projectId, async (c) => {
+      const r = await c.query<{ at: Date }>(
+        `INSERT INTO step_events(project_id, step_id, seq, kind, text)
+         SELECT $1::uuid, $2::uuid, $3::int, $4::text, $5::text FROM steps WHERE id = $2::uuid AND state::text <> ALL($6::text[])
+         ON CONFLICT DO NOTHING RETURNING at`,
+        [projectId, stepId, seq, kind, text, FINAL_STATES],
+      );
+      return r.rows[0]?.at ?? null;
+    });
+    if (at) this.opts.onEvent?.(projectId, stepId, { seq, kind, text, at: new Date(at).toISOString() });
   }
 
   private recordAsk(projectId: string, stepId: string, askId: string, kind: string, extra: { questions?: Question[]; tool?: string; detail?: string }) {

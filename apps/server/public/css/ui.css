@@ -297,3 +297,23 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
   .check { min-height: var(--touch-min); }
   .tab, .disclosure > summary { min-height: var(--touch-min); }
 }
+
+/* ── Live console (step execution) ── */
+.console { background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: var(--space-1); }
+.console-tall { max-height: min(70vh, 640px); }
+.console:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.cl { margin: 0; white-space: pre-wrap; word-break: break-word; flex-shrink: 0; }
+.cl-status { color: var(--text-muted); font-size: var(--text-xs); }
+.cl-log { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--text-xs); }
+.cl-say { color: var(--text); border-left: 2px solid var(--accent); padding-left: var(--space-2); margin: var(--space-1) 0; }
+.cl-tool { font-family: var(--font-mono); display: flex; gap: var(--space-2); align-items: baseline; margin-top: var(--space-1); }
+.cl-tool::before { content: "▸"; color: var(--accent); }
+.cl-tool-name { color: var(--accent); font-weight: var(--weight-semibold); }
+.cl-tool-arg { color: var(--text); }
+.cl-result { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--text-xs); padding-left: var(--space-4); max-height: 7.5rem; overflow: hidden; }
+.cl-fail { color: var(--danger); }
+.cl-out { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-2); margin-left: var(--space-4); }
+.cl-err { color: var(--danger); }
+.now { border-color: var(--accent); }
+.now .card-head h2 { gap: var(--space-2); color: var(--accent); }
+.now-last { margin: 0; font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
