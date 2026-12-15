@@ -69,18 +69,17 @@ describe.skipIf(!pgUp)("construction and releases", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client, approver: Client, po: Client;
-  let orgId: string, machineId: string;
+  let machineId: string;
   const tunnels: Tunnel[] = [];
 
   beforeAll(async () => {
     env = await freshDatabase();
     srv = await startServer(env.db, { executors: fakes });
     owner = srv.client();
-    ({ orgId } = await owner.signup("dono@example.com", { orgName: "Acme" }));
+    expect((await owner.signup("dono@example.com")).isAdmin).toBe(true);
     const join2 = async (email: string) => {
-      const inv = await owner.post(`/api/orgs/${orgId}/invites`, { email, role: "member" });
       const c = srv.client();
-      const { userId } = await c.signup(email, { inviteToken: inv.body.token });
+      const { userId } = await c.signup(email);
       return { c, userId };
     };
     const a = await join2("aprovador@example.com");
@@ -88,7 +87,7 @@ describe.skipIf(!pgUp)("construction and releases", () => {
     approver = a.c;
     po = p.c;
     (globalThis as any).ids = { approver: a.userId, po: p.userId };
-    const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+    const code = (await owner.post(`/api/pairing-codes`)).body.code;
     const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
     const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
@@ -103,12 +102,12 @@ describe.skipIf(!pgUp)("construction and releases", () => {
   });
 
   it("builds milestones with gates and fix rounds, and only an approver releases", async () => {
-    const id = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "loja", name: "Loja" })).body.id as string;
-    const base = `/api/orgs/${orgId}/projects/${id}`;
+    const id = (await owner.post(`/api/projects`, { key: "loja", name: "Loja" })).body.id as string;
+    const base = `/api/projects/${id}`;
     const { approver: aid, po: pid } = (globalThis as any).ids;
     await owner.put(`${base}/members/${aid}`, { roles: ["approver"] });
     await owner.put(`${base}/members/${pid}`, { roles: ["product_owner"] });
-    await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [id] });
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
     expect((await po.patch(`${base}/settings`, { parallel: 2 })).status).toBe(200);
 
     // M1.1: round 1 fails (a high finding and failing tests) -> fix tasks; round 2 passes.
@@ -160,15 +159,15 @@ describe.skipIf(!pgUp)("construction and releases", () => {
     expect(l.releases[0]).toMatchObject({ status: "released", tag: "v0.1.0" });
     expect(events.at(-1)).toBe("finalize 0.1.0");
 
-    const audit = (await owner.get(`/api/orgs/${orgId}/audit`)).body.map((e: { action: string }) => e.action);
+    const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
     expect(audit).toEqual(expect.arrayContaining(["gate.failed", "gate.fix_tasks", "milestone.closed", "release.rejected", "release.approved", "release.released"]));
   });
 
   it("a gate out of rounds waits for a person when supervised, and accepting closes the milestone", async () => {
-    const id = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "teimoso", name: "Teimoso" })).body.id as string;
-    const base = `/api/orgs/${orgId}/projects/${id}`;
-    const current = (await owner.get(`/api/orgs/${orgId}/machines`)).body.find((m: any) => m.id === machineId).project_ids;
-    await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    const id = (await owner.post(`/api/projects`, { key: "teimoso", name: "Teimoso" })).body.id as string;
+    const base = `/api/projects/${id}`;
+    const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids;
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
     gateScript = () => ({ findings: [{ title: "sempre falha" }] });
     await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que nunca passa no gate" });
     const life = async () => (await owner.get(`${base}/lifecycle`)).body;

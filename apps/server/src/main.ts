@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { buildServer } from "./app.js";
 import { Db, migrate } from "./db/db.js";
+import { oidcFromEnv } from "./oidc.js";
 
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? "127.0.0.1";
@@ -27,11 +28,14 @@ function signingKeyPem() {
 }
 
 const signup = (process.env.AUTOPILOT_SIGNUP ?? "first-user") as "open" | "first-user" | "closed";
+const oidc = oidcFromEnv(process.env);
+if (!oidc) console.warn("AUTOPILOT_OIDC_ISSUER/AUTOPILOT_OIDC_CLIENT_ID not set: no one new can get an account (OIDC is the only way in).");
 const db = Db.connect(appUrl);
 const { app } = await buildServer({
   db,
   publicUrl,
   signup,
+  oidc,
   logger: true,
   signingKeyPem: signingKeyPem(),
   maxConcurrentSteps: Number(process.env.AUTOPILOT_MAX_STEPS ?? 4),

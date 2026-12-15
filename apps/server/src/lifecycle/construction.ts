@@ -29,9 +29,9 @@ export interface ConstructionProject {
 
 /** What the engine gives this module. */
 export interface Host {
-  createStep(c: Client, orgId: string, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null>;
+  createStep(c: Client, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null>;
   sources(c: Client, projectId: string): Promise<{ kind: string; version: number; content: string }[]>;
-  openCheckpoint(c: Client, orgId: string, projectId: string, stage: string, kind: "rounds_exhausted" | "release", summary: string, decided?: { decision: string; note: string }): Promise<void>;
+  openCheckpoint(c: Client, projectId: string, stage: string, kind: "rounds_exhausted" | "release", summary: string, decided?: { decision: string; note: string }): Promise<void>;
   setEngine(c: Client, projectId: string, engine: "running" | "waiting" | "blocked" | "done", note: string | null): Promise<void>;
 }
 
@@ -43,7 +43,7 @@ export class Construction {
   constructor(private readonly host: Host) {}
 
   /** One move of construction. `stop` ends the engine loop. */
-  async act(c: Client, orgId: string, p: ConstructionProject): Promise<ActResult> {
+  async act(c: Client, p: ConstructionProject): Promise<ActResult> {
     const release = (
       await c.query(
         "SELECT * FROM releases WHERE project_id = $1 AND status <> 'released' ORDER BY (kind = 'hotfix') DESC, seq LIMIT 1",
@@ -54,7 +54,7 @@ export class Construction {
       // Queued maintenance work: unattended projects open the maintenance release themselves.
       const queued = await queuedIssues(c, p.id);
       if (queued.length && p.presence === "unattended") {
-        await this.openMaintenance(c, orgId, p.id, null);
+        await this.openMaintenance(c, p.id, null);
         return { dispatch: [], stop: false };
       }
       await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [p.id]);
@@ -64,7 +64,7 @@ export class Construction {
         "done",
         queued.length ? `Todas as releases foram entregues. ${queued.length} issue(s) na fila: abra uma release de manutenção.` : "Todas as releases foram entregues.",
       );
-      await audit(c, orgId, "lifecycle.construction_done", { target: p.id });
+      await audit(c, p.id, "lifecycle.construction_done", { target: p.id });
       return { dispatch: [], stop: true };
     }
     const branch = releaseBranch(release.seq);
@@ -72,7 +72,7 @@ export class Construction {
     switch (release.status) {
       case "planned":
         await c.query("UPDATE releases SET status = 'building', started_at = now() WHERE id = $1", [release.id]);
-        await audit(c, orgId, "release.started", { target: release.id, detail: { seq: release.seq } });
+        await audit(c, p.id, "release.started", { target: release.id, detail: { seq: release.seq } });
         return { dispatch: [], stop: false };
       case "awaiting_approval":
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${release.seq}`);
@@ -91,7 +91,7 @@ export class Construction {
             : stage === "finalize_release"
               ? { releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" }
               : { version: release.version, tag: release.tag, ...(previousTag ? { previousTag } : {}) };
-        return this.started(await this.host.createStep(c, orgId, p.id, stage, stage, input, { releaseId: release.id }));
+        return this.started(await this.host.createStep(c, p.id, stage, stage, input, { releaseId: release.id }));
       }
     }
 
@@ -106,7 +106,7 @@ export class Construction {
     const label = `M${release.seq}.${ms.seq}`;
     if (ms.status === "planned") {
       await c.query("UPDATE milestones SET status = 'active', label = $2, started_at = now() WHERE id = $1", [ms.id, label]);
-      await audit(c, orgId, "milestone.started", { target: ms.id, detail: { label } });
+      await audit(c, p.id, "milestone.started", { target: ms.id, detail: { label } });
       return { dispatch: [], stop: false };
     }
     const milestone = { label, title: ms.title, goal: ms.goal };
@@ -129,7 +129,7 @@ export class Construction {
         previousFindings: previous?.findings ?? [],
         commands: p.settings.commands ?? {},
       };
-      return this.started(await this.host.createStep(c, orgId, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round }));
+      return this.started(await this.host.createStep(c, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round }));
     }
 
     // active: start the tasks whose dependencies are done, up to the parallel limit.
@@ -152,7 +152,7 @@ export class Construction {
         sources,
         commands: p.settings.commands ?? {},
       };
-      const id = await this.host.createStep(c, orgId, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key });
+      const id = await this.host.createStep(c, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key });
       if (!id) return { dispatch, stop: true };
       await c.query("UPDATE tasks SET status = 'doing', blocked_reason = NULL, started_at = coalesce(started_at, now()) WHERE id = $1", [t.id]);
       dispatch.push(id);
@@ -176,7 +176,7 @@ export class Construction {
   }
 
   /** Stores the result of a construction step. Returns false when the step is stale (nothing changed). */
-  async absorb(c: Client, orgId: string, p: ConstructionProject, s: StepRow): Promise<boolean> {
+  async absorb(c: Client, p: ConstructionProject, s: StepRow): Promise<boolean> {
     if (!(await this.isCurrent(c, p.id, s))) return false;
     const ok = s.state === "succeeded";
     const err = s.error ?? (s.state === "cancelled" ? "passo cancelado" : "passo falhou");
@@ -184,51 +184,51 @@ export class Construction {
       case "implement": {
         if (!ok) {
           await c.query("UPDATE tasks SET status = 'blocked', blocked_reason = $2 WHERE id = $1", [s.stage_meta.taskId, err.slice(0, 500)]);
-          await audit(c, orgId, "task.blocked", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, error: err } });
+          await audit(c, p.id, "task.blocked", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, error: err } });
           return true;
         }
         const o = parse(ImplementOutput, s.output);
         await c.query("UPDATE tasks SET status = 'done', commit = $2, summary = $3, done_at = now() WHERE id = $1", [s.stage_meta.taskId, o.commit ?? null, o.summary]);
-        await audit(c, orgId, "task.done", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, commit: o.commit } });
+        await audit(c, p.id, "task.done", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, commit: o.commit } });
         return true;
       }
       case "qa_gate":
-        if (!ok) return this.blockOn(c, orgId, p.id, `Gate: ${err}`);
-        return this.absorbGate(c, orgId, p, s, parse(GateOutput, s.output));
+        if (!ok) return this.blockOn(c, p.id, `Gate: ${err}`);
+        return this.absorbGate(c, p, s, parse(GateOutput, s.output));
       case "release_review": {
-        if (!ok) return this.blockOn(c, orgId, p.id, `Revisão da release: ${err}`);
+        if (!ok) return this.blockOn(c, p.id, `Revisão da release: ${err}`);
         const o = parse(ReleaseReviewOutput, s.output);
         const r = (await c.query("SELECT seq FROM releases WHERE id = $1", [s.stage_meta.releaseId])).rows[0];
         await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3 WHERE id = $1", [
           s.stage_meta.releaseId, o.version, o.review_markdown,
         ]);
-        await this.host.openCheckpoint(c, orgId, p.id, `release:${s.stage_meta.releaseId}`, "release", `Release R${r.seq} (versão ${o.version})\n\n${o.summary}`);
+        await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", `Release R${r.seq} (versão ${o.version})\n\n${o.summary}`);
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${r.seq}`);
         return true;
       }
       case "finalize_release": {
-        if (!ok) return this.blockOn(c, orgId, p.id, `Publicação da release: ${err}`);
+        if (!ok) return this.blockOn(c, p.id, `Publicação da release: ${err}`);
         const o = parse(FinalizeOutput, s.output);
         await c.query("UPDATE releases SET tag = $2, main_commit = $3 WHERE id = $1", [s.stage_meta.releaseId, o.tag, o.mainCommit]);
         if (p.settings.deploy?.enabled) {
           await c.query("UPDATE releases SET status = 'deploying' WHERE id = $1", [s.stage_meta.releaseId]);
           return true;
         }
-        await this.markReleased(c, orgId, s.stage_meta.releaseId!, o.tag);
+        await this.markReleased(c, p.id, s.stage_meta.releaseId!, o.tag);
         return true;
       }
       case "deploy_release": {
-        if (!ok) return this.blockOn(c, orgId, p.id, `Deploy: ${err}`);
+        if (!ok) return this.blockOn(c, p.id, `Deploy: ${err}`);
         const o = parse(DeployOutput, s.output);
         const r = (await c.query("UPDATE releases SET deploy = $2 WHERE id = $1 RETURNING seq, tag", [s.stage_meta.releaseId, JSON.stringify(o)])).rows[0];
-        await audit(c, orgId, o.skipped ? "deploy.skipped" : o.deployed ? "deploy.succeeded" : "deploy.failed", {
+        await audit(c, p.id, o.skipped ? "deploy.skipped" : o.deployed ? "deploy.succeeded" : "deploy.failed", {
           target: s.stage_meta.releaseId,
           detail: { tag: r.tag, healthy: o.healthy, rolledBack: o.rolledBack },
         });
-        await this.markReleased(c, orgId, s.stage_meta.releaseId!, r.tag);
+        await this.markReleased(c, p.id, s.stage_meta.releaseId!, r.tag);
         if (!o.deployed && !o.skipped) {
           // A failed deploy is a critical bug in delivered work: it becomes an expedite issue (a hotfix).
-          await this.reportIssue(c, orgId, p.id, null, {
+          await this.reportIssue(c, p.id, null, {
             title: `Deploy de ${r.tag} falhou${o.rolledBack ? " (revertido)" : ""}`,
             description: o.log.slice(-4000),
             kind: "bug",
@@ -242,25 +242,25 @@ export class Construction {
   }
 
   /** A person (or the policy) settles a gate or release checkpoint. */
-  async decide(c: Client, orgId: string, p: ConstructionProject, stage: string, decision: string, note?: string) {
+  async decide(c: Client, p: ConstructionProject, stage: string, decision: string, note?: string) {
     const [kind, id] = stage.split(":") as [string, string];
     if (kind === "gate") {
       if (decision === "accept") {
         await c.query("UPDATE milestones SET status = 'closed', forced = true, closed_at = now() WHERE id = $1", [id]);
-        await audit(c, orgId, "milestone.closed", { target: id, detail: { forced: true } });
+        await audit(c, p.id, "milestone.closed", { target: id, detail: { forced: true } });
       } else if (decision === "another_round") {
         const gate = (await c.query("SELECT * FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [id])).rows[0];
         await c.query("UPDATE milestones SET extra_rounds = extra_rounds + 1 WHERE id = $1", [id]);
-        await this.createFixTasks(c, orgId, p.id, id, gate);
+        await this.createFixTasks(c, p.id, id, gate);
       } else {
-        await this.blockOn(c, orgId, p.id, "parado por decisão após esgotar as rodadas do gate");
+        await this.blockOn(c, p.id, "parado por decisão após esgotar as rodadas do gate");
       }
       return;
     }
     if (kind === "release") {
       if (decision === "approve") {
         await c.query("UPDATE releases SET status = 'finalizing' WHERE id = $1", [id]);
-        await audit(c, orgId, "release.approved", { target: id });
+        await audit(c, p.id, "release.approved", { target: id });
         return;
       }
       // Rejected: a fixes milestone in the same release, then the release comes back for approval.
@@ -268,14 +268,14 @@ export class Construction {
       const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM milestones WHERE release_id = $1", [id])).rows[0].n as number;
       const ms = (
         await c.query(
-          `INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check, kind)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,'fixes') RETURNING id`,
-          [orgId, p.id, id, seq, `Correções da release R${r.seq}`, "Atender ao que foi pedido na rejeição da release", "As mudanças pedidas estão feitas e testadas"],
+          `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check, kind)
+           VALUES ($1,$2,$3,$4,$5,$6,'fixes') RETURNING id`,
+          [p.id, id, seq, `Correções da release R${r.seq}`, "Atender ao que foi pedido na rejeição da release", "As mudanças pedidas estão feitas e testadas"],
         )
       ).rows[0].id as string;
-      await insertTask(c, orgId, p.id, ms, { title: `Mudanças pedidas na release R${r.seq}`, description: note ?? "", kind: "fix", origin: { rejection: true } });
+      await insertTask(c, p.id, ms, { title: `Mudanças pedidas na release R${r.seq}`, description: note ?? "", kind: "fix", origin: { rejection: true } });
       await c.query("UPDATE releases SET status = 'building', version = NULL, review_markdown = NULL WHERE id = $1", [id]);
-      await audit(c, orgId, "release.rejected", { target: id, detail: { note } });
+      await audit(c, p.id, "release.rejected", { target: id, detail: { note } });
     }
   }
 
@@ -289,7 +289,6 @@ export class Construction {
    */
   async reportIssue(
     c: Client,
-    orgId: string,
     projectId: string,
     userId: string | null,
     i: { title: string; description: string; kind: "bug" | "improvement" | "change"; severity?: "critical" | "high" | "medium" | "low"; class?: IssueClass },
@@ -298,19 +297,19 @@ export class Construction {
     const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM issues WHERE project_id = $1", [projectId])).rows[0].n as number;
     const issue = (
       await c.query(
-        `INSERT INTO issues(org_id, project_id, key, seq, title, description, kind, severity, class, reported_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-        [orgId, projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId],
+        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId],
       )
     ).rows[0] as IssueRow;
-    await audit(c, orgId, "issue.reported", { userId, target: issue.id, detail: { key: issue.key, class: cls } });
-    await this.route(c, orgId, projectId, issue);
+    await audit(c, projectId, "issue.reported", { userId, target: issue.id, detail: { key: issue.key, class: cls } });
+    await this.route(c, projectId, issue);
     return issue;
   }
 
   /** Applies an issue's class (also after a person reclassifies it). */
-  async route(c: Client, orgId: string, projectId: string, issue: IssueRow) {
-    if (issue.class === "expedite") return this.openHotfix(c, orgId, projectId, issue);
+  async route(c: Client, projectId: string, issue: IssueRow) {
+    if (issue.class === "expedite") return this.openHotfix(c, projectId, issue);
     if (issue.class === "current") {
       const ms = (
         await c.query(
@@ -320,7 +319,7 @@ export class Construction {
         )
       ).rows[0];
       if (ms) {
-        const taskId = await insertTask(c, orgId, projectId, ms.id, { title: `${issue.key}: ${issue.title}`, description: issue.description, kind: issue.kind === "bug" ? "fix" : "feature", origin: { issue: issue.key }, issueId: issue.id });
+        const taskId = await insertTask(c, projectId, ms.id, { title: `${issue.key}: ${issue.title}`, description: issue.description, kind: issue.kind === "bug" ? "fix" : "feature", origin: { issue: issue.key }, issueId: issue.id });
         await c.query("UPDATE issues SET status = 'scheduled', task_id = $2, release_id = $3 WHERE id = $1", [issue.id, taskId, ms.release_id]);
       }
       // No milestone being built: it waits in the queue like a standard issue.
@@ -328,51 +327,51 @@ export class Construction {
   }
 
   /** A hotfix: its own release (one milestone, one task), built ahead of everything else, released as a patch. */
-  private async openHotfix(c: Client, orgId: string, projectId: string, issue: IssueRow) {
+  private async openHotfix(c: Client, projectId: string, issue: IssueRow) {
     const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
     const plan = (await c.query("SELECT coalesce(max(plan_version), 1) AS v FROM releases WHERE project_id = $1", [projectId])).rows[0].v as number;
     const rid = (
       await c.query(
-        "INSERT INTO releases(org_id, project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,$3,$4,$5,$6,'hotfix') RETURNING id",
-        [orgId, projectId, seq, `Hotfix ${issue.key}`, issue.title, plan],
+        "INSERT INTO releases(project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,$3,$4,$5,'hotfix') RETURNING id",
+        [projectId, seq, `Hotfix ${issue.key}`, issue.title, plan],
       )
     ).rows[0].id as string;
     const ms = (
       await c.query(
-        `INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check)
-         VALUES ($1,$2,$3,1,$4,$5,$6) RETURNING id`,
-        [orgId, projectId, rid, `Hotfix ${issue.key}`, issue.title, "O problema não acontece mais e um teste automatizado prova isso"],
+        `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check)
+         VALUES ($1,$2,1,$3,$4,$5) RETURNING id`,
+        [projectId, rid, `Hotfix ${issue.key}`, issue.title, "O problema não acontece mais e um teste automatizado prova isso"],
       )
     ).rows[0].id as string;
-    const taskId = await insertTask(c, orgId, projectId, ms, { title: `${issue.key}: ${issue.title}`, description: issue.description, kind: "fix", origin: { issue: issue.key }, issueId: issue.id });
+    const taskId = await insertTask(c, projectId, ms, { title: `${issue.key}: ${issue.title}`, description: issue.description, kind: "fix", origin: { issue: issue.key }, issueId: issue.id });
     await c.query("UPDATE issues SET status = 'scheduled', task_id = $2, release_id = $3 WHERE id = $1", [issue.id, taskId, rid]);
-    await audit(c, orgId, "release.hotfix_opened", { target: rid, detail: { issue: issue.key } });
+    await audit(c, projectId, "release.hotfix_opened", { target: rid, detail: { issue: issue.key } });
   }
 
   /** A maintenance release with the queued standard and intangible issues, one milestone. Returns null when the queue is empty. */
-  async openMaintenance(c: Client, orgId: string, projectId: string, userId: string | null) {
+  async openMaintenance(c: Client, projectId: string, userId: string | null) {
     const queued = await queuedIssues(c, projectId);
     if (!queued.length) return null;
     const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
     const plan = (await c.query("SELECT coalesce(max(plan_version), 1) AS v FROM releases WHERE project_id = $1", [projectId])).rows[0].v as number;
     const rid = (
       await c.query(
-        "INSERT INTO releases(org_id, project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,$3,'Manutenção',$4,$5,'maintenance') RETURNING id",
-        [orgId, projectId, seq, `${queued.length} issue(s) da fila`, plan],
+        "INSERT INTO releases(project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,'Manutenção',$3,$4,'maintenance') RETURNING id",
+        [projectId, seq, `${queued.length} issue(s) da fila`, plan],
       )
     ).rows[0].id as string;
     const ms = (
       await c.query(
-        `INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check)
-         VALUES ($1,$2,$3,1,'Manutenção',$4,'Cada issue da fila está resolvida e coberta por teste') RETURNING id`,
-        [orgId, projectId, rid, queued.map((q) => q.key).join(", ")],
+        `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check)
+         VALUES ($1,$2,1,'Manutenção',$3,'Cada issue da fila está resolvida e coberta por teste') RETURNING id`,
+        [projectId, rid, queued.map((q) => q.key).join(", ")],
       )
     ).rows[0].id as string;
     for (const q of queued) {
-      const taskId = await insertTask(c, orgId, projectId, ms, { title: `${q.key}: ${q.title}`, description: q.description, kind: q.kind === "bug" ? "fix" : "feature", origin: { issue: q.key }, issueId: q.id, cls: q.class === "intangible" ? "intangible" : "standard" });
+      const taskId = await insertTask(c, projectId, ms, { title: `${q.key}: ${q.title}`, description: q.description, kind: q.kind === "bug" ? "fix" : "feature", origin: { issue: q.key }, issueId: q.id, cls: q.class === "intangible" ? "intangible" : "standard" });
       await c.query("UPDATE issues SET status = 'scheduled', task_id = $2, release_id = $3 WHERE id = $1", [q.id, taskId, rid]);
     }
-    await audit(c, orgId, "release.maintenance_opened", { userId, target: rid, detail: { issues: queued.map((q) => q.key) } });
+    await audit(c, projectId, "release.maintenance_opened", { userId, target: rid, detail: { issues: queued.map((q) => q.key) } });
     return rid;
   }
 
@@ -380,10 +379,10 @@ export class Construction {
     return !!(await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND kind = 'hotfix' AND status <> 'released' LIMIT 1", [projectId])).rowCount;
   }
 
-  private async markReleased(c: Client, orgId: string, releaseId: string, tag: string) {
+  private async markReleased(c: Client, projectId: string, releaseId: string, tag: string) {
     await c.query("UPDATE releases SET status = 'released', released_at = now() WHERE id = $1", [releaseId]);
     await c.query("UPDATE issues SET status = 'done', closed_at = now() WHERE release_id = $1 AND status = 'scheduled'", [releaseId]);
-    await audit(c, orgId, "release.released", { target: releaseId, detail: { tag } });
+    await audit(c, projectId, "release.released", { target: releaseId, detail: { tag } });
   }
 
   /** Blocked tasks of the open milestone get another try. */
@@ -393,7 +392,7 @@ export class Construction {
 
   // ---- internals ---------------------------------------------------------------
 
-  private async absorbGate(c: Client, orgId: string, p: ConstructionProject, s: StepRow, o: z.infer<typeof GateOutput>) {
+  private async absorbGate(c: Client, p: ConstructionProject, s: StepRow, o: z.infer<typeof GateOutput>) {
     const msId = s.stage_meta.milestoneId!;
     const ms = (await c.query("SELECT * FROM milestones WHERE id = $1", [msId])).rows[0];
     const round = s.stage_meta.round ?? ms.fix_round + 1;
@@ -408,24 +407,24 @@ export class Construction {
     const reasons = [...floor, ...result.reasons];
     const passed = reasons.length === 0;
     await c.query(
-      `INSERT INTO gates(org_id, project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (milestone_id, round) DO NOTHING`,
-      [orgId, p.id, msId, round, JSON.stringify(o.hard_floor), JSON.stringify(o.exit_check), JSON.stringify(findings), JSON.stringify(result.scores),
+      `INSERT INTO gates(project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (milestone_id, round) DO NOTHING`,
+      [p.id, msId, round, JSON.stringify(o.hard_floor), JSON.stringify(o.exit_check), JSON.stringify(findings), JSON.stringify(result.scores),
         result.overall, result.cutoff, passed, JSON.stringify(reasons), o.summary, s.id],
     );
     // The gate learns the build and test commands once; later tasks and rounds use them.
     if (!p.settings.commands?.test && (o.commands.test || o.commands.build)) {
       await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(o.commands)]);
     }
-    await audit(c, orgId, passed ? "gate.passed" : "gate.failed", { target: msId, detail: { round, overall: result.overall, reasons } });
+    await audit(c, p.id, passed ? "gate.passed" : "gate.failed", { target: msId, detail: { round, overall: result.overall, reasons } });
     if (passed) {
       await c.query("UPDATE milestones SET status = 'closed', closed_at = now() WHERE id = $1", [msId]);
-      await audit(c, orgId, "milestone.closed", { target: msId, detail: { round } });
+      await audit(c, p.id, "milestone.closed", { target: msId, detail: { round } });
       return true;
     }
     const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
     if (round < MAX_FIX_ROUNDS + ms.extra_rounds) {
-      await this.createFixTasks(c, orgId, p.id, msId, gate);
+      await this.createFixTasks(c, p.id, msId, gate);
       return true;
     }
     const text = `Gate de ${ms.label ?? ms.title}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${reasons.join("\n")}`;
@@ -435,18 +434,18 @@ export class Construction {
       floor.length === 0 &&
       (result.scores.security ?? 100) >= (DIMENSION_MIN.security ?? 90);
     if (p.presence === "unattended" && safe) {
-      await this.host.openCheckpoint(c, orgId, p.id, `gate:${msId}`, "rounds_exhausted", text, { decision: "accept", note: "decidido pela política (modo autônomo)" });
-      await this.decide(c, orgId, p, `gate:${msId}`, "accept");
+      await this.host.openCheckpoint(c, p.id, `gate:${msId}`, "rounds_exhausted", text, { decision: "accept", note: "decidido pela política (modo autônomo)" });
+      await this.decide(c, p, `gate:${msId}`, "accept");
       return true;
     }
     await c.query("UPDATE milestones SET status = 'qa' WHERE id = $1", [msId]);
-    await this.host.openCheckpoint(c, orgId, p.id, `gate:${msId}`, "rounds_exhausted", text);
+    await this.host.openCheckpoint(c, p.id, `gate:${msId}`, "rounds_exhausted", text);
     await this.host.setEngine(c, p.id, "waiting", `Aguardando decisão: gate de ${ms.label ?? ms.title}`);
     return true;
   }
 
   /** Fix tasks for a failed gate: one per critical/high finding, the mediums together, and one per hard-floor failure. */
-  private async createFixTasks(c: Client, orgId: string, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number }) {
+  private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number }) {
     const fixes: { title: string; description: string; findings: Finding[] }[] = [];
     for (const f of gate.findings.filter((x) => x.severity === "critical" || x.severity === "high")) {
       fixes.push({ title: `Corrigir ${f.id}: ${f.title}`.slice(0, 300), description: `${f.detail}\n\nSugestão: ${f.suggestion}`, findings: [f] });
@@ -458,9 +457,9 @@ export class Construction {
     if (hf.secrets_found) fixes.push({ title: "Remover segredos do código", description: hf.evidence, findings: [] });
     if (!gate.exit_check.passed) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
     if (!fixes.length) fixes.push({ title: "Subir a nota do gate", description: "O gate não passou no corte; veja os achados.", findings: gate.findings });
-    for (const f of fixes) await insertTask(c, orgId, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings } });
+    for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings } });
     await c.query("UPDATE milestones SET status = 'active', fix_round = $2 WHERE id = $1", [msId, gate.round]);
-    await audit(c, orgId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
+    await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
   }
 
   private async gateDimensions(c: Client, projectId: string) {
@@ -519,9 +518,9 @@ export class Construction {
     return status;
   }
 
-  private async blockOn(c: Client, orgId: string, projectId: string, note: string) {
+  private async blockOn(c: Client, projectId: string, note: string) {
     await this.host.setEngine(c, projectId, "blocked", note);
-    await audit(c, orgId, "lifecycle.blocked", { target: projectId, detail: { note } });
+    await audit(c, projectId, "lifecycle.blocked", { target: projectId, detail: { note } });
     return true;
   }
 
@@ -550,7 +549,6 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 
 async function insertTask(
   c: Client,
-  orgId: string,
   projectId: string,
   milestoneId: string,
   t: { title: string; description: string; kind: "fix" | "feature"; origin: object; issueId?: string; cls?: string },
@@ -558,9 +556,9 @@ async function insertTask(
   const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
   return (
     await c.query(
-      `INSERT INTO tasks(org_id, project_id, milestone_id, key, seq, title, description, class, kind, origin, issue_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-      [orgId, projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null],
+      `INSERT INTO tasks(project_id, milestone_id, key, seq, title, description, class, kind, origin, issue_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+      [projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null],
     )
   ).rows[0].id as string;
 }

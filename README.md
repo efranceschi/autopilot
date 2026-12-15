@@ -18,11 +18,11 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 
 O que já funciona:
 
-- **Login**: cadastro com e-mail e senha (scrypt, 12+ caracteres), sessão em cookie httpOnly, limite de 10 tentativas por 15 minutos, recusa de requisições de outra origem. Por padrão só a primeira conta se cadastra sem convite (`AUTOPILOT_SIGNUP=first-user|open|closed`).
-- **Organizações**: papéis `owner`, `admin` e `member`; convites por link de uso único válidos por 7 dias e presos ao e-mail convidado; a organização sempre mantém um dono.
-- **Segregação**: toda tabela da organização tem `org_id` e política RLS sobre `app.org_id`. O servidor conecta como `autopilot_app`, que não enxerga outras organizações nem sem filtro; buscas entre organizações (login, pareamento, identidade da máquina) passam por funções `SECURITY DEFINER` estreitas.
-- **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403.
-- **Máquinas**: pareadas por organização com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519, e o servidor assina cada operação com a própria chave Ed25519, que a máquina fixa no pareamento: chamada sem essa assinatura, repetida ou com horário fora de 5 minutos é recusada.
+- **Login**: o acesso é só pelo login OpenID Connect (fluxo de código com PKCE, `state` e `nonce`, preso ao navegador que começou). Não há cadastro nem login com senha, nem para contas antigas: elas passam a entrar pelo OIDC quando o provedor confirma o mesmo e-mail. A conta é encontrada pelo par emissor + `sub`; o e-mail precisa vir confirmado pelo provedor (`email_verified`). Sessão em cookie httpOnly e recusa de requisições de outra origem. Quem pode ganhar conta sem convite: por padrão só a primeira pessoa (`AUTOPILOT_SIGNUP=first-user|open|closed`), e só de domínios permitidos quando `AUTOPILOT_OIDC_ALLOWED_DOMAINS` está definido. Convites valem só para o e-mail convidado.
+- **Administração**: não há organizações; o servidor é um só espaço, e o projeto é a unidade de isolamento e de permissões. A primeira conta vira **administradora do servidor**; administradores criam projetos, pareiam máquinas, promovem ou desativam pessoas e leem a auditoria, e podem tudo em qualquer projeto. O servidor nunca fica sem um administrador ativo.
+- **Segregação**: toda tabela de projeto tem `project_id` e política RLS sobre `app.project_id`. O servidor conecta como `autopilot_app`, que não enxerga outro projeto nem sem filtro; buscas entre projetos (a lista de projetos de uma pessoa, convites, os passos de uma máquina) passam por funções `SECURITY DEFINER` estreitas.
+- **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403. O Product Owner adiciona pessoas pelo e-mail: quem já tem conta recebe o papel na hora; quem não tem recebe um convite de uso único, válido por 7 dias e preso ao e-mail.
+- **Máquinas**: recurso do servidor, pareadas por um administrador com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519, e o servidor assina cada operação com a própria chave Ed25519, que a máquina fixa no pareamento: chamada sem essa assinatura, repetida ou com horário fora de 5 minutos é recusada.
 - **Política da máquina** (só ela muda, o servidor não): caminhos só dentro das pastas liberadas (`allow`), com symlinks resolvidos; arquivos de segredo (`.env`, `*.pem`, chaves SSH, `.npmrc`…) nunca são lidos nem buscados; comandos arriscados (`git push`, `sudo`, `ssh`, `curl | sh`…) só rodam com aprovação de uma pessoa, ou nunca (`policy --risky deny`); variáveis de ambiente com cara de segredo não passam para os comandos; `policy --sandbox bwrap` roda os comandos no bubblewrap, gravando só nas pastas liberadas e em `/tmp`; cada operação vai para `~/.autopilot-agent/audit.jsonl`.
 - **Passos**: gravados no banco com eventos, perguntas e resultado. Perguntas exigem `answer_questions`; pedidos de permissão de ferramenta exigem `authorize_sensitive`.
 - **Auditoria**: pareamentos, convites, papéis, passos, respostas, revogações, revisões e decisões.
@@ -49,7 +49,11 @@ O que já funciona:
 
 - **Reinício do servidor**: passos em andamento quando o servidor para não continuam; ao subir, ele os marca como falhos e o projeto espera *Continuar*. Uma máquina que cai no meio de uma operação tem 60 s para voltar.
 
-Ainda não: credencial da Anthropic por organização (Workload Identity Federation), long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, agente em binário único, MFA, SSO, envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+Ainda não: credencial da Anthropic por projeto (Workload Identity Federation), long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, agente em binário único, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+
+## Interface web
+
+A interface (`apps/server/public`) segue o design system do projeto: tokens em `css/tokens.css` (grid de 8 pt, cores 60-30-10 com contraste WCAG AA medido, escala tipográfica, raios e elevação, tema claro e escuro), componentes em `css/ui.css`, ícones de traço único em `icons.svg` e a aplicação em `js/app.js`, sem dependências nem build. A tela de projeto põe primeiro o que precisa de você (checkpoint, perguntas e permissões) e organiza o resto em abas: Visão geral, Backlog, Qualidade, Issues, Atividade e Configurações. O guia de estilo vivo, com todos os componentes e estados, fica em `/styleguide.html`.
 
 ## Como rodar
 
@@ -62,10 +66,19 @@ pnpm test                                     # os testes de banco usam AUTOPILO
 
 export DATABASE_URL=postgres://autopilot_app:app@127.0.0.1/autopilot
 export DATABASE_OWNER_URL=postgres://autopilot_owner:owner@127.0.0.1/autopilot   # aplica as migrações ao subir
+# provedor OIDC (Google, Entra ID, Keycloak, Authentik...): registre o redirect
+# <AUTOPILOT_PUBLIC_URL>/api/auth/oidc/callback
+export AUTOPILOT_OIDC_ISSUER=https://accounts.google.com
+export AUTOPILOT_OIDC_CLIENT_ID=...
+export AUTOPILOT_OIDC_CLIENT_SECRET=...
+export AUTOPILOT_OIDC_LABEL=Google                     # texto do botão (opcional)
+# opcionais: AUTOPILOT_OIDC_SCOPES (padrão "openid email profile"),
+# AUTOPILOT_OIDC_ALLOWED_DOMAINS=empresa.com,outra.com,
+# AUTOPILOT_OIDC_TRUST_EMAIL=true só para provedores que não enviam email_verified mas são donos dos e-mails
 export ANTHROPIC_API_KEY=...                  # o Claude roda aqui, não nas máquinas
 # AUTOPILOT_SIGNING_KEY_FILE (padrão data/signing-key.pem): criada no primeiro start; guarde-a, as máquinas só confiam nela
 pnpm dev:server
-# abra http://127.0.0.1:8787, crie a conta, um projeto e gere um código de pareamento
+# abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
 
 # na máquina onde o código vai ficar (não precisa de Claude Code)
 pnpm agent pair http://<servidor>:8787 <CÓDIGO>

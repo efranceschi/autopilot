@@ -6,12 +6,13 @@ import fastifyWebsocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
-import { canProject, type OrgRole, type ProjectRole } from "./permissions.js";
 import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import { canProject, type ProjectRole } from "./permissions.js";
+import type { OidcOptions } from "./oidc.js";
 import { Relay } from "./relay.js";
 import { defaultExecutors, type Executors } from "./runner/index.js";
 import { registerAuthRoutes } from "./routes/auth.js";
-import { registerOrgRoutes } from "./routes/orgs.js";
+import { registerAdminRoutes } from "./routes/admin.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
 import { Engine } from "./lifecycle/engine.js";
@@ -21,8 +22,13 @@ export interface ServerOptions {
   db: Db;
   /** Base URL users and machines reach, e.g. https://autopilot.example.com */
   publicUrl: string;
-  /** "first-user" (default): only the very first account may sign up without an invite. */
+  /**
+   * Who may get a new account through OIDC without an invite. "first-user"
+   * (default): only the very first account. Password sign-up no longer exists.
+   */
   signup?: "open" | "first-user" | "closed";
+  /** OpenID Connect provider: the only way to create accounts. */
+  oidc?: OidcOptions;
   heartbeatSec?: number;
   logger?: boolean;
   /** PKCS#8 PEM of the Ed25519 key that signs calls to machines. Default: a fresh key (machines paired with another key refuse it). */
@@ -37,24 +43,18 @@ export interface SessionUser {
   id: string;
   email: string;
   name: string;
-}
-
-export interface OrgContext {
-  orgId: string;
-  role: OrgRole;
+  isAdmin: boolean;
 }
 
 declare module "fastify" {
   interface FastifyRequest {
     user?: SessionUser;
-    org?: OrgContext;
   }
 }
 
 interface UiClient {
   ws: WebSocket;
   user: SessionUser;
-  org: OrgContext;
 }
 
 export async function buildServer(opts: ServerOptions) {
@@ -63,30 +63,24 @@ export async function buildServer(opts: ServerOptions) {
   const publicOrigin = new URL(opts.publicUrl).origin;
   const ui = new Set<UiClient>();
 
-  /** Pushes a step to every open page of its org whose user may view its project. */
-  const notify = async (orgId: string, step: PublicStep) => {
-    const targets = [...ui].filter((u) => u.org.orgId === orgId);
+  /** Sends a message to every open page whose user may view the project. */
+  const broadcast = async (projectId: string, message: unknown) => {
+    const targets = [...ui];
     if (!targets.length) return;
-    const roles = await projectRolesOf(db, orgId, step.projectId, targets.map((t) => t.user.id));
-    const text = JSON.stringify({ type: "step", data: step });
+    const roles = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
+    const text = JSON.stringify(message);
     for (const t of targets) {
-      if (canProject(t.org.role, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
+      if (canProject(t.user.isAdmin, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
     }
   };
-  /** Tells every open page of the org that may view the project to reload its lifecycle. */
-  const notifyProject = async (orgId: string, projectId: string) => {
-    const targets = [...ui].filter((u) => u.org.orgId === orgId);
-    if (!targets.length) return;
-    const roles = await projectRolesOf(db, orgId, projectId, targets.map((t) => t.user.id));
-    const text = JSON.stringify({ type: "lifecycle", projectId });
-    for (const t of targets) {
-      if (canProject(t.org.role, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
-    }
-  };
+  /** Pushes a step to the pages that may view its project. */
+  const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: step });
+  /** Tells the pages that may view the project to reload its lifecycle. */
+  const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
-  const relay = new Relay(db, (orgId, step) => void notify(orgId, step).catch(() => {}), {
+  const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
     heartbeatSec: opts.heartbeatSec,
-    onFinal: (orgId, stepId) => void engine.onStepFinal(orgId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
+    onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     executors: opts.executors ?? defaultExecutors(),
     signingKey,
     maxConcurrentSteps: opts.maxConcurrentSteps,
@@ -95,8 +89,8 @@ export async function buildServer(opts: ServerOptions) {
   const engine: Engine = new Engine({
     db,
     isOnline: (id) => relay.isOnline(id),
-    dispatch: (orgId, stepId) => relay.dispatch(orgId, stepId),
-    changed: (orgId, projectId) => void notifyProject(orgId, projectId).catch(() => {}),
+    dispatch: (projectId, stepId) => relay.dispatch(projectId, stepId),
+    changed: (projectId) => void notifyProject(projectId).catch(() => {}),
   });
   const interrupted = await relay.failInterrupted();
   if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
@@ -105,7 +99,7 @@ export async function buildServer(opts: ServerOptions) {
   await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 * 1024 } });
   await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)) });
 
-  // Session from cookie; org context for /api/orgs/:orgId/*.
+  // Session from cookie.
   app.addHook("onRequest", async (req, reply) => {
     if (!req.url.startsWith("/api/") && !req.url.startsWith("/v1/ui")) return;
     // CSRF: state-changing requests must come from our own origin (or from non-browser clients without Origin).
@@ -116,16 +110,11 @@ export async function buildServer(opts: ServerOptions) {
     const token = req.cookies[SESSION_COOKIE];
     if (token) {
       const u = await db.one<SessionUser>(
-        `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+        `SELECT u.id, u.email, u.name, u.is_admin AS "isAdmin" FROM sessions s JOIN users u ON u.id = s.user_id
           WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`,
         [hashToken(token)],
       );
       if (u) req.user = u;
-    }
-    const m = /^\/(?:api|v1\/ui)\/orgs\/([0-9a-f-]{36})(?:\/|$|\?)/.exec(req.url) ?? /[?&]org=([0-9a-f-]{36})/.exec(req.url);
-    if (m && req.user) {
-      const row = await db.one<{ role: OrgRole }>("SELECT role FROM user_orgs($1) WHERE org_id = $2", [req.user.id, m[1]]);
-      if (row) req.org = { orgId: m[1]!, role: row.role };
     }
   });
 
@@ -133,18 +122,18 @@ export async function buildServer(opts: ServerOptions) {
 
   const ctx = { app, db, relay, engine, opts, publicOrigin };
   registerAuthRoutes(ctx);
-  registerOrgRoutes(ctx);
+  registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
   app.get("/v1/ui", { websocket: true }, (socket, req) => {
-    if (!req.user || !req.org) {
+    if (!req.user) {
       socket.close(4001, "unauthorized");
       return;
     }
-    const client = { ws: socket, user: req.user, org: req.org };
+    const client = { ws: socket, user: req.user };
     ui.add(client);
     socket.on("close", () => ui.delete(client));
   });
@@ -162,8 +151,8 @@ export type AppContext = {
   publicOrigin: string;
 };
 
-export async function projectRolesOf(db: Db, orgId: string, projectId: string, userIds: string[]) {
-  const rows = await db.tx(orgId, async (c) =>
+export async function projectRolesOf(db: Db, projectId: string, userIds: string[]) {
+  const rows = await db.tx(projectId, async (c) =>
     (
       await c.query("SELECT user_id, role FROM project_memberships WHERE project_id = $1 AND user_id = ANY($2)", [
         projectId,
@@ -182,12 +171,10 @@ export function requireUser(req: FastifyRequest, reply: FastifyReply): req is Fa
   return false;
 }
 
-export function requireOrg(
-  req: FastifyRequest,
-  reply: FastifyReply,
-): req is FastifyRequest & { user: SessionUser; org: OrgContext } {
+/** Signed in and a server administrator; answers 403 otherwise. */
+export function requireAdmin(req: FastifyRequest, reply: FastifyReply): req is FastifyRequest & { user: SessionUser } {
   if (!requireUser(req, reply)) return false;
-  if (req.org) return true;
-  void reply.code(404).send({ error: "organization not found" });
+  if (req.user!.isAdmin) return true;
+  void reply.code(403).send({ error: "sem permissão" });
   return false;
 }

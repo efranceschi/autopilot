@@ -1,20 +1,20 @@
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { DocKind, ReviewTarget } from "@auto-pilot/protocol";
-import { requireOrg, type AppContext } from "../app.js";
+import { requireUser, type AppContext } from "../app.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit } from "../steps-repo.js";
 
-type Params = { Params: { orgId: string; projectId: string } };
+type Params = { Params: { projectId: string } };
 
 export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
-  const P = "/api/orgs/:orgId/projects/:projectId";
+  const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
-    if (!requireOrg(req, reply)) return null;
+    if (!requireUser(req, reply)) return null;
     return projectAccess(db, req, reply, (req.params as { projectId: string }).projectId, action);
   };
 
@@ -35,7 +35,7 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
   app.get<Params>(`${P}/lifecycle`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const projectId = req.params.projectId;
-    return db.tx(req.org!.orgId, async (c) => {
+    return db.tx(req.params.projectId, async (c) => {
       const p = (
         await c.query(
           `SELECT id, key, name, phase, engine, engine_note, presence, quality_preset, language, idea, lifecycle_started_at, settings
@@ -123,12 +123,12 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     });
   });
 
-  app.get<{ Params: { orgId: string; projectId: string; kind: string; version: string } }>(`${P}/artifacts/:kind/:version`, async (req, reply) => {
+  app.get<{ Params: { projectId: string; kind: string; version: string } }>(`${P}/artifacts/:kind/:version`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const kind = DocKind.safeParse(req.params.kind);
     const version = Number(req.params.version);
     if (!kind.success || !Number.isInteger(version) || version < 1) return reply.code(404).send({ error: "documento não encontrado" });
-    const a = await db.tx(req.org!.orgId, async (c) =>
+    const a = await db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
           `SELECT kind, version, title, content, summary, created_at AS "createdAt",
@@ -141,12 +141,12 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     return a ?? reply.code(404).send({ error: "documento não encontrado" });
   });
 
-  app.get<{ Params: { orgId: string; projectId: string; target: string; round: string } }>(`${P}/reviews/:target/:round`, async (req, reply) => {
+  app.get<{ Params: { projectId: string; target: string; round: string } }>(`${P}/reviews/:target/:round`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const target = ReviewTarget.safeParse(req.params.target);
     const round = Number(req.params.round);
     if (!target.success || !Number.isInteger(round)) return reply.code(404).send({ error: "revisão não encontrada" });
-    const r = await db.tx(req.org!.orgId, async (c) =>
+    const r = await db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
           `SELECT target, round, overall, cutoff, passed, scores, reasons, summary, findings, artifact_versions AS "artifactVersions"
@@ -169,7 +169,7 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
       .safeParse(req.body);
     if (!(await guard(req as Req, reply, "manage_project"))) return;
     if (!body.success) return reply.code(400).send({ error: "descreva a ideia com pelo menos 10 caracteres" });
-    if (!(await run(reply, () => engine.start(req.org!.orgId, req.params.projectId, req.user!.id, body.data)))) return;
+    if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, body.data)))) return;
     return reply.code(201).send({ ok: true });
   });
 
@@ -185,12 +185,12 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const settings = await db.tx(req.org!.orgId, async (c) => {
+    const settings = await db.tx(req.params.projectId, async (c) => {
       const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
         req.params.projectId,
         JSON.stringify(body.data),
       ]);
-      await audit(c, req.org!.orgId, "project.settings", { userId: req.user!.id, target: req.params.projectId, detail: body.data });
+      await audit(c, req.params.projectId, "project.settings", { userId: req.user!.id, target: req.params.projectId, detail: body.data });
       return r.rows[0].settings;
     });
     return settings;
@@ -211,43 +211,43 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     // Only who manages the project may pick the class; others get dev-kit's proposal.
-    if (body.data.class && !canProject(req.org!.role, r.roles, "manage_project")) return reply.code(403).send({ error: "só o Product Owner escolhe a classe" });
+    if (body.data.class && !canProject(req.user!.isAdmin, r.roles, "manage_project")) return reply.code(403).send({ error: "só o Product Owner escolhe a classe" });
     let issue: unknown;
-    if (!(await run(reply, async () => (issue = await engine.reportIssue(req.org!.orgId, req.params.projectId, req.user!.id, body.data))))) return;
+    if (!(await run(reply, async () => (issue = await engine.reportIssue(req.params.projectId, req.user!.id, body.data))))) return;
     return reply.code(201).send(issue);
   });
 
-  app.patch<{ Params: { orgId: string; projectId: string; issueId: string } }>(`${P}/issues/:issueId`, async (req, reply) => {
+  app.patch<{ Params: { projectId: string; issueId: string } }>(`${P}/issues/:issueId`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
     const body = z
       .object({ class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(), reject: z.boolean().optional() })
       .safeParse(req.body);
     if (!body.success || !z.string().uuid().safeParse(req.params.issueId).success) return reply.code(400).send({ error: "dados inválidos" });
-    if (!(await run(reply, () => engine.reclassify(req.org!.orgId, req.params.projectId, req.params.issueId, req.user!.id, body.data)))) return;
+    if (!(await run(reply, () => engine.reclassify(req.params.projectId, req.params.issueId, req.user!.id, body.data)))) return;
     return { ok: true };
   });
 
   app.post<Params>(`${P}/maintenance`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    if (!(await run(reply, () => engine.openMaintenance(req.org!.orgId, req.params.projectId, req.user!.id)))) return;
+    if (!(await run(reply, () => engine.openMaintenance(req.params.projectId, req.user!.id)))) return;
     return reply.code(201).send({ ok: true });
   });
 
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    if (!(await run(reply, () => engine.resume(req.org!.orgId, req.params.projectId, req.user!.id)))) return;
+    if (!(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });
 
-  app.post<{ Params: { orgId: string; projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/decide`, async (req, reply) => {
+  app.post<{ Params: { projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/decide`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional() }).safeParse(req.body);
     if (!body.success || !z.string().uuid().safeParse(req.params.checkpointId).success) return reply.code(400).send({ error: "dados inválidos" });
     // Releases are approved by approvers; the other checkpoints by the product owner.
-    const action = await engine.checkpointAction(req.org!.orgId, req.params.projectId, req.params.checkpointId);
+    const action = await engine.checkpointAction(req.params.projectId, req.params.checkpointId);
     if (!(await guard(req as Req, reply, action))) return;
     const ok = await run(reply, () =>
-      engine.decide(req.org!.orgId, req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note),
+      engine.decide(req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note),
     );
     if (!ok) return;
     return { ok: true };

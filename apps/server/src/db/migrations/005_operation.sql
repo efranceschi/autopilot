@@ -2,7 +2,6 @@
 
 CREATE TABLE issues (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   key text NOT NULL CHECK (key ~ '^I-[0-9]{3,5}$'),
   seq int NOT NULL,
@@ -20,7 +19,7 @@ CREATE TABLE issues (
   created_at timestamptz NOT NULL DEFAULT now(),
   closed_at timestamptz,
   UNIQUE (project_id, key),
-  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 ALTER TABLE releases
@@ -34,5 +33,5 @@ ALTER TABLE releases ADD CONSTRAINT releases_status_check
 ALTER TABLE tasks ADD COLUMN issue_id uuid;
 
 ALTER TABLE issues ENABLE ROW LEVEL SECURITY;
-CREATE POLICY org_isolation ON issues USING (org_id = app_org()) WITH CHECK (org_id = app_org());
+CREATE POLICY project_isolation ON issues USING (project_id = app_project()) WITH CHECK (project_id = app_project());
 GRANT SELECT, INSERT, UPDATE, DELETE ON issues TO autopilot_app;

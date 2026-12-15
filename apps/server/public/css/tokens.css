@@ -1,0 +1,137 @@
+/*
+ * Auto Pilot design tokens.
+ * Every color, space, type size, radius, shadow and duration used by the UI comes from here.
+ * Contrast (WCAG 2.2) was measured for each text/background pair; see the design system doc.
+ */
+:root {
+  color-scheme: light;
+
+  /* Spacing: 8pt grid (4 is the half step) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 32px;
+  --space-6: 48px;
+  --space-7: 64px;
+
+  /* Type: ~1.25 scale on a 16px base */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;   --lh-xs: 1rem;      /* 12/16 */
+  --text-sm: 0.875rem;  --lh-sm: 1.25rem;   /* 14/20 */
+  --text-md: 1rem;      --lh-md: 1.5rem;    /* 16/24 */
+  --text-lg: 1.25rem;   --lh-lg: 1.75rem;   /* 20/28 */
+  --text-xl: 1.5rem;    --lh-xl: 2rem;      /* 24/32 */
+  --text-2xl: 2rem;     --lh-2xl: 2.5rem;   /* 32/40 */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --measure: 68ch;
+
+  /* Radii: only these three */
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-pill: 999px;
+
+  /* Sizes */
+  --control-sm: 32px;
+  --control-md: 40px;
+  --touch-min: 44px;
+  --sidebar-w: 240px;
+  --sidebar-w-compact: 72px;
+  --topbar-h: 56px;
+  --content-max: 1200px;
+
+  /* Motion */
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+
+  /* ── Color: 60% neutral ── */
+  --bg: #F6F7F9;            /* page */
+  --surface: #FCFCFD;       /* cards, never pure white over large areas */
+  --surface-sunken: #EEF0F4;/* code, inputs on cards, skeleton base */
+  --bg-hover: #EEF0F4;
+  --bg-active: #E4E7ED;
+  --text: #1A1F2B;          /* 16.1:1 on surface */
+  --text-muted: #5B6474;    /* 5.8:1 on surface */
+  --text-subtle: #7A8394;   /* decorative / disabled only (3.7:1) */
+  --border: #E2E5EB;        /* low contrast separator */
+  --border-strong: #8A93A3; /* control outline, 3.0:1 */
+
+  /* ── Color: 30% secondary (slate) ── */
+  --secondary: #334160;          /* headings, structural icons, 9.5:1 */
+  --secondary-soft: #E7EAF2;
+  --nav-bg: #1E2638;
+  --nav-text: #E6E9F0;           /* 12.4:1 */
+  --nav-muted: #A3ACBE;          /* 6.6:1 */
+  --nav-hover: #2A3349;
+  --nav-active: #323C55;
+
+  /* ── Color: 10% accent (actions only) ── */
+  --accent: #5B47E0;         /* white text 6.1:1; as text on surface 6.0:1 */
+  --accent-hover: #4A37C9;
+  --accent-active: #3D2DAE;
+  --accent-soft: #EEEBFD;
+  --on-accent: #FFFFFF;
+  --focus-ring: #5B47E0;
+
+  /* ── Semantic (always paired with icon + text) ── */
+  --success: #16794A;  --success-soft: #E8F5EE;
+  --warning: #8A5300;  --warning-soft: #FFF4DB;
+  --danger:  #B42318;  --danger-soft:  #FDECEA;
+  --info:    #1F5FBF;  --info-soft:    #E8F0FC;
+
+  /* Elevation */
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, .06), 0 0 0 1px rgba(16, 24, 40, .02);
+  --shadow-2: 0 4px 12px rgba(16, 24, 40, .08), 0 1px 3px rgba(16, 24, 40, .06);
+  --shadow-3: 0 16px 40px rgba(16, 24, 40, .14), 0 2px 6px rgba(16, 24, 40, .06);
+  --scrim: rgba(18, 21, 28, .40);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #12151C;
+    --surface: #1A1E27;
+    --surface-sunken: #151821;
+    --bg-hover: #222733;
+    --bg-active: #2A3040;
+    --text: #E7EAF0;          /* 13.8:1 */
+    --text-muted: #9AA3B4;    /* 6.6:1 */
+    --text-subtle: #6F788A;
+    --border: #2A303C;
+    --border-strong: #6B7486; /* 3.5:1 */
+
+    --secondary: #B7C2DB;
+    --secondary-soft: #232B3D;
+    --nav-bg: #0E1117;
+    --nav-text: #E6E9F0;
+    --nav-muted: #9AA3B4;
+    --nav-hover: #1A1F2A;
+    --nav-active: #232A38;
+
+    --accent: #9A8CFF;        /* dark text 6.6:1 */
+    --accent-hover: #ADA2FF;
+    --accent-active: #8676F5;
+    --accent-soft: #241F45;
+    --on-accent: #12151C;
+    --focus-ring: #A497FF;
+
+    --success: #5BD39A;  --success-soft: #132A20;
+    --warning: #F2B84B;  --warning-soft: #2E2412;
+    --danger:  #FF8A80;  --danger-soft:  #311A19;
+    --info:    #7DB0FF;  --info-soft:    #152236;
+
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow-2: 0 4px 12px rgba(0, 0, 0, .45);
+    --shadow-3: 0 16px 40px rgba(0, 0, 0, .55);
+    --scrim: rgba(0, 0, 0, .55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; --dur-base: 0ms; }
+}

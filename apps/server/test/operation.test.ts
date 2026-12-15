@@ -53,7 +53,7 @@ describe.skipIf(!pgUp)("operation (issues, hotfix, maintenance, scope change, de
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client, dev: Client, viewer: Client;
-  let orgId: string, machineId: string, base: string;
+  let machineId: string, base: string;
   const tunnels: Tunnel[] = [];
   const life = async () => (await owner.get(`${base}/lifecycle`)).body;
   const approveRelease = async () => {
@@ -74,25 +74,24 @@ describe.skipIf(!pgUp)("operation (issues, hotfix, maintenance, scope change, de
     env = await freshDatabase();
     srv = await startServer(env.db, { executors: fakes });
     owner = srv.client();
-    ({ orgId } = await owner.signup("dono@example.com", { orgName: "Acme" }));
+    expect((await owner.signup("dono@example.com")).isAdmin).toBe(true);
     const member = async (email: string, role: string) => {
-      const inv = await owner.post(`/api/orgs/${orgId}/invites`, { email, role: "member" });
       const c = srv.client();
-      const { userId } = await c.signup(email, { inviteToken: inv.body.token });
+      const { userId } = await c.signup(email);
       return { c, userId, role };
     };
-    const id = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "blog", name: "Blog" })).body.id as string;
-    base = `/api/orgs/${orgId}/projects/${id}`;
+    const id = (await owner.post(`/api/projects`, { key: "blog", name: "Blog" })).body.id as string;
+    base = `/api/projects/${id}`;
     const d = await member("dev@example.com", "developer");
     const v = await member("leitor@example.com", "viewer");
     dev = d.c;
     viewer = v.c;
     await owner.put(`${base}/members/${d.userId}`, { roles: ["developer"] });
     await owner.put(`${base}/members/${v.userId}`, { roles: ["viewer"] });
-    const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+    const code = (await owner.post(`/api/pairing-codes`)).body.code;
     const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
-    await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [id] });
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
     const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
     tunnels.push(tunnel);
     tunnel.start();

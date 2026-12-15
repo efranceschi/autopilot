@@ -101,7 +101,6 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client;
   let dev: Client;
-  let orgId: string;
   let machineId: string;
   const tunnels: Tunnel[] = [];
 
@@ -109,11 +108,10 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
     env = await freshDatabase();
     srv = await startServer(env.db, { executors: fakes });
     owner = srv.client();
-    ({ orgId } = await owner.signup("po@example.com", { orgName: "Acme" }));
-    const inv = await owner.post(`/api/orgs/${orgId}/invites`, { email: "dev@example.com", role: "member" });
+    expect((await owner.signup("po@example.com")).isAdmin).toBe(true);
     dev = srv.client();
-    await dev.signup("dev@example.com", { inviteToken: inv.body.token });
-    const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+    await dev.signup("dev@example.com");
+    const code = (await owner.post(`/api/pairing-codes`)).body.code;
     const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
     const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
@@ -129,14 +127,14 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
 
   async function newProject(key: string, script: Script, assign = true) {
     scripts.set(key, script);
-    const p = await owner.post(`/api/orgs/${orgId}/projects`, { key, name: key });
+    const p = await owner.post(`/api/projects`, { key, name: key });
     expect(p.status).toBe(201);
     const id = p.body.id as string;
     if (assign) {
-      const current = (await owner.get(`/api/orgs/${orgId}/machines`)).body.find((m: any) => m.id === machineId).project_ids ?? [];
-      expect((await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [...current, id] })).status).toBe(200);
+      const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids ?? [];
+      expect((await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] })).status).toBe(200);
     }
-    const base = `/api/orgs/${orgId}/projects/${id}`;
+    const base = `/api/projects/${id}`;
     const life = async () => (await owner.get(`${base}/lifecycle`)).body;
     return { id, base, life };
   }
@@ -221,7 +219,7 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
       ["T-003", "Exportar CSV", ["T-002"]],
     ]);
 
-    const audit = (await owner.get(`/api/orgs/${orgId}/audit`)).body.map((e: { action: string }) => e.action);
+    const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
     expect(audit).toEqual(expect.arrayContaining(["lifecycle.started", "review.failed", "review.passed", "checkpoint.decided", "lifecycle.planning_done"]));
   });
 
@@ -237,8 +235,8 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
     expect(l.project).toMatchObject({ engine: "blocked" });
     expect(l.project.engine_note).toMatch(/máquina/);
 
-    const current = (await owner.get(`/api/orgs/${orgId}/machines`)).body.find((m: any) => m.id === machineId).project_ids ?? [];
-    await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids ?? [];
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
     expect((await owner.post(`${base}/lifecycle/resume`)).status).toBe(200);
 
     l = await until(async () => {
@@ -275,12 +273,12 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
     expect(l.project.phase).toBe("construction");
   });
 
-  it("keeps lifecycle data inside the organization", async () => {
+  it("keeps lifecycle data inside the project", async () => {
     const other = srv.client();
-    const { orgId: otherOrg } = await other.signup("intruso@example.com", { orgName: "Outra" });
-    const proj = (await owner.get(`/api/orgs/${orgId}/projects`)).body.find((p: any) => p.key === "tarefas");
-    expect((await other.get(`/api/orgs/${orgId}/projects/${proj.id}/lifecycle`)).status).toBe(404);
-    expect((await other.get(`/api/orgs/${otherOrg}/projects/${proj.id}/lifecycle`)).status).toBe(404);
-    expect((await other.get(`/api/orgs/${otherOrg}/projects/${proj.id}/artifacts/prd/1`)).status).toBe(404);
+    await other.signup("intruso@example.com");
+    const proj = (await owner.get(`/api/projects`)).body.find((p: any) => p.key === "tarefas");
+    expect((await other.get(`/api/projects/${proj.id}/lifecycle`)).status).toBe(404);
+    expect((await other.get(`/api/projects/${proj.id}/artifacts/prd/1`)).status).toBe(404);
+    expect((await other.get(`/api/projects/${proj.id}/reviews/prd/1`)).status).toBe(404);
   });
 });

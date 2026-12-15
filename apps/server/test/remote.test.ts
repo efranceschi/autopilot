@@ -47,19 +47,19 @@ describe.skipIf(!pgUp)("remote execution", () => {
   });
 
   it("runs the step on the server and its operations on the machine, inside the allowed folder", async () => {
-    const { orgId } = await owner.signup("dono@example.com", { orgName: "Acme" });
-    const projectId = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "notas", name: "Notas" })).body.id;
-    const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+    await owner.signup("dono@example.com");
+    const projectId = (await owner.post(`/api/projects`, { key: "notas", name: "Notas" })).body.id;
+    const code = (await owner.post(`/api/pairing-codes`)).body.code;
     root = realpathSync(mkdtempSync(join(tmpdir(), "ap-remote-")));
     const cfg = allowRoot(await pair(srv.base, code), root);
     expect(cfg.serverPublicKey).toBe(srv.relay.serverKey); // pinned at pairing
-    await owner.put(`/api/orgs/${orgId}/machines/${cfg.agentId}/projects`, { projectIds: [projectId] });
+    await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] });
     tunnel = new Tunnel({ config: cfg, log: () => {}, auditFile: join(root, "audit.jsonl"), minBackoffMs: 50 });
     tunnel.start();
     await until(() => srv.relay.isOnline(cfg.agentId));
 
-    const created = await owner.post(`/api/orgs/${orgId}/projects/${projectId}/steps`, { type: "echo", input: { description: "olá" } });
-    const path = `/api/orgs/${orgId}/projects/${projectId}/steps/${created.body.stepId}`;
+    const created = await owner.post(`/api/projects/${projectId}/steps`, { type: "echo", input: { description: "olá" } });
+    const path = `/api/projects/${projectId}/steps/${created.body.stepId}`;
     const done = await until(async () => {
       const s = (await owner.get(path)).body;
       return ["succeeded", "failed"].includes(s.state) && s;

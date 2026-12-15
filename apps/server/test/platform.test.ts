@@ -6,21 +6,22 @@ import { pair } from "../../agent/src/pair.js";
 import { Tunnel } from "../../agent/src/tunnel.js";
 import { allowRoot } from "../../agent/src/config.js";
 import { canProject } from "../src/permissions.js";
-import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer, until } from "./helpers.js";
+import { startMockIdp } from "./oidc-mock.js";
 
 const pgUp = await postgresAvailable();
 
 describe("permission matrix", () => {
   it("follows the specification", () => {
-    expect(canProject("member", ["viewer"], "view")).toBe(true);
-    expect(canProject("member", ["viewer"], "answer_questions")).toBe(false);
-    expect(canProject("member", ["developer"], "run_steps")).toBe(true);
-    expect(canProject("member", ["developer"], "approve_release")).toBe(false);
-    expect(canProject("member", ["approver"], "approve_release")).toBe(true);
-    expect(canProject("member", ["product_owner"], "approve_release")).toBe(false);
-    expect(canProject("member", ["product_owner"], "confirm_checkpoints")).toBe(true);
-    expect(canProject("member", [], "view")).toBe(false);
-    expect(canProject("admin", [], "approve_release")).toBe(true);
+    expect(canProject(false, ["viewer"], "view")).toBe(true);
+    expect(canProject(false, ["viewer"], "answer_questions")).toBe(false);
+    expect(canProject(false, ["developer"], "run_steps")).toBe(true);
+    expect(canProject(false, ["developer"], "approve_release")).toBe(false);
+    expect(canProject(false, ["approver"], "approve_release")).toBe(true);
+    expect(canProject(false, ["product_owner"], "approve_release")).toBe(false);
+    expect(canProject(false, ["product_owner"], "confirm_checkpoints")).toBe(true);
+    expect(canProject(false, [], "view")).toBe(false);
+    expect(canProject(true, [], "approve_release")).toBe(true);
   });
 });
 
@@ -40,126 +41,231 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
   });
 
   describe("login", () => {
-    it("signs up, reads /api/me, logs out", async () => {
+    it("signs up, reads /api/me, logs out; the first account administers the server", async () => {
       const c = srv.client();
-      const { orgId } = await c.signup("ana@example.com", { orgName: "Acme" });
+      const { userId } = await c.signup("ana@example.com");
       const me = await c.get("/api/me");
-      expect(me.body.orgs).toEqual([{ id: orgId, name: "Acme", role: "owner" }]);
+      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true } });
+      expect(Object.keys(me.body)).toEqual(["user"]);
       await c.post("/api/auth/logout");
       expect((await c.get("/api/me")).status).toBe(401);
+      // Later accounts are not administrators and start with no projects.
+      const later = srv.client();
+      expect((await later.signup("beto@example.com")).isAdmin).toBe(false);
+      expect((await later.get("/api/projects")).body).toEqual([]);
     });
 
-    it("refuses short passwords and duplicate e-mails", async () => {
-      const c = srv.client();
-      expect((await c.post("/api/auth/signup", { email: "x@example.com", password: "short", name: "x" })).status).toBe(400);
-      await c.signup("dup@example.com");
-      expect((await srv.client().post("/api/auth/signup", { email: "DUP@example.com", password: "correct horse battery", name: "d" })).status).toBe(409);
+    it("creates accounts only through OIDC", async () => {
+      const r = await srv.client().post("/api/auth/signup", { email: "x@example.com", password: "correct horse battery", name: "x" });
+      expect(r.status).toBe(403);
+      expect((await srv.client().get("/api/auth/config")).body).toEqual({ oidc: { label: "Teste" } });
+      const n = await env.db.one("SELECT count(*)::int AS n FROM users WHERE email = 'x@example.com'");
+      expect(n.n).toBe(0);
     });
 
-    it("logs in with the right password only, and rate-limits guessing", async () => {
-      await srv.client().signup("bruno@example.com");
+    it("logs the same OIDC identity back into the same account, without a password", async () => {
+      const first = await srv.client().signup("carla@example.com");
+      const again = srv.client();
+      expect(await again.oidcLogin("carla@example.com")).toBe("/");
+      expect((await again.get("/api/me")).body.user.id).toBe(first.userId);
+      const row = await env.db.one("SELECT password_hash FROM users WHERE id = $1", [first.userId]);
+      expect(row.password_hash).toBeNull();
+      expect((await srv.client().post("/api/auth/login", { email: "carla@example.com", password: "anything at all" })).status).toBe(403);
+    });
+
+    it("refuses a callback that this browser did not start (login CSRF) and replays", async () => {
+      const victim = srv.client();
+      const attacker = srv.client();
+      const start = await attacker.raw("GET", "/api/auth/oidc/start?login_hint=mallory@example.com");
+      const atIdp = await fetch(start.headers.get("location")!, { redirect: "manual" });
+      const callback = atIdp.headers.get("location")!;
+      const v = await victim.raw("GET", callback);
+      expect(v.headers.get("location")).toMatch(/^\/\?login_error=/);
+      expect((await victim.get("/api/me")).status).toBe(401);
+      // The real browser finishes once; the same callback a second time is refused.
+      expect((await attacker.raw("GET", callback)).headers.get("location")).toBe("/");
+      attacker.cookies.set("ap_oidc", new URL(callback).searchParams.get("state")!);
+      expect((await attacker.raw("GET", callback)).headers.get("location")).toMatch(/^\/\?login_error=/);
+    });
+
+    it("refuses an e-mail the provider did not verify", async () => {
+      srv.idp.identities.set("unverified@example.com", { email_verified: false });
+      const end = await srv.client().oidcLogin("unverified@example.com");
+      expect(decodeURIComponent(end)).toContain("não confirmou o e-mail");
+      expect(await env.db.one("SELECT 1 FROM users WHERE email = 'unverified@example.com'")).toBeUndefined();
+    });
+
+    it("refuses password login even for accounts made before OIDC, and links them by verified e-mail", async () => {
+      const old = await env.db.one<{ id: string }>(
+        "INSERT INTO users(email, name, password_hash) VALUES ('bruno@example.com', 'bruno', 'scrypt$32768$8$1$c2FsdA$aGFzaA') RETURNING id",
+      );
       const c = srv.client();
-      expect((await c.post("/api/auth/login", { email: "bruno@example.com", password: "wrong password!" })).status).toBe(401);
-      expect((await c.post("/api/auth/login", { email: "bruno@example.com", password: "correct horse battery" })).status).toBe(200);
-      expect((await c.get("/api/me")).status).toBe(200);
-      const g = srv.client();
-      for (let i = 0; i < 10; i++) await g.post("/api/auth/login", { email: "nobody@example.com", password: "guess guess guess" });
-      expect((await g.post("/api/auth/login", { email: "nobody@example.com", password: "guess guess guess" })).status).toBe(429);
+      expect((await c.post("/api/auth/login", { email: "bruno@example.com", password: "correct horse battery" })).status).toBe(403);
+      expect((await c.get("/api/me")).status).toBe(401);
+
+      const sso = srv.client();
+      expect(await sso.oidcLogin("bruno@example.com")).toBe("/");
+      expect((await sso.get("/api/me")).body.user.id).toBe(old!.id);
+      // A second identity with the same e-mail cannot take the account over.
+      srv.idp.identities.set("bruno@example.com", { sub: "someone-else" });
+      expect(decodeURIComponent(await srv.client().oidcLogin("bruno@example.com"))).toContain("outra identidade");
+      srv.idp.identities.delete("bruno@example.com");
+    });
+
+    it("follows the sign-up policy and the allowed domains for new OIDC accounts", async () => {
+      const closed = await startServer(env.db, { signup: "closed", oidc: srv.idp.options });
+      try {
+        expect(decodeURIComponent(await closed.client().oidcLogin("stranger@example.com"))).toContain("só por convite");
+        // Existing accounts still get in.
+        expect(await closed.client().oidcLogin("carla@example.com")).not.toContain("login_error");
+      } finally {
+        await closed.app.close();
+      }
+      const firstUser = await startServer(env.db, { signup: "first-user", oidc: srv.idp.options });
+      try {
+        expect(decodeURIComponent(await firstUser.client().oidcLogin("late@example.com"))).toContain("só por convite");
+      } finally {
+        await firstUser.app.close();
+      }
+      const idp = await startMockIdp();
+      const domains = await startServer(env.db, { oidc: { ...idp.options, allowedDomains: ["acme.com"] } });
+      try {
+        expect(decodeURIComponent(await domains.client().oidcLogin("eve@gmail.com"))).toContain("domínio");
+        expect(await domains.client().oidcLogin("dora@acme.com")).toBe("/");
+      } finally {
+        await domains.app.close();
+        await idp.close();
+      }
     });
 
     it("refuses cross-origin state changes", async () => {
-      const r = await fetch(srv.base + "/api/auth/login", {
+      const r = await fetch(srv.base + "/api/auth/logout", {
         method: "POST",
         headers: { "content-type": "application/json", origin: "https://evil.example" },
-        body: JSON.stringify({ email: "a@b.co", password: "x" }),
+        body: "{}",
       });
       expect(r.status).toBe(403);
     });
   });
 
-  describe("isolation between organizations", () => {
-    it("never shows another organization's data, through the API or the database", async () => {
+  describe("isolation between projects", () => {
+    it("never shows another project's data, through the API or the database", async () => {
       const a = srv.client();
-      const { orgId: orgA } = await a.signup("owner-a@example.com", { orgName: "A" });
+      const { userId: aId } = await a.signup("owner-a@example.com");
+      await makeAdmin(env.db, aId);
+      const projA = (await a.post("/api/projects", { key: "secret-app", name: "Secret" })).body;
+      const projB = (await a.post("/api/projects", { key: "other-app", name: "Other" })).body;
       const b = srv.client();
-      const { orgId: orgB } = await b.signup("owner-b@example.com", { orgName: "B" });
-      const proj = (await a.post(`/api/orgs/${orgA}/projects`, { key: "secret-app", name: "Secret" })).body;
+      const { userId: bId } = await b.signup("member-b@example.com");
+      expect((await a.post(`/api/projects/${projB.id}/invites`, { email: "member-b@example.com", roles: ["product_owner"] })).body.added).toBe(true);
 
-      expect((await b.get(`/api/orgs/${orgA}`)).status).toBe(404);
-      expect((await b.get(`/api/orgs/${orgA}/projects`)).status).toBe(404);
-      expect((await b.get(`/api/orgs/${orgB}/projects/${proj.id}`)).status).toBe(404);
-      expect((await b.put(`/api/orgs/${orgB}/machines/00000000-0000-0000-0000-000000000000/projects`, { projectIds: [proj.id] })).status).toBe(404);
+      expect((await b.get("/api/projects")).body.map((p: { id: string }) => p.id)).toEqual([projB.id]);
+      expect((await b.get(`/api/projects/${projA.id}`)).status).toBe(404);
+      expect((await b.get(`/api/projects/${projA.id}/lifecycle`)).status).toBe(404);
+      expect((await b.post(`/api/projects/${projA.id}/invites`, { email: "x@example.com" })).status).toBe(404);
+      expect((await b.put(`/api/projects/${projA.id}/members/${bId}`, { roles: ["viewer"] })).status).toBe(404);
+      expect((await b.put(`/api/machines/00000000-0000-0000-0000-000000000000/projects`, { projectIds: [projA.id] })).status).toBe(403);
 
-      // Straight to the database as the app role: RLS filters by app.org_id.
-      const seenByB = await env.db.tx(orgB, async (c) => (await c.query("SELECT id FROM projects")).rows);
-      expect(seenByB).toEqual([]);
-      const noOrg = await env.db.tx(null, async (c) => (await c.query("SELECT count(*)::int AS n FROM projects")).rows[0].n);
-      expect(noOrg).toBe(0);
+      // Straight to the database as the app role: RLS filters by app.project_id.
+      const seenFromB = await env.db.tx(projB.id, async (c) => (await c.query("SELECT id FROM projects")).rows);
+      expect(seenFromB).toEqual([{ id: projB.id }]);
+      const membersSeen = await env.db.tx(projB.id, async (c) => (await c.query("SELECT DISTINCT project_id FROM project_memberships")).rows);
+      expect(membersSeen).toEqual([{ project_id: projB.id }]);
+      const noProject = await env.db.tx(null, async (c) => (await c.query("SELECT count(*)::int AS n FROM projects")).rows[0].n);
+      expect(noProject).toBe(0);
       await expect(
-        env.db.tx(orgB, (c) => c.query("INSERT INTO projects(org_id, key, name, created_by) VALUES ($1,'x1','x',$2)", [orgA, null])),
+        env.db.tx(projB.id, (c) => c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'viewer')", [projA.id, bId])),
       ).rejects.toThrow();
     });
   });
 
   describe("members, roles and projects", () => {
     let owner: Client;
-    let orgId: string;
+    let ownerId: string;
     let projectId: string;
     const users: Record<string, { c: Client; id: string }> = {};
 
     beforeAll(async () => {
       owner = srv.client();
-      ({ orgId } = await owner.signup("po@example.com", { orgName: "Team" }));
-      projectId = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "todo", name: "Todo" })).body.id;
-      for (const name of ["dev", "viewer", "approver", "outsider"]) {
-        const inv = await owner.post(`/api/orgs/${orgId}/invites`, { email: `${name}@example.com` });
+      ({ userId: ownerId } = await owner.signup("po@example.com"));
+      await makeAdmin(env.db, ownerId);
+      projectId = (await owner.post("/api/projects", { key: "todo", name: "Todo" })).body.id;
+      for (const [name, role] of [["dev", "developer"], ["viewer", "viewer"], ["approver", "approver"]] as const) {
+        const inv = await owner.post(`/api/projects/${projectId}/invites`, { email: `${name}@example.com`, roles: [role] });
         expect(inv.status).toBe(201);
+        expect(inv.body.added).toBe(false);
         const c = srv.client();
         const { userId } = await c.signup(`${name}@example.com`, { inviteToken: inv.body.token });
         users[name] = { c, id: userId };
       }
-      for (const [name, role] of [["dev", "developer"], ["viewer", "viewer"], ["approver", "approver"]] as const) {
-        expect((await owner.put(`/api/orgs/${orgId}/projects/${projectId}/members/${users[name]!.id}`, { roles: [role] })).status).toBe(200);
-      }
+      const outsider = srv.client();
+      users.outsider = { c: outsider, id: (await outsider.signup("outsider@example.com")).userId };
+      // Roles can also be set directly once the person has an account.
+      expect((await owner.put(`/api/projects/${projectId}/members/${users.viewer!.id}`, { roles: ["viewer"] })).status).toBe(200);
     });
 
     it("an invite only works for its own e-mail", async () => {
-      const inv = await owner.post(`/api/orgs/${orgId}/invites`, { email: "right@example.com" });
-      const r = await srv.client().post("/api/auth/signup", { email: "wrong@example.com", password: "correct horse battery", name: "w", inviteToken: inv.body.token });
-      expect(r.status).toBe(403);
+      const inv = await owner.post(`/api/projects/${projectId}/invites`, { email: "right@example.com" });
+      const end = await srv.client().oidcLogin("wrong@example.com", { inviteToken: inv.body.token });
+      expect(decodeURIComponent(end)).toContain("convite inválido");
+      expect(await env.db.one("SELECT 1 FROM users WHERE email = 'wrong@example.com'")).toBeUndefined();
     });
 
     it("members only see projects they belong to", async () => {
-      expect((await users.outsider!.c.get(`/api/orgs/${orgId}/projects`)).body).toEqual([]);
-      expect((await users.outsider!.c.get(`/api/orgs/${orgId}/projects/${projectId}`)).status).toBe(404);
-      expect((await users.viewer!.c.get(`/api/orgs/${orgId}/projects/${projectId}`)).body.myRoles).toEqual(["viewer"]);
+      expect((await users.outsider!.c.get("/api/projects")).body).toEqual([]);
+      expect((await users.outsider!.c.get(`/api/projects/${projectId}`)).status).toBe(404);
+      expect((await users.viewer!.c.get(`/api/projects/${projectId}`)).body.myRoles).toEqual(["viewer"]);
+      const listed = (await users.dev!.c.get("/api/projects")).body;
+      expect(listed.map((p: { key: string; my_roles: string[] }) => [p.key, p.my_roles])).toEqual([["todo", ["developer"]]]);
     });
 
-    it("only admins create projects and manage machines", async () => {
-      expect((await users.dev!.c.post(`/api/orgs/${orgId}/projects`, { key: "x2", name: "x" })).status).toBe(403);
-      expect((await users.dev!.c.post(`/api/orgs/${orgId}/pairing-codes`)).status).toBe(403);
-      expect((await users.dev!.c.get(`/api/orgs/${orgId}/audit`)).status).toBe(403);
+    it("only the project's product owner invites people to it", async () => {
+      expect((await users.dev!.c.post(`/api/projects/${projectId}/invites`, { email: "z@example.com" })).status).toBe(403);
+      expect((await users.outsider!.c.post(`/api/projects/${projectId}/invites`, { email: "z@example.com" })).status).toBe(404);
     });
 
-    it("keeps at least one owner", async () => {
-      const me = (await owner.get("/api/me")).body.user.id;
-      expect((await owner.patch(`/api/orgs/${orgId}/members/${me}`, { role: "admin" })).status).toBe(409);
+    it("only administrators create projects, manage machines and people, and read the audit log", async () => {
+      expect((await users.dev!.c.post("/api/projects", { key: "x2", name: "x" })).status).toBe(403);
+      expect((await users.dev!.c.post("/api/pairing-codes")).status).toBe(403);
+      expect((await users.dev!.c.get("/api/machines")).status).toBe(403);
+      expect((await users.dev!.c.get("/api/audit")).status).toBe(403);
+      expect((await users.dev!.c.get("/api/users")).status).toBe(403);
+      expect((await users.dev!.c.patch(`/api/users/${users.dev!.id}`, { isAdmin: true })).status).toBe(403);
+    });
+
+    it("promotes and demotes administrators, but never leaves the server without one", async () => {
+      const people = (await owner.get("/api/users")).body as { email: string; isAdmin: boolean }[];
+      expect(people.find((p) => p.email === "dev@example.com")?.isAdmin).toBe(false);
+      expect((await owner.patch(`/api/users/${ownerId}`, { isAdmin: false })).status).toBe(409);
+      expect((await owner.patch(`/api/users/${users.approver!.id}`, { isAdmin: true })).status).toBe(200);
+      expect((await users.approver!.c.get("/api/me")).body.user.isAdmin).toBe(true);
+      expect((await users.approver!.c.get("/api/audit")).status).toBe(200);
+      expect((await owner.patch(`/api/users/${users.approver!.id}`, { isAdmin: false })).status).toBe(200);
+      expect((await users.approver!.c.get("/api/audit")).status).toBe(403);
+    });
+
+    it("a disabled person is signed out and cannot sign back in", async () => {
+      const c = srv.client();
+      const { userId } = await c.signup("leaving@example.com");
+      expect((await owner.patch(`/api/users/${userId}`, { disabled: true })).status).toBe(200);
+      expect((await c.get("/api/me")).status).toBe(401);
+      expect(decodeURIComponent(await srv.client().oidcLogin("leaving@example.com"))).toContain("conta desativada");
     });
 
     it("runs a step on the project's machine; questions follow project roles", async () => {
-      const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+      const code = (await owner.post(`/api/pairing-codes`)).body.code;
       const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
-      expect((await owner.put(`/api/orgs/${orgId}/machines/${cfg.agentId}/projects`, { projectIds: [projectId] })).status).toBe(200);
+      expect((await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] })).status).toBe(200);
 
       const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
 
-      expect((await users.viewer!.c.post(`/api/orgs/${orgId}/projects/${projectId}/steps`, { type: "echo" })).status).toBe(403);
-      const created = await users.dev!.c.post(`/api/orgs/${orgId}/projects/${projectId}/steps`, { type: "echo", input: { description: "tarefas" } });
+      expect((await users.viewer!.c.post(`/api/projects/${projectId}/steps`, { type: "echo" })).status).toBe(403);
+      const created = await users.dev!.c.post(`/api/projects/${projectId}/steps`, { type: "echo", input: { description: "tarefas" } });
       expect(created.status).toBe(201);
-      const stepPath = `/api/orgs/${orgId}/projects/${projectId}/steps/${created.body.stepId}`;
+      const stepPath = `/api/projects/${projectId}/steps/${created.body.stepId}`;
 
       const ask = await until(async () => {
         const s = (await users.dev!.c.get(stepPath)).body;
@@ -177,25 +283,25 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
       });
       expect(done.output).toEqual({ description: "tarefas", answer: "Sim" });
 
-      const audit = (await owner.get(`/api/orgs/${orgId}/audit`)).body.map((e: { action: string }) => e.action);
+      const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
       expect(audit).toEqual(expect.arrayContaining(["machine.paired", "step.created", "step.question_answered", "step.succeeded"]));
     });
 
     it("a revoked machine is disconnected and cannot come back", async () => {
-      const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+      const code = (await owner.post(`/api/pairing-codes`)).body.code;
       const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
       const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50, maxBackoffMs: 100 });
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
-      expect((await owner.post(`/api/orgs/${orgId}/machines/${cfg.agentId}/revoke`)).status).toBe(200);
+      expect((await owner.post(`/api/machines/${cfg.agentId}/revoke`)).status).toBe(200);
       await until(() => !srv.relay.isOnline(cfg.agentId));
       await new Promise((r) => setTimeout(r, 400));
       expect(srv.relay.isOnline(cfg.agentId)).toBe(false);
     });
 
     it("pairing codes are single use", async () => {
-      const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+      const code = (await owner.post(`/api/pairing-codes`)).body.code;
       await pair(srv.base, code);
       await expect(pair(srv.base, code)).rejects.toThrow(/403/);
     });
