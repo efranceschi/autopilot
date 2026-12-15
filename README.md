@@ -6,7 +6,7 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 
 ## Estado atual
 
-**Fase 1 (plataforma)**, sobre o spike da fase 0.
+**Fase 2 (motor de concepção e planejamento)**, sobre a plataforma da fase 1 e o spike da fase 0.
 
 | Pacote | O que faz |
 | --- | --- |
@@ -22,9 +22,15 @@ O que já funciona:
 - **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403.
 - **Máquinas**: pareadas por organização com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519.
 - **Passos**: gravados no banco com eventos, perguntas e resultado. Perguntas exigem `answer_questions`; pedidos de permissão de ferramenta exigem `authorize_sensitive`.
-- **Auditoria**: pareamentos, convites, papéis, passos, respostas e revogações.
+- **Auditoria**: pareamentos, convites, papéis, passos, respostas, revogações, revisões e decisões.
+- **Ciclo de vida (concepção e planejamento)**: o motor no servidor (`apps/server/src/lifecycle`) segue as etapas do dev-kit 3.x: entrevista → PRD → revisão do PRD → *Confirmar PRD* → arquitetura → UX → UI (só com interface) → revisão de design → plano → revisão do plano → *Confirmar plano*. Decide o próximo passo só a partir do banco, com o projeto travado em transação, então reinícios não perdem nada.
+  - **Revisões** com a pontuação do dev-kit: penalidades 40/20/8/2 (baixas somam no máximo 10), teto 40 com crítico e 69 com alto, mínimos por dimensão (segurança 90, spec 85, testes 80, a11y 80, demais 70) e corte por preset (protótipo 70, padrão 80, premium 88 nos documentos). Até 3 rodadas de revisão e correção; esgotadas, a decisão vai para uma pessoa.
+  - **Checkpoints**: Product Owner ou administrador aprova ou pede mudanças (com nota, que volta ao autor e passa por nova revisão).
+  - **Presença**: `supervisionado` (para nas confirmações e nas perguntas) ou `autônomo` (escolhe a opção recomendada e registra a decisão como política).
+  - **Documentos versionados** no banco e exportados para `docs/` no workspace da máquina; o plano vira releases, marcos e tarefas (`T-001`…) com dependências.
+  - Um passo que falha bloqueia o projeto até alguém clicar em *Continuar*.
 
-Ainda não: MFA, SSO, envio de e-mail, motor de ciclo de vida (fases 2 e 3).
+Ainda não: MFA, SSO, envio de e-mail, motor de construção e release (fase 3).
 
 ## Como rodar
 

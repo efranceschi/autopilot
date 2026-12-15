@@ -1,6 +1,7 @@
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import type { WebSocket } from "ws";
-import { AgentMessage, PROTOCOL_VERSION, parseFrame, type ServerMessage } from "@auto-pilot/protocol";
+import { AgentMessage, PROTOCOL_VERSION, parseFrame, type ServerMessage, type StepType } from "@auto-pilot/protocol";
+import { STEP_LIMITS } from "./lifecycle/flow.js";
 import type { Db } from "./db/db.js";
 import { FINAL_STATES, audit, loadStep, type PublicStep } from "./steps-repo.js";
 
@@ -8,6 +9,8 @@ export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type StepNotifier = (orgId: string, step: PublicStep) => void;
+/** Called once a step reached a final state (after it was stored). */
+export type StepFinalHook = (orgId: string, stepId: string) => void;
 
 interface Live {
   ws: WebSocket;
@@ -28,6 +31,7 @@ export class Relay {
     private readonly db: Db,
     private readonly notify: StepNotifier,
     private readonly heartbeatSec = HEARTBEAT_SEC,
+    private readonly onFinal: StepFinalHook = () => {},
   ) {
     this.sweeper = setInterval(() => this.sweep(), 1000 * Math.max(1, Math.floor(heartbeatSec / 3)));
     this.sweeper.unref();
@@ -115,9 +119,9 @@ export class Relay {
         stepId: step.stepId,
         attempt: step.attempt,
         projectId: step.projectKey,
-        type: step.type as "write_prd" | "echo",
+        type: step.type as StepType,
         input: step.input,
-        limits: { maxTurns: 30, timeoutSec: 1800 },
+        limits: STEP_LIMITS[step.type] ?? { maxTurns: 30, timeoutSec: 1800 },
       },
     });
     this.notify(orgId, step);
@@ -222,7 +226,9 @@ export class Relay {
       }
       return loadStep(c, msg.stepId);
     });
-    if (step) this.notify(l.orgId, step);
+    if (!step) return;
+    this.notify(l.orgId, step);
+    if (msg.type === "step.result") this.onFinal(l.orgId, msg.stepId);
   }
 }
 

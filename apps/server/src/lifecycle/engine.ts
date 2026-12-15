@@ -1,0 +1,583 @@
+/**
+ * The lifecycle engine. It owns the project's stages and is the only code that
+ * moves them; it decides the next step from the database alone, so a restart
+ * or a second server instance picks up where the last one stopped. Every
+ * decision runs in one transaction holding the project row lock.
+ */
+import {
+  InterviewOutput,
+  ReviewOutput,
+  WriteArtifactOutput,
+  WritePlanOutput,
+  type DocKind,
+  type Finding,
+  type SourceDoc,
+} from "@auto-pilot/protocol";
+import type { z } from "zod";
+import type { Client, Db } from "../db/db.js";
+import { audit } from "../steps-repo.js";
+import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
+import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
+
+export interface EngineDeps {
+  db: Db;
+  isOnline: (machineId: string) => boolean;
+  dispatch: (orgId: string, stepId: string) => Promise<unknown>;
+  /** Tells open pages that the project's lifecycle changed. */
+  changed: (orgId: string, projectId: string) => void;
+}
+
+interface ProjectRow {
+  id: string;
+  key: string;
+  phase: string;
+  quality_preset: Preset;
+  presence: "supervised" | "unattended";
+  language: string;
+  idea: string | null;
+  engine: string;
+}
+
+interface StageRow {
+  stage: string;
+  seq: number;
+  status: string;
+  round: number;
+  data: StageData;
+}
+
+interface StageData {
+  /** Documents still to revise before the next review round. */
+  revise?: DocKind[];
+  /** Findings of the last failed round (handed to the revisions and the next review). */
+  findings?: Finding[];
+  /** A person's change request for the producing stage. */
+  changeRequest?: string;
+  extraRounds?: number;
+  /** Rounds already used before a person reopened the stage; the round limit counts from here. */
+  baseRound?: number;
+  forced?: boolean;
+  error?: string;
+}
+
+export const CHECKPOINT_OPTIONS = {
+  confirm: [
+    { id: "approve", label: "Aprovar" },
+    { id: "request_changes", label: "Pedir mudanças" },
+  ],
+  rounds_exhausted: [
+    { id: "accept", label: "Aceitar como está" },
+    { id: "another_round", label: "Mais uma rodada" },
+    { id: "stop", label: "Parar" },
+  ],
+} as const;
+export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
+
+export class EngineError extends Error {
+  constructor(
+    message: string,
+    readonly status = 409,
+  ) {
+    super(message);
+  }
+}
+
+export class Engine {
+  constructor(private readonly deps: EngineDeps) {}
+
+  // ---- entry points ------------------------------------------------------------
+
+  async start(orgId: string, projectId: string, userId: string, opts: { idea: string; presence: ProjectRow["presence"]; preset: Preset; language: string }) {
+    await this.deps.db.tx(orgId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine !== "idle") throw new EngineError("o ciclo de vida deste projeto já começou");
+      await c.query(
+        `UPDATE projects SET idea = $2, presence = $3, quality_preset = $4, language = $5, engine = 'running',
+                engine_note = NULL, phase = 'conception', lifecycle_started_at = now() WHERE id = $1`,
+        [projectId, opts.idea, opts.presence, opts.preset, opts.language],
+      );
+      let seq = 0;
+      for (const s of STAGES) {
+        await c.query("INSERT INTO project_stages(org_id, project_id, stage, seq) VALUES ($1,$2,$3,$4)", [orgId, projectId, s.key, seq++]);
+      }
+      await audit(c, orgId, "lifecycle.started", { userId, target: projectId, detail: { presence: opts.presence, preset: opts.preset } });
+    });
+    return this.advance(orgId, projectId);
+  }
+
+  /** Unblocks a project: a failed stage runs again, a missing machine is looked up again. */
+  async resume(orgId: string, projectId: string, userId: string) {
+    await this.deps.db.tx(orgId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine !== "blocked") throw new EngineError("o projeto não está bloqueado");
+      await c.query(
+        `UPDATE project_stages SET status = 'pending', data = data - 'error', updated_at = now()
+          WHERE project_id = $1 AND status = 'failed'`,
+        [projectId],
+      );
+      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
+      await audit(c, orgId, "lifecycle.resumed", { userId, target: projectId });
+    });
+    return this.advance(orgId, projectId);
+  }
+
+  /** A person settles the open checkpoint. */
+  async decide(orgId: string, projectId: string, checkpointId: string, userId: string, decision: string, note?: string) {
+    await this.deps.db.tx(orgId, async (c) => {
+      await lockProject(c, projectId);
+      const cp = (
+        await c.query("SELECT id, stage, kind, status FROM checkpoints WHERE id = $1 AND project_id = $2", [checkpointId, projectId])
+      ).rows[0];
+      if (!cp) throw new EngineError("checkpoint não encontrado", 404);
+      if (cp.status !== "open") throw new EngineError("checkpoint já decidido");
+      const valid = CHECKPOINT_OPTIONS[cp.kind as CheckpointKind].map((o) => o.id as string);
+      if (!valid.includes(decision)) throw new EngineError("decisão inválida", 400);
+      if (decision === "request_changes" && !note?.trim()) throw new EngineError("descreva as mudanças pedidas", 400);
+      await this.applyDecision(c, orgId, projectId, cp.stage, cp.kind, decision, note);
+      await c.query(
+        "UPDATE checkpoints SET status = 'decided', decision = $2, note = $3, decided_by = $4, decided_at = now() WHERE id = $1",
+        [checkpointId, decision, note ?? null, userId],
+      );
+      await c.query("UPDATE projects SET engine = CASE WHEN engine = 'waiting' THEN 'running'::engine_state ELSE engine END WHERE id = $1", [projectId]);
+      await audit(c, orgId, "checkpoint.decided", { userId, target: checkpointId, detail: { stage: cp.stage, decision } });
+    });
+    return this.advance(orgId, projectId);
+  }
+
+  /** Called by the relay when a step reaches a final state. */
+  async onStepFinal(orgId: string, stepId: string) {
+    const projectId = await this.deps.db.tx(orgId, async (c) => {
+      const s = (
+        await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error FROM steps WHERE id = $1", [stepId])
+      ).rows[0];
+      if (!s?.stage) return null;
+      await lockProject(c, s.project_id);
+      const st = await stageRow(c, s.project_id, s.stage);
+      // Only the step the stage is waiting for may move it (a late or duplicated result changes nothing).
+      if (!st || st.status !== "running" || (await currentStepOf(c, s.project_id, s.stage)) !== stepId) return null;
+      if (s.state !== "succeeded") {
+        await this.fail(c, orgId, s.project_id, s.stage, s.error ?? (s.state === "cancelled" ? "passo cancelado" : "passo falhou"));
+        return s.project_id as string;
+      }
+      try {
+        await this.absorb(c, orgId, s.project_id, stageByKey(s.stage), st, s);
+      } catch (e) {
+        await this.fail(c, orgId, s.project_id, s.stage, e instanceof OutputError ? e.message : "resultado inválido");
+      }
+      return s.project_id as string;
+    });
+    if (projectId) await this.advance(orgId, projectId);
+  }
+
+  /**
+   * Moves the project as far as it can go without a machine or a person:
+   * starts the next step, opens a checkpoint, or changes phase.
+   */
+  async advance(orgId: string, projectId: string) {
+    const toDispatch = await this.deps.db.tx(orgId, async (c) => {
+      const out: string[] = [];
+      for (let guard = 0; guard < 50; guard++) {
+        const p = await lockProject(c, projectId);
+        if (p.engine !== "running") break;
+        const stages = await stageRows(c, projectId);
+        const next = stages.find((s) => s.status !== "done" && s.status !== "skipped");
+        if (!next) {
+          await c.query("UPDATE projects SET phase = 'construction', engine = 'done', engine_note = NULL WHERE id = $1", [projectId]);
+          await audit(c, orgId, "lifecycle.planning_done", { target: projectId });
+          break;
+        }
+        if (next.status === "running" || next.status === "waiting") break;
+        if (next.status === "failed") {
+          await c.query("UPDATE projects SET engine = 'blocked' WHERE id = $1", [projectId]);
+          break;
+        }
+        const stage = stageByKey(next.stage);
+        if (p.phase !== stage.phase) {
+          await c.query("UPDATE projects SET phase = $2 WHERE id = $1", [projectId, stage.phase]);
+          await audit(c, orgId, "lifecycle.phase", { target: projectId, detail: { phase: stage.phase } });
+        }
+        const r = await this.act(c, orgId, p, stage, next);
+        // "continue": a stage finished without a step (skipped, or decided by policy); keep going.
+        if (r === "continue") continue;
+        if (r !== "blocked") out.push(r);
+        break;
+      }
+      return out;
+    });
+    for (const id of toDispatch) await this.deps.dispatch(orgId, id);
+    this.deps.changed(orgId, projectId);
+  }
+
+  // ---- internals ---------------------------------------------------------------
+
+  /** Starts work for a pending stage. Returns a step id to dispatch, "continue" or "blocked". */
+  private async act(c: Client, orgId: string, p: ProjectRow, stage: Stage, row: StageRow): Promise<string | "continue" | "blocked"> {
+    const common = { language: p.language, autoAnswer: p.presence === "unattended" };
+    if (stage.kind === "produce") {
+      const previous = await latestDoc(c, p.id, stage.doc);
+      if (stage.doc === "brief") {
+        return this.newStep(c, orgId, p, stage.key, "interview", { ...common, idea: p.idea ?? "" }, {});
+      }
+      const sources = await latestDocs(c, p.id, stage.sources);
+      const input = {
+        ...common,
+        sources,
+        ...(previous && row.data.changeRequest ? { previous, changeRequest: row.data.changeRequest } : {}),
+      };
+      if (stage.doc === "plan") return this.newStep(c, orgId, p, stage.key, "write_plan", input, {});
+      return this.newStep(c, orgId, p, stage.key, "write_artifact", { ...input, kind: stage.doc }, {});
+    }
+
+    if (stage.kind === "review") {
+      const docs = await latestDocs(c, p.id, stage.docs);
+      if (!docs.length) {
+        await setStage(c, p.id, stage.key, { status: "skipped" });
+        return "continue";
+      }
+      const revise = row.data.revise ?? [];
+      if (revise.length) {
+        const kind = revise[0]!;
+        const previous = await latestDoc(c, p.id, kind);
+        const producer = producerOf(kind);
+        if (producer.kind !== "produce") throw new Error("producer");
+        const findings = (row.data.findings ?? []).filter((f) => f.artifact === kind);
+        const input = { ...common, sources: await latestDocs(c, p.id, producer.sources), previous, findings };
+        return kind === "plan"
+          ? this.newStep(c, orgId, p, stage.key, "write_plan", input, { revise: kind })
+          : this.newStep(c, orgId, p, stage.key, "write_artifact", { ...input, kind }, { revise: kind });
+      }
+      const round = row.round + 1;
+      const input = {
+        ...common,
+        target: stage.target,
+        round,
+        dimensions: stage.dimensions,
+        artifacts: docs,
+        sources: await latestDocs(c, p.id, stage.sources),
+        previousFindings: row.data.findings ?? [],
+      };
+      return this.newStep(c, orgId, p, stage.key, "review_artifact", input, { round });
+    }
+
+    // checkpoint
+    const doc = await latestDoc(c, p.id, stage.doc);
+    const summary = stage.doc === "plan" ? await planSummary(c, p.id) : ((await artifactSummary(c, p.id, stage.doc)) ?? "");
+    const review = (
+      await c.query(
+        "SELECT overall, cutoff FROM reviews WHERE project_id = $1 AND target = $2 ORDER BY round DESC LIMIT 1",
+        [p.id, stage.doc],
+      )
+    ).rows[0];
+    const text = [
+      `${stage.label}: versão ${doc?.version ?? "?"} do documento`,
+      review ? `Nota da revisão: ${review.overall} (corte ${review.cutoff})` : "",
+      summary,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (p.presence === "unattended") {
+      await openCheckpoint(c, orgId, p.id, stage.key, "confirm", text, { decision: "approve", note: "aprovado pela política (modo autônomo)" });
+      await this.applyDecision(c, orgId, p.id, stage.key, "confirm", "approve");
+      return "continue";
+    }
+    await openCheckpoint(c, orgId, p.id, stage.key, "confirm", text);
+    await setStage(c, p.id, stage.key, { status: "waiting" });
+    await c.query("UPDATE projects SET engine = 'waiting', engine_note = $2 WHERE id = $1", [p.id, `Aguardando: ${stage.label}`]);
+    return "blocked";
+  }
+
+  private async newStep(c: Client, orgId: string, p: ProjectRow, stage: string, type: string, input: object, meta: object): Promise<string | "blocked"> {
+    const machines = (
+      await c.query(
+        `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+          WHERE mp.project_id = $1 AND m.revoked_at IS NULL ORDER BY m.paired_at`,
+        [p.id],
+      )
+    ).rows.map((r) => r.id as string);
+    const machineId = machines.find((id) => this.deps.isOnline(id)) ?? machines[0];
+    if (!machineId) {
+      await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [
+        p.id,
+        "Nenhuma máquina atribuída ao projeto. Atribua uma e continue.",
+      ]);
+      return "blocked";
+    }
+    const id = (
+      await c.query(
+        `INSERT INTO steps(org_id, project_id, machine_id, type, input, stage, stage_meta)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [orgId, p.id, machineId, type, JSON.stringify(input), stage, JSON.stringify(meta)],
+      )
+    ).rows[0].id as string;
+    await setStage(c, p.id, stage, { status: "running" });
+    await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `${stageByKey(stage).label}: ${type}`]);
+    await audit(c, orgId, "step.created", { target: id, detail: { type, stage, machineId, by: "engine" } });
+    return id;
+  }
+
+  /** Stores what a successful step produced and moves its stage. */
+  private async absorb(c: Client, orgId: string, projectId: string, stage: Stage, row: StageRow, s: { id: string; type: string; stage_meta: { revise?: DocKind; round?: number }; output: unknown }) {
+    switch (s.type) {
+      case "interview": {
+        const o = parse(InterviewOutput, s.output);
+        await insertArtifact(c, orgId, projectId, "brief", { title: o.title, content: o.brief_markdown, summary: "", data: { has_ui: o.has_ui } }, s.id);
+        await setStage(c, projectId, stage.key, { status: "done", data: {} });
+        return;
+      }
+      case "write_artifact":
+      case "write_plan": {
+        let kind: DocKind;
+        if (s.type === "write_plan") {
+          const o = parse(WritePlanOutput, s.output);
+          kind = "plan";
+          const version = await insertArtifact(c, orgId, projectId, "plan", { title: "Plano", content: o.plan_markdown, summary: o.summary, data: {} }, s.id);
+          await writePlan(c, orgId, projectId, version, o);
+        } else {
+          const o = parse(WriteArtifactOutput, s.output);
+          kind = (s.stage_meta.revise ?? (stage.kind === "produce" ? stage.doc : undefined)) as DocKind;
+          await insertArtifact(c, orgId, projectId, kind, { title: o.title, content: o.content_markdown, summary: o.summary, data: o.has_ui === undefined ? {} : { has_ui: o.has_ui } }, s.id);
+          if (kind === "prd" && o.has_ui !== undefined) await setUi(c, projectId, o.has_ui);
+        }
+        if (stage.kind === "review") {
+          const rest = (row.data.revise ?? []).filter((k) => k !== kind);
+          await setStage(c, projectId, stage.key, { status: "pending", data: { ...row.data, revise: rest } });
+        } else {
+          await setStage(c, projectId, stage.key, { status: "done", data: {} });
+        }
+        return;
+      }
+      case "review_artifact": {
+        if (stage.kind !== "review") throw new OutputError("revisão fora de uma etapa de revisão");
+        const o = parse(ReviewOutput, s.output);
+        const p = await lockProject(c, projectId);
+        const docs = await latestDocs(c, projectId, stage.docs);
+        const findings = o.findings.map((f) => (docs.some((d) => d.kind === f.artifact) ? f : { ...f, artifact: docs[0]!.kind }));
+        const round = s.stage_meta.round ?? row.round + 1;
+        const result = scoreReview(stage.dimensions, findings, CUTOFFS[p.quality_preset].review);
+        await c.query(
+          `INSERT INTO reviews(org_id, project_id, target, round, artifact_versions, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+           ON CONFLICT (project_id, target, round) DO NOTHING`,
+          [
+            orgId, projectId, stage.target, round,
+            JSON.stringify(Object.fromEntries(docs.map((d) => [d.kind, d.version]))),
+            JSON.stringify(findings), JSON.stringify(result.scores), result.overall, result.cutoff, result.passed,
+            JSON.stringify(result.reasons), o.summary, s.id,
+          ],
+        );
+        await audit(c, orgId, result.passed ? "review.passed" : "review.failed", { target: projectId, detail: { target: stage.target, round, overall: result.overall } });
+        if (result.passed) {
+          await setStage(c, projectId, stage.key, { status: "done", round, data: {} });
+          return;
+        }
+        // What to revise: documents with a finding that costs points, in flow order.
+        const toFix = stage.docs.filter((k) => findings.some((f) => f.artifact === k && f.severity !== "low") && docs.some((d) => d.kind === k));
+        const revise = toFix.length ? toFix : docs.map((d) => d.kind);
+        const limit = MAX_REVIEW_ROUNDS + (row.data.extraRounds ?? 0);
+        if (round - (row.data.baseRound ?? 0) < limit) {
+          await setStage(c, projectId, stage.key, { status: "pending", round, data: { ...row.data, revise, findings } });
+          return;
+        }
+        await setStage(c, projectId, stage.key, { status: "waiting", round, data: { ...row.data, revise, findings } });
+        const text = `${stage.label}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${result.reasons.join("\n")}`;
+        if (p.presence === "unattended") {
+          const critical = findings.some((f) => f.severity === "critical");
+          const decision = critical ? "stop" : "accept";
+          await openCheckpoint(c, orgId, projectId, stage.key, "rounds_exhausted", text, { decision, note: "decidido pela política (modo autônomo)" });
+          await this.applyDecision(c, orgId, projectId, stage.key, "rounds_exhausted", decision);
+          return;
+        }
+        await openCheckpoint(c, orgId, projectId, stage.key, "rounds_exhausted", text);
+        await c.query("UPDATE projects SET engine = 'waiting', engine_note = $2 WHERE id = $1", [projectId, `Aguardando decisão: ${stage.label}`]);
+        return;
+      }
+      default:
+        throw new OutputError(`tipo de passo ${s.type} não pertence ao ciclo de vida`);
+    }
+  }
+
+  private async applyDecision(c: Client, orgId: string, projectId: string, stageKey: string, kind: string, decision: string, note?: string) {
+    const stage = stageByKey(stageKey);
+    const row = await stageRow(c, projectId, stageKey);
+    if (!row) throw new EngineError("etapa não encontrada");
+    if (kind === "confirm") {
+      if (decision === "approve") {
+        await setStage(c, projectId, stageKey, { status: "done" });
+        return;
+      }
+      if (stage.kind !== "checkpoint") throw new Error("confirm outside checkpoint");
+      const [producer, review] = stage.reopen;
+      const reviewRow = await stageRow(c, projectId, review);
+      await setStage(c, projectId, producer, { status: "pending", data: { changeRequest: note ?? "" } });
+      await setStage(c, projectId, review, { status: "pending", data: { baseRound: reviewRow?.round ?? 0 } });
+      await setStage(c, projectId, stageKey, { status: "pending", data: {} });
+      return;
+    }
+    // rounds_exhausted
+    if (decision === "accept") await setStage(c, projectId, stageKey, { status: "done", data: { ...row.data, forced: true } });
+    else if (decision === "another_round")
+      await setStage(c, projectId, stageKey, { status: "pending", data: { ...row.data, extraRounds: (row.data.extraRounds ?? 0) + 1 } });
+    else await this.fail(c, orgId, projectId, stageKey, "parado por decisão após esgotar as rodadas de revisão");
+  }
+
+  private async fail(c: Client, orgId: string, projectId: string, stageKey: string, error: string) {
+    const row = await stageRow(c, projectId, stageKey);
+    await setStage(c, projectId, stageKey, { status: "failed", data: { ...(row?.data ?? {}), error } });
+    await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [projectId, `${stageByKey(stageKey).label}: ${error}`]);
+    await audit(c, orgId, "lifecycle.blocked", { target: projectId, detail: { stage: stageKey, error } });
+  }
+}
+
+class OutputError extends Error {}
+
+function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
+  const r = schema.safeParse(value);
+  if (!r.success) throw new OutputError(`resultado fora do formato: ${r.error.issues[0]?.path.join(".") ?? ""} ${r.error.issues[0]?.message ?? ""}`.trim());
+  return r.data;
+}
+
+async function lockProject(c: Client, projectId: string): Promise<ProjectRow> {
+  const p = (
+    await c.query(
+      "SELECT id, key, phase, quality_preset, presence, language, idea, engine FROM projects WHERE id = $1 FOR UPDATE",
+      [projectId],
+    )
+  ).rows[0];
+  if (!p) throw new EngineError("projeto não encontrado", 404);
+  return p as ProjectRow;
+}
+
+async function stageRows(c: Client, projectId: string): Promise<StageRow[]> {
+  return (await c.query("SELECT stage, seq, status, round, data FROM project_stages WHERE project_id = $1 ORDER BY seq", [projectId])).rows;
+}
+
+async function stageRow(c: Client, projectId: string, stage: string): Promise<StageRow | undefined> {
+  return (await c.query("SELECT stage, seq, status, round, data FROM project_stages WHERE project_id = $1 AND stage = $2", [projectId, stage])).rows[0];
+}
+
+async function currentStepOf(c: Client, projectId: string, stage: string) {
+  return (
+    await c.query("SELECT id FROM steps WHERE project_id = $1 AND stage = $2 ORDER BY created_at DESC LIMIT 1", [projectId, stage])
+  ).rows[0]?.id as string | undefined;
+}
+
+async function setStage(c: Client, projectId: string, stage: string, v: { status?: string; round?: number; data?: StageData }) {
+  await c.query(
+    `UPDATE project_stages SET status = coalesce($3::stage_status, status), round = coalesce($4, round),
+            data = coalesce($5::jsonb, data), updated_at = now()
+      WHERE project_id = $1 AND stage = $2`,
+    [projectId, stage, v.status ?? null, v.round ?? null, v.data === undefined ? null : JSON.stringify(v.data)],
+  );
+}
+
+async function setUi(c: Client, projectId: string, hasUi: boolean) {
+  const ui = STAGES.filter((s) => s.kind === "produce" && s.uiOnly).map((s) => s.key);
+  if (hasUi) {
+    await c.query("UPDATE project_stages SET status = 'pending' WHERE project_id = $1 AND stage = ANY($2) AND status = 'skipped'", [projectId, ui]);
+  } else {
+    await c.query("UPDATE project_stages SET status = 'skipped' WHERE project_id = $1 AND stage = ANY($2) AND status = 'pending'", [projectId, ui]);
+  }
+}
+
+async function openCheckpoint(c: Client, orgId: string, projectId: string, stage: string, kind: CheckpointKind, summary: string, decided?: { decision: string; note: string }) {
+  await c.query(
+    `INSERT INTO checkpoints(org_id, project_id, stage, kind, summary, options, status, decision, note, decided_by_policy, decided_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $10 THEN now() END)`,
+    [orgId, projectId, stage, kind, summary, JSON.stringify(CHECKPOINT_OPTIONS[kind]), decided ? "decided" : "open", decided?.decision ?? null, decided?.note ?? null, !!decided],
+  );
+  if (decided) await audit(c, orgId, "checkpoint.decided_by_policy", { target: projectId, detail: { stage, decision: decided.decision } });
+}
+
+async function insertArtifact(c: Client, orgId: string, projectId: string, kind: DocKind, a: { title: string; content: string; summary: string; data: object }, stepId: string) {
+  const v = (
+    await c.query(
+      `INSERT INTO artifacts(org_id, project_id, kind, version, title, content, summary, data, step_id)
+       SELECT $1, $2, $3, coalesce(max(version), 0) + 1, $4, $5, $6, $7, $8 FROM artifacts WHERE project_id = $2 AND kind = $3
+       RETURNING version`,
+      [orgId, projectId, kind, a.title, a.content, a.summary, JSON.stringify(a.data), stepId],
+    )
+  ).rows[0].version as number;
+  await audit(c, orgId, "artifact.created", { target: projectId, detail: { kind, version: v } });
+  return v;
+}
+
+export async function latestDoc(c: Client, projectId: string, kind: DocKind): Promise<SourceDoc | undefined> {
+  const r = (
+    await c.query("SELECT kind, version, content FROM artifacts WHERE project_id = $1 AND kind = $2 ORDER BY version DESC LIMIT 1", [projectId, kind])
+  ).rows[0];
+  return r ? { kind: r.kind, version: r.version, content: r.content } : undefined;
+}
+
+async function latestDocs(c: Client, projectId: string, kinds: readonly DocKind[]) {
+  const out: SourceDoc[] = [];
+  for (const k of kinds) {
+    // Skipped stages (no UI) have no document; they simply are not sources.
+    const d = await latestDoc(c, projectId, k);
+    if (d) out.push(d);
+  }
+  return out;
+}
+
+async function artifactSummary(c: Client, projectId: string, kind: DocKind) {
+  return (
+    await c.query("SELECT summary FROM artifacts WHERE project_id = $1 AND kind = $2 ORDER BY version DESC LIMIT 1", [projectId, kind])
+  ).rows[0]?.summary as string | undefined;
+}
+
+async function planSummary(c: Client, projectId: string) {
+  const rows = (
+    await c.query(
+      `SELECT r.seq AS rseq, r.title AS release, m.seq AS mseq, m.title AS milestone, m.exit_check, count(t.id)::int AS tasks
+         FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
+        WHERE r.project_id = $1 GROUP BY r.seq, r.title, m.seq, m.title, m.exit_check ORDER BY r.seq, m.seq`,
+      [projectId],
+    )
+  ).rows;
+  const lines: string[] = [];
+  let last = -1;
+  for (const r of rows) {
+    if (r.rseq !== last) lines.push(`Release ${r.rseq}: ${r.release}`);
+    last = r.rseq;
+    lines.push(`  Marco ${r.rseq}.${r.mseq}: ${r.milestone} (${r.tasks} tarefa(s))${r.exit_check ? ` — saída: ${r.exit_check}` : ""}`);
+  }
+  return lines.join("\n");
+}
+
+/** Replaces the project's plan tables with a new plan version. */
+async function writePlan(c: Client, orgId: string, projectId: string, version: number, plan: z.infer<typeof WritePlanOutput>) {
+  await c.query("DELETE FROM releases WHERE project_id = $1", [projectId]);
+  let n = 0;
+  const keyOf = new Map<string, string>();
+  const pending: { id: string; deps: string[] }[] = [];
+  for (const [ri, r] of plan.releases.entries()) {
+    const releaseId = (
+      await c.query("INSERT INTO releases(org_id, project_id, seq, title, goal, plan_version) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id", [
+        orgId, projectId, ri + 1, r.title, r.goal, version,
+      ])
+    ).rows[0].id;
+    for (const [mi, m] of r.milestones.entries()) {
+      const milestoneId = (
+        await c.query("INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id", [
+          orgId, projectId, releaseId, mi + 1, m.title, m.goal, m.exit_check,
+        ])
+      ).rows[0].id;
+      for (const t of m.tasks) {
+        n++;
+        const key = `T-${String(n).padStart(3, "0")}`;
+        keyOf.set(t.title, key);
+        const id = (
+          await c.query(
+            `INSERT INTO tasks(org_id, project_id, milestone_id, key, seq, title, description, acceptance, class, estimate)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+            [orgId, projectId, milestoneId, key, n, t.title, t.description, JSON.stringify(t.acceptance), t.class, t.estimate],
+          )
+        ).rows[0].id;
+        pending.push({ id, deps: t.depends_on });
+      }
+    }
+  }
+  for (const p of pending) {
+    const keys = p.deps.map((d) => keyOf.get(d)).filter((k): k is string => !!k);
+    if (keys.length) await c.query("UPDATE tasks SET depends_on = $2 WHERE id = $1", [p.id, JSON.stringify(keys)]);
+  }
+}

@@ -17,6 +17,10 @@
   button { margin: .2rem .3rem .2rem 0; } input, select, textarea { margin: .2rem 0; }
   textarea { width: 100%; min-height: 4rem; }
   table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: .25rem .4rem; border-bottom: 1px solid #8883; }
+  .stages { display: flex; flex-wrap: wrap; gap: .3rem; padding: 0; list-style: none; }
+  .stages li { border: 1px solid #8885; border-radius: 999px; padding: .1rem .6rem; font-size: .85rem; }
+  .st-done { background: #2a72; } .st-running { background: #28c3; } .st-waiting { background: #c803; } .st-failed { background: #c443; } .st-skipped { opacity: .5; text-decoration: line-through; }
+  .checkpoint { border: 2px solid #c80; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -94,15 +98,21 @@
       <h3>Papéis no projeto</h3>
       <table><tbody id="projectMembers"></tbody></table>
     </div>
-    <h3>Novo passo</h3>
+    <div id="lifecycle"></div>
+    <h3>Passo avulso</h3>
     <select id="typeSel"><option value="write_prd">write_prd</option><option value="echo">echo</option></select>
     <textarea id="desc" placeholder="Descreva a aplicação (entrada do passo)"></textarea>
     <button id="sendStep">Enviar passo</button>
+    <h3>Atividade</h3>
     <div id="steps"></div>
   </section>
 </div>
 
 <script>
+const STATUS = { pending: "a fazer", running: "em andamento", waiting: "aguardando você", done: "feito", skipped: "não se aplica", failed: "falhou" };
+const PHASES = { conception: "Concepção", planning: "Planejamento", construction: "Construção", stable: "Estável" };
+const ENGINE = { idle: "não iniciado", running: "trabalhando", waiting: "aguardando decisão", blocked: "bloqueado", done: "concluído" };
+const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
 const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
 const state = { me: null, org: null, project: null, steps: new Map(), ws: null };
 const $ = (id) => document.getElementById(id);
@@ -186,6 +196,103 @@ async function openProject(id) {
   await loadProjectMembers();
   for (const s of await api("GET", O(`/projects/${id}/steps`))) state.steps.set(s.stepId, s);
   renderSteps();
+  await loadLifecycle();
+}
+
+const myRoles = () => (state.project && state.project.myRoles) || [];
+const canManage = () => isAdmin() || myRoles().includes("product_owner");
+
+async function loadLifecycle() {
+  if (!state.project) return;
+  const pid = state.project.id;
+  let l;
+  try { l = await api("GET", O(`/projects/${pid}/lifecycle`)); } catch (e) { say(e.message); return; }
+  if (!state.project || state.project.id !== pid) return;
+  const box = $("lifecycle"); box.replaceChildren(el("h3", { textContent: "Ciclo de vida" }));
+  const p = l.project;
+  if (p.engine === "idle") {
+    if (!canManage()) { box.append(el("p", { className: "muted", textContent: "O ciclo de vida ainda não começou." })); return; }
+    const idea = el("textarea", { placeholder: "Descreva a ideia da aplicação: o problema, quem usa, o que ela precisa fazer" });
+    const presence = el("select", {}, el("option", { value: "supervised", textContent: "Supervisionado: para nas confirmações e pergunta a você" }),
+      el("option", { value: "unattended", textContent: "Autônomo: decide pela recomendação e não espera" }));
+    const preset = el("select", {}, el("option", { value: "standard", textContent: "Qualidade padrão (corte 80 nos documentos)" }),
+      el("option", { value: "prototype", textContent: "Protótipo (corte 70)" }), el("option", { value: "premium", textContent: "Premium (corte 88)" }));
+    box.append(idea, el("p", {}, presence, " ", preset), el("button", { textContent: "Iniciar concepção", onclick: async () => {
+      try { await api("POST", O(`/projects/${pid}/lifecycle/start`), { idea: idea.value, presence: presence.value, preset: preset.value }); say(""); loadLifecycle(); }
+      catch (e) { say(e.message); } } }));
+    return;
+  }
+  const status = el("p", {}, el("strong", { textContent: `Fase: ${PHASES[p.phase]}` }), ` · ${ENGINE[p.engine]}`,
+    el("span", { className: "muted", textContent: p.engine_note ? ` · ${p.engine_note}` : "" }),
+    el("span", { className: "muted", textContent: ` · ${p.presence === "unattended" ? "autônomo" : "supervisionado"}, ${p.quality_preset}` }));
+  box.append(status);
+  if (p.engine === "blocked" && canManage()) box.append(el("button", { textContent: "Continuar", onclick: async () => {
+    try { await api("POST", O(`/projects/${pid}/lifecycle/resume`)); say(""); loadLifecycle(); } catch (e) { say(e.message); } } }));
+
+  for (const phase of ["conception", "planning"]) {
+    const ul = el("ul", { className: "stages" });
+    for (const st of l.stages.filter(x => x.phase === phase)) {
+      const extra = st.kind === "review" && st.round ? ` (rodada ${st.round})` : "";
+      ul.append(el("li", { className: `st-${st.status}`, title: st.error || STATUS[st.status], textContent: `${st.label}${extra}: ${STATUS[st.status]}${st.forced ? " (aceito sem passar)" : ""}` }));
+    }
+    box.append(el("div", { className: "muted", textContent: PHASES[phase] }), ul);
+  }
+
+  if (l.openCheckpoint) box.append(renderCheckpoint(pid, l.openCheckpoint));
+
+  if (l.artifacts.length) {
+    const viewer = el("pre", { hidden: true });
+    const row = el("p", {}, "Documentos: ");
+    const order = Object.keys(DOCS);
+    for (const a of l.artifacts.sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind))) {
+      row.append(el("button", { textContent: `${DOCS[a.kind]} v${a.version}`, onclick: async () => {
+        try { const d = await api("GET", O(`/projects/${pid}/artifacts/${a.kind}/${a.version}`)); viewer.hidden = false; viewer.textContent = d.content; }
+        catch (e) { say(e.message); } } }));
+    }
+    box.append(row, viewer);
+  }
+
+  if (l.reviews.length) {
+    const findings = el("pre", { hidden: true });
+    const tb = el("tbody");
+    for (const r of l.reviews) {
+      tb.append(el("tr", {}, el("td", { textContent: `${r.target} #${r.round}` }), el("td", { textContent: `${r.overall} / ${r.cutoff}` }),
+        el("td", { textContent: r.passed ? "passou" : "não passou" }), el("td", { className: "muted", textContent: (r.reasons || []).join("; ") }),
+        el("td", {}, el("button", { textContent: `${r.findingCount} achado(s)`, onclick: async () => {
+          try { const d = await api("GET", O(`/projects/${pid}/reviews/${r.target}/${r.round}`)); findings.hidden = false;
+            findings.textContent = d.findings.map(f => `[${f.id}] ${f.severity} · ${f.dimension} · ${f.artifact} ${f.section}\n  ${f.title}\n  ${f.detail}\n  → ${f.suggestion}`).join("\n\n") || "Nenhum achado.";
+          } catch (e) { say(e.message); } } }))));
+    }
+    box.append(el("h3", { textContent: "Revisões" }), el("table", {}, el("thead", {}, el("tr", {}, ...["Revisão", "Nota / corte", "Resultado", "Motivos", ""].map(t => el("th", { textContent: t })))), tb), findings);
+  }
+
+  if (l.plan.length) {
+    const tb = el("tbody");
+    let last = "";
+    for (const t of l.plan) {
+      const head = `${t.releaseSeq}.${t.milestoneSeq}`;
+      if (head !== last) {
+        tb.append(el("tr", {}, el("th", { colSpan: 4, textContent: `Release ${t.releaseSeq} · ${t.release} — Marco ${head}: ${t.milestone}${t.exitCheck ? ` (saída: ${t.exitCheck})` : ""}` })));
+        last = head;
+      }
+      if (t.key) tb.append(el("tr", {}, el("td", { textContent: t.key }), el("td", { textContent: t.title }),
+        el("td", { className: "muted", textContent: `${t.class} · ${t.estimate || "-"}` }), el("td", { className: "muted", textContent: (t.dependsOn || []).length ? `depois de ${t.dependsOn.join(", ")}` : "" })));
+    }
+    box.append(el("h3", { textContent: "Backlog" }), el("table", {}, tb));
+  }
+}
+
+function renderCheckpoint(pid, cp) {
+  const div = el("section", { className: "checkpoint" });
+  div.append(el("h3", { textContent: cp.kind === "confirm" ? "Sua confirmação" : "Revisão sem passar: decida" }), el("pre", { textContent: cp.summary }));
+  const allowed = isAdmin() || myRoles().includes("product_owner");
+  if (!allowed) { div.append(el("p", { className: "muted", textContent: "Aguardando o Product Owner." })); return div; }
+  const note = el("textarea", { placeholder: "Mudanças pedidas (obrigatório para pedir mudanças)" });
+  for (const o of cp.options) div.append(el("button", { textContent: o.label, onclick: async () => {
+    try { await api("POST", O(`/projects/${pid}/checkpoints/${cp.id}/decide`), { decision: o.id, note: note.value || undefined }); say(""); loadLifecycle(); }
+    catch (e) { say(e.message); } } }));
+  if (cp.kind === "confirm") div.append(note);
+  return div;
 }
 
 async function loadProjectMembers() {
@@ -253,6 +360,7 @@ function connectWs() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) { state.steps.set(m.data.stepId, m.data); renderSteps(); }
+    if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) loadLifecycle();
   };
   ws.onclose = () => setTimeout(() => state.org && connectWs(), 2000);
   state.ws = ws;

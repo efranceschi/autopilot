@@ -11,6 +11,8 @@ import { Relay } from "./relay.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerOrgRoutes } from "./routes/orgs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerLifecycleRoutes } from "./routes/lifecycle.js";
+import { Engine } from "./lifecycle/engine.js";
 import type { PublicStep } from "./steps-repo.js";
 
 export interface ServerOptions {
@@ -63,7 +65,25 @@ export async function buildServer(opts: ServerOptions) {
       if (canProject(t.org.role, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
     }
   };
-  const relay = new Relay(db, (orgId, step) => void notify(orgId, step).catch(() => {}), opts.heartbeatSec);
+  /** Tells every open page of the org that may view the project to reload its lifecycle. */
+  const notifyProject = async (orgId: string, projectId: string) => {
+    const targets = [...ui].filter((u) => u.org.orgId === orgId);
+    if (!targets.length) return;
+    const roles = await projectRolesOf(db, orgId, projectId, targets.map((t) => t.user.id));
+    const text = JSON.stringify({ type: "lifecycle", projectId });
+    for (const t of targets) {
+      if (canProject(t.org.role, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
+    }
+  };
+  const relay = new Relay(db, (orgId, step) => void notify(orgId, step).catch(() => {}), opts.heartbeatSec, (orgId, stepId) => {
+    void engine.onStepFinal(orgId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed"));
+  });
+  const engine: Engine = new Engine({
+    db,
+    isOnline: (id) => relay.isOnline(id),
+    dispatch: (orgId, stepId) => relay.dispatch(orgId, stepId),
+    changed: (orgId, projectId) => void notifyProject(orgId, projectId).catch(() => {}),
+  });
 
   await app.register(fastifyCookie);
   await app.register(fastifyWebsocket, { options: { maxPayload: 1024 * 1024 } });
@@ -95,10 +115,11 @@ export async function buildServer(opts: ServerOptions) {
 
   app.get("/healthz", async () => ({ ok: true }));
 
-  const ctx = { app, db, relay, opts, publicOrigin };
+  const ctx = { app, db, relay, engine, opts, publicOrigin };
   registerAuthRoutes(ctx);
   registerOrgRoutes(ctx);
   registerProjectRoutes(ctx);
+  registerLifecycleRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
@@ -113,13 +134,14 @@ export async function buildServer(opts: ServerOptions) {
   });
 
   app.addHook("onClose", async () => relay.close());
-  return { app, relay };
+  return { app, relay, engine };
 }
 
 export type AppContext = {
   app: FastifyInstance;
   db: Db;
   relay: Relay;
+  engine: Engine;
   opts: ServerOptions;
   publicOrigin: string;
 };

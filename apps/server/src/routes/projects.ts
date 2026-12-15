@@ -1,15 +1,14 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { StepType } from "@auto-pilot/protocol";
 import { requireOrg, type AppContext, type OrgContext, type SessionUser } from "../app.js";
-import type { Client } from "../db/db.js";
+import type { Client, Db } from "../db/db.js";
 import { canOrg, canProject, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { audit, loadStep } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["product_owner", "approver", "developer", "viewer"]);
 
-type Req = FastifyRequest & { user: SessionUser; org: OrgContext };
+export type Req = FastifyRequest & { user: SessionUser; org: OrgContext };
 
 async function rolesIn(c: Client, projectId: string, userId: string) {
   return (await c.query("SELECT role FROM project_memberships WHERE project_id = $1 AND user_id = $2", [projectId, userId])).rows.map(
@@ -17,33 +16,36 @@ async function rolesIn(c: Client, projectId: string, userId: string) {
   );
 }
 
+/**
+ * Loads a project and checks an action on it. Answers 404 when the user may
+ * not even view it, so project names do not leak; 403 when they may view it
+ * but not do this.
+ */
+export async function projectAccess(db: Db, req: Req, reply: FastifyReply, projectId: string, action: ProjectAction) {
+  if (!Uuid.safeParse(projectId).success) {
+    void reply.code(404).send({ error: "projeto não encontrado" });
+    return null;
+  }
+  const r = await db.tx(req.org.orgId, async (c) => {
+    const p = (await c.query("SELECT id, key, name, description, created_at, archived_at FROM projects WHERE id = $1", [projectId])).rows[0];
+    return p ? { project: p, roles: await rolesIn(c, projectId, req.user.id) } : null;
+  });
+  if (!r || !canProject(req.org.role, r.roles, "view")) {
+    void reply.code(404).send({ error: "projeto não encontrado" });
+    return null;
+  }
+  if (!canProject(req.org.role, r.roles, action)) {
+    void reply.code(403).send({ error: "sem permissão" });
+    return null;
+  }
+  return r;
+}
+
 export function registerProjectRoutes({ app, db, relay }: AppContext) {
   const P = "/api/orgs/:orgId/projects";
 
-  /**
-   * Loads a project and checks an action on it. Answers 404 when the user may
-   * not even view it, so project names do not leak; 403 when they may view it
-   * but not do this.
-   */
-  async function access(req: Req, reply: FastifyReply, projectId: string, action: ProjectAction) {
-    if (!Uuid.safeParse(projectId).success) {
-      void reply.code(404).send({ error: "projeto não encontrado" });
-      return null;
-    }
-    const r = await db.tx(req.org.orgId, async (c) => {
-      const p = (await c.query("SELECT id, key, name, description, created_at, archived_at FROM projects WHERE id = $1", [projectId])).rows[0];
-      return p ? { project: p, roles: await rolesIn(c, projectId, req.user.id) } : null;
-    });
-    if (!r || !canProject(req.org.role, r.roles, "view")) {
-      void reply.code(404).send({ error: "projeto não encontrado" });
-      return null;
-    }
-    if (!canProject(req.org.role, r.roles, action)) {
-      void reply.code(403).send({ error: "sem permissão" });
-      return null;
-    }
-    return r;
-  }
+  const access = (req: Req, reply: FastifyReply, projectId: string, action: ProjectAction) =>
+    projectAccess(db, req, reply, projectId, action);
 
   app.get(P, async (req, reply) => {
     if (!requireOrg(req, reply)) return;
@@ -153,7 +155,7 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
     if (!requireOrg(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "run_steps"))) return;
     const body = z
-      .object({ type: StepType, input: z.record(z.string(), z.string().max(20_000)).default({}), machineId: Uuid.optional() })
+      .object({ type: z.enum(["echo", "write_prd"]), input: z.record(z.string(), z.string().max(20_000)).default({}), machineId: Uuid.optional() })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     const step = await db.tx(req.org.orgId, async (c) => {
@@ -185,7 +187,10 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
     if (!(await access(req, reply, req.params.projectId, "view"))) return;
     return db.tx(req.org.orgId, async (c) => {
       const ids = (await c.query("SELECT id FROM steps WHERE project_id = $1 ORDER BY created_at DESC LIMIT 50", [req.params.projectId])).rows;
-      return Promise.all(ids.map((r) => loadStep(c, r.id)));
+      // One client runs one query at a time: load the steps in sequence.
+      const out = [];
+      for (const r of ids) out.push(await loadStep(c, r.id));
+      return out;
     });
   });
 
