@@ -666,7 +666,7 @@ func (o *Ops) deploy(ctx context.Context, a *DeployArgs) (*DeployResult, error) 
 	if !ok {
 		return &DeployResult{Skipped: true, Log: fmt.Sprintf("Nenhum deploy configurado nesta máquina para %s (autopilot-agent deploy %s --command ...).", a.ProjectKey, a.ProjectKey)}, nil
 	}
-	ws, err := o.workspace(a.ProjectKey)
+	ws, err := o.workspaceAt(a.ProjectKey, a.Path)
 	if err != nil {
 		return nil, err
 	}

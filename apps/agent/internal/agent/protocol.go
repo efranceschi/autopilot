@@ -353,6 +353,8 @@ type DeployArgs struct {
 	Version     string  `json:"version"`
 	Tag         string  `json:"tag"`
 	PreviousTag *string `json:"previousTag"`
+	// The project's folder, as in workspace. Empty: <first allowed>/<projectKey>.
+	Path string `json:"path"`
 }
 
 func (a *DeployArgs) defaults() {}

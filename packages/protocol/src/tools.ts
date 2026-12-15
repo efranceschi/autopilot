@@ -154,7 +154,8 @@ export const WorkspaceArgs = z.object({
   projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
   /**
    * The project's folder chosen for this agent: relative to the first allowed
-   * folder, or absolute inside an allowed folder. Absent: <first allowed>/<projectKey>.
+   * folder ("." is that folder itself), or absolute inside an allowed folder.
+   * Absent: <first allowed>/<projectKey> (older servers).
    */
   path: z.string().min(1).max(4096).optional(),
 });
@@ -190,6 +191,8 @@ export const DeployArgs = z.object({
   version: z.string(),
   tag: z.string(),
   previousTag: z.string().nullable().optional(),
+  /** The project's folder (as in workspace). Absent: <first allowed>/<projectKey>, as older servers expect. */
+  path: z.string().min(1).max(4096).optional(),
 });
 export const DeployResult = z.object({
   deployed: z.boolean(),

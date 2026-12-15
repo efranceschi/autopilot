@@ -112,7 +112,8 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     expect(done.output.stdout).toMatch(/^olá\n\w+/);
     expect(done.output.streamed).toContain("olá");
     expect(done.output.refused).toMatch(/outside the folders allowed/);
-    expect(readFileSync(join(root, "notas", "nota.txt"), "utf8")).toBe("olá");
+    // No folder chosen for the project: it works in the agent's allowed folder itself.
+    expect(readFileSync(join(root, "nota.txt"), "utf8")).toBe("olá");
     // Command output is stored per stream and reached the page while the step ran.
     const stored = (k: string) => done.events.filter((e: { kind: string }) => e.kind === k).map((e: { text: string }) => e.text).join("");
     expect(stored("stdout")).toMatch(/^olá\n\w+\n$/);
