@@ -13,6 +13,7 @@ import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
 import { diff, GitError, resolveBase } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
+import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 
 type Params = { Params: { projectId: string } };
 
@@ -99,7 +100,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       ).rows;
       const releases = (
         await c.query(
-          `SELECT id, seq, title, kind, status, version, tag, deploy, review_markdown AS review, started_at AS "startedAt", released_at AS "releasedAt"
+          `SELECT id, seq, title, kind, status, version, tag, deploy, pr, review_markdown AS review, started_at AS "startedAt", released_at AS "releasedAt"
              FROM releases WHERE project_id = $1 ORDER BY seq`,
           [projectId],
         )
@@ -114,7 +115,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       ).rows;
       const issues = (
         await c.query(
-          `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.created_at AS "createdAt",
+          `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt",
                   u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
              FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id
              LEFT JOIN releases r ON r.id = i.release_id
@@ -239,6 +240,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
         // The branch releases come from and merge into (learned from the repository when not set).
+        // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
+        github: z.object({ enabled: z.boolean() }).optional(),
         baseBranch: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-")).optional(),
       })
       .safeParse(req.body);
@@ -300,6 +303,25 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     }
   });
 
+  /** The release's pull request as GitHub sees it now: state, checks and review. */
+  app.get<{ Params: { projectId: string; releaseId: string } }>(`${P}/releases/:releaseId/pr`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    if (!z.string().uuid().safeParse(req.params.releaseId).success) return reply.code(404).send({ error: "release não encontrada" });
+    const pr = await db.tx(req.params.projectId, async (c) =>
+      (await c.query("SELECT pr FROM releases WHERE id = $1 AND project_id = $2", [req.params.releaseId, req.params.projectId])).rows[0]?.pr as { number: number } | undefined,
+    );
+    if (!pr) return reply.code(404).send({ error: "a release não tem PR" });
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    try {
+      return await prStatus(remote, remote.cwd, pr.number);
+    } catch (e) {
+      if (e instanceof GitHubError) return reply.code(409).send({ error: e.message });
+      throw e;
+    }
+  });
+
   /** A change asked from a task's diff: a fix task in the release being built. */
   app.post<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/adjust`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "run_steps"))) return;
@@ -329,6 +351,30 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     let issue: unknown;
     if (!(await run(reply, async () => (issue = await engine.reportIssue(req.params.projectId, req.user!.id, body.data))))) return;
     return reply.code(201).send(issue);
+  });
+
+  /** Imports the repository's open GitHub issues (gh on the project's agent). */
+  app.post<Params>(`${P}/issues/import`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(120_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    let list;
+    try {
+      list = await openIssues(remote, remote.cwd);
+    } catch (e) {
+      if (e instanceof GitHubError) return reply.code(409).send({ error: e.message });
+      throw e;
+    }
+    const issues = list.map((i) => ({
+      title: i.title.slice(0, 300).padEnd(3, "."),
+      description: `${i.body.slice(0, 19_000)}\n\n${i.url}`.trim(),
+      ...classifyLabels(i.labels),
+      external: { source: "github" as const, number: i.number, url: i.url },
+    }));
+    let imported = 0;
+    if (!(await run(reply, async () => (imported = await engine.importIssues(req.params.projectId, req.user!.id, issues))))) return;
+    return { imported, found: list.length };
   });
 
   app.patch<{ Params: { projectId: string; issueId: string } }>(`${P}/issues/:issueId`, async (req, reply) => {

@@ -225,14 +225,30 @@ export const ReleaseReviewInput = z.object({
   sources: z.array(SourceDoc).max(10),
   previousVersion: z.string().max(40).optional(),
   rejection: z.string().max(20_000).optional(),
+  /** Push the release branch and open (or update) its pull request on GitHub, from the machine. */
+  github: z.boolean().default(false),
 });
+const PrRef = z.object({ number: z.number().int().min(1), url: z.string().max(500) });
 export const ReleaseReviewOutput = z.object({
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
   review_markdown: z.string().min(1).max(200_000),
   summary: z.string().max(4000).default(""),
+  /** Filled by the agent when the project publishes through GitHub. */
+  pr: PrRef.optional(),
 });
+/** What Claude itself returns for a release review. */
+export const ReleaseReviewClaudeOutput = ReleaseReviewOutput.omit({ pr: true });
 
-export const FinalizeInput = z.object({ ...BaseBranch, releaseBranch: GitRef, version: z.string().regex(/^\d+\.\d+\.\d+$/), notes: z.string().max(200_000).default("") });
+export const FinalizeInput = z.object({
+  ...BaseBranch,
+  releaseBranch: GitRef,
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  notes: z.string().max(200_000).default(""),
+  /** Publish through the release's pull request (GitHub merges it, with its checks and protection). */
+  github: z.object({ pr: z.number().int().min(1) }).optional(),
+  /** GitHub issues the release resolves: closed with a comment after publishing. */
+  closeIssues: z.array(z.object({ number: z.number().int().min(1), key: z.string().max(20) })).max(500).default([]),
+});
 export const FinalizeOutput = z.object({ tag: z.string().max(80), mainCommit: z.string().max(64) });
 
 // ---- operation (phase 4) -------------------------------------------------------------

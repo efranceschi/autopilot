@@ -656,3 +656,4 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .diff-add { background: var(--success-soft); } .diff-del { background: var(--danger-soft); }
 .diff-hunk td { color: var(--text-muted); background: var(--surface-sunken); }
 .link-btn { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.text-danger { color: var(--danger); }

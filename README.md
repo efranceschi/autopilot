@@ -46,6 +46,10 @@ O que já funciona:
   - *standard* e *intangible*: esperam uma release de manutenção, aberta pelo Product Owner ou, no modo autônomo, sozinha.
   - *change*: reabre a concepção (o PRD é revisado com o pedido, e as especificações, as revisões, o plano e as confirmações rodam de novo). O novo plano mantém o que já foi construído e acrescenta releases só com o trabalho novo.
   - Issues fecham quando a release delas é publicada.
+- **GitHub** (opcional, por projeto, em Configurações > Repositório): tudo passa pela máquina do agente, com as credenciais do git e o GitHub CLI (`gh auth login`) de lá; o servidor nunca guarda token do GitHub. Ligar a opção é a autorização para o Auto Pilot enviar as próprias branches `release/*` e tags ao `origin`.
+  - Depois da revisão, a release vai para o GitHub como **pull request** (a revisão é o texto do PR); o card de aprovação mostra o PR, o CI e a revisão do time.
+  - Aprovar publica **pelo PR**: o CI precisa ter passado (falha ou CI rodando param a publicação com o motivo), o GitHub faz o merge (proteção de branch e revisões obrigatórias valem), a tag vai no commit do merge e é enviada, e a branch base local acompanha por fast-forward quando isso não mexe no trabalho da pessoa. Um PR já mergeado à mão também vale.
+  - **Issues do GitHub**: o Product Owner importa as abertas (`POST /issues/import`); tipo e gravidade vêm dos rótulos (`bug`, `critical`, `high`...), e cada uma entra só uma vez. Quando a release que a resolve é publicada, a issue é fechada no GitHub com um comentário.
 - **Deploy** (opcional, por projeto): depois da aprovação e da tag, a máquina roda o comando de deploy num checkout da tag, verifica a saúde e, se falhar, reverte para a tag anterior. Uma falha vira uma issue *expedite*. **O comando fica só na máquina** (`autopilot-agent deploy <projeto> --command "..." --health <url> --rollback "..."`): o servidor pede o deploy, mas nunca diz o que roda.
 - **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam.
 
