@@ -38,7 +38,7 @@ import {
   worktreeDir,
 } from "./git.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { LANGUAGE, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
+import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 
 type Runner = typeof runClaude;
 
@@ -77,7 +77,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         "Work only in the current folder (a git worktree of the project). Follow the architecture and the existing code style.",
         "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
-        "Return a short summary of what you changed and which tests you ran with their result.",
+        "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
         commandsBlock(input.commands),
         LANGUAGE(input.language),
         docsBlock("Project documents", input.sources),
@@ -128,7 +128,7 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
         ...input.dimensions.map((d) => `   - ${d}`),
         "Severity: critical = unsafe or broken core flow; high = wrong or missing behaviour of an acceptance criterion; medium = should fix; low = polish.",
         input.round > 1 ? "From round 2, report the previous findings that are still there and only new findings of medium or worse." : "",
-        "Return the build and test commands you used in commands.",
+        "Return the build and test commands you used in commands. summary is 2-5 Markdown bullet points for the person who follows the project.",
         commandsBlock(input.commands),
         LANGUAGE(input.language),
         `## Tasks of the milestone\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n")}`,
@@ -161,6 +161,7 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
         `The current folder is the release branch. Read the code, the history (\`git log ${baseBranch}..HEAD\`) and the tests; do not edit files.`,
         "Sections: what the release delivers against the PRD (story by story: delivered, partial, missing); quality (the gates below);",
         "risks and known issues; how to try it (commands); how to roll back.",
+        `review_markdown: ${MARKDOWN_DOC} summary is 3-6 Markdown bullet points.`,
         input.previousVersion
           ? `The previous version is ${input.previousVersion}: propose the next semantic version (minor for new features, patch for fixes only).`
           : "This is the first release: propose 0.1.0, or 1.0.0 only if the PRD's must-have stories are all delivered.",
