@@ -1,0 +1,196 @@
+/**
+ * Construction and releases end to end: real server and Postgres, scripted
+ * executors. Conception and planning run unattended to get here quickly.
+ */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { allowRoot } from "../../agent/src/config.js";
+import type { Executor } from "../../agent/src/executor.js";
+import { pair } from "../../agent/src/pair.js";
+import { Tunnel } from "../../agent/src/tunnel.js";
+import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+
+const pgUp = await postgresAvailable();
+
+const events: string[] = [];
+let gateScript: (label: string, round: number) => { findings?: object[]; tests_ok?: boolean; exit?: boolean } = () => ({});
+
+const ok = (o: object) => ({ output: o });
+const fakes: Record<string, Executor> = {
+  interview: async () => ok({ title: "Loja", brief_markdown: "# Brief", has_ui: false }),
+  write_artifact: async (c) => ok({ title: "doc", content_markdown: `# ${(c.step.input as any).kind}`, summary: "s", ...((c.step.input as any).kind === "prd" ? { has_ui: false } : {}) }),
+  review_artifact: async () => ok({ findings: [], summary: "" }),
+  write_plan: async () =>
+    ok({
+      plan_markdown: "# Plano",
+      releases: [
+        {
+          title: "MVP",
+          milestones: [
+            { title: "Base", exit_check: "login funciona", tasks: [{ title: "Login" }, { title: "Cadastro", depends_on: ["Login"] }, { title: "Página inicial" }] },
+            { title: "Catálogo", tasks: [{ title: "Listar produtos" }] },
+          ],
+        },
+      ],
+    }),
+  implement_task: async (c) => {
+    const t = (c.step.input as any).task;
+    events.push(`start ${t.key}`);
+    await new Promise((r) => setTimeout(r, 30));
+    events.push(`done ${t.key}`);
+    return ok({ summary: `fez ${t.title}`, commit: `c-${t.key}`, files: [] });
+  },
+  qa_gate: async (c) => {
+    const i = c.step.input as any;
+    events.push(`gate ${i.milestone.label}#${i.round}`);
+    const s = gateScript(i.milestone.label, i.round);
+    return ok({
+      hard_floor: { build_ok: true, tests_ok: s.tests_ok ?? true, secrets_found: false, evidence: s.tests_ok === false ? "2 testes falharam" : "" },
+      exit_check: { passed: s.exit ?? true, evidence: "" },
+      findings: (s.findings ?? []).map((f, n) => ({ id: `F-${n + 1}`, dimension: "spec", severity: "high", artifact: "code", title: "falta", ...f })),
+      summary: "",
+      commands: { test: "npm test" },
+    });
+  },
+  release_review: async (c) => {
+    const i = c.step.input as any;
+    events.push(`review R${i.release.seq}${i.rejection ? " (após rejeição)" : ""}`);
+    return ok({ version: "0.1.0", review_markdown: `# Revisão R${i.release.seq}`, summary: `${i.milestones.length} marco(s)` });
+  },
+  finalize_release: async (c) => {
+    events.push(`finalize ${(c.step.input as any).version}`);
+    return ok({ tag: `v${(c.step.input as any).version}`, mainCommit: "abc123" });
+  },
+};
+
+describe.skipIf(!pgUp)("construction and releases", () => {
+  let env: Awaited<ReturnType<typeof freshDatabase>>;
+  let srv: Awaited<ReturnType<typeof startServer>>;
+  let owner: Client, approver: Client, po: Client;
+  let orgId: string, machineId: string;
+  const tunnels: Tunnel[] = [];
+
+  beforeAll(async () => {
+    env = await freshDatabase();
+    srv = await startServer(env.db);
+    owner = srv.client();
+    ({ orgId } = await owner.signup("dono@example.com", { orgName: "Acme" }));
+    const join2 = async (email: string) => {
+      const inv = await owner.post(`/api/orgs/${orgId}/invites`, { email, role: "member" });
+      const c = srv.client();
+      const { userId } = await c.signup(email, { inviteToken: inv.body.token });
+      return { c, userId };
+    };
+    const a = await join2("aprovador@example.com");
+    const p = await join2("po@example.com");
+    approver = a.c;
+    po = p.c;
+    (globalThis as any).ids = { approver: a.userId, po: p.userId };
+    const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
+    const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
+    machineId = cfg.agentId;
+    const tunnel = new Tunnel({ config: cfg, executors: fakes, log: () => {}, minBackoffMs: 50 });
+    tunnels.push(tunnel);
+    tunnel.start();
+    await until(() => srv.relay.isOnline(machineId));
+  });
+  afterAll(async () => {
+    for (const t of tunnels) t.stop();
+    await srv?.app.close();
+    await env?.drop();
+  });
+
+  it("builds milestones with gates and fix rounds, and only an approver releases", async () => {
+    const id = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "loja", name: "Loja" })).body.id as string;
+    const base = `/api/orgs/${orgId}/projects/${id}`;
+    const { approver: aid, po: pid } = (globalThis as any).ids;
+    await owner.put(`${base}/members/${aid}`, { roles: ["approver"] });
+    await owner.put(`${base}/members/${pid}`, { roles: ["product_owner"] });
+    await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [id] });
+    expect((await po.patch(`${base}/settings`, { parallel: 2 })).status).toBe(200);
+
+    // M1.1: round 1 fails (a high finding and failing tests) -> fix tasks; round 2 passes.
+    gateScript = (label, round) => (label === "M1.1" && round === 1 ? { findings: [{ title: "cadastro aceita e-mail inválido" }], tests_ok: false } : {});
+    expect((await po.post(`${base}/lifecycle/start`, { idea: "uma loja virtual simples", presence: "unattended" })).status).toBe(201);
+    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+
+    let l = await until(async () => {
+      const x = await life();
+      return x.openCheckpoint?.kind === "release" && x;
+    }, 15000);
+    expect(l.project).toMatchObject({ phase: "construction", engine: "waiting" });
+    expect(l.releases[0]).toMatchObject({ status: "awaiting_approval", version: "0.1.0" });
+
+    // Dependencies and parallelism: T-002 starts only after T-001 is done; T-001 and T-003 run together.
+    expect(events.indexOf("start T-002")).toBeGreaterThan(events.indexOf("done T-001"));
+    expect(events.indexOf("start T-003")).toBeLessThan(events.indexOf("done T-001"));
+    expect(events.filter((e) => e.startsWith("gate"))).toEqual(["gate M1.1#1", "gate M1.1#2", "gate M1.2#1"]);
+
+    // The failed gate created fix tasks in the same milestone.
+    const fixes = l.plan.filter((t: any) => t.kind === "fix");
+    expect(fixes.map((t: any) => t.title)).toEqual(["Corrigir F-1: cadastro aceita e-mail inválido", "Fazer o build e os testes passarem"]);
+    expect(fixes.every((t: any) => t.label === "M1.1" && t.status === "done")).toBe(true);
+    expect(l.gates.map((g: any) => [g.label, g.round, g.passed])).toEqual([["M1.1", 1, false], ["M1.1", 2, true], ["M1.2", 1, true]]);
+    expect(l.gates[0].reasons).toEqual(expect.arrayContaining(["os testes falharam"]));
+    expect(l.project.settings.commands).toEqual({ test: "npm test" }); // learned by the gate
+
+    // Release approval belongs to approvers: not the product owner.
+    const cp = l.openCheckpoint.id;
+    expect((await po.post(`${base}/checkpoints/${cp}/decide`, { decision: "approve" })).status).toBe(403);
+    expect((await approver.post(`${base}/checkpoints/${cp}/decide`, { decision: "reject" })).status).toBe(400);
+    expect((await approver.post(`${base}/checkpoints/${cp}/decide`, { decision: "reject", note: "o checkout precisa de frete" })).status).toBe(200);
+
+    // Rejection: a fixes milestone, its gate, a new review, back to the approver.
+    l = await until(async () => {
+      const x = await life();
+      return x.openCheckpoint?.kind === "release" && x.openCheckpoint.id !== cp && x;
+    }, 15000);
+    const fixMs = l.plan.filter((t: any) => t.milestoneKind === "fixes");
+    expect(fixMs.map((t: any) => [t.label, t.title])).toEqual([["M1.3", "Mudanças pedidas na release R1"]]);
+    expect(events).toContain("review R1 (após rejeição)");
+
+    expect((await approver.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);
+    l = await until(async () => {
+      const x = await life();
+      return x.project.engine === "done" && x;
+    }, 15000);
+    expect(l.project.phase).toBe("stable");
+    expect(l.releases[0]).toMatchObject({ status: "released", tag: "v0.1.0" });
+    expect(events.at(-1)).toBe("finalize 0.1.0");
+
+    const audit = (await owner.get(`/api/orgs/${orgId}/audit`)).body.map((e: { action: string }) => e.action);
+    expect(audit).toEqual(expect.arrayContaining(["gate.failed", "gate.fix_tasks", "milestone.closed", "release.rejected", "release.approved", "release.released"]));
+  });
+
+  it("a gate out of rounds waits for a person when supervised, and accepting closes the milestone", async () => {
+    const id = (await owner.post(`/api/orgs/${orgId}/projects`, { key: "teimoso", name: "Teimoso" })).body.id as string;
+    const base = `/api/orgs/${orgId}/projects/${id}`;
+    const current = (await owner.get(`/api/orgs/${orgId}/machines`)).body.find((m: any) => m.id === machineId).project_ids;
+    await owner.put(`/api/orgs/${orgId}/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    gateScript = () => ({ findings: [{ title: "sempre falha" }] });
+    await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que nunca passa no gate" });
+    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+    // Supervised: approve the PRD and the plan by hand.
+    for (const stage of ["prd_checkpoint", "plan_checkpoint"]) {
+      const x = await until(async () => {
+        const v = await life();
+        return v.openCheckpoint?.stage === stage && v;
+      }, 15000);
+      await owner.post(`${base}/checkpoints/${x.openCheckpoint.id}/decide`, { decision: "approve" });
+    }
+    const l = await until(async () => {
+      const v = await life();
+      return v.openCheckpoint?.kind === "rounds_exhausted" && v;
+    }, 15000);
+    expect(l.gates.map((g: any) => g.round)).toEqual([1, 2, 3]);
+    expect(l.project.engine).toBe("waiting");
+    expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "accept" })).status).toBe(200);
+    const after = await until(async () => {
+      const v = await life();
+      return v.gates.some((g: any) => g.label === "M1.2") && v;
+    }, 15000);
+    expect(after.plan.find((t: any) => t.label === "M1.1").forced).toBe(true);
+  });
+});

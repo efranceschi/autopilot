@@ -8,7 +8,18 @@ import { z } from "zod";
 export const PROTOCOL_VERSION = 1;
 
 /** Step types the agent is willing to run. Anything else is refused. */
-export const STEP_TYPES = ["echo", "write_prd", "interview", "write_artifact", "review_artifact", "write_plan"] as const;
+export const STEP_TYPES = [
+  "echo",
+  "write_prd",
+  "interview",
+  "write_artifact",
+  "review_artifact",
+  "write_plan",
+  "implement_task",
+  "qa_gate",
+  "release_review",
+  "finalize_release",
+] as const;
 export const StepType = z.enum(STEP_TYPES);
 export type StepType = z.infer<typeof StepType>;
 

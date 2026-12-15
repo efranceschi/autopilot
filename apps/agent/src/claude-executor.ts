@@ -52,7 +52,17 @@ export function toQuestions(input: Record<string, unknown>): Question[] {
  * the first option, which the prompts make the recommended one). Reads and
  * writes inside the workspace are allowed; anything else needs a person.
  */
-export function makeCanUseTool(ctx: StepContext, opts: { autoAnswer?: boolean } = {}): CanUseTool {
+/** Commands never run without a person, even when Bash is otherwise allowed. */
+const RISKY_BASH = [
+  /\bsudo\b/, /\bgit\s+push\b/, /\bgit\s+remote\b/, /\brm\s+-[a-z]*r[a-z]*f?\s+(\/|~|\$HOME)(\s|$)/i, /\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/,
+  /\b(ssh|scp|rsync)\b/, /\bchmod\s+-R\s+777\b/, /\bdocker\s+(push|login)\b/, /\bnpm\s+publish\b/, /\bmkfs\b/, /\bdd\s+if=/,
+];
+export function isRiskyCommand(cmd: string) {
+  return RISKY_BASH.some((r) => r.test(cmd));
+}
+
+export function makeCanUseTool(ctx: StepContext, opts: { autoAnswer?: boolean; root?: string; allowBash?: boolean } = {}): CanUseTool {
+  const root = opts.root ?? ctx.cwd;
   return async (toolName, input): Promise<PermissionResult> => {
     if (toolName === "AskUserQuestion") {
       const questions = toQuestions(input);
@@ -65,8 +75,11 @@ export function makeCanUseTool(ctx: StepContext, opts: { autoAnswer?: boolean } 
       return { behavior: "allow", updatedInput: { ...input, answers } };
     }
     if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
-      const p = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : ctx.cwd;
-      if (isInside(ctx.cwd, resolve(ctx.cwd, p))) return { behavior: "allow" };
+      const p = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : root;
+      if (isInside(root, resolve(root, p))) return { behavior: "allow" };
+    }
+    if (toolName === "Bash" && opts.allowBash && typeof input.command === "string" && !isRiskyCommand(input.command)) {
+      return { behavior: "allow" };
     }
     const ok = await ctx.askPermission(toolName, JSON.stringify(input).slice(0, 500));
     return ok ? { behavior: "allow" } : { behavior: "deny", message: "Denied by the project owner in Auto Pilot." };

@@ -6,7 +6,7 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 
 ## Estado atual
 
-**Fase 2 (motor de concepção e planejamento)**, sobre a plataforma da fase 1 e o spike da fase 0.
+**Fase 3 (construção e releases)**, sobre o motor de concepção e planejamento (fase 2), a plataforma (fase 1) e o spike (fase 0).
 
 | Pacote | O que faz |
 | --- | --- |
@@ -30,7 +30,12 @@ O que já funciona:
   - **Documentos versionados** no banco e exportados para `docs/` no workspace da máquina; o plano vira releases, marcos e tarefas (`T-001`…) com dependências.
   - Um passo que falha bloqueia o projeto até alguém clicar em *Continuar*.
 
-Ainda não: MFA, SSO, envio de e-mail, motor de construção e release (fase 3).
+- **Construção** (`apps/server/src/lifecycle/construction.ts`): os marcos de uma release são construídos um após o outro; dentro do marco, as tarefas rodam em ordem de dependência, até N ao mesmo tempo (`parallel`, 1 a 6, padrão 2).
+  - **No agente**, cada tarefa roda num `git worktree` próprio (`task/T-001`) e é integrada à branch `release/R<n>` sem checkout (`git merge-tree`); conflito bloqueia a tarefa, e *Continuar* tenta de novo a partir da branch atualizada. O Claude escreve código e testes; o git fica com o agente, então nenhum passo faz push nem reescreve histórico. O Bash roda no sandbox do Claude Code, e comandos arriscados (`git push`, `sudo`, `curl | sh`, `ssh`…) sempre pedem permissão a uma pessoa.
+  - **Gate de QA** por marco: piso obrigatório (build, testes, nenhum segredo no diff), critério de saída do marco e revisão pontuada (spec, testes, segurança, qualidade, desempenho e a11y quando há interface) com corte de gate do preset (85 no padrão). Reprovado, vira tarefas de correção no mesmo marco; até 3 rodadas, depois uma pessoa decide (no modo autônomo, aceita sozinho só sem achado crítico/alto, com piso cumprido e segurança no mínimo). O gate aprende os comandos de build e teste do projeto.
+  - **Release**: com todos os marcos fechados, o Claude escreve a revisão da release (entregas contra o PRD, riscos, como testar e reverter) e propõe a versão. **Só Aprovador (ou administrador) aprova**, mesmo no modo autônomo. Rejeitar cria um marco de correções na mesma release; aprovar faz o merge em `main` e cria a tag `v<versão>` com a revisão na mensagem.
+
+Ainda não: MFA, SSO, envio de e-mail, operação (fase 4: deploy, issues e hotfix).
 
 ## Como rodar
 
