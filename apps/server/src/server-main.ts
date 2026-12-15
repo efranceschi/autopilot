@@ -65,6 +65,8 @@ export async function start() {
       branch: process.env.AUTOPILOT_UPDATE_BRANCH || undefined,
       stateDir: stateDir(),
       enabled: process.env.AUTOPILOT_UPDATES !== "off",
+      // Looks for a new version every few hours (default 6) so the bell can tell administrators; 0 turns it off.
+      checkEveryMs: Number(process.env.AUTOPILOT_UPDATE_CHECK_HOURS ?? 6) * 3_600_000,
       restart: () => restartProcess(),
     },
   });

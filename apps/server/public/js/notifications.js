@@ -1,0 +1,166 @@
+// ── Notification bell ──
+// The bell in the top bar: what needs the user (decisions, questions, blocked
+// projects, server problems) and what happened lately (failures, project
+// events, a new Auto Pilot version). Uses the helpers in app.js.
+const bell = { data: null, error: null, timer: null, pending: null, known: null, loading: null, again: false };
+
+const EVENT_TEXT = {
+  "lifecycle.phase": (d) => ({ ic: "layers", title: `Entrou na fase ${PHASES[d.detail.phase] || d.detail.phase || "seguinte"}` }),
+  "lifecycle.planning_done": () => ({ ic: "check-circle", title: "Planejamento concluído" }),
+  "lifecycle.construction_done": () => ({ ic: "check-circle", title: "Construção concluída" }),
+  "lifecycle.blocked": (d) => ({ ic: "alert", title: "O projeto ficou bloqueado", body: d.detail.error || d.detail.note }),
+  "milestone.closed": (d) => ({ ic: "check-circle", title: d.detail.forced ? "Marco fechado sem passar no gate" : "Marco fechado", tab: "backlog" }),
+  "release.approved": () => ({ ic: "tag", title: "Release aprovada", tab: "backlog" }),
+  "release.rejected": (d) => ({ ic: "tag", title: "Release rejeitada", body: d.detail.note, tab: "backlog" }),
+  "release.released": (d) => ({ ic: "tag", title: d.detail.tag ? `Release ${d.detail.tag} publicada` : "Release publicada", tab: "backlog" }),
+  "task.blocked": (d) => ({ ic: "alert", title: d.detail.key ? `Tarefa ${d.detail.key} bloqueada` : "Tarefa bloqueada", body: d.detail.error, tab: "backlog" }),
+  "issue.reported": (d) => ({ ic: "bug", title: d.detail.key ? `Nova issue ${d.detail.key}` : "Nova issue", tab: "issues" }),
+  "checkpoint.decided_by_policy": (d) => ({ ic: "sparkle", title: `Decisão automática${d.detail.stage ? ` em ${d.detail.stage}` : ""}`, body: d.detail.decision }),
+};
+/** Conditions that hold now, with no moment they started. */
+const STATE_ONLY = new Set(["credential_missing", "machines_offline"]);
+const stepName = (t) => STEP_TYPE[t] || t;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/** Icon, title, optional detail and where the notification leads. */
+function notifText(n) {
+  const p = (tab) => `#/p/${n.projectId}/${tab}`;
+  const d = n.data || {};
+  switch (n.type) {
+    case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind }).title, body: d.stage ? `Etapa ${d.stage}` : "", href: p("overview") };
+    case "question": return { ic: "hand", title: "Responder perguntas", body: stepName(d.stepType), href: p("overview") };
+    case "permission": return { ic: "shield", title: "Autorizar um comando", body: stepName(d.stepType), href: p("overview") };
+    case "blocked": return { ic: "alert", title: "Projeto bloqueado", body: d.note || "Veja o motivo e continue o ciclo.", href: p("overview") };
+    case "step_failed": return { ic: "x-circle", title: `Falhou: ${stepName(d.stepType)}`, body: d.error, mono: true, href: p("activity") };
+    case "credential_missing": return { ic: "key", title: "Sem credencial do Claude", body: "Os passos não rodam até um administrador salvar o token da assinatura.", href: "#/settings/claude" };
+    case "machines_offline": return { ic: "server", title: "Nenhuma máquina online", body: `${plural(d.queued, "passo esperando", "passos esperando")} na fila${d.machines ? "" : " · nenhuma máquina pareada"}`, href: "#/machines" };
+    case "server_update": return { ic: "refresh", title: "Nova versão do Auto Pilot", body: `${plural(d.behind, "commit novo", "commits novos")}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
+    case "update_failed": return { ic: "alert", title: "A atualização do servidor falhou", body: d.rolledBack ? `Voltou para a versão anterior. ${d.error || ""}`.trim() : d.error, href: "#/settings/updates" };
+    case "event": {
+      const f = EVENT_TEXT[d.action];
+      const x = f ? f(d) : { ic: "info", title: d.action };
+      return { ...x, href: p(x.tab || "overview") };
+    }
+    default: return { ic: "info", title: n.type, href: "#/" };
+  }
+}
+
+async function loadNotifications() {
+  // One request at a time; a call while one runs asks for a fresh one after it.
+  if (bell.loading) { bell.again = true; return bell.loading; }
+  bell.loading = (async () => {
+    try { bell.data = await api("GET", "/api/notifications"); bell.error = null; }
+    catch (e) { bell.error = e; }
+  })();
+  await bell.loading;
+  bell.loading = null;
+  if (bell.again) { bell.again = false; return loadNotifications(); }
+  if (bell.data) alertNew();
+  drawBell();
+  if (!$("notifPanel").hidden) drawNotifPanel();
+}
+/** A new unread notification that needs the user gets a toast, once per page. */
+function alertNew() {
+  const keys = bell.data.items.map((n) => n.key);
+  if (bell.known) {
+    const fresh = bell.data.items.filter((n) => !bell.known.has(n.key) && !n.read && n.severity === "important");
+    for (const n of fresh.slice(0, 3)) {
+      const x = notifText(n);
+      toast(`${x.title}${n.projectName ? ` · ${n.projectName}` : ""}`, "attention", x.body || undefined);
+      announce(`Nova notificação: ${x.title}`);
+    }
+  }
+  bell.known = new Set(keys);
+}
+function drawBell() {
+  const d = bell.data;
+  const unread = d ? d.unread : 0;
+  const count = $("bellCount");
+  count.hidden = !unread;
+  count.textContent = unread > 99 ? "99+" : String(unread);
+  count.dataset.tone = d && d.unreadImportant ? "important" : "news";
+  $("bellBtn").setAttribute("aria-label", unread ? `Notificações, ${plural(unread, "não lida", "não lidas")}` : "Notificações");
+  $("bellBtn").title = d && d.unreadImportant ? `${plural(d.unreadImportant, "item precisa", "itens precisam")} de você` : "Notificações";
+  document.title = unread ? `(${unread}) Auto Pilot` : "Auto Pilot";
+}
+
+function notifItem(n) {
+  const x = notifText(n);
+  const a = h("a", { class: "notif-item", href: x.href, "data-severity": n.severity, "data-read": n.read ? "true" : "false" },
+    h("span", { class: "notif-ic", "aria-hidden": "true" }, icon(x.ic)),
+    h("span", { class: "notif-main" },
+      h("strong", { class: "small", text: x.title }),
+      x.body ? h("span", { class: `xs muted notif-detail${x.mono ? " mono" : ""}`, text: x.body }) : null,
+      h("span", { class: "xs muted", text: [n.projectName, STATE_ONLY.has(n.type) ? "" : n.pending ? `desde ${fmtDate(n.at)}` : ago(n.at)].filter(Boolean).join(" · ") })),
+    n.read ? null : h("span", { class: "notif-unread", title: "Não lida" }, h("span", { class: "visually-hidden", text: "não lida" })));
+  a.addEventListener("click", () => {
+    if (!n.read) {
+      n.read = true; bell.data.unread = Math.max(0, bell.data.unread - 1);
+      if (n.severity === "important") bell.data.unreadImportant = Math.max(0, bell.data.unreadImportant - 1);
+      drawBell();
+      api("POST", "/api/notifications/read", { keys: [n.key] }).catch(() => {});
+    }
+    closeNotif(false);
+  });
+  return h("li", {}, a);
+}
+function notifSection(title, items) {
+  if (!items.length) return null;
+  return h("div", { class: "notif-section" }, h("h3", { class: "notif-label", text: title }), h("ul", { class: "notif-list" }, ...items.map(notifItem)));
+}
+function drawNotifPanel() {
+  const body = $("notifBody");
+  const d = bell.data;
+  $("notifReadAll").disabled = !d || !d.unread;
+  if (!d) {
+    body.replaceChildren(bell.error ? h("div", { class: "notif-empty" }, icon("alert"), h("span", { class: "small", text: "Não foi possível carregar as notificações." }),
+      btn("Tentar de novo", (e) => act(e.currentTarget, loadNotifications), { size: "sm" })) : h("div", { class: "notif-empty" }, skeleton(3)));
+    return;
+  }
+  if (!d.items.length) {
+    body.replaceChildren(h("div", { class: "notif-empty" }, icon("bell"), h("strong", { class: "small", text: "Tudo em dia" }), h("span", { class: "xs muted", text: "Avisamos aqui quando algo precisar de você ou quando houver novidades." })));
+    return;
+  }
+  body.replaceChildren(...[
+    notifSection("Precisa de atenção", d.items.filter((n) => n.pending)),
+    notifSection("Novidades", d.items.filter((n) => !n.pending)),
+  ].filter(Boolean));
+}
+
+function openNotif() {
+  closeUserMenu(false);
+  $("notifPanel").hidden = false; $("bellBtn").setAttribute("aria-expanded", "true");
+  drawNotifPanel();
+  $("notifPanel").focus();
+  loadNotifications();
+}
+function closeNotif(returnFocus = true) {
+  if ($("notifPanel").hidden) return;
+  $("notifPanel").hidden = true; $("bellBtn").setAttribute("aria-expanded", "false");
+  if (returnFocus) $("bellBtn").focus();
+}
+
+/** Reloads soon after live changes: step updates, lifecycle changes or a server notice. */
+function bellPoke(m) {
+  if (!m || !(m.type === "notifications" || m.type === "lifecycle" || m.type === "step")) return;
+  if (bell.pending) return;
+  bell.pending = setTimeout(() => { bell.pending = null; loadNotifications(); }, m.type === "notifications" ? 0 : 2000);
+}
+function bellStart() {
+  loadNotifications();
+  clearInterval(bell.timer);
+  bell.timer = setInterval(loadNotifications, 60_000);
+}
+
+$("bellBtn").addEventListener("click", () => ($("notifPanel").hidden ? openNotif() : closeNotif()));
+$("notifPanel").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeNotif(); } });
+$("notifReadAll").addEventListener("click", async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true; b.setAttribute("aria-busy", "true");
+  try { await api("POST", "/api/notifications/read", { all: true }); announce("Notificações marcadas como lidas."); }
+  catch (err) { fail(err); }
+  finally { b.removeAttribute("aria-busy"); }
+  await loadNotifications();
+  $("notifPanel").focus();
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".notif")) closeNotif(false); });
+document.addEventListener("focusin", (e) => { if (!$("notifPanel").hidden && !e.target.closest(".notif")) closeNotif(false); });

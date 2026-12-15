@@ -11,6 +11,7 @@
 <link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/ui.css">
+<link rel="stylesheet" href="/css/notifications.css">
 <script src="/js/theme.js"></script>
 </head>
 <body>
@@ -62,6 +63,19 @@
     <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
     <span class="grow"></span>
     <span class="live-dot" id="liveDot" data-state="idle" role="status"><span class="live-text" id="liveText">Conectando</span></span>
+    <div class="notif" id="notif">
+      <button class="btn btn-ghost btn-icon notif-btn" id="bellBtn" aria-expanded="false" aria-controls="notifPanel" aria-label="Notificações">
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-bell"/></svg>
+        <span class="notif-count" id="bellCount" aria-hidden="true" hidden></span>
+      </button>
+      <section class="notif-panel" id="notifPanel" role="dialog" aria-modal="false" aria-labelledby="notifTitle" tabindex="-1" hidden>
+        <div class="notif-head">
+          <h2 id="notifTitle">Notificações</h2>
+          <button class="btn btn-ghost btn-sm" id="notifReadAll" disabled>Marcar todas como lidas</button>
+        </div>
+        <div class="notif-body" id="notifBody"></div>
+      </section>
+    </div>
     <div class="user-menu">
       <button class="user-btn" id="userBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu">
         <span class="avatar" id="avatar" aria-hidden="true"></span>
@@ -119,5 +133,6 @@
 </dialog>
 
 <script src="/js/app.js"></script>
+<script src="/js/notifications.js"></script>
 </body>
 </html>

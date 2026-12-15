@@ -88,6 +88,14 @@ export class Updater {
   get enabled() {
     return this.o.enabled !== false;
   }
+  /** The last time the remote was fetched, by a person or by the periodic check; null before the first. */
+  get latestCheck() {
+    return this.lastCheck;
+  }
+  /** How the last update ended (kept across restarts), or null. */
+  latestResult() {
+    return readResult(this.o.stateDir) as UpdateResult | null;
+  }
   get busy() {
     return this.phase === "checking" || this.phase === "updating" || this.phase === "restarting";
   }
