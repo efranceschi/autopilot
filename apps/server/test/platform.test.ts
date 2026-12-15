@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -275,6 +275,19 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
 
+      // Choosing the folder: the agent's folders are suggested, a new one is created only when asked.
+      const folders = `/api/machines/${cfg.agentId}/folders`;
+      mkdirSync(join(root, "existente"));
+      expect((await users.dev!.c.get(folders)).status).toBe(403);
+      expect((await owner.get(folders)).body).toMatchObject({ root, exists: true, folders: ["existente"] });
+      expect((await owner.get(`${folders}?path=nova`)).body).toMatchObject({ exists: false, folders: [] });
+      expect(existsSync(join(root, "nova"))).toBe(false);
+      expect((await owner.get(`${folders}?path=/etc`)).status).toBe(403);
+      expect((await owner.get(`${folders}?path=../fora`)).status).toBe(400);
+      expect((await users.dev!.c.post(folders, { path: "nova" })).status).toBe(403);
+      expect((await owner.post(folders, { path: "nova/app" })).body).toMatchObject({ exists: true, created: true, path: join(root, "nova", "app") });
+      expect(existsSync(join(root, "nova", "app"))).toBe(true);
+
       expect((await users.viewer!.c.post(`/api/projects/${projectId}/steps`, { type: "echo" })).status).toBe(403);
       const created = await users.dev!.c.post(`/api/projects/${projectId}/steps`, { type: "echo", input: { description: "tarefas" } });
       expect(created.status).toBe(201);
@@ -299,7 +312,7 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect(existsSync(join(root, "todo"))).toBe(false);
 
       const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
-      expect(audit).toEqual(expect.arrayContaining(["machine.paired", "step.created", "step.question_answered", "step.succeeded"]));
+      expect(audit).toEqual(expect.arrayContaining(["machine.paired", "machine.folder_created", "step.created", "step.question_answered", "step.succeeded"]));
     });
 
     it("a revoked machine is disconnected and cannot come back", async () => {

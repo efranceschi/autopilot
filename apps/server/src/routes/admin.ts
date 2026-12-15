@@ -4,6 +4,8 @@ import { PairRequest } from "@auto-pilot/protocol";
 import { requireAdmin, type AppContext } from "../app.js";
 import { installCommands } from "./agent-install.js";
 import { audit } from "../steps-repo.js";
+import { MachineError } from "../runner/machine.js";
+import type { FastifyReply } from "fastify";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const Uuid = z.string().uuid();
@@ -88,6 +90,48 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
       )
     ).rows;
     return rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
+  });
+
+  /**
+   * Folders on an agent, for choosing a project's folder: lists the subfolders
+   * of `path` (relative to the agent's first allowed folder, or absolute inside
+   * an allowed one) and, with create, makes it. The agent itself checks the path.
+   */
+  const FolderQuery = z.object({
+    path: z
+      .string()
+      .trim()
+      .max(1024)
+      .refine((v) => !v.includes("\0") && !v.split(/[\\/]/).includes(".."), "a pasta não pode ter '..'")
+      .default(""),
+  });
+  const folders = async (machineId: string, path: string, create: boolean, reply: FastifyReply) => {
+    if (!relay.isOnline(machineId)) return reply.code(409).send({ error: "o agente está offline", offline: true });
+    try {
+      return await relay.call(machineId, null, "folders", { path, create }, { signal: AbortSignal.timeout(15_000) });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/unknown operation/.test(msg)) {
+        return reply.code(409).send({ error: "o agente é de uma versão antiga: rode autopilot-agent update na máquina", outdated: true });
+      }
+      return reply.code(e instanceof MachineError && e.denied ? 403 : 502).send({ error: msg === "cancelled" ? "o agente não respondeu" : msg });
+    }
+  };
+  app.get<{ Params: { machineId: string }; Querystring: { path?: string } }>("/api/machines/:machineId/folders", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const q = FolderQuery.safeParse(req.query ?? {});
+    if (!q.success || !Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: q.success ? "dados inválidos" : (q.error.issues[0]?.message ?? "dados inválidos") });
+    return folders(req.params.machineId, q.data.path, false, reply);
+  });
+  app.post<{ Params: { machineId: string } }>("/api/machines/:machineId/folders", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const q = FolderQuery.safeParse(req.body ?? {});
+    if (!q.success || !q.data.path || !Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: q.success ? "informe a pasta" : (q.error.issues[0]?.message ?? "dados inválidos") });
+    const r = await folders(req.params.machineId, q.data.path, true, reply);
+    if (r && "created" in r && r.created) {
+      await db.tx(null, (c) => audit(c, null, "machine.folder_created", { userId: req.user.id, target: req.params.machineId, detail: { path: r.path } }));
+    }
+    return r;
   });
 
   app.post<{ Params: { machineId: string } }>("/api/machines/:machineId/revoke", async (req, reply) => {

@@ -366,3 +366,46 @@ func TestWorkspaceProjectFolder(t *testing.T) {
 		t.Fatalf("escape with ..: %v", err)
 	}
 }
+
+func TestFoldersListAndCreate(t *testing.T) {
+	root := tempRoot(t)
+	o := NewOps(&Config{AllowedRoots: []string{root}}, "")
+	f := func(args map[string]any) (*FoldersResult, error) {
+		r, err := run(t, o, "folders", args)
+		if err != nil {
+			return nil, err
+		}
+		return r.(*FoldersResult), nil
+	}
+	for _, d := range []string{"loja", "blog", ".oculta", "clientes/acme"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(root, "notas.txt"), []byte("x"), 0o644)
+	r, err := f(map[string]any{})
+	if err != nil || !r.Exists || r.Root != root || strings.Join(r.Folders, ",") != "blog,clientes,loja" {
+		t.Fatalf("root listing: %+v %v", r, err)
+	}
+	if r, err = f(map[string]any{"path": "clientes"}); err != nil || strings.Join(r.Folders, ",") != "acme" {
+		t.Fatalf("subfolder listing: %+v %v", r, err)
+	}
+	if r, err = f(map[string]any{"path": "novo/app"}); err != nil || r.Exists || r.Created {
+		t.Fatalf("missing folder must not be created: %+v %v", r, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "novo")); err == nil {
+		t.Fatal("listing created a folder")
+	}
+	if r, err = f(map[string]any{"path": "novo/app", "create": true}); err != nil || !r.Exists || !r.Created || r.Path != filepath.Join(root, "novo", "app") {
+		t.Fatalf("create: %+v %v", r, err)
+	}
+	if r, err = f(map[string]any{"path": "notas.txt"}); err != nil || !r.NotFolder || r.Exists {
+		t.Fatalf("file: %+v %v", r, err)
+	}
+	if _, err := f(map[string]any{"path": "/etc"}); !IsDenied(err) {
+		t.Fatalf("outside root: %v", err)
+	}
+	if _, err := f(map[string]any{"path": "../fora", "create": true}); !IsDenied(err) {
+		t.Fatalf("escape with ..: %v", err)
+	}
+}

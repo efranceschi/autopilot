@@ -205,6 +205,13 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 			what += " " + a.Path
 		}
 		return o.workspaceAt(a.ProjectKey, a.Path)
+	case "folders":
+		var a FoldersArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Path
+		return o.folders(&a)
 	case "deploy":
 		var a DeployArgs
 		if err = parse(&a); err != nil {
@@ -586,6 +593,72 @@ func (o *Ops) workspaceAt(projectKey, path string) (*WorkspaceResult, error) {
 		return nil, deny("workspace escapes the allowed folder")
 	}
 	return &WorkspaceResult{Path: real, Platform: Platform(), Shell: o.shell, Sandbox: o.sandboxMode()}, nil
+}
+
+// maxFolders caps the subfolders listed by "folders".
+const maxFolders = 500
+
+// folders resolves a project folder the way workspaceAt does, lists its
+// subfolders and, with create, makes it. Nothing outside the allowed folders.
+func (o *Ops) folders(a *FoldersArgs) (*FoldersResult, error) {
+	if len(o.roots()) == 0 {
+		return nil, deny("no allowed folder configured on this machine (run: autopilot-agent allow <dir>)")
+	}
+	root := o.roots()[0]
+	dir := root
+	if a.Path != "" {
+		dir = filepath.FromSlash(a.Path)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(root, dir)
+		}
+	}
+	real, err := o.checkPath(dir)
+	if err != nil {
+		return nil, deny("the folder %s is outside the folders allowed on this agent (%s)", a.Path, strings.Join(o.roots(), ", "))
+	}
+	res := &FoldersResult{Root: root, Path: real, Folders: []string{}}
+	st, err := os.Stat(real)
+	switch {
+	case err == nil && !st.IsDir():
+		res.NotFolder = true
+		return res, nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return nil, err
+	case err != nil:
+		if !a.Create {
+			return res, nil
+		}
+		if err := os.MkdirAll(real, 0o755); err != nil {
+			return nil, err
+		}
+		res.Created = true
+	}
+	res.Exists = true
+	entries, err := os.ReadDir(real)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		isDir := e.IsDir()
+		if !isDir && e.Type()&os.ModeSymlink != 0 {
+			if t, err := os.Stat(filepath.Join(real, name)); err == nil && t.IsDir() {
+				isDir = true
+			}
+		}
+		if !isDir {
+			continue
+		}
+		if len(res.Folders) == maxFolders {
+			res.Truncated = true
+			break
+		}
+		res.Folders = append(res.Folders, name)
+	}
+	return res, nil
 }
 
 func (o *Ops) deploy(ctx context.Context, a *DeployArgs) (*DeployResult, error) {
