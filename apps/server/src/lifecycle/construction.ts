@@ -71,12 +71,9 @@ export class Construction {
         return { dispatch: [], stop: false };
       }
       await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [p.id]);
-      await this.host.setEngine(
-        c,
-        p.id,
-        "done",
-        queued.length ? `Todas as releases foram entregues. ${queued.length} issue(s) na fila: abra uma release de manutenção.` : "Todas as releases foram entregues.",
-      );
+      const any = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 LIMIT 1", [p.id])).rowCount;
+      const head = any ? "Todas as releases foram entregues." : "Pronto para issues e hotfixes.";
+      await this.host.setEngine(c, p.id, "done", queued.length ? `${head} ${queued.length} issue(s) na fila: abra uma release de manutenção.` : head);
       await audit(c, p.id, "lifecycle.construction_done", { target: p.id });
       return { dispatch: [], stop: true };
     }
@@ -147,9 +144,10 @@ export class Construction {
     }
 
     // active: start the tasks whose dependencies are done, up to the parallel limit.
-    const tasks = (await c.query("SELECT * FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])).rows;
+    const tasks = (await c.query("SELECT * FROM tasks WHERE milestone_id = $1 ORDER BY priority DESC, seq", [ms.id])).rows;
+    // A skipped task counts as settled for the tasks that depend on it.
     const doneKeys = new Set(
-      (await c.query("SELECT key FROM tasks WHERE project_id = $1 AND status = 'done'", [p.id])).rows.map((r) => r.key as string),
+      (await c.query("SELECT key FROM tasks WHERE project_id = $1 AND status IN ('done', 'skipped')", [p.id])).rows.map((r) => r.key as string),
     );
     const running = tasks.filter((t) => t.status === "doing").length;
     const slots = Math.max(0, Math.min(6, p.settings.parallel ?? 2) - running);
@@ -177,7 +175,7 @@ export class Construction {
       return { dispatch, stop: true };
     }
     if (running) return { dispatch: [], stop: true };
-    if (tasks.every((t) => t.status === "done")) {
+    if (tasks.every((t) => t.status === "done" || t.status === "skipped")) {
       await c.query("UPDATE milestones SET status = 'qa' WHERE id = $1", [ms.id]);
       return { dispatch: [], stop: false };
     }
@@ -453,6 +451,62 @@ export class Construction {
     const newKey = (await c.query("SELECT key FROM tasks WHERE id = $1", [id])).rows[0].key as string;
     await audit(c, projectId, "task.adjust_requested", { userId, target: id, detail: { of: t.key, key: newKey } });
     return { key: newKey };
+  }
+
+  /**
+   * A person steers one task: try again with a note, mark it done (they did it
+   * by hand on the release branch), skip it, edit it, or put it first.
+   */
+  async taskAction(
+    c: Client,
+    projectId: string,
+    key: string,
+    userId: string,
+    a: { action: "retry" | "done" | "skip" | "edit" | "prioritize"; note?: string; title?: string; description?: string; acceptance?: string[] },
+  ): Promise<string | null> {
+    const t = (
+      await c.query(
+        `SELECT t.id, t.status, t.description, t.milestone_id, r.status AS release_status
+           FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+          WHERE t.project_id = $1 AND t.key = $2`,
+        [projectId, key],
+      )
+    ).rows[0];
+    if (!t) return "tarefa não encontrada";
+    const open = t.status === "todo" || t.status === "blocked";
+    if (!open) return t.status === "doing" ? "A tarefa está em andamento: pare o passo antes." : "A tarefa já terminou.";
+    if (t.release_status === "released") return "Essa release já foi publicada.";
+    const note = a.note?.trim();
+    switch (a.action) {
+      case "retry":
+        await c.query("UPDATE tasks SET status = 'todo', blocked_reason = NULL, description = $2 WHERE id = $1", [
+          t.id, note ? `${t.description}\n\nNota de quem pediu de novo: ${note}`.trim() : t.description,
+        ]);
+        break;
+      case "done":
+        await c.query("UPDATE tasks SET status = 'done', blocked_reason = NULL, summary = $2, done_at = now() WHERE id = $1", [
+          t.id, `Feita manualmente${note ? `: ${note}` : "."}`,
+        ]);
+        break;
+      case "skip":
+        await c.query("UPDATE tasks SET status = 'skipped', blocked_reason = NULL, summary = $2, done_at = now() WHERE id = $1", [
+          t.id, `Pulada${note ? `: ${note}` : "."}`,
+        ]);
+        break;
+      case "edit": {
+        if (t.status !== "todo" && t.status !== "blocked") return "Só tarefas a fazer ou bloqueadas mudam.";
+        await c.query(
+          "UPDATE tasks SET title = coalesce($2, title), description = coalesce($3, description), acceptance = coalesce($4::jsonb, acceptance) WHERE id = $1",
+          [t.id, a.title?.trim() || null, a.description ?? null, a.acceptance ? JSON.stringify(a.acceptance) : null],
+        );
+        break;
+      }
+      case "prioritize":
+        await c.query("UPDATE tasks SET priority = (SELECT coalesce(max(priority), 0) + 1 FROM tasks WHERE milestone_id = $2) WHERE id = $1", [t.id, t.milestone_id]);
+        break;
+    }
+    await audit(c, projectId, `task.${a.action}`, { userId, target: t.id, detail: { key, ...(note ? { note } : {}) } });
+    return null;
   }
 
   /** Blocked tasks of the open milestone get another try. */

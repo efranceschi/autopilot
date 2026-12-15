@@ -45,7 +45,7 @@ interface ProjectRow {
   presence: "supervised" | "unattended";
   language: string;
   idea: string | null;
-  start_mode: "idea" | "existing" | null;
+  start_mode: "idea" | "existing" | "operate" | null;
   engine: string;
   settings: ProjectSettings;
 }
@@ -125,7 +125,7 @@ export class Engine {
   async start(
     projectId: string,
     userId: string,
-    opts: { idea: string; presence: ProjectRow["presence"]; preset: Preset; language: string; mode?: "idea" | "existing" },
+    opts: { idea: string; presence: ProjectRow["presence"]; preset: Preset; language: string; mode?: "idea" | "existing" | "operate" },
   ) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
@@ -191,6 +191,8 @@ export class Engine {
     const issue = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes de abrir issues");
+      // Without a PRD there is no scope to reopen: a change waits for maintenance like an improvement.
+      if (p.start_mode === "operate" && (i.class === "change" || (!i.class && i.kind === "change"))) i = { ...i, class: "standard" };
       const issue = await this.construction.reportIssue(c, projectId, userId, i);
       await this.afterRouting(c, p, issue);
       return (await c.query("SELECT * FROM issues WHERE id = $1", [issue.id])).rows[0];
@@ -253,6 +255,39 @@ export class Engine {
     });
     await this.advance(projectId);
     return r;
+  }
+
+  /** A person steers one task (try again with a note, done by hand, skip, edit, put first). A stopped construction goes on. */
+  async taskAction(projectId: string, key: string, userId: string, a: Parameters<Construction["taskAction"]>[4]) {
+    await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const err = await this.construction.taskAction(c, projectId, key, userId, a);
+      if (err) throw new EngineError(err);
+      // Blocked only by tasks (no failed stage): the person's action is what it waited for.
+      const failedStage = (await c.query("SELECT 1 FROM project_stages WHERE project_id = $1 AND status = 'failed' LIMIT 1", [projectId])).rowCount;
+      if (p.engine === "blocked" && !failedStage && a.action !== "edit" && a.action !== "prioritize") {
+        await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
+      }
+    });
+    await this.advance(projectId);
+  }
+
+  /** A person edits a document by hand: a new version that every later step reads. */
+  async editDoc(projectId: string, kind: DocKind, userId: string, d: { title?: string; content: string }) {
+    return this.deps.db.tx(projectId, async (c) => {
+      await lockProject(c, projectId);
+      const prev = await c.query("SELECT title, data FROM artifacts WHERE project_id = $1 AND kind = $2 ORDER BY version DESC LIMIT 1", [projectId, kind]);
+      if (!prev.rowCount) throw new EngineError("documento não encontrado", 404);
+      const v = await insertArtifact(
+        c,
+        projectId,
+        kind,
+        { title: d.title?.trim() || prev.rows[0].title, content: d.content, summary: "Editado à mão.", data: { ...prev.rows[0].data, editedBy: userId } },
+        null,
+      );
+      await audit(c, projectId, "artifact.edited", { userId, target: projectId, detail: { kind, version: v } });
+      return v;
+    });
   }
 
   async openMaintenance(projectId: string, userId: string) {
@@ -413,6 +448,8 @@ export class Engine {
     if (stage.kind === "produce") {
       const previous = await latestDoc(c, p.id, stage.doc);
       if (stage.doc === "brief") {
+        // Maintenance only: the interview studies the code and asks nothing; no PRD, design or plan follow.
+        if (p.start_mode === "operate") return this.newStep(c, p, stage.key, "interview", { ...common, autoAnswer: true, idea: p.idea ?? "", mode: "existing" }, {});
         return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
       }
       const sources = await latestDocs(c, p.id, stage.sources);
@@ -534,6 +571,12 @@ export class Engine {
         const content = existing ? `${o.brief_markdown.trimEnd()}\n\n---\n\n# Código existente\n\n${existing}` : o.brief_markdown;
         await insertArtifact(c, projectId, "brief", { title: o.title, content, summary: "", data: { has_ui: o.has_ui, existing: Boolean(existing) } }, s.id);
         await setStage(c, projectId, stage.key, { status: "done", data: {} });
+        const mode = (await c.query("SELECT start_mode FROM projects WHERE id = $1", [projectId])).rows[0]?.start_mode;
+        if (mode === "operate") {
+          // Maintenance only: the rest of conception and planning does not apply; the project is ready for issues.
+          await c.query("UPDATE project_stages SET status = 'skipped', updated_at = now() WHERE project_id = $1 AND stage <> $2 AND status = 'pending'", [projectId, stage.key]);
+          await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [projectId]);
+        }
         return;
       }
       case "write_artifact":
@@ -700,7 +743,7 @@ async function openCheckpoint(c: Client, projectId: string, stage: string, kind:
   if (decided) await audit(c, projectId, "checkpoint.decided_by_policy", { target: projectId, detail: { stage, decision: decided.decision } });
 }
 
-async function insertArtifact(c: Client, projectId: string, kind: DocKind, a: { title: string; content: string; summary: string; data: object }, stepId: string) {
+async function insertArtifact(c: Client, projectId: string, kind: DocKind, a: { title: string; content: string; summary: string; data: object }, stepId: string | null) {
   const v = (
     await c.query(
       `INSERT INTO artifacts(project_id, kind, version, title, content, summary, data, step_id)

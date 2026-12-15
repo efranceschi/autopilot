@@ -14,6 +14,8 @@ export const PROJECT_ACTIONS = [
   "run_steps",
   "approve_release",
   "authorize_sensitive",
+  /** Unblock a stopped project ("Continuar"). */
+  "resume",
   "manage_project",
 ] as const;
 export type ProjectAction = (typeof PROJECT_ACTIONS)[number];
@@ -31,6 +33,7 @@ const MATRIX: Record<ProjectRole, readonly ProjectAction[]> = {
     "confirm_checkpoints",
     "run_steps",
     "authorize_sensitive",
+    "resume",
     "manage_project",
   ],
   approver: ["view", "comment", "answer_questions", "approve_release", "authorize_sensitive"],
@@ -42,7 +45,22 @@ export function canAdmin(isAdmin: boolean, _action: AdminAction) {
   return isAdmin;
 }
 
-export function canProject(isAdmin: boolean, projectRoles: readonly ProjectRole[], action: ProjectAction) {
-  if (isAdmin) return true;
-  return projectRoles.some((r) => MATRIX[r].includes(action));
+/** Per-project switches that widen a role. */
+export interface ProjectPolicy {
+  /** On call: developers may also authorize risky commands and unblock the project (settings.oncall). */
+  oncall?: boolean;
 }
+const ONCALL: readonly ProjectAction[] = ["authorize_sensitive", "resume"];
+
+export function canProject(isAdmin: boolean, projectRoles: readonly ProjectRole[], action: ProjectAction, policy: ProjectPolicy = {}) {
+  if (isAdmin) return true;
+  if (projectRoles.some((r) => MATRIX[r].includes(action))) return true;
+  return !!policy.oncall && projectRoles.includes("developer") && ONCALL.includes(action);
+}
+
+/** Every project action a person may take, for the pages to show only what they can do. */
+export function projectActions(isAdmin: boolean, projectRoles: readonly ProjectRole[], policy: ProjectPolicy = {}) {
+  return PROJECT_ACTIONS.filter((a) => canProject(isAdmin, projectRoles, a, policy));
+}
+
+export const policyOf = (settings: { oncall?: boolean } | null | undefined): ProjectPolicy => ({ oncall: settings?.oncall === true });
