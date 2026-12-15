@@ -15,6 +15,7 @@ import { registerAuthRoutes } from "./routes/auth.js";
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
+import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { Engine } from "./lifecycle/engine.js";
 import type { PublicStep } from "./steps-repo.js";
 
@@ -125,6 +126,7 @@ export async function buildServer(opts: ServerOptions) {
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
+  registerAgentInstallRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 

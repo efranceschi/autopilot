@@ -80,11 +80,12 @@ export ANTHROPIC_API_KEY=...                  # o Claude roda aqui, não nas má
 pnpm dev:server
 # abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
 
-# na máquina onde o código vai ficar (não precisa de Claude Code)
-pnpm agent pair http://<servidor>:8787 <CÓDIGO>
-pnpm agent allow ~/autopilot-workspaces
-pnpm agent run
+# na máquina onde o código vai ficar (não precisa de Claude Code): o comando
+# aparece pronto na tela Máquinas, depois de gerar o código
+curl -fsSL http://<servidor>:8787/agent/install.sh | sh -s -- <CÓDIGO>
 ```
+
+O servidor empacota o agente num único arquivo JavaScript (`/agent/autopilot-agent.cjs`) e serve o script de instalação (`/agent/install.sh`; no Windows, `/agent/install.ps1`, experimental). O script confere o sha256 do arquivo, cria o comando `~/.local/bin/autopilot-agent`, pareia a máquina, libera `~/autopilot-workspaces` e deixa o agente rodando como serviço do usuário (systemd `--user` no Linux, launchd no macOS; sem systemd, em segundo plano). Rodar o mesmo comando sem o código atualiza o agente e o reinicia. Para desenvolver o agente a partir do repositório: `pnpm agent pair|allow|run`.
 
 Atribua a máquina ao projeto, abra o projeto, escolha `write_prd`, descreva a aplicação e envie. As perguntas do Claude aparecem no cartão do passo para quem tem papel no projeto.
 

@@ -284,16 +284,20 @@ async function renderMachines() {
     await act(pairBtn, async () => {
       const c = await api("POST", "/api/pairing-codes", {});
       pairOut.hidden = false;
-      pairOut.replaceChildren(card({ class: "card-attention" }, cardHead("Rode na máquina que vai executar os passos"),
-        codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`),
-        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. A máquina aparece aqui assim que conectar." })));
+      pairOut.replaceChildren(card({ class: "card-attention" }, cardHead("Instale o agente na máquina que vai executar os passos"),
+        h("p", { class: "small", text: "Copie e cole no terminal da máquina. O comando baixa o agente deste servidor, pareia a máquina e deixa o agente rodando como serviço do usuário. Precisa de Node.js 22+ e git; não precisa de Claude Code." }),
+        h("span", { class: "eyebrow", text: "Linux e macOS" }),
+        codeBlock(c.install.unix),
+        disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
+        disclosure("Já tem o agente instalado?", [codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`)]),
+        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. A máquina aparece aqui assim que conectar. Para atualizar o agente depois, rode o mesmo comando sem o código." })));
     });
   }, { variant: "primary", ic: "plus" }) : null;
   const online = ms.filter((m) => m.online && !m.revoked_at).length;
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Máquinas" }),
-    h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. As máquinas executam os passos do Claude Code para os projetos atribuídos.` })), pairBtn);
+    h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. As máquinas executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })), pairBtn);
   if (!ms.length) return setView(head, pairOut, card({}, empty("server", "Nenhuma máquina pareada",
-    isAdmin() ? "Pareie uma máquina com o Claude Code instalado e logado. Ela conecta por um túnel só de saída." : "Peça a um administrador para parear uma máquina.",
+    isAdmin() ? "Instale o agente com um comando copiado daqui. Ele só precisa de Node.js 22+ e git, e conecta por um túnel só de saída." : "Peça a um administrador para parear uma máquina.",
     pairBtn ? btn("Gerar código de pareamento", () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
   for (const m of ms) {
