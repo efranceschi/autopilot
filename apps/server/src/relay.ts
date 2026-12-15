@@ -1,30 +1,32 @@
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import type { WebSocket } from "ws";
-import {
-  AgentMessage,
-  PROTOCOL_VERSION,
-  parseFrame,
-  type ServerMessage,
-  type StepEnvelope,
-} from "@auto-pilot/protocol";
-import { publicStep, type Store, type StepRecord } from "./store.js";
+import { AgentMessage, PROTOCOL_VERSION, parseFrame, type ServerMessage } from "@auto-pilot/protocol";
+import type { Db } from "./db/db.js";
+import { FINAL_STATES, audit, loadStep, type PublicStep } from "./steps-repo.js";
 
 export const HEARTBEAT_SEC = 15;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type Broadcast = (msg: { type: string; data: unknown }) => void;
+export type StepNotifier = (orgId: string, step: PublicStep) => void;
+
+interface Live {
+  ws: WebSocket;
+  orgId: string;
+  lastSeen: number;
+}
 
 /**
- * Terminates agent tunnels. An agent proves it holds the private key it
- * registered at pairing by signing a fresh nonce; until then every other
- * frame closes the connection.
+ * Terminates machine tunnels. A machine proves it holds the key it registered
+ * at pairing by signing a fresh nonce. Everything it reports is written under
+ * its own organization (RLS) and only for steps assigned to it.
  */
 export class Relay {
-  private readonly sockets = new Map<string, WebSocket>();
-  private sweeper: NodeJS.Timeout;
+  private readonly live = new Map<string, Live>();
+  private readonly sweeper: NodeJS.Timeout;
 
   constructor(
-    private readonly store: Store,
-    private readonly broadcast: Broadcast,
+    private readonly db: Db,
+    private readonly notify: StepNotifier,
     private readonly heartbeatSec = HEARTBEAT_SEC,
   ) {
     this.sweeper = setInterval(() => this.sweep(), 1000 * Math.max(1, Math.floor(heartbeatSec / 3)));
@@ -33,193 +35,202 @@ export class Relay {
 
   close() {
     clearInterval(this.sweeper);
-    for (const ws of this.sockets.values()) ws.close(1001, "server shutting down");
+    for (const l of this.live.values()) l.ws.close(1001, "server shutting down");
   }
 
-  isOnline(agentId: string) {
-    return this.sockets.has(agentId);
+  isOnline(machineId: string) {
+    return this.live.has(machineId);
+  }
+
+  /** Closes the tunnel of a revoked machine at once. */
+  disconnect(machineId: string) {
+    this.live.get(machineId)?.ws.close(4003, "machine revoked");
   }
 
   handleConnection(ws: WebSocket) {
     const nonce = randomBytes(32).toString("base64");
-    let claimedId: string | null = null;
-    let agentId: string | null = null;
+    let claimed: string | null = null;
+    let machineId: string | null = null;
+    let queue = Promise.resolve();
     const send = (m: ServerMessage) => ws.send(JSON.stringify(m));
     send({ type: "challenge", nonce });
-
     const authTimer = setTimeout(() => {
-      if (!agentId) ws.close(4001, "auth timeout");
+      if (!machineId) ws.close(4001, "auth timeout");
     }, 10_000);
 
-    ws.on("message", (raw) => {
-      const msg = parseFrame(AgentMessage, raw.toString());
-      if (!msg) {
-        send({ type: "error", message: "invalid frame" });
-        return;
-      }
-      if (!agentId) {
-        if (msg.type === "hello" && msg.protocol === PROTOCOL_VERSION) {
-          claimedId = msg.agentId;
-          const rec = this.store.agents.get(claimedId);
-          if (rec) rec.info = { platform: msg.info.platform, agentVersion: msg.info.agentVersion, maxParallelSteps: msg.info.maxParallelSteps };
+    const onFrame = async (raw: string) => {
+      const msg = parseFrame(AgentMessage, raw);
+      if (!msg) return send({ type: "error", message: "invalid frame" });
+      if (!machineId) {
+        if (msg.type === "hello" && msg.protocol === PROTOCOL_VERSION && UUID.test(msg.agentId)) {
+          claimed = msg.agentId;
           return;
         }
-        if (msg.type === "auth" && claimedId && this.verifySignature(claimedId, nonce, msg.signature)) {
-          agentId = claimedId;
-          clearTimeout(authTimer);
-          this.attach(agentId, ws);
-          send({ type: "welcome", agentId, heartbeatSec: this.heartbeatSec });
-          this.flushQueue(agentId);
-          return;
+        if (msg.type === "auth" && claimed) {
+          const id = await this.db.one<{ org_id: string; public_key: string; revoked: boolean }>(
+            "SELECT * FROM machine_identity($1)",
+            [claimed],
+          );
+          if (id && !id.revoked && verifySignature(id.public_key, nonce, msg.signature)) {
+            machineId = claimed;
+            clearTimeout(authTimer);
+            this.live.get(machineId)?.ws.close(4009, "replaced by a newer connection");
+            this.live.set(machineId, { ws, orgId: id.org_id, lastSeen: Date.now() });
+            await this.db.tx(id.org_id, (c) =>
+              c.query("UPDATE machines SET last_seen = now() WHERE id = $1", [machineId]),
+            );
+            send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec });
+            await this.flushQueue(machineId);
+            return;
+          }
         }
         ws.close(4003, "authentication failed");
         return;
       }
-      this.onAgentMessage(agentId, msg);
+      await this.onAgentMessage(machineId, msg);
+    };
+    ws.on("message", (raw) => {
+      // Frames from one machine are handled in order.
+      queue = queue.then(() => onFrame(raw.toString())).catch(() => ws.close(1011, "internal error"));
     });
-
     ws.on("close", () => {
       clearTimeout(authTimer);
-      if (agentId && this.sockets.get(agentId) === ws) this.detach(agentId);
+      if (machineId && this.live.get(machineId)?.ws === ws) this.live.delete(machineId);
     });
+
   }
 
-  /** Sends a step to its agent now if online; otherwise it stays queued. */
-  dispatch(step: StepRecord) {
-    const ws = this.sockets.get(step.agentId);
-    if (!ws) return false;
-    ws.send(JSON.stringify({ type: "step.dispatch", step: step.envelope } satisfies ServerMessage));
-    step.state = "dispatched";
-    this.emitStep(step);
+  /** Sends a queued step to its machine if it is online. */
+  async dispatch(orgId: string, stepId: string) {
+    const step = await this.db.tx(orgId, async (c) => {
+      const s = await loadStep(c, stepId);
+      if (!s || s.state !== "queued" || !this.live.has(s.machineId)) return null;
+      await c.query("UPDATE steps SET state = 'dispatched' WHERE id = $1", [stepId]);
+      return { ...s, state: "dispatched" };
+    });
+    if (!step) return false;
+    this.send(step.machineId, {
+      type: "step.dispatch",
+      step: {
+        stepId: step.stepId,
+        attempt: step.attempt,
+        projectId: step.projectKey,
+        type: step.type as "write_prd" | "echo",
+        input: step.input,
+        limits: { maxTurns: 30, timeoutSec: 1800 },
+      },
+    });
+    this.notify(orgId, step);
     return true;
   }
 
-  answer(step: StepRecord, askId: string, answers: Record<string, string>, allow?: boolean) {
-    const ask = step.asks.get(askId);
-    if (!ask || ask.answered) return false;
-    const ws = this.sockets.get(step.agentId);
-    if (!ws) return false;
-    ws.send(
-      JSON.stringify({
-        type: "step.answer",
-        stepId: step.envelope.stepId,
-        askId,
-        answers,
-        ...(allow === undefined ? {} : { allow }),
-      } satisfies ServerMessage),
+  /** Records an answer and forwards it. Returns false if already answered, unknown, or the machine is offline. */
+  async answer(orgId: string, stepId: string, askId: string, answers: Record<string, string>, allow: boolean | undefined, userId: string) {
+    const step = await this.db.tx(orgId, async (c) => {
+      const s = await loadStep(c, stepId);
+      if (!s || !this.live.has(s.machineId) || FINAL_STATES.includes(s.state)) return null;
+      const r = await c.query(
+        `UPDATE step_asks SET answer = $3, answered_by = $4, answered_at = now()
+          WHERE step_id = $1 AND ask_id = $2 AND answered_at IS NULL RETURNING kind`,
+        [stepId, askId, JSON.stringify({ answers, allow }), userId],
+      );
+      if (!r.rowCount) return null;
+      const open = await c.query("SELECT 1 FROM step_asks WHERE step_id = $1 AND answered_at IS NULL", [stepId]);
+      if (!open.rowCount) await c.query("UPDATE steps SET state = 'dispatched' WHERE id = $1 AND state = 'waiting'", [stepId]);
+      await audit(c, orgId, r.rows[0].kind === "permission" ? "step.permission_answered" : "step.question_answered", {
+        userId,
+        target: stepId,
+        detail: { askId, allow },
+      });
+      return loadStep(c, stepId);
+    });
+    if (!step) return false;
+    this.send(step.machineId, { type: "step.answer", stepId, askId, answers, ...(allow === undefined ? {} : { allow }) });
+    this.notify(orgId, step);
+    return true;
+  }
+
+  async cancel(orgId: string, stepId: string) {
+    const s = await this.db.tx(orgId, (c) => loadStep(c, stepId));
+    if (!s) return false;
+    this.send(s.machineId, { type: "step.cancel", stepId, attempt: s.attempt });
+    return true;
+  }
+
+  private send(machineId: string, m: ServerMessage) {
+    this.live.get(machineId)?.ws.send(JSON.stringify(m));
+  }
+
+  private async flushQueue(machineId: string) {
+    const l = this.live.get(machineId);
+    if (!l) return;
+    const ids = await this.db.tx(l.orgId, async (c) =>
+      (await c.query("SELECT id FROM steps WHERE machine_id = $1 AND state = 'queued' ORDER BY created_at", [machineId])).rows.map(
+        (r) => r.id as string,
+      ),
     );
-    ask.answered = true;
-    if (![...step.asks.values()].some((a) => !a.answered)) step.state = "dispatched";
-    this.emitStep(step);
-    return true;
-  }
-
-  cancel(step: StepRecord) {
-    const ws = this.sockets.get(step.agentId);
-    ws?.send(JSON.stringify({ type: "step.cancel", stepId: step.envelope.stepId, attempt: step.envelope.attempt } satisfies ServerMessage));
-  }
-
-  private verifySignature(agentId: string, nonce: string, signature: string) {
-    const rec = this.store.agents.get(agentId);
-    if (!rec) return false;
-    try {
-      const key = createPublicKey({ key: Buffer.from(rec.publicKey, "base64"), format: "der", type: "spki" });
-      return verify(null, Buffer.from(nonce), key, Buffer.from(signature, "base64"));
-    } catch {
-      return false;
-    }
-  }
-
-  private attach(agentId: string, ws: WebSocket) {
-    const previous = this.sockets.get(agentId);
-    if (previous && previous !== ws) previous.close(4009, "replaced by a newer connection");
-    this.sockets.set(agentId, ws);
-    const rec = this.store.agents.get(agentId)!;
-    rec.online = true;
-    rec.lastSeen = Date.now();
-    this.broadcast({ type: "agent", data: rec });
-  }
-
-  private detach(agentId: string) {
-    this.sockets.delete(agentId);
-    const rec = this.store.agents.get(agentId);
-    if (rec) {
-      rec.online = false;
-      this.broadcast({ type: "agent", data: rec });
-    }
-  }
-
-  private flushQueue(agentId: string) {
-    for (const s of this.store.steps.values()) {
-      if (s.agentId === agentId && s.state === "queued") this.dispatch(s);
-    }
+    for (const id of ids) await this.dispatch(l.orgId, id);
   }
 
   private sweep() {
     const limit = Date.now() - this.heartbeatSec * 3 * 1000;
-    for (const [agentId, ws] of this.sockets) {
-      const rec = this.store.agents.get(agentId);
-      if (rec && rec.lastSeen < limit) {
-        ws.terminate();
-        this.detach(agentId);
+    for (const [id, l] of this.live) {
+      if (l.lastSeen < limit) {
+        l.ws.terminate();
+        this.live.delete(id);
       }
     }
   }
 
-  private stepFor(agentId: string, stepId: string, attempt: number) {
-    const s = this.store.steps.get(stepId);
-    // An agent may only report on its own steps, and only for the current attempt.
-    if (!s || s.agentId !== agentId || s.envelope.attempt !== attempt) return null;
-    if (s.state === "succeeded" || s.state === "failed" || s.state === "cancelled") return null;
-    return s;
-  }
+  private async onAgentMessage(machineId: string, msg: AgentMessage) {
+    const l = this.live.get(machineId);
+    if (!l) return;
+    l.lastSeen = Date.now();
+    if (msg.type === "heartbeat" || msg.type === "hello" || msg.type === "auth") return;
+    if (!UUID.test(msg.stepId)) return;
 
-  private onAgentMessage(agentId: string, msg: AgentMessage) {
-    const rec = this.store.agents.get(agentId);
-    if (rec) rec.lastSeen = Date.now();
-    switch (msg.type) {
-      case "heartbeat":
-        return;
-      case "step.event": {
-        const s = this.stepFor(agentId, msg.stepId, msg.attempt);
-        if (!s || s.events.some((e) => e.seq === msg.seq)) return; // duplicates after reconnect are dropped
-        s.events.push({ seq: msg.seq, kind: msg.kind, text: msg.text, at: Date.now() });
-        this.broadcast({ type: "step.event", data: { stepId: msg.stepId, seq: msg.seq, kind: msg.kind, text: msg.text } });
-        return;
-      }
-      case "step.ask": {
-        const s = this.stepFor(agentId, msg.stepId, msg.attempt);
-        if (!s) return;
-        s.asks.set(msg.askId, {
-          askId: msg.askId,
-          kind: msg.kind,
-          questions: msg.questions,
-          tool: msg.tool,
-          detail: msg.detail,
-          answered: false,
-        });
-        s.state = "waiting";
-        this.emitStep(s);
-        return;
-      }
-      case "step.result": {
-        const s = this.stepFor(agentId, msg.stepId, msg.attempt);
-        if (!s) return; // a second delivery of the same attempt is ignored
-        s.state = msg.status;
-        s.output = msg.output;
-        s.error = msg.error;
-        s.finishedAt = Date.now();
-        this.emitStep(s);
-        return;
-      }
-      default:
-        return;
-    }
-  }
+    const step = await this.db.tx(l.orgId, async (c) => {
+      // A machine may only report on its own, unfinished steps, for the current attempt.
+      const own = await c.query(
+        "SELECT state FROM steps WHERE id = $1 AND machine_id = $2 AND attempt = $3",
+        [msg.stepId, machineId, msg.attempt],
+      );
+      const state = own.rows[0]?.state as string | undefined;
+      if (!state || FINAL_STATES.includes(state)) return null;
 
-  private emitStep(s: StepRecord) {
-    this.broadcast({ type: "step", data: publicStep(s) });
+      switch (msg.type) {
+        case "step.event":
+          await c.query(
+            "INSERT INTO step_events(org_id, step_id, seq, kind, text) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+            [l.orgId, msg.stepId, msg.seq, msg.kind, msg.text],
+          );
+          break;
+        case "step.ask":
+          await c.query(
+            "INSERT INTO step_asks(org_id, step_id, ask_id, kind, payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+            [l.orgId, msg.stepId, msg.askId, msg.kind, JSON.stringify({ questions: msg.questions, tool: msg.tool, detail: msg.detail })],
+          );
+          await c.query("UPDATE steps SET state = 'waiting' WHERE id = $1", [msg.stepId]);
+          break;
+        case "step.result":
+          await c.query(
+            "UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, finished_at = now() WHERE id = $1",
+            [msg.stepId, msg.status, msg.output === undefined ? null : JSON.stringify(msg.output), msg.error ?? null, msg.usage ? JSON.stringify(msg.usage) : null],
+          );
+          await audit(c, l.orgId, `step.${msg.status}`, { machineId, target: msg.stepId });
+          break;
+      }
+      return loadStep(c, msg.stepId);
+    });
+    if (step) this.notify(l.orgId, step);
   }
 }
 
-export type { StepEnvelope };
+function verifySignature(publicKey: string, nonce: string, signature: string) {
+  try {
+    const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
+    return verify(null, Buffer.from(nonce), key, Buffer.from(signature, "base64"));
+  } catch {
+    return false;
+  }
+}

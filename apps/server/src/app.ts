@@ -1,137 +1,155 @@
-import { timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyRequest } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import fastifyCookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
-import { z } from "zod";
-import { PairRequest, StepType } from "@auto-pilot/protocol";
+import { SESSION_COOKIE, hashToken } from "./auth.js";
+import type { Db } from "./db/db.js";
+import { canProject, type OrgRole, type ProjectRole } from "./permissions.js";
 import { Relay } from "./relay.js";
-import { Store, publicStep } from "./store.js";
+import { registerAuthRoutes } from "./routes/auth.js";
+import { registerOrgRoutes } from "./routes/orgs.js";
+import { registerProjectRoutes } from "./routes/projects.js";
+import type { PublicStep } from "./steps-repo.js";
 
 export interface ServerOptions {
-  /** Token for the web UI and API. Phase 1 replaces it with real login. */
-  adminToken: string;
-  /** Base URL agents use to reach this server, e.g. https://autopilot.example.com */
+  db: Db;
+  /** Base URL users and machines reach, e.g. https://autopilot.example.com */
   publicUrl: string;
+  /** "first-user" (default): only the very first account may sign up without an invite. */
+  signup?: "open" | "first-user" | "closed";
   heartbeatSec?: number;
   logger?: boolean;
 }
 
-const DispatchBody = z.object({
-  agentId: z.string().min(1),
-  projectId: z.string().min(1).default("spike"),
-  type: StepType,
-  input: z.record(z.string(), z.string().max(20_000)).default({}),
-});
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string;
+}
 
-const AnswerBody = z.object({
-  askId: z.string().min(1),
-  answers: z.record(z.string(), z.string().max(5_000)).default({}),
-  allow: z.boolean().optional(),
-});
+export interface OrgContext {
+  orgId: string;
+  role: OrgRole;
+}
 
-function sameToken(a: string, b: string) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
+declare module "fastify" {
+  interface FastifyRequest {
+    user?: SessionUser;
+    org?: OrgContext;
+  }
+}
+
+interface UiClient {
+  ws: WebSocket;
+  user: SessionUser;
+  org: OrgContext;
 }
 
 export async function buildServer(opts: ServerOptions) {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 256 * 1024 });
-  const store = new Store();
-  const uiClients = new Set<WebSocket>();
-  const broadcast = (msg: { type: string; data: unknown }) => {
-    const text = JSON.stringify(msg);
-    for (const c of uiClients) c.send(text);
-  };
-  const relay = new Relay(store, broadcast, opts.heartbeatSec);
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 256 * 1024, trustProxy: true });
+  const { db } = opts;
+  const publicOrigin = new URL(opts.publicUrl).origin;
+  const ui = new Set<UiClient>();
 
-  const authorized = (req: FastifyRequest) => {
-    const header = req.headers.authorization ?? "";
-    const query = (req.query as Record<string, string> | undefined)?.token ?? "";
-    const token = header.startsWith("Bearer ") ? header.slice(7) : query;
-    return token.length > 0 && sameToken(token, opts.adminToken);
+  /** Pushes a step to every open page of its org whose user may view its project. */
+  const notify = async (orgId: string, step: PublicStep) => {
+    const targets = [...ui].filter((u) => u.org.orgId === orgId);
+    if (!targets.length) return;
+    const roles = await projectRolesOf(db, orgId, step.projectId, targets.map((t) => t.user.id));
+    const text = JSON.stringify({ type: "step", data: step });
+    for (const t of targets) {
+      if (canProject(t.org.role, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
+    }
   };
+  const relay = new Relay(db, (orgId, step) => void notify(orgId, step).catch(() => {}), opts.heartbeatSec);
 
+  await app.register(fastifyCookie);
   await app.register(fastifyWebsocket, { options: { maxPayload: 1024 * 1024 } });
   await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)) });
 
+  // Session from cookie; org context for /api/orgs/:orgId/*.
   app.addHook("onRequest", async (req, reply) => {
-    const open = req.url.startsWith("/api/agents/pair") || req.url.startsWith("/v1/agent") || !req.url.startsWith("/api");
-    if (!open && !authorized(req)) return reply.code(401).send({ error: "unauthorized" });
+    if (!req.url.startsWith("/api/") && !req.url.startsWith("/v1/ui")) return;
+    // CSRF: state-changing requests must come from our own origin (or from non-browser clients without Origin).
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      const origin = req.headers.origin;
+      if (origin && origin !== publicOrigin) return reply.code(403).send({ error: "cross-origin request refused" });
+    }
+    const token = req.cookies[SESSION_COOKIE];
+    if (token) {
+      const u = await db.one<SessionUser>(
+        `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`,
+        [hashToken(token)],
+      );
+      if (u) req.user = u;
+    }
+    const m = /^\/(?:api|v1\/ui)\/orgs\/([0-9a-f-]{36})(?:\/|$|\?)/.exec(req.url) ?? /[?&]org=([0-9a-f-]{36})/.exec(req.url);
+    if (m && req.user) {
+      const row = await db.one<{ role: OrgRole }>("SELECT role FROM user_orgs($1) WHERE org_id = $2", [req.user.id, m[1]]);
+      if (row) req.org = { orgId: m[1]!, role: row.role };
+    }
   });
 
   app.get("/healthz", async () => ({ ok: true }));
 
-  // ---- pairing ----
-  app.post("/api/pairing-codes", async () => store.createPairingCode());
+  const ctx = { app, db, relay, opts, publicOrigin };
+  registerAuthRoutes(ctx);
+  registerOrgRoutes(ctx);
+  registerProjectRoutes(ctx);
 
-  app.post("/api/agents/pair", async (req, reply) => {
-    const body = PairRequest.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: "invalid request" });
-    if (!store.consumePairingCode(body.data.code)) return reply.code(403).send({ error: "invalid or expired code" });
-    const agent = store.addAgent(body.data.publicKey, body.data.hostname);
-    const wsUrl = opts.publicUrl.replace(/^http/, "ws") + "/v1/agent";
-    return { agentId: agent.agentId, wsUrl };
-  });
-
-  app.get("/api/agents", async () => [...store.agents.values()].map(({ publicKey: _k, ...a }) => a));
-
-  // ---- steps ----
-  app.post("/api/steps", async (req, reply) => {
-    const body = DispatchBody.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: body.error.issues.map((i) => i.message).join("; ") });
-    if (!store.agents.has(body.data.agentId)) return reply.code(404).send({ error: "unknown agent" });
-    const step = store.createStep(body.data.agentId, {
-      projectId: body.data.projectId,
-      type: body.data.type,
-      input: body.data.input,
-      limits: { maxTurns: 30, timeoutSec: 1800 },
-    });
-    relay.dispatch(step);
-    broadcast({ type: "step", data: publicStep(step) });
-    return reply.code(201).send(publicStep(step));
-  });
-
-  app.get("/api/steps", async () => [...store.steps.values()].map(publicStep));
-
-  app.get<{ Params: { id: string } }>("/api/steps/:id", async (req, reply) => {
-    const s = store.steps.get(req.params.id);
-    return s ? publicStep(s) : reply.code(404).send({ error: "not found" });
-  });
-
-  app.post<{ Params: { id: string } }>("/api/steps/:id/answers", async (req, reply) => {
-    const s = store.steps.get(req.params.id);
-    if (!s) return reply.code(404).send({ error: "not found" });
-    const body = AnswerBody.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: "invalid request" });
-    if (!relay.answer(s, body.data.askId, body.data.answers, body.data.allow)) {
-      return reply.code(409).send({ error: "question already answered, unknown, or agent offline" });
-    }
-    return publicStep(s);
-  });
-
-  app.post<{ Params: { id: string } }>("/api/steps/:id/cancel", async (req, reply) => {
-    const s = store.steps.get(req.params.id);
-    if (!s) return reply.code(404).send({ error: "not found" });
-    relay.cancel(s);
-    return { ok: true };
-  });
-
-  // ---- websockets ----
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
   app.get("/v1/ui", { websocket: true }, (socket, req) => {
-    if (!authorized(req)) {
+    if (!req.user || !req.org) {
       socket.close(4001, "unauthorized");
       return;
     }
-    uiClients.add(socket);
-    socket.on("close", () => uiClients.delete(socket));
+    const client = { ws: socket, user: req.user, org: req.org };
+    ui.add(client);
+    socket.on("close", () => ui.delete(client));
   });
 
   app.addHook("onClose", async () => relay.close());
+  return { app, relay };
+}
 
-  return { app, store, relay };
+export type AppContext = {
+  app: FastifyInstance;
+  db: Db;
+  relay: Relay;
+  opts: ServerOptions;
+  publicOrigin: string;
+};
+
+export async function projectRolesOf(db: Db, orgId: string, projectId: string, userIds: string[]) {
+  const rows = await db.tx(orgId, async (c) =>
+    (
+      await c.query("SELECT user_id, role FROM project_memberships WHERE project_id = $1 AND user_id = ANY($2)", [
+        projectId,
+        userIds,
+      ])
+    ).rows,
+  );
+  const map = new Map<string, ProjectRole[]>();
+  for (const r of rows) map.set(r.user_id, [...(map.get(r.user_id) ?? []), r.role]);
+  return map;
+}
+
+export function requireUser(req: FastifyRequest, reply: FastifyReply): req is FastifyRequest & { user: SessionUser } {
+  if (req.user) return true;
+  void reply.code(401).send({ error: "login required" });
+  return false;
+}
+
+export function requireOrg(
+  req: FastifyRequest,
+  reply: FastifyReply,
+): req is FastifyRequest & { user: SessionUser; org: OrgContext } {
+  if (!requireUser(req, reply)) return false;
+  if (req.org) return true;
+  void reply.code(404).send({ error: "organization not found" });
+  return false;
 }
