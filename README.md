@@ -57,7 +57,7 @@ A interface (`apps/server/public`) segue o design system do projeto: tokens em `
 
 ## Como rodar
 
-Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor, com uma credencial da Anthropic no ambiente do servidor (`ANTHROPIC_API_KEY`, por enquanto uma só para todo o servidor). O servidor gera o agente com o Go 1.24+ (dependências no `vendor/`, sem rede) ou serve binários prontos de `AUTOPILOT_AGENT_DIST` (`pnpm build:agent`). Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
+Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor, com uma credencial da Anthropic no ambiente do servidor (`ANTHROPIC_API_KEY`, por enquanto uma só para todo o servidor). O servidor não precisa do Go: os binários do agente vêm de `AUTOPILOT_AGENT_DIST` (gerados com `pnpm build:agent`), ou são gerados com o Go 1.24+ se ele estiver instalado (dependências no `vendor/`, sem rede), ou são baixados da release `agent-<hash>` que o GitHub Actions publica a cada mudança do agente no main, conferidos pelo `SHA256SUMS` (`AUTOPILOT_AGENT_RELEASES_URL` muda a origem; `off` desliga). O servidor prepara o binário de Linux amd64 ao subir e registra no log se não conseguir. Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
 
 ```bash
 pnpm install

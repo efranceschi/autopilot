@@ -1,0 +1,41 @@
+# Publishes the agent binaries for each version of its sources as the release
+# agent-<hash>. Servers without Go download them from there (see
+# apps/server/src/routes/agent-install.ts).
+name: Agent binaries
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/agent/**", "apps/server/src/routes/agent-install.ts", "apps/server/src/build-agent.ts", ".github/workflows/agent-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/agent/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: cd apps/agent && go test ./...
+      - run: pnpm build:agent dist/agent
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hash=$(cut -d+ -f2 dist/agent/VERSION)
+          tag="agent-$hash"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already published"
+          else
+            gh release create "$tag" dist/agent/autopilot-agent-* dist/agent/SHA256SUMS \
+              --target "$GITHUB_SHA" --title "Agente $(cat dist/agent/VERSION)" --latest=false \
+              --notes "Binários do autopilot-agent $(cat dist/agent/VERSION), gerados de $GITHUB_SHA. Os servidores sem Go baixam daqui."
+          fi

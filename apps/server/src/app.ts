@@ -25,6 +25,8 @@ export interface ServerOptions {
   db: Db;
   /** Base URL users and machines reach, e.g. https://autopilot.example.com */
   publicUrl: string;
+  /** Prepares the agent binary at startup (default: outside tests). */
+  warmAgent?: boolean;
   /**
    * Who may get a new account through OIDC without an invite. "first-user"
    * (default): only the very first account. Password sign-up no longer exists.
