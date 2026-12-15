@@ -91,7 +91,7 @@ O servidor entrega o agente, um binário Go para Linux, macOS e Windows (amd64 e
 - **Qual usuário roda o agente** (serviço no Linux): os comandos dos projetos rodam com as permissões e credenciais dele (git, chaves SSH, ferramentas). O serviço é o modelo `autopilot-agent@.service` com `User=%i`, e cada usuário ganha a própria instância `autopilot-agent@<usuário>`, então vários usuários podem rodar agentes na mesma máquina. Configurar outro usuário pede `sudo`.
 - **Pasta dos projetos** (padrão `~/autopilot-workspaces`): o agente só mexe dentro dela.
 
-Sem terminal (ou com `--yes`), valem as opções `--mode service|manual`, `--user <usuário>` e `--dir <pasta>`; o padrão é a execução manual. Rodar o mesmo comando sem o código atualiza o binário instalado e reinicia os serviços. Para desenvolver o agente a partir do repositório: `pnpm agent pair|allow|run` (usa `go run`).
+Sem terminal (ou com `--yes`), valem as opções `--mode service|manual`, `--user <usuário>` e `--dir <pasta>`; o padrão é a execução manual. Para atualizar depois, rode `autopilot-agent update` na máquina: baixa do servidor pareado a versão atual, confere o hash, troca o binário instalado e reinicia o serviço (`--check` só diz se há versão nova). Rodar o comando de instalação sem o código faz o mesmo. Para desenvolver o agente a partir do repositório: `pnpm agent pair|allow|run` (usa `go run`).
 
 Atribua a máquina ao projeto, abra o projeto, escolha `write_prd`, descreva a aplicação e envie. As perguntas do Claude aparecem no cartão do passo para quem tem papel no projeto.
 

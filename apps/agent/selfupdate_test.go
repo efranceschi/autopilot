@@ -1,0 +1,69 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestFetchAgentChecksTheHash(t *testing.T) {
+	bin := []byte("binário novo")
+	sum := sha256.Sum256(bin)
+	good := hex.EncodeToString(sum[:])
+	hash := good
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := fmt.Sprintf("/agent/download/%s/%s", runtime.GOOS, runtime.GOARCH)
+		switch r.URL.Path {
+		case want + ".sha256":
+			fmt.Fprintf(w, "%s  autopilot-agent\n", hash)
+		case want:
+			w.Write(bin)
+		default:
+			http.Error(w, "não há binário", http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	path, got, err := fetchAgent(srv.URL+"/", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != good {
+		t.Fatalf("hash %s, quero %s", got, good)
+	}
+	if b, _ := os.ReadFile(path); string(b) != string(bin) || fileSum(path) != good {
+		t.Fatal("arquivo baixado diferente")
+	}
+
+	hash = strings.Repeat("0", 64)
+	if _, _, err := fetchAgent(srv.URL, t.TempDir()); err == nil || !strings.Contains(err.Error(), "não confere") {
+		t.Fatalf("esperava erro de hash, veio %v", err)
+	}
+	if _, _, err := fetchAgent(srv.URL+"/outro", t.TempDir()); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("esperava o erro do servidor, veio %v", err)
+	}
+}
+
+func TestReplaceFile(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "novo"), filepath.Join(dir, "autopilot-agent")
+	os.WriteFile(src, []byte("v2"), 0o755)
+	os.WriteFile(dst, []byte("v1"), 0o755)
+	if err := replaceFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "v2" {
+		t.Fatalf("conteúdo %q", b)
+	}
+	if fi, _ := os.Stat(dst); runtime.GOOS != "windows" && fi.Mode()&0o111 == 0 {
+		t.Fatal("perdeu a permissão de execução")
+	}
+}
