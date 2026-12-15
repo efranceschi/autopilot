@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { requireUser, type AppContext, type SessionUser } from "../app.js";
+import { requireAdmin, requireUser, type AppContext, type SessionUser } from "../app.js";
 import { EngineError } from "../lifecycle/engine.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
@@ -382,6 +382,58 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     });
     relay.prioritize(s.stepId, priority);
     return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
+  });
+
+  // The project's agent and its folder there. A project runs on one agent; an agent may hold many projects.
+  app.get<{ Params: { projectId: string } }>(`${P}/:projectId/agent`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!(await access(req, reply, req.params.projectId, "view"))) return;
+    const row = await db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query(
+          `SELECT m.id, m.hostname, m.last_seen AS "lastSeen", mp.path FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+            WHERE mp.project_id = $1 AND m.revoked_at IS NULL ORDER BY m.hostname LIMIT 1`,
+          [req.params.projectId],
+        )
+      ).rows[0],
+    );
+    return { agent: row ? { ...row, online: relay.isOnline(row.id) } : null };
+  });
+
+  // Agents are the server's machines: only an administrator chooses which one runs a project.
+  app.put<{ Params: { projectId: string } }>(`${P}/:projectId/agent`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const body = z
+      .object({
+        machineId: z.string().uuid().nullable(),
+        path: z
+          .string()
+          .trim()
+          .max(1024)
+          .refine((v) => !v.includes("\0") && !v.split(/[\\/]/).includes(".."), "a pasta não pode ter '..'")
+          .nullable()
+          .optional(),
+      })
+      .safeParse(req.body);
+    if (!body.success || !z.string().uuid().safeParse(req.params.projectId).success) {
+      return reply.code(400).send({ error: body.success ? "dados inválidos" : (body.error.issues[0]?.message ?? "dados inválidos") });
+    }
+    const { machineId } = body.data;
+    const path = body.data.path ? body.data.path : null;
+    const ok = await db.tx(null, async (c) => {
+      const p = await c.query("SELECT 1 FROM user_projects($1) WHERE id = $2", [req.user.id, req.params.projectId]);
+      if (!p.rowCount) return false;
+      if (machineId) {
+        const m = await c.query("SELECT 1 FROM machines WHERE id = $1 AND removed_at IS NULL AND revoked_at IS NULL", [machineId]);
+        if (!m.rowCount) return false;
+      }
+      await c.query("DELETE FROM machine_projects WHERE project_id = $1", [req.params.projectId]);
+      if (machineId) await c.query("INSERT INTO machine_projects(machine_id, project_id, path) VALUES ($1,$2,$3)", [machineId, req.params.projectId, path]);
+      await audit(c, req.params.projectId, "project.agent_set", { userId: req.user.id, target: machineId ?? undefined, detail: { path } });
+      return true;
+    });
+    if (!ok) return reply.code(404).send({ error: "projeto ou agente não encontrado" });
+    return { ok: true };
   });
 
   // The machines of the project, for moving a step (any member may see them).

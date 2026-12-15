@@ -338,3 +338,31 @@ func TestFullOutputStaysOnMachine(t *testing.T) {
 		t.Fatalf("outside: %v", err)
 	}
 }
+
+func TestWorkspaceProjectFolder(t *testing.T) {
+	root := tempRoot(t)
+	o := NewOps(&Config{AllowedRoots: []string{root}}, "")
+	ws := func(args map[string]any) (*WorkspaceResult, error) {
+		r, err := run(t, o, "workspace", args)
+		if err != nil {
+			return nil, err
+		}
+		return r.(*WorkspaceResult), nil
+	}
+	if r, err := ws(map[string]any{"projectKey": "app"}); err != nil || r.Path != filepath.Join(root, "app") {
+		t.Fatalf("default folder: %+v %v", r, err)
+	}
+	if r, err := ws(map[string]any{"projectKey": "app", "path": "clientes/loja"}); err != nil || r.Path != filepath.Join(root, "clientes", "loja") {
+		t.Fatalf("relative folder: %+v %v", r, err)
+	}
+	abs := filepath.Join(root, "outro")
+	if r, err := ws(map[string]any{"projectKey": "app", "path": abs}); err != nil || r.Path != abs {
+		t.Fatalf("absolute folder: %+v %v", r, err)
+	}
+	if _, err := ws(map[string]any{"projectKey": "app", "path": "/etc/app"}); !IsDenied(err) {
+		t.Fatalf("outside root: %v", err)
+	}
+	if _, err := ws(map[string]any{"projectKey": "app", "path": "../fora"}); !IsDenied(err) {
+		t.Fatalf("escape with ..: %v", err)
+	}
+}

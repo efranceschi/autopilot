@@ -414,7 +414,7 @@ function drawDashboard() {
     tile({ label: "Precisa de você", value: t.needsYou, ic: "hand", tone: t.needsYou ? "attention" : "plain", hint: t.needsYou ? "decisões e perguntas" : "nada pendente" }),
     tile({ label: "Executando", value: t.running, ic: "activity", tone: t.running ? "live" : "plain", hint: t.queued ? `${t.queued} na fila` : "fila vazia" }),
     tile({ label: "Falhas (7 dias)", value: t.failed7d, ic: "x-circle", tone: t.failed7d ? "danger" : "plain", hint: `${t.succeeded7d} ${t.succeeded7d === 1 ? "passo concluído" : "passos concluídos"}` }),
-    t.machines !== null ? tile({ label: "Máquinas", value: `${t.machinesOnline}/${t.machines}`, ic: "server", tone: t.machines && !t.machinesOnline ? "danger" : "plain", hint: t.machines ? (t.machinesOnline ? "online agora" : "nenhuma online") : "nenhuma pareada", href: "#/machines" }) : null,
+    t.machines !== null ? tile({ label: "Agentes", value: `${t.machinesOnline}/${t.machines}`, ic: "server", tone: t.machines && !t.machinesOnline ? "danger" : "plain", hint: t.machines ? (t.machinesOnline ? "online agora" : "nenhum online") : "nenhum pareado", href: "#/machines" }) : null,
     tile({ label: "Custo (7 dias)", value: money(t.cost7d), ic: "gauge", hint: t.openIssues ? `${t.openIssues} ${t.openIssues === 1 ? "issue aberta" : "issues abertas"}` : "sem issues abertas" }));
 
   const needs = card({ class: "card-flush" + (d.needsYou.length ? " card-attention" : "") }, cardHead("Precisa de você"),
@@ -449,7 +449,7 @@ function drawDashboard() {
       h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: `${STEP_TYPE[f.type] || f.type} · ${f.projectName}` }),
         f.error ? h("span", { class: "xs muted dash-err", text: f.error }) : null, h("span", { class: "xs muted", text: ago(f.finishedAt) })),
       icon("chevron-right", "icon-sm")))))) : null;
-  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Máquinas", h("a", { class: "small", href: "#/machines", text: "Gerenciar" })),
+  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Agentes", h("a", { class: "small", href: "#/machines", text: "Gerenciar" })),
     h("ul", { class: "dash-list" }, ...d.machines.map((m) => h("li", {}, h("div", { class: "dash-row" },
       h("span", { class: `dot ${m.online ? "dot-on" : "dot-off"}`, "aria-hidden": "true" }),
       h("span", { class: "dash-row-main" }, h("strong", { class: "small mono", text: m.hostname }), h("span", { class: "xs muted", text: m.online ? "online" : `offline · visto ${ago(m.lastSeen)}` }))))))) : null;
@@ -545,7 +545,7 @@ function newProjectForm() {
 
 // ── Machines ──
 async function renderMachines() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: "Máquinas" })), card({}, skeleton(4)));
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Agentes" })), card({}, skeleton(4)));
   let ms;
   try { ms = await api("GET", "/api/machines"); } catch (e) { fail(e); return setView(errorCard(e, renderMachines)); }
   if (state.route.page !== "machines") return;
@@ -556,7 +556,7 @@ async function renderMachines() {
   const done = btn("Pronto", () => { watching++; renderMachines(); }, { variant: "primary" });
   const watchPairing = async (known, until) => {
     const me = ++watching;
-    pairStatus.replaceChildren(badge("pending", "Aguardando a máquina…"), h("span", { class: "muted", text: " Rode o comando na máquina; esta tela avisa quando ela parear e conectar." }));
+    pairStatus.replaceChildren(badge("pending", "Aguardando o agente…"), h("span", { class: "muted", text: " Rode o comando na máquina; esta tela avisa quando o agente parear e conectar." }));
     while (me === watching && state.route.page === "machines" && Date.now() < until + 60_000) {
       await new Promise((r) => setTimeout(r, 3000));
       if (me !== watching || state.route.page !== "machines") return;
@@ -565,15 +565,15 @@ async function renderMachines() {
       const fresh = list.find((m) => !known.has(m.id));
       if (!fresh) continue;
       if (fresh.online) {
-        pairStatus.replaceChildren(badge("done", "Pareada e online"), h("span", {}, " ", h("strong", { text: fresh.hostname }), " já está conectada. Clique em Pronto e atribua projetos a ela."));
+        pairStatus.replaceChildren(badge("done", "Pareado e online"), h("span", {}, " ", h("strong", { text: fresh.hostname }), " já está conectado. Clique em Pronto; depois escolha este agente nas Configurações de cada projeto."));
         done.focus();
         return;
       }
-      pairStatus.replaceChildren(badge("pending", "Pareada"), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), " foi registrada; aguardando o agente conectar…"));
+      pairStatus.replaceChildren(badge("pending", "Pareado"), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), " foi registrado; aguardando o agente conectar…"));
     }
-    if (me === watching && Date.now() >= until) pairStatus.replaceChildren(badge("failed", "Código expirado"), h("span", { class: "muted", text: " Nenhuma máquina usou o código. Gere outro se precisar." }));
+    if (me === watching && Date.now() >= until) pairStatus.replaceChildren(badge("failed", "Código expirado"), h("span", { class: "muted", text: " Nenhum agente usou o código. Gere outro se precisar." }));
   };
-  const pairBtn = isAdmin() ? btn("Parear máquina", async () => {
+  const pairBtn = isAdmin() ? btn("Adicionar agente", async () => {
     await act(pairBtn, async () => {
       const c = await api("POST", "/api/pairing-codes", {});
       pairOut.hidden = false;
@@ -589,34 +589,34 @@ async function renderMachines() {
     });
   }, { variant: "primary", ic: "plus" }) : null;
   const online = ms.filter((m) => m.online && !m.revoked_at).length;
-  const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Máquinas" }),
-    h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. As máquinas executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })), pairBtn);
-  if (!ms.length) return setView(head, pairOut, card({}, empty("server", "Nenhuma máquina pareada",
-    isAdmin() ? "Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída." : "Peça a um administrador para parear uma máquina.",
+  const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Agentes" }),
+    h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })), pairBtn);
+  if (!ms.length) return setView(head, pairOut, card({}, empty("server", "Nenhum agente pareado",
+    isAdmin() ? "Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída." : "Peça a um administrador para parear um agente.",
     pairBtn ? btn("Gerar código de pareamento", () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
   for (const m of ms) {
-    const st = m.revoked_at ? badge("rejected", "Revogada") : m.online ? badge("done", "Online") : badge("failed", "Offline");
-    const li = h("li", {}, icon("server"), h("div", { class: "grow" }, h("strong", { text: m.hostname }),
-      h("div", { class: "xs muted", text: m.project_ids.length ? `${m.project_ids.length} projeto(s): ${state.projects.filter((p) => m.project_ids.includes(p.id)).map((p) => p.key).join(", ")}` : "Nenhum projeto atribuído" })), st);
+    const st = m.revoked_at ? badge("rejected", "Revogado") : m.online ? badge("done", "Online") : badge("failed", "Offline");
+    // Projects choose their agent (Configurações of the project); here they are only listed, with their folder.
+    const mine = m.projects || [];
+    const projectsLine = mine.length
+      ? h("div", { class: "row xs" }, ...mine.map((p) => h("a", { class: "badge badge-muted", href: `#/p/${p.id}/settings`, title: `${p.name}: abrir as configurações do projeto` },
+          h("span", { class: "mono", text: p.key }), h("span", { class: "muted", text: ` · pasta ${p.path || p.key}` }))))
+      : h("div", { class: "xs muted", text: "Nenhum projeto usa este agente. Escolha-o nas Configurações de um projeto." });
+    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm" }, h("strong", { text: m.hostname }), projectsLine), st);
     const removeBtn = isAdmin() ? btn("Remover", async () => {
-      if (!(await confirmDialog({ title: `Remover ${m.hostname}?`, text: "A máquina sai da lista, é desconectada e perde o pareamento e os projetos atribuídos. O histórico dos passos que ela rodou continua. Para usá-la de novo, será preciso instalar o agente com um novo código.", ok: "Remover máquina" }))) return;
-      if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), "Máquina removida.")) renderMachines();
+      if (!(await confirmDialog({ title: `Remover ${m.hostname}?`, text: "O agente sai da lista, é desconectado e deixa os projetos que o usavam. O histórico dos passos que ele rodou continua. Para usá-lo de novo, será preciso instalar o agente com um novo código.", ok: "Remover agente" }))) return;
+      if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), "Agente removido.")) renderMachines();
     }, { variant: m.revoked_at ? "secondary" : "danger", size: "sm" }) : null;
     if (isAdmin() && m.revoked_at) li.append(removeBtn);
     if (isAdmin() && !m.revoked_at) {
-      const boxes = state.projects.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p.id, checked: m.project_ids.includes(p.id) }), h("span", { class: "mono", text: p.key })));
-      const save = btn("Salvar projetos", async () => {
-        const ids = boxes.map((b) => b.querySelector("input")).filter((c) => c.checked).map((c) => c.value);
-        if (await act(save, () => api("PUT", `/api/machines/${m.id}/projects`, { projectIds: ids }), "Projetos da máquina salvos.")) renderMachines();
-      }, { variant: "secondary", size: "sm" });
       const revoke = btn("Revogar", async () => {
-        if (!(await confirmDialog({ title: `Revogar ${m.hostname}?`, text: "A máquina é desconectada na hora e não volta sozinha. Para usá-la de novo, será preciso pareá-la outra vez.", ok: "Revogar máquina" }))) return;
-        if (await act(revoke, () => api("POST", `/api/machines/${m.id}/revoke`, {}), "Máquina revogada.")) renderMachines();
+        if (!(await confirmDialog({ title: `Revogar ${m.hostname}?`, text: "O agente é desconectado na hora e não volta sozinho. Para usá-lo de novo, será preciso pareá-lo outra vez.", ok: "Revogar agente" }))) return;
+        if (await act(revoke, () => api("POST", `/api/machines/${m.id}/revoke`, {}), "Agente revogado.")) renderMachines();
       }, { variant: "danger", size: "sm" });
-      li.append(h("div", { style: "flex-basis:100%" }, disclosure("Projetos atribuídos, revogação e remoção", [
-        state.projects.length ? h("div", { class: "row" }, ...boxes) : h("p", { class: "small muted", text: "Crie um projeto para atribuí-lo à máquina." }),
-        h("div", { class: "row-between" }, save, h("div", { class: "row" }, revoke, removeBtn))])));
+      li.append(h("div", { style: "flex-basis:100%" }, disclosure("Revogar ou remover", [
+        h("p", { class: "small muted", text: "Revogar desconecta o agente e o mantém na lista; remover também o tira da lista." }),
+        h("div", { class: "row" }, revoke, removeBtn)])));
     }
     list.append(li);
   }
@@ -645,7 +645,7 @@ async function renderPeople() {
       td("Acesso", h("div", { class: "row" }, u.disabled ? badge("rejected", "Desativado") : badge("done", "Ativo"), access)));
   });
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
-    h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam projetos, pareiam máquinas e veem a auditoria; os papéis em cada projeto ficam nas configurações do projeto." }))),
+    h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam projetos, pareiam agentes e veem a auditoria; os papéis em cada projeto ficam nas configurações do projeto." }))),
     card({ class: "card-flush" }, table(["Nome", "E-mail", "Administrador", "Acesso"], rows)));
 }
 
@@ -802,7 +802,7 @@ async function renderClaudeCredential(lastTest) {
   if (state.route.page !== "claude") return;
   state.claude = { configured: c.configured, source: c.source };
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Credencial do Claude" }),
-    h("p", { class: "muted small prose", text: "O Claude roda neste servidor com a sua assinatura do Claude, por meio de um token de longa duração. Ele vale para todos os projetos. As máquinas só executam as ferramentas e não precisam de login." })));
+    h("p", { class: "muted small prose", text: "O Claude roda neste servidor com a sua assinatura do Claude, por meio de um token de longa duração. Ele vale para todos os projetos. Os agentes só executam as ferramentas e não precisam de login." })));
 
   // Current state + test.
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
@@ -973,7 +973,7 @@ function renderAttention(l) {
       h("span", { class: "small", text: l.project.engine_note || "Um passo falhou." }),
       credentialFix(l.project.engine_note),
       h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (canManage() ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
-        : canManage() ? "Corrija a causa (máquina offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
+        : canManage() ? "Corrija a causa (agente offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
   }
   if (l.openCheckpoint) items.push(renderCheckpoint(pid, l.openCheckpoint));
   for (const s of state.steps.values()) for (const ask of s.asks.filter((a) => !a.answered)) items.push(renderAsk(s, ask));
@@ -1285,7 +1285,7 @@ function tabBacklog(l) {
         h("div", { class: "row" }, badge(t.releaseStatus, REL[t.releaseStatus] || t.releaseStatus), t.version ? h("span", { class: "badge badge-muted mono", text: "v" + t.version }) : null));
       const relBits = [relHead];
       if (t.releaseGoal) relBits.push(h("p", { class: "muted prose small", text: t.releaseGoal }));
-      if (rel && rel.deploy) relBits.push(h("p", { class: "small", text: rel.deploy.skipped ? "Sem deploy nesta máquina." : rel.deploy.deployed ? "Deploy no ar." : rel.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
+      if (rel && rel.deploy) relBits.push(h("p", { class: "small", text: rel.deploy.skipped ? "Sem deploy neste agente." : rel.deploy.deployed ? "Deploy no ar." : rel.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
       if (rel && rel.review) relBits.push(disclosure("Revisão da release", h("div", { class: "summary md-box" }, mdView(rel.review))));
       out.push(h("div", { class: "stack-sm" }, ...relBits));
     }
@@ -1444,7 +1444,7 @@ function liveConsole(s, { tail, tall } = {}) {
   const box = h("div", { class: `console${tall ? " console-tall" : ""}`, role: "log", "aria-live": "off", "aria-label": `Execução de ${stepLabel(s)}`, "data-console": s.stepId, tabindex: "0" });
   const events = tail ? s.events.slice(-tail) : s.events;
   for (const e of events) appendToConsole(box, e);
-  if (!s.events.length) box.append(h("div", { class: "cl cl-status", text: isActive(s) ? "Esperando a máquina começar…" : "Sem registro." }));
+  if (!s.events.length) box.append(h("div", { class: "cl cl-status", text: isActive(s) ? "Esperando o agente começar…" : "Sem registro." }));
   // Opens at the end; keeps following new lines while the reader stays at the end.
   box.dataset.follow = "1";
   box.addEventListener("scroll", () => { box.dataset.follow = nearBottom(box) ? "1" : "0"; });
@@ -1515,7 +1515,7 @@ function updateIdle(el) {
 function stopButton(s) {
   if (!canRunSteps() || !(isActive(s) || s.state === "queued")) return null;
   const b = btn("Parar", async () => {
-    if (!(await confirmDialog({ title: "Parar este passo?", text: `${stepLabel(s)} será cancelado na máquina. O comando em andamento é interrompido.`, ok: "Parar" }))) return;
+    if (!(await confirmDialog({ title: "Parar este passo?", text: `${stepLabel(s)} será cancelado no agente. O comando em andamento é interrompido.`, ok: "Parar" }))) return;
     await act(b, () => api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/cancel`), "Pedido de parada enviado.");
   }, { size: "sm", variant: "secondary", ic: "x" });
   return b;
@@ -1748,7 +1748,7 @@ function fillTimeline(box, s) {
   const items = limit ? sum.items.slice(-limit) : sum.items;
   const hidden = sum.items.length - items.length;
   const kids = [statChips(sum, s), parallelPanel(sum, live)];
-  if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? "Esperando a máquina começar…" : "Nenhuma ação registrada." }));
+  if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? "Esperando o agente começar…" : "Nenhuma ação registrada." }));
   else kids.push(h("ol", { class: "timeline", "aria-label": `O que ${stepLabel(s)} fez` },
     hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? "etapa anterior" : "etapas anteriores"}` }))) : null,
     ...items.map((it) => timelineItem(it, live))));
@@ -1785,11 +1785,11 @@ function outputView(out) {
 function waitReason(s) {
   const host = (s.machine && s.machine.hostname) || "atribuída";
   const live = s.live || {};
-  if (s.machine && s.machine.revoked) return { tone: "danger", agent: false, text: `A máquina ${host} foi revogada. Mova o passo para outra máquina do projeto ou cancele.` };
-  if (live.line) return { tone: "info", agent: false, text: `Esperando vaga no servidor: ${live.line.running} de ${live.line.capacity} passos rodando agora; este é o ${live.line.position}º da fila. Nada a fazer na máquina: ele começa sozinho.` };
+  if (s.machine && s.machine.revoked) return { tone: "danger", agent: false, text: `O agente ${host} foi revogado. Mova o passo para outro agente do projeto ou cancele.` };
+  if (live.line) return { tone: "info", agent: false, text: `Esperando vaga no servidor: ${live.line.running} de ${live.line.capacity} passos rodando agora; este é o ${live.line.position}º da fila. Nada a fazer no agente: ele começa sozinho.` };
   if (s.state === "queued" && !live.machineOnline) {
     const since = live.machineOfflineSince || (s.machine && s.machine.lastSeen);
-    return { tone: "warning", agent: true, text: `A máquina ${host} está offline${since ? ` desde ${fmtDate(since)}` : ""}. O passo começa assim que ela voltar. Confira se o agente está rodando nela (autopilot-agent status) ou mova o passo para outra máquina.` };
+    return { tone: "warning", agent: true, text: `O agente ${host} está offline${since ? ` desde ${fmtDate(since)}` : ""}. O passo começa assim que ele voltar. Confira se o agente está rodando nela (autopilot-agent status) ou mova o passo para outro agente.` };
   }
   return { tone: "info", agent: false, text: "Começando…" };
 }
@@ -1808,17 +1808,17 @@ function queueActions(s) {
   }, "Passo movido para o início da fila."), { size: "sm", variant: "secondary", ic: "play" });
   row.append(prio);
   if (s.state === "queued") {
-    const sel = h("select", { class: "select select-sm", "aria-label": "Mover para a máquina" }, h("option", { value: "", text: "Mover para…" }));
+    const sel = h("select", { class: "select select-sm", "aria-label": "Mover para o agente" }, h("option", { value: "", text: "Mover para…" }));
     sel.disabled = true;
     projectMachines(s.projectId).then((ms) => {
       for (const m of ms.filter((x) => x.id !== s.machineId)) sel.append(h("option", { value: m.id, text: `${m.hostname}${m.online ? " (online)" : " (offline)"}` }));
       sel.disabled = sel.options.length <= 1;
-      if (sel.disabled) sel.title = "Não há outra máquina atribuída a este projeto";
+      if (sel.disabled) sel.title = "Não há outro agente atribuído a este projeto";
     });
     sel.addEventListener("change", async () => {
       if (!sel.value) return;
       const target = sel.options[sel.selectedIndex].text;
-      const ok = await confirmDialog({ title: "Mover o passo de máquina?", text: `${stepLabel(s)} vai rodar em ${target}. Os arquivos do projeto naquela máquina precisam estar em dia (o workspace de cada máquina é dela).`, ok: "Mover" });
+      const ok = await confirmDialog({ title: "Mover o passo de agente?", text: `${stepLabel(s)} vai rodar em ${target}. Os arquivos do projeto naquele agente precisam estar em dia (o workspace de cada agente é dele).`, ok: "Mover" });
       if (!ok) { sel.value = ""; return; }
       await act(sel, async () => {
         const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/reassign`, { machineId: sel.value });
@@ -1843,7 +1843,7 @@ function queueCard() {
     const why = waitReason(s);
     const old = Date.now() - new Date(s.createdAt) > STUCK_MS;
     list.append(h("li", { class: "stack-sm", style: "display:block;padding:var(--space-3) 0" },
-      h("div", { class: "row" }, badge(s.state === "queued" ? "queued" : "pending", s.state === "queued" ? "na fila da máquina" : "na fila do servidor"),
+      h("div", { class: "row" }, badge(s.state === "queued" ? "queued" : "pending", s.state === "queued" ? "na fila do agente" : "na fila do servidor"),
         h("strong", { text: stepLabel(s) }), h("span", { class: `xs ${old ? "text-warning" : "muted"}`, "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` })),
       h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }),
       queueActions(s)));
@@ -1919,7 +1919,7 @@ let pagers = 0;
 function tabActivity() {
   pagers = 0;
   const total = Math.max(state.stepsTotal, state.steps.size);
-  if (!total) return card({}, empty("activity", "Nenhum passo executado", "Cada passo que uma máquina executa (entrevista, documento, tarefa, gate) aparece aqui com o log."));
+  if (!total) return card({}, empty("activity", "Nenhum passo executado", "Cada passo que um agente executa (entrevista, documento, tarefa, gate) aparece aqui com o log."));
   const a = state.activity;
   const pager = activityPager(total);
   const head = cardHead("Passos", h("span", { class: "xs muted", text: `${total.toLocaleString("pt-BR")} no total` }), verboseSwitch());
@@ -1963,16 +1963,16 @@ function fmtBytes(n) {
 function fmtMs(ms) { return ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1).replace(".", ",")} s` : `${Math.round(ms / 60_000)} min`; }
 function trafficBlock(t) {
   if (!t || !t.calls) return null;
-  const line = `${t.calls} chamada${t.calls === 1 ? "" : "s"} · ${fmtBytes(t.sent)} enviados · ${fmtBytes(t.received)} recebidos · ${fmtMs(t.ms)} esperando a máquina` +
+  const line = `${t.calls} chamada${t.calls === 1 ? "" : "s"} · ${fmtBytes(t.sent)} enviados · ${fmtBytes(t.received)} recebidos · ${fmtMs(t.ms)} esperando o agente` +
     (t.saved ? ` · ${fmtBytes(t.saved)} poupados` : "") + (t.compressed ? " · túnel comprimido (valores antes da compressão)" : "");
   const rows = Object.entries(t.ops || {}).map(([op, o]) => h("tr", {}, td("Operação", OP_LABEL[op] || op), td("Chamadas", String(o.calls), "num"),
     td("Enviados", fmtBytes(o.sent), "num"), td("Recebidos", fmtBytes(o.received), "num"), td("Poupados", o.saved ? fmtBytes(o.saved) : "–", "num"), td("Espera", fmtMs(o.ms), "num")));
-  if (!state.verbose) return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com a máquina" }),
+  if (!state.verbose) return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com o agente" }),
     h("div", { class: "stat-chips" }, h("span", { class: "stat-chip" }, icon("activity", "icon-sm"), `${t.calls} chamada${t.calls === 1 ? "" : "s"}`),
       h("span", { class: "stat-chip" }, icon("server", "icon-sm"), `${fmtBytes(t.sent + t.received)} trafegados`),
       t.saved ? h("span", { class: "stat-chip stat-good" }, icon("check", "icon-sm"), `${fmtBytes(t.saved)} poupados`) : null,
       h("span", { class: "stat-chip" }, icon("clock", "icon-sm"), `${fmtMs(t.ms)} de espera`)));
-  return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com a máquina" }), h("p", { class: "small muted", text: line }),
+  return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com o agente" }), h("p", { class: "small muted", text: line }),
     disclosure(h("span", { class: "small", text: "Por operação" }), table(["Operação", { label: "Chamadas", num: true }, { label: "Enviados", num: true }, { label: "Recebidos", num: true }, { label: "Poupados", num: true }, { label: "Espera", num: true }], rows)));
 }
 
@@ -2044,10 +2044,45 @@ function peoplePicker(pid) {
   return form;
 }
 
+/** The agent that runs this project and the project's folder there. Only administrators choose it. */
+function agentCard(pid) {
+  const box = card({ class: "stack" }, cardHead("Agente"), skeleton(2));
+  (async () => {
+    let cur, agents = [];
+    try {
+      cur = (await api("GET", `/api/projects/${pid}/agent`)).agent;
+      if (isAdmin()) agents = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at);
+    } catch (e) { box.lastChild.replaceWith(errorCard(e, () => renderProject(true))); return; }
+    const key = state.project.key;
+    const where = (a) => (a.path || key);
+    if (!isAdmin()) {
+      box.lastChild.replaceWith(cur
+        ? h("p", { class: "small" }, h("strong", { text: cur.hostname }), ` · ${cur.online ? "online" : "offline"} · pasta `, h("span", { class: "mono", text: where(cur) }))
+        : h("p", { class: "small muted", text: "Nenhum agente escolhido. Um administrador escolhe o agente que roda este projeto." }));
+      return;
+    }
+    const sel = h("select", { class: "select" }, h("option", { value: "", text: "Nenhum" }),
+      ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : " (offline)"}`, selected: cur && cur.id === a.id })));
+    const path = h("input", { class: "input mono", placeholder: key, value: (cur && cur.path) || "", spellcheck: false, autocomplete: "off" });
+    const save = btn("Salvar agente", null, { variant: "primary", type: "submit" });
+    const form = h("form", { class: "stack", onsubmit: async (e) => {
+      e.preventDefault();
+      await act(save, () => api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value || null, path: path.value.trim() || null }), "Agente do projeto salvo.");
+    } },
+      h("p", { class: "small muted", text: "O projeto roda em um agente; um agente pode rodar vários projetos. Os passos só mexem na pasta do projeto, que o próprio agente confere: ela precisa estar dentro da pasta liberada na instalação." }),
+      agents.length ? null : h("p", { class: "small", }, "Nenhum agente pareado ainda. ", h("a", { href: "#/machines", text: "Adicionar agente" })),
+      h("div", { class: "form-grid" }, field("Agente", sel), field("Pasta do projeto no agente", path, `Relativa à pasta liberada no agente (vazio: ${key}) ou um caminho absoluto dentro dela.`)),
+      h("div", {}, save));
+    box.lastChild.replaceWith(form);
+  })();
+  return box;
+}
+
 function tabSettings(l) {
   const pid = state.project.id, pr = l.project;
   if (!canManage()) return card({}, empty("settings", "Configurações restritas", "Só o Product Owner e administradores mudam papéis e a construção deste projeto."));
   const out = [];
+  out.push(agentCard(pid));
   // Roles
   const rolesCard = card({ class: "card-flush" }, cardHead("Papéis no projeto"), h("div", { style: "padding:var(--space-4)" }, skeleton(3)));
   out.push(rolesCard);
@@ -2083,7 +2118,7 @@ function tabSettings(l) {
   } }, cardHead("Construção"),
     h("div", { class: "form-grid" }, field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
-    h("p", { class: "small muted", text: "O comando de deploy fica só na máquina, nunca no servidor:" }),
+    h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),
     codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`),
     h("div", {}, save)));
 
@@ -2094,7 +2129,7 @@ function tabSettings(l) {
   out.push(disclosure("Diagnóstico: enviar um passo avulso", h("form", { class: "stack", onsubmit: async (e) => {
     e.preventDefault();
     await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); }, "Passo enviado. Acompanhe em Atividade.");
-  } }, h("p", { class: "small muted", text: "Útil para testar se a máquina atribuída responde. Não altera o ciclo de vida." }),
+  } }, h("p", { class: "small muted", text: "Útil para testar se o agente atribuído responde. Não altera o ciclo de vida." }),
     h("div", { class: "form-grid" }, field("Tipo", type)), field("Entrada", desc), h("div", {}, send))));
   return out;
 }
