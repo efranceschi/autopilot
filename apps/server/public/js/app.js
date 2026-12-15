@@ -2329,6 +2329,17 @@ function tabSettings(l) {
     await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); }, "Passo enviado. Acompanhe em Atividade.");
   } }, h("p", { class: "small muted", text: "Útil para testar se o agente atribuído responde. Não altera o ciclo de vida." }),
     h("div", { class: "form-grid" }, field("Tipo", type)), field("Entrada", desc), h("div", {}, send))));
+
+  // Delete the project
+  const del = btn("Excluir projeto", async () => {
+    const name = state.project.name;
+    if (!(await confirmDialog({ title: `Excluir ${name}?`, text: "O projeto e todo o histórico são apagados. Não dá para desfazer. O código na pasta do agente continua lá.", ok: "Excluir" }))) return;
+    if (await act(del, () => api("DELETE", `/api/projects/${pid}`), `${name} foi excluído.`)) {
+      state.projects = state.projects.filter((x) => x.id !== pid);
+      location.hash = "#/projects";
+    }
+  }, { variant: "danger", ic: "trash" });
+  out.push(h("div", {}, del));
   return out;
 }
 
