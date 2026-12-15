@@ -319,3 +319,10 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .now-last { margin: 0; font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .idle-warn { margin: 0; color: var(--warning); display: flex; align-items: center; gap: var(--space-1); }
 .idle-warn[hidden] { display: none; }
+.queue-stuck { border-color: var(--warning); }
+.queue .card-head h2 { gap: var(--space-2); }
+.wait-why { margin: 0; }
+.wait-warning { color: var(--warning); }
+.wait-danger { color: var(--danger); }
+.text-warning { color: var(--warning); }
+.select-sm { width: auto; min-height: var(--control-sm); height: var(--control-sm); padding-top: 0; padding-bottom: 0; font-size: var(--text-sm); }

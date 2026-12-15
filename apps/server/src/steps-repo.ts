@@ -8,8 +8,9 @@ export async function loadStep(c: Client, stepId: string) {
   const s = (
     await c.query(
       `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.attempt, s.input, s.state,
-              s.output, s.error, s.usage, s.created_by, s.created_at, s.finished_at
-         FROM steps s JOIN projects p ON p.id = s.project_id WHERE s.id = $1`,
+              s.output, s.error, s.usage, s.created_by, s.created_at, s.finished_at, s.priority,
+              m.hostname AS machine_hostname, m.last_seen AS machine_last_seen, m.revoked_at IS NOT NULL AS machine_revoked
+         FROM steps s JOIN projects p ON p.id = s.project_id LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = $1`,
       [stepId],
     )
   ).rows[0];
@@ -27,6 +28,9 @@ export async function loadStep(c: Client, stepId: string) {
     projectId: s.project_id as string,
     projectKey: s.project_key as string,
     machineId: s.machine_id as string,
+    /** The machine as it was when the step was loaded (the pages show why a step waits). */
+    machine: { hostname: (s.machine_hostname as string | null) ?? null, lastSeen: s.machine_last_seen as Date | null, revoked: s.machine_revoked === true },
+    priority: (s.priority as number) ?? 0,
     type: s.type as string,
     /** Lifecycle stage the step belongs to; null for a step sent by hand. */
     stage: (s.stage as string | null) ?? null,

@@ -87,7 +87,7 @@ export async function buildServer(opts: ServerOptions) {
     }
   };
   /** Pushes a step to the pages that may view its project. */
-  const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: step });
+  const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: { ...step, live: relay.liveInfo(step.stepId, step.machineId) } });
   /** Tells the pages that may view the project to reload its lifecycle. */
   const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
