@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1E2638">
 <title>Auto Pilot</title>
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/ui.css">
 </head>
@@ -21,10 +25,7 @@
 <!-- Sign-in: Z pattern (value proposition top left, action bottom right) -->
 <div id="authView" class="auth" hidden>
   <section class="auth-hero" aria-labelledby="heroTitle">
-    <div class="row">
-      <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="/icons.svg#i-logo"/></svg></span>
-      <strong>Auto Pilot</strong>
-    </div>
+    <img src="/brand/logo-dark.svg" alt="Auto Pilot" width="167" height="42">
     <div class="stack">
       <h1 id="heroTitle">Da ideia à release, com agentes e você no controle.</h1>
       <p>O Auto Pilot conduz a concepção, o plano, a construção e a operação das suas aplicações. As máquinas executam; você decide nos pontos que importam.</p>
@@ -55,7 +56,7 @@
 
 <!-- App shell -->
 <div id="appView" class="shell" hidden>
-  <nav class="brand" aria-label="Início"><a href="#/projects" class="row" style="color:inherit;text-decoration:none"><span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="/icons.svg#i-logo"/></svg></span><span class="brand-name">Auto Pilot</span></a></nav>
+  <nav class="brand" aria-label="Início"><a href="#/projects" class="row" style="color:inherit;text-decoration:none"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a></nav>
   <header class="topbar">
     <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
     <span class="badge badge-muted" id="adminBadge" title="Cria projetos, pareia máquinas e gerencia pessoas" hidden>Administrador</span>
