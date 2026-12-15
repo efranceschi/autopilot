@@ -3,7 +3,7 @@
  * with scripted executors in place of Claude. Construction (phase 3) is
  * covered by construction.test.ts; here the projects stop as it starts.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -102,6 +102,7 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
   let owner: Client;
   let dev: Client;
   let machineId: string;
+  let allowed: string;
   const tunnels: AgentHandle[] = [];
 
   beforeAll(async () => {
@@ -112,7 +113,8 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     dev = srv.client();
     await dev.signup("dev@example.com");
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
-    const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
+    allowed = mkdtempSync(join(tmpdir(), "ap-ws-"));
+    const cfg = await pairAgent(srv.base, code, allowed);
     machineId = cfg.agentId;
     const tunnel = cfg;
     tunnels.push(tunnel);
@@ -273,6 +275,30 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     const prd = calls.find((c) => c.project === "auto" && c.type === "write_artifact" && c.input.kind === "prd");
     const brief = prd!.input.sources.find((d: any) => d.kind === "brief");
     expect(brief.content).toMatch(/# Código existente\n\nStack: Node 22, Fastify/);
+  });
+
+  it("asks how to start when the folder already has code, and takes it over without an idea", async () => {
+    const { base, life } = await newProject("legado", { review: () => [] });
+    expect((await owner.get(`${base}/lifecycle/workspace`)).body).toMatchObject({ state: "empty", files: [] });
+    // What Auto Pilot writes itself does not make a project "existing".
+    mkdirSync(join(allowed, "legado", "docs"), { recursive: true });
+    writeFileSync(join(allowed, "legado", "docs", "brief.md"), "# Brief");
+    expect((await owner.get(`${base}/lifecycle/workspace`)).body.state).toBe("empty");
+    writeFileSync(join(allowed, "legado", "package.json"), "{}");
+    expect((await owner.get(`${base}/lifecycle/workspace`)).body).toMatchObject({ state: "existing", files: ["package.json"] });
+    expect((await dev.get(`${base}/lifecycle/workspace`)).status).toBe(404);
+
+    // From an idea, the idea is still required.
+    expect((await owner.post(`${base}/lifecycle/start`, { mode: "idea", idea: "" })).status).toBe(400);
+    expect((await owner.post(`${base}/lifecycle/start`, { mode: "existing", presence: "unattended" })).status).toBe(201);
+    await until(async () => (await life()).project.phase === "construction");
+    const interview = calls.find((c) => c.project === "legado" && c.type === "interview");
+    expect(interview!.input).toMatchObject({ mode: "existing", idea: expect.stringMatching(/^Assumir o projeto existente/) });
+    expect((await life()).project.start_mode).toBe("existing");
+
+    // A project without an agent cannot be looked at.
+    const { base: b2 } = await newProject("sem-agente", { review: () => [] }, false);
+    expect((await owner.get(`${b2}/lifecycle/workspace`)).body).toMatchObject({ state: "unknown", reason: "no_agent" });
   });
 
   it("a failed step blocks the project until someone resumes it", async () => {

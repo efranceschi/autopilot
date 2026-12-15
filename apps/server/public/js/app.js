@@ -1180,6 +1180,77 @@ function constructionBoard(l) {
     h("div", { class: "board" }, ...cols));
 }
 
+// ── Start of the lifecycle ──
+// An empty folder starts from the idea. A folder that already has code asks first:
+// take the existing project over (Claude studies the code before asking) or start from an idea.
+const workspaceScans = new Map();
+function workspaceScan(pid) {
+  if (!workspaceScans.has(pid)) {
+    workspaceScans.set(pid, api("GET", `/api/projects/${pid}/lifecycle/workspace`).catch(() => ({ state: "unknown", reason: "error", files: [] })));
+  }
+  return workspaceScans.get(pid);
+}
+
+function startForm(pid) {
+  const slot = h("div", { class: "card stack" }, skeleton(3));
+  workspaceScan(pid).then((ws) => {
+    // A folder that could not be looked at is scanned again on the next visit.
+    if (ws.state === "unknown") workspaceScans.delete(pid);
+    slot.replaceWith(startFormFor(pid, ws));
+  });
+  return slot;
+}
+
+function startFormFor(pid, ws) {
+  const existing = ws.state === "existing";
+  let mode = existing ? "existing" : "idea";
+  const idea = h("textarea", { class: "textarea", rows: 6 });
+  const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado" }), h("option", { value: "unattended", text: "Autônomo" }));
+  const preset = h("select", { class: "select" }, h("option", { value: "standard", text: "Padrão (corte 80)" }), h("option", { value: "prototype", text: "Protótipo (corte 70)" }), h("option", { value: "premium", text: "Premium (corte 88)" }));
+  const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
+  const ideaField = h("div");
+  const sync = () => {
+    const takeOver = mode === "existing";
+    idea.required = !takeOver;
+    idea.minLength = takeOver ? 0 : 10;
+    ideaField.replaceChildren(takeOver
+      ? field("O que você quer mudar (opcional)", idea, "Uma funcionalidade nova, um problema a corrigir, uma melhoria. Em branco, o Auto Pilot entende e documenta o projeto e pergunta os próximos passos.")
+      : field("Ideia da aplicação", idea, "O problema, quem usa e o que a aplicação precisa fazer."));
+    submit.lastChild.textContent = takeOver ? "Assumir o projeto" : "Iniciar concepção";
+    for (const o of options) o.setAttribute("aria-checked", String(o.dataset.mode === mode));
+  };
+  const choice = (m, label, desc) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": "false", "data-mode": m, onclick: () => { mode = m; sync(); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc })));
+  const options = existing ? [
+    choice("existing", "Assumir o projeto existente (Recomendado)", "O Claude estuda o código primeiro e só pergunta o que o código não responde: o que mudar, prioridades e o que preservar."),
+    choice("idea", "Começar pela ideia", "Trata como um produto novo: a entrevista parte da sua ideia, sem levar o código da pasta em conta."),
+  ] : [];
+  sync();
+  const files = existing && ws.files.length
+    ? h("p", { class: "xs muted" }, "Na pasta ", h("span", { class: "mono", text: ws.path }), ": ", h("span", { class: "mono", text: ws.files.slice(0, 5).join(", ") }), ws.files.length > 5 ? " e outros" : "")
+    : null;
+  const unknownNote = ws.state === "unknown"
+    ? h("p", { class: "xs muted", text: ws.reason === "no_agent"
+      ? "O projeto ainda não tem agente, então a pasta não foi verificada. Se ela já tiver código, o Auto Pilot estuda o projeto antes de perguntar."
+      : "Não deu para olhar a pasta do projeto agora (agente offline). Se ela já tiver código, o Auto Pilot estuda o projeto antes de perguntar." })
+    : null;
+  return h("form", { class: "card stack", onsubmit: async (e) => {
+    e.preventDefault();
+    // Unknown folder: no mode, the interview decides from what it finds.
+    const body = { idea: idea.value, presence: presence.value, preset: preset.value, ...(ws.state === "unknown" ? {} : { mode }) };
+    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "existing" ? "Projeto assumido: o Claude vai estudar o código." : "Concepção iniciada.");
+  } }, cardHead(existing ? "Esta pasta já tem um projeto" : "Comece pela ideia"),
+    h("p", { class: "muted prose", text: existing
+      ? "Encontramos código na pasta do projeto. Como você quer começar?"
+      : "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
+    files, unknownNote,
+    existing ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
+    ideaField,
+    h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
+    h("div", {}, submit));
+}
+
 // ── Tab: overview ──
 function tabOverview(l) {
   const pid = state.project.id, pr = l.project;
@@ -1191,18 +1262,7 @@ function tabOverview(l) {
   const withNow = (x) => [cred, queue, now, x].filter(Boolean);
   if (pr.engine === "idle") {
     if (!canManage()) return withNow(card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Um Product Owner ou administrador descreve a ideia e inicia a concepção.")));
-    const idea = h("textarea", { class: "textarea", rows: 6, required: true, minLength: 10 });
-    const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado" }), h("option", { value: "unattended", text: "Autônomo" }));
-    const preset = h("select", { class: "select" }, h("option", { value: "standard", text: "Padrão (corte 80)" }), h("option", { value: "prototype", text: "Protótipo (corte 70)" }), h("option", { value: "premium", text: "Premium (corte 88)" }));
-    const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
-    return withNow(h("form", { class: "card stack", onsubmit: async (e) => {
-      e.preventDefault();
-      await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: idea.value, presence: presence.value, preset: preset.value }); await refreshLifecycle(); }, "Concepção iniciada.");
-    } }, cardHead("Comece pela ideia"),
-      h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Se a pasta do projeto já tem código, ele estuda o projeto primeiro e só pergunta o que o código não responde." }),
-      field("Ideia da aplicação ou o que mudar", idea, "Projeto novo: o problema, quem usa e o que a aplicação precisa fazer. Projeto existente: o que você quer mudar, adicionar ou corrigir."),
-      h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
-      h("div", {}, submit)));
+    return withNow(startForm(pid));
   }
   const out = [];
   if (cred) out.push(cred);
