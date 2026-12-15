@@ -15,6 +15,7 @@ import { registerAuthRoutes } from "./routes/auth.js";
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
+import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerClaudeCredentialRoutes } from "./routes/claude-credential.js";
@@ -175,6 +176,7 @@ export async function buildServer(opts: ServerOptions) {
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
+  registerDashboardRoutes(ctx);
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
   registerClaudeCredentialRoutes(ctx);

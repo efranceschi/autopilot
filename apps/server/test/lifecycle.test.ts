@@ -168,6 +168,15 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       return x.openCheckpoint?.stage === "prd_checkpoint" && x;
     });
     expect(l.project).toMatchObject({ phase: "conception", engine: "waiting" });
+    // The dashboard shows the decision to whoever may take it, and nothing of the project to someone without access.
+    const dash = (await owner.get("/api/dashboard")).body;
+    const row = dash.projects.find((x: any) => x.id === id);
+    expect(row).toMatchObject({ phase: "conception", engine: "waiting", decision: { stage: "prd_checkpoint", mine: true } });
+    expect(dash.needsYou.some((n: any) => n.projectId === id && n.kind === "decision")).toBe(true);
+    expect(dash.totals.projects).toBeGreaterThanOrEqual(1);
+    const devDash = (await dev.get("/api/dashboard")).body;
+    expect(devDash.projects.some((x: any) => x.id === id)).toBe(false);
+    expect(devDash.machines).toBeNull();
     expect(l.reviews.map((r: any) => [r.target, r.round, r.passed, r.overall])).toEqual([
       ["prd", 1, false, 93], // 5 dimensions: clarity 69 (high), spec 98 (low), three at 100
       ["prd", 2, true, 100],

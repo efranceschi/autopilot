@@ -314,11 +314,12 @@ window.addEventListener("hashchange", () => route());
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview" };
+  if (parts[0] === "projects") return { page: "projects" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
   // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
   const section = parts[0] === "settings" ? (parts[1] || "people") : parts[0];
   if (isAdmin() && (parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && SETTINGS.some((x) => x.id === section)) return { page: section, settings: true };
-  return { page: "projects" };
+  return { page: "dashboard" };
 }
 async function route() {
   if (!state.me) return;
@@ -330,6 +331,8 @@ async function route() {
   }
   closeMenu(); closeUserMenu(false);
   const sameProject = prev && prev.page === "project" && r.page === "project" && prev.id === r.id && state.project;
+  if (r.page !== "dashboard") stopDashboard();
+  if (r.page === "dashboard") return renderDashboard(prev && prev.page === "dashboard");
   if (r.page === "projects") return renderProjects();
   if (r.page === "machines") return renderMachines();
   if (r.page === "people") return renderPeople();
@@ -361,6 +364,96 @@ function settingsFrame(nodes) {
     h("div", { class: "settings" }, menu, h("div", { class: "settings-body stack-lg" }, ...nodes))];
 }
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
+
+// ── Dashboard ──
+// The home page: what needs the user first (F pattern: top-left), then what runs, then every project at a glance.
+const dash = { data: null, timer: null, pending: null };
+function stopDashboard() { clearInterval(dash.timer); dash.timer = null; clearTimeout(dash.pending); dash.pending = null; }
+/** Live updates arrive per step; the dashboard reloads at most every few seconds and every 30 s as a fallback. */
+function dashboardPoke() {
+  if (!state.route || state.route.page !== "dashboard" || dash.pending) return;
+  dash.pending = setTimeout(() => { dash.pending = null; loadDashboard(); }, 3000);
+}
+async function loadDashboard() {
+  try { dash.data = await api("GET", "/api/dashboard"); dash.error = null; }
+  catch (e) { dash.error = e; }
+  if (state.route && state.route.page === "dashboard") drawDashboard();
+}
+async function renderDashboard(again) {
+  stopDashboard();
+  if (!again || !dash.data) setView(h("div", { class: "page-head" }, h("h1", { text: "Painel" })), h("div", { class: "tiles" }, ...Array.from({ length: 4 }, () => card({}, skeleton(1)))), card({}, skeleton(4)));
+  await loadDashboard();
+  dash.timer = setInterval(loadDashboard, 30_000);
+  if (!again) focusMain();
+}
+const money = (n) => `US$ ${(Number(n) || 0).toFixed(2).replace(".", ",")}`;
+const ago = (d) => d ? `há ${elapsed(d)}` : "–";
+function tile({ label, value, hint, tone, ic, href }) {
+  const inner = [h("span", { class: "tile-head" }, icon(ic), h("span", { text: label })), h("strong", { class: "tile-value num", text: String(value) }), hint ? h("span", { class: "xs muted", text: hint }) : null];
+  return href ? h("a", { class: `card tile tile-${tone || "plain"} card-interactive`, href }, ...inner) : h("div", { class: `card tile tile-${tone || "plain"}` }, ...inner);
+}
+const NEED = {
+  decision: (n) => ({ ic: "hand", title: { release: "Aprovar a release", rounds_exhausted: "Decidir após as rodadas de revisão", confirm: "Confirmar documento" }[n.checkpointKind] || "Decisão pendente", href: `#/p/${n.projectId}/overview` }),
+  question: (n) => ({ ic: "hand", title: `Responder perguntas do passo ${STEP_TYPE[n.stepType] || n.stepType}`, href: `#/p/${n.projectId}/overview` }),
+  permission: (n) => ({ ic: "shield", title: `Autorizar um comando em ${STEP_TYPE[n.stepType] || n.stepType}`, href: `#/p/${n.projectId}/overview` }),
+};
+/** An empty state directly under the page title: its heading is a second-level one. */
+function topEmpty(...args) { const e = empty(...args); const h3 = e.querySelector("h3"); if (h3) h3.replaceWith(h("h2", { class: "h-empty", text: h3.textContent })); return e; }
+function drawDashboard() {
+  const d = dash.data;
+  if (!d) return setView(h("div", { class: "page-head" }, h("h1", { text: "Painel" })), errorCard(dash.error, () => loadDashboard()));
+  const t = d.totals;
+  const head = h("div", { class: "page-head" },
+    h("div", {}, h("h1", { text: "Painel" }), h("p", { class: "muted small", text: `Visão geral de ${t.projects} ${t.projects === 1 ? "projeto" : "projetos"} · atualizado ${fmtDate(d.at)}` })),
+    btn("Atualizar", (e) => act(e.currentTarget, loadDashboard), { variant: "secondary", ic: "refresh" }));
+  if (!t.projects) return setView(head, card({}, topEmpty("folder", "Nenhum projeto ainda",
+    isAdmin() ? "Crie o primeiro projeto para o painel começar a mostrar o andamento." : "Quando alguém adicionar você a um projeto, o andamento aparece aqui.",
+    h("a", { class: "btn btn-primary", href: "#/projects" }, icon("folder"), "Ir para Projetos"))));
+  const tiles = h("div", { class: "tiles" },
+    tile({ label: "Precisa de você", value: t.needsYou, ic: "hand", tone: t.needsYou ? "attention" : "plain", hint: t.needsYou ? "decisões e perguntas" : "nada pendente" }),
+    tile({ label: "Executando", value: t.running, ic: "activity", tone: t.running ? "live" : "plain", hint: t.queued ? `${t.queued} na fila` : "fila vazia" }),
+    tile({ label: "Falhas (7 dias)", value: t.failed7d, ic: "x-circle", tone: t.failed7d ? "danger" : "plain", hint: `${t.succeeded7d} ${t.succeeded7d === 1 ? "passo concluído" : "passos concluídos"}` }),
+    t.machines !== null ? tile({ label: "Máquinas", value: `${t.machinesOnline}/${t.machines}`, ic: "server", tone: t.machines && !t.machinesOnline ? "danger" : "plain", hint: t.machines ? (t.machinesOnline ? "online agora" : "nenhuma online") : "nenhuma pareada", href: "#/machines" }) : null,
+    tile({ label: "Custo (7 dias)", value: money(t.cost7d), ic: "gauge", hint: t.openIssues ? `${t.openIssues} ${t.openIssues === 1 ? "issue aberta" : "issues abertas"}` : "sem issues abertas" }));
+
+  const needs = card({ class: "card-flush" + (d.needsYou.length ? " card-attention" : "") }, cardHead("Precisa de você"),
+    d.needsYou.length ? h("ul", { class: "dash-list" }, ...d.needsYou.map((n) => {
+      const x = NEED[n.kind](n);
+      return h("li", {}, h("a", { class: "dash-row", href: x.href }, icon(x.ic), h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: x.title }), h("span", { class: "xs muted", text: `${n.projectName} · ${ago(n.createdAt)}` })), icon("chevron-right", "icon-sm")));
+    })) : h("div", { class: "dash-empty" }, icon("check-circle"), h("span", { class: "small muted", text: "Nada esperando por você." })));
+
+  const flight = card({ class: "card-flush" }, cardHead("Em andamento", h("span", { class: "xs muted", text: `${t.running} executando · ${t.queued} na fila` })),
+    d.inFlight.length ? h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/activity` },
+      s.state === "queued" ? icon("clock") : h("span", { class: "spinner", "aria-hidden": "true" }),
+      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? "na fila" : "executando"} · ${ago(s.createdAt)}` })),
+      icon("chevron-right", "icon-sm"))))) : h("div", { class: "dash-empty" }, icon("circle"), h("span", { class: "small muted", text: "Nenhum passo rodando agora." })));
+
+  const rows = d.projects.map((p) => h("tr", {},
+    td("Projeto", h("a", { href: `#/p/${p.id}/overview`, class: "dash-proj" }, h("strong", { text: p.name }), h("span", { class: "xs muted mono", text: p.key }))),
+    td("Fase", p.engine === "idle" ? badge("idle", "Ciclo não iniciado") : h("div", { class: "row" }, badge("pending", PHASES[p.phase] || p.phase), engineBadge(p.engine))),
+    td("Atenção", h("div", { class: "row" },
+      p.decision ? badge("waiting", p.decision.mine ? "Sua decisão" : "Decisão pendente") : null,
+      p.questions ? badge("waiting", `${p.questions} ${p.questions === 1 ? "pergunta" : "perguntas"}`) : null,
+      p.failed7d ? badge("failed", `${p.failed7d} ${p.failed7d === 1 ? "falha" : "falhas"}`) : null,
+      p.openIssues ? badge("pending", `${p.openIssues} ${p.openIssues === 1 ? "issue" : "issues"}`) : null,
+      !p.decision && !p.questions && !p.failed7d && !p.openIssues ? h("span", { class: "xs muted", text: "–" }) : null)),
+    td("Agora", h("span", { class: "small num", text: p.running || p.queued ? `${p.running} rodando · ${p.queued} na fila` : "parado" })),
+    td("Custo 7 dias", h("span", { class: "small num", text: money(p.cost7d) }), "num"),
+    td("Última atividade", h("span", { class: "xs muted", text: ago(p.lastActivity) }))));
+  const projects = card({ class: "card-flush" }, cardHead("Projetos", h("a", { class: "small", href: "#/projects", text: "Ver todos" })),
+    table(["Projeto", "Fase", "Atenção", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows));
+
+  const fails = d.failures.length ? card({ class: "card-flush" }, cardHead("Falhas recentes", h("span", { class: "xs muted", text: "últimos 7 dias" })),
+    h("ul", { class: "dash-list" }, ...d.failures.map((f) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${f.projectId}/activity` }, icon("x-circle"),
+      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: `${STEP_TYPE[f.type] || f.type} · ${f.projectName}` }),
+        f.error ? h("span", { class: "xs muted dash-err", text: f.error }) : null, h("span", { class: "xs muted", text: ago(f.finishedAt) })),
+      icon("chevron-right", "icon-sm")))))) : null;
+  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Máquinas", h("a", { class: "small", href: "#/machines", text: "Gerenciar" })),
+    h("ul", { class: "dash-list" }, ...d.machines.map((m) => h("li", {}, h("div", { class: "dash-row" },
+      h("span", { class: `dot ${m.online ? "dot-on" : "dot-off"}`, "aria-hidden": "true" }),
+      h("span", { class: "dash-row-main" }, h("strong", { class: "small mono", text: m.hostname }), h("span", { class: "xs muted", text: m.online ? "online" : `offline · visto ${ago(m.lastSeen)}` }))))))) : null;
+  setView(head, tiles, h("div", { class: "dash-grid" }, needs, flight), projects, fails || machines ? h("div", { class: "dash-grid" }, fails, machines) : null);
+}
 
 // ── Projects ──
 // The projects page can show a list, small cards or medium cards; the choice is kept in this browser.
@@ -428,7 +521,7 @@ function renderProjects() {
     h("div", { class: "row" }, picker,
       isAdmin() ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   if (state.projects.length) slot.append(projectsBody(view));
-  const body = state.projects.length ? slot : card({}, empty("folder", "Nenhum projeto ainda",
+  const body = state.projects.length ? slot : card({}, topEmpty("folder", "Nenhum projeto ainda",
     isAdmin() ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
     isAdmin() ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, isAdmin() ? credentialBanner() : null, formCard, body);
@@ -1756,6 +1849,7 @@ function connectWs() {
   ws.onopen = () => setLive(true);
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
+    if (m.type === "step" || m.type === "lifecycle") dashboardPoke();
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
       if (!before) state.stepsTotal += 1;

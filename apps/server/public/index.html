@@ -57,7 +57,7 @@
 
 <!-- App shell -->
 <div id="appView" class="shell" hidden>
-  <nav class="brand" aria-label="Início"><a href="#/projects" class="row" style="color:inherit;text-decoration:none"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a></nav>
+  <nav class="brand" aria-label="Início"><a href="#/" class="row" style="color:inherit;text-decoration:none"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a></nav>
   <header class="topbar">
     <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
     <span class="grow"></span>
@@ -90,6 +90,7 @@
     </div>
   </header>
   <nav class="sidenav" id="sidenav" aria-label="Principal">
+    <a href="#/" data-nav="dashboard" title="Painel"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-dashboard"/></svg><span class="nav-label">Painel</span></a>
     <a href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
     <a href="#/machines" data-nav="machines" data-admin title="Máquinas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Máquinas</span></a>
     <a href="#/settings" data-nav="settings" data-admin title="Configurações"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-settings"/></svg><span class="nav-label">Configurações</span></a>
