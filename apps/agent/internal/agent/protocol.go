@@ -47,6 +47,15 @@ type authMsg struct {
 type heartbeatMsg struct {
 	Type         string `json:"type"`
 	RunningCalls int    `json:"runningCalls"`
+	// What still runs here, so the server can stop what it no longer knows
+	// (calls of a server that restarted, background commands of a finished step).
+	Calls []string  `json:"calls"`
+	Jobs  []jobInfo `json:"jobs"`
+}
+
+type jobInfo struct {
+	JobID  string  `json:"jobId"`
+	StepID *string `json:"stepId"`
 }
 
 type outputMsg struct {

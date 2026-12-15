@@ -119,7 +119,7 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 		if len(what) > 500 {
 			what = what[:500]
 		}
-		return o.exec(ctx, &a, onOutput)
+		return o.exec(ctx, &a, stepID, onOutput)
 	case "job_output":
 		var a JobArgs
 		if err = parse(&a); err != nil {

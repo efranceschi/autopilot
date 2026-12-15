@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireUser, type AppContext, type SessionUser } from "../app.js";
+import { EngineError } from "../lifecycle/engine.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
 import { canAdmin, canProject, type ProjectAction, type ProjectRole } from "../permissions.js";
-import { audit, loadStep } from "../steps-repo.js";
+import { FINAL_STATES, audit, loadStep } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["product_owner", "approver", "developer", "viewer"]);
@@ -43,7 +44,7 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
   return r;
 }
 
-export function registerProjectRoutes({ app, db, relay, opts }: AppContext) {
+export function registerProjectRoutes({ app, db, relay, engine, opts }: AppContext) {
   const P = "/api/projects";
 
   const access = (req: Req, reply: FastifyReply, projectId: string, action: ProjectAction) =>
@@ -255,11 +256,53 @@ export function registerProjectRoutes({ app, db, relay, opts }: AppContext) {
     return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
   });
 
+  // Runs a step that failed, timed out or was cancelled again. A step of the
+  // lifecycle is the stage's to repeat: it resumes the blocked project (the
+  // same as "Continuar"). A step sent by hand runs again as a new attempt.
+  app.post<StepParams>(`${P}/:projectId/steps/:stepId/retry`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const s = await stepOf(req, reply, req.params.projectId, req.params.stepId, "run_steps");
+    if (!s) return;
+    if (!FINAL_STATES.includes(s.state) || s.state === "succeeded") return reply.code(409).send({ error: "só um passo que falhou, esgotou o tempo ou foi cancelado roda de novo" });
+    if (s.stage) {
+      if (!(await access(req, reply, s.projectId, "manage_project"))) return;
+      try {
+        await engine.resume(s.projectId, req.user.id);
+      } catch (e) {
+        if (e instanceof EngineError) return reply.code(409).send({ error: "o ciclo de vida já seguiu adiante: esta etapa não está parada" });
+        throw e;
+      }
+      return { resumed: true };
+    }
+    const id = await db.tx(s.projectId, async (c) => {
+      const machines = (
+        await c.query(
+          `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+            WHERE mp.project_id = $1 AND m.revoked_at IS NULL`,
+          [s.projectId],
+        )
+      ).rows.map((r) => r.id as string);
+      const machineId = machines.includes(s.machineId) ? s.machineId : (machines.find((m) => relay.isOnline(m)) ?? machines[0]);
+      if (!machineId) return null;
+      const newId = (
+        await c.query(
+          "INSERT INTO steps(project_id, machine_id, type, input, attempt, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+          [s.projectId, machineId, s.type, JSON.stringify(s.input ?? {}), s.attempt + 1, req.user.id],
+        )
+      ).rows[0].id as string;
+      await audit(c, s.projectId, "step.retried", { userId: req.user.id, target: newId, detail: { from: s.stepId, attempt: s.attempt + 1 } });
+      return newId;
+    });
+    if (!id) return reply.code(409).send({ error: "nenhuma máquina atribuída a este projeto" });
+    await relay.dispatch(s.projectId, id);
+    return reply.code(201).send(await db.tx(s.projectId, (c) => loadStep(c, id)));
+  });
+
   app.post<StepParams>(`${P}/:projectId/steps/:stepId/cancel`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const s = await stepOf(req, reply, req.params.projectId, req.params.stepId, "run_steps");
     if (!s) return;
-    await relay.cancel(s.projectId, s.stepId);
+    await relay.cancel(s.projectId, s.stepId, req.user.name || req.user.email);
     await db.tx(s.projectId, (c) => audit(c, s.projectId, "step.cancel_requested", { userId: req.user.id, target: s.stepId }));
     return { ok: true };
   });

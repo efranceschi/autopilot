@@ -80,7 +80,14 @@ export const AgentAuth = z.object({
   signature: z.string().min(1),
 });
 
-export const AgentHeartbeat = z.object({ type: z.literal("heartbeat"), runningCalls: z.number().int().min(0).default(0) });
+export const AgentHeartbeat = z.object({
+  type: z.literal("heartbeat"),
+  runningCalls: z.number().int().min(0).default(0),
+  /** Calls still running on the machine; the server cancels those it does not know (it restarted, or gave up on them). */
+  calls: z.array(Id).max(1000).nullish(),
+  /** Background commands still running, with the step that started each; the server stops those of finished steps. */
+  jobs: z.array(z.object({ jobId: Id, stepId: Id.nullable() })).max(1000).nullish(),
+});
 
 /** Output of a running command, as it comes. */
 export const ToolOutput = z.object({

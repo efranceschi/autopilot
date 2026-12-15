@@ -13,7 +13,7 @@ const ISSUE = { open: "na fila", scheduled: "agendada", done: "resolvida", rejec
 const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
 const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
 const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "baixa" };
-const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
+const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", timed_out: "tempo esgotado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
   ["overview", "Visão geral", "layers"], ["backlog", "Backlog", "list"], ["quality", "Qualidade", "gauge"],
   ["issues", "Issues", "bug"], ["activity", "Atividade", "activity"], ["settings", "Configurações", "settings"],
@@ -26,7 +26,7 @@ const TONE = {
   waiting: ["accent", "hand"], awaiting_approval: ["accent", "hand"], review: ["warning", "clock"], reviewing: ["warning", "clock"], qa: ["warning", "gauge"],
   failed: ["danger", "x-circle"], blocked: ["danger", "alert"], notpassed: ["danger", "x-circle"], rejected: ["muted", "minus-circle"],
   skipped: ["skip", "minus-circle"], pending: ["muted", "circle"], todo: ["muted", "circle"], planned: ["muted", "circle"], idle: ["muted", "circle"], queued: ["muted", "clock"],
-  open: ["muted", "circle"], scheduled: ["info", "clock"], cancelled: ["muted", "minus-circle"],
+  open: ["muted", "circle"], scheduled: ["info", "clock"], cancelled: ["muted", "minus-circle"], timed_out: ["warning", "clock"],
 };
 
 // ── State ──
@@ -932,6 +932,41 @@ function lastAction(s) {
   }
   return "Começando…";
 }
+const RETRYABLE = new Set(["failed", "cancelled", "timed_out"]);
+// "Rodar de novo": a step sent by hand runs again; a lifecycle step resumes its blocked stage.
+function retryButton(s) {
+  if (!canRunSteps() || !RETRYABLE.has(s.state)) return null;
+  if (s.stage) {
+    const l = state.lifecycle;
+    if (!canManage() || !l || l.project.engine !== "blocked") return null;
+    // Only the latest step of the stage: older ones were already superseded.
+    const newer = [...state.steps.values()].some((x) => x.stage === s.stage && new Date(x.createdAt) > new Date(s.createdAt));
+    if (newer) return null;
+  }
+  const b = btn("Rodar de novo", async () => {
+    await act(b, async () => {
+      const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/retry`);
+      if (r.stepId) { state.steps.set(r.stepId, r); state.openSteps.set(r.stepId, true); scheduleRender(); }
+      else await refreshLifecycle();
+    }, s.stage ? "Etapa retomada." : "Passo enviado de novo.");
+  }, { size: "sm", variant: "secondary", ic: "refresh" });
+  return b;
+}
+/** "Sem atividade há N min" on a running step whose log stopped moving (filled by the ticker). */
+const IDLE_MS = 10 * 60 * 1000;
+function idleWarning(s) {
+  const el = h("p", { class: "small idle-warn", "data-idle": s.stepId, role: "status", hidden: true });
+  updateIdle(el);
+  return el;
+}
+function updateIdle(el) {
+  const s = state.steps.get(el.dataset.idle);
+  if (!s || s.state !== "dispatched") { el.hidden = true; return; }
+  const last = s.events.length ? s.events[s.events.length - 1].at : s.createdAt;
+  const idle = Date.now() - new Date(last);
+  el.hidden = idle < IDLE_MS;
+  if (!el.hidden) el.replaceChildren(icon("alert", "icon-sm"), ` Sem atividade há ${elapsed(last)}. O comando pode estar travado: espere ou use Parar.`);
+}
 function stopButton(s) {
   if (!canRunSteps() || !isActive(s)) return null;
   const b = btn("Parar", async () => {
@@ -951,12 +986,16 @@ function nowRunning() {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
         h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }), h("span", { class: "grow" }), stopButton(s)),
-      h("p", { class: "small muted now-last", "data-last": s.stepId, text: lastAction(s) }),
+      h("p", { class: "small muted now-last", "data-last": s.stepId, text: s.state === "waiting" ? "Esperando sua resposta em Precisa de você. O tempo do passo está parado." : lastAction(s) }),
+      idleWarning(s),
       liveConsole(s, { tail: 200 })));
   }
   return c;
 }
-setInterval(() => { for (const el of document.querySelectorAll("[data-since]")) el.textContent = `há ${elapsed(el.dataset.since)}`; }, 1000);
+setInterval(() => {
+  for (const el of document.querySelectorAll("[data-since]")) el.textContent = `há ${elapsed(el.dataset.since)}`;
+  for (const el of document.querySelectorAll("[data-idle]")) updateIdle(el);
+}, 1000);
 
 // ── Tab: activity ──
 function tabActivity() {
@@ -966,12 +1005,14 @@ function tabActivity() {
   for (const s of steps.slice(0, 100)) {
     const out = s.output !== undefined ? (s.output && s.output.prd_markdown ? s.output.prd_markdown : JSON.stringify(s.output, null, 2)) : "";
     const details = [];
-    if (s.error) details.push(h("div", { class: "alert alert-danger" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "O passo falhou" }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }))));
-    details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), stopButton(s)), liveConsole(s, { tall: true })));
+    const errTitle = { timed_out: "O passo esgotou o tempo", cancelled: "O passo foi cancelado" }[s.state] || "O passo falhou";
+    if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }))));
+    details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), stopButton(s), retryButton(s)),
+      idleWarning(s), liveConsole(s, { tall: true })));
     if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Saída" }), codeBlock(out)));
     const took = isActive(s) ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
     const summary = h("span", { class: "row grow" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
-      h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took);
+      h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, s.attempt > 1 ? h("span", { class: "badge badge-muted", text: `tentativa ${s.attempt}` }) : null);
     // Running steps open by themselves; what the reader opens or closes stays so across live updates.
     const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : isActive(s);
     const d = disclosure(summary, details, { open });

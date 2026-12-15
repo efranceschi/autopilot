@@ -14,7 +14,7 @@ import {
 } from "@auto-pilot/protocol";
 import { STEP_LIMITS } from "./lifecycle/flow.js";
 import type { Db } from "./db/db.js";
-import { FINAL_STATES, audit, loadStep, type PublicStep } from "./steps-repo.js";
+import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from "./steps-repo.js";
 import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
@@ -52,6 +52,48 @@ export interface RelayOptions {
   maxConcurrentSteps?: number;
   /** How long a call waits for its machine to come back before it fails. */
   reconnectGraceMs?: number;
+  /** How long a question or permission waits for a person before the step times out (default 24 h). */
+  askTimeoutMs?: number;
+}
+
+/**
+ * A step's time limit. It runs only while the step works: it stops while the
+ * step waits for a person, so a slow answer does not eat the step's time.
+ */
+export class StepClock {
+  private left: number;
+  private since: number | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private paused = 0;
+  constructor(
+    limitMs: number,
+    private readonly onExpire: () => void,
+  ) {
+    this.left = limitMs;
+    this.run();
+  }
+  private run() {
+    this.since = Date.now();
+    this.timer = setTimeout(this.onExpire, Math.max(0, this.left));
+  }
+  /** Stops the clock (nested: each pause needs its resume). */
+  pause() {
+    if (this.paused++ > 0 || this.since === null) return;
+    this.left -= Date.now() - this.since;
+    this.since = null;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+  resume() {
+    if (this.paused === 0 || --this.paused > 0) return;
+    this.run();
+  }
+  stop() {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.since = null;
+    this.paused = Number.POSITIVE_INFINITY;
+  }
 }
 
 interface Live {
@@ -73,6 +115,10 @@ interface RunningStep {
   machineId: string;
   attempt: number;
   abort: AbortController;
+  /** Why the step was stopped from outside its executor, when it was. */
+  stopped?: { status: "cancelled" | "timed_out"; reason: string };
+  /** Background commands this step started on its machine (stopped when it ends). */
+  jobs: Set<string>;
   asks: Map<string, (a: AskAnswer) => void>;
 }
 
@@ -107,6 +153,8 @@ export class Relay {
   private readonly offlineSince = new Map<string, number>();
   private readonly pending = new Map<string, PendingCall>();
   private readonly running = new Map<string, RunningStep>();
+  /** Background commands being stopped now. */
+  private readonly killing = new Set<string>();
   private readonly sweeper: NodeJS.Timeout;
   private readonly heartbeatSec: number;
   private readonly graceMs: number;
@@ -228,6 +276,7 @@ export class Relay {
     const l = this.live.get(machineId);
     if (!l) return;
     l.lastSeen = Date.now();
+    if (msg.type === "heartbeat") return this.reconcile(machineId, msg);
     if (msg.type === "tool.output") {
       const p = this.pending.get(msg.callId);
       if (p && p.machineId === machineId) p.onOutput?.(msg.stream, msg.chunk);
@@ -242,6 +291,26 @@ export class Relay {
     const parsed = TOOL_OPS[p.op].result.safeParse(msg.result);
     if (!parsed.success) return p.reject(new MachineError(`invalid answer from the machine for ${p.op}`));
     p.resolve(parsed.data);
+  }
+
+  /**
+   * What the machine says still runs there, against what this server waits for:
+   * calls nobody waits for (the server restarted, or gave up on them) are
+   * cancelled, and background commands of steps that ended are stopped.
+   */
+  private reconcile(machineId: string, hb: Extract<AgentMessage, { type: "heartbeat" }>) {
+    for (const callId of hb.calls ?? []) {
+      const p = this.pending.get(callId);
+      if (p && p.machineId === machineId) continue;
+      this.send(machineId, { type: "tool.cancel", callId });
+    }
+    for (const j of hb.jobs ?? []) {
+      if (!j.stepId || this.running.has(j.stepId) || this.killing.has(j.jobId)) continue;
+      this.killing.add(j.jobId);
+      void this.call(machineId, j.stepId, "job_kill", { jobId: j.jobId })
+        .catch(() => {})
+        .finally(() => this.killing.delete(j.jobId));
+    }
   }
 
   private sweep() {
@@ -300,6 +369,7 @@ export class Relay {
       };
       const timer = setTimeout(() => {
         done();
+        this.send(machineId, { type: "tool.cancel", callId }); // gave up on it: it must not keep running there
         reject(new MachineError(`no answer from the machine for ${op}`));
       }, limit);
       this.pending.set(callId, {
@@ -315,8 +385,23 @@ export class Relay {
     });
   }
 
-  machine(machineId: string, stepId: string | null): Machine {
-    return { id: machineId, call: (op, args, opts) => this.call(machineId, stepId, op, args, opts) };
+  /** A machine as one step sees it; background commands it starts are noted in `jobs`. */
+  machine(machineId: string, stepId: string | null, jobs?: Set<string>): Machine {
+    return {
+      id: machineId,
+      call: async (op, args, opts) => {
+        const res = await this.call(machineId, stepId, op, args, opts);
+        if (jobs && op === "exec") {
+          const jobId = (res as { jobId?: string }).jobId;
+          if (jobId) jobs.add(jobId);
+        }
+        if (jobs && (op === "job_kill" || op === "job_output")) {
+          const a = args as { jobId: string };
+          if (op === "job_kill" || !(res as { running?: boolean }).running) jobs.delete(a.jobId);
+        }
+        return res;
+      },
+    };
   }
 
   // ---- steps ---------------------------------------------------------------
@@ -338,7 +423,12 @@ export class Relay {
   }
 
   private async runStep(projectId: string, s: PublicStep) {
-    const r: RunningStep = { projectId, machineId: s.machineId, attempt: s.attempt, abort: new AbortController(), asks: new Map() };
+    const r: RunningStep = { projectId, machineId: s.machineId, attempt: s.attempt, abort: new AbortController(), asks: new Map(), jobs: new Set() };
+    const stop = (status: "cancelled" | "timed_out", reason: string) => {
+      if (r.abort.signal.aborted) return;
+      r.stopped = { status, reason };
+      r.abort.abort();
+    };
     this.running.set(s.stepId, r);
     let seq = 0;
     let writes = Promise.resolve();
@@ -379,19 +469,40 @@ export class Relay {
       if (pending && !flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
     };
     const limits = STEP_LIMITS[s.type] ?? { maxTurns: 30, timeoutSec: 1800 };
-    const timer = setTimeout(() => r.abort.abort(), limits.timeoutSec * 1000);
-    let result: { status: "succeeded" | "failed" | "cancelled"; output?: unknown; error?: string; usage?: unknown };
+    const clock = new StepClock(limits.timeoutSec * 1000, () => stop("timed_out", `tempo esgotado: o passo passou de ${fmtDuration(limits.timeoutSec * 1000)} trabalhando`));
+    const askLimit = this.opts.askTimeoutMs ?? 24 * 3600_000;
+    let result: { status: FinalState; output?: unknown; error?: string; usage?: unknown };
     await this.slots.acquire();
     try {
       const executor = this.opts.executors[s.type as StepType];
       if (!executor) throw new Error(`step type ${s.type} is not enabled on this server`);
-      const machine = this.machine(s.machineId, s.stepId);
+      const machine = this.machine(s.machineId, s.stepId, r.jobs);
       const ws = await machine.call("workspace", { projectKey: s.projectKey }, { signal: r.abort.signal });
       const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string }) =>
         new Promise<AskAnswer>((resolveAsk, rejectAsk) => {
           const askId = `ask_${randomUUID()}`;
-          r.asks.set(askId, resolveAsk);
-          r.abort.signal.addEventListener("abort", () => rejectAsk(new Error("step cancelled")), { once: true });
+          // While a person is asked, the step's clock stops; the question has its own deadline.
+          clock.pause();
+          const deadline = setTimeout(
+            () => stop("timed_out", `${kind === "question" ? "pergunta" : "pedido de permissão"} sem resposta em ${fmtDuration(askLimit)}`),
+            askLimit,
+          );
+          const settle = () => {
+            clearTimeout(deadline);
+            clock.resume();
+          };
+          r.asks.set(askId, (a) => {
+            settle();
+            resolveAsk(a);
+          });
+          r.abort.signal.addEventListener(
+            "abort",
+            () => {
+              settle();
+              rejectAsk(new Error(r.stopped?.reason ?? "step cancelled"));
+            },
+            { once: true },
+          );
           void record(() => this.recordAsk(projectId, s.stepId, askId, kind, extra));
         });
       const ctx: StepContext = {
@@ -412,14 +523,18 @@ export class Relay {
       const out = await executor(ctx);
       result = { status: "succeeded", output: out.output, usage: out.usage };
     } catch (e) {
-      result = { status: r.abort.signal.aborted ? "cancelled" : "failed", error: (e as Error).message, usage: (e as { usage?: unknown }).usage };
+      const usage = (e as { usage?: unknown }).usage;
+      if (r.stopped) result = { status: r.stopped.status, error: r.stopped.reason, usage };
+      else result = { status: r.abort.signal.aborted ? "cancelled" : "failed", error: (e as Error).message, usage };
       // Also in the server's own log, so a failure on a remote machine shows up where the operator looks.
       console.error(`step ${s.stepId} (${s.type}, project ${s.projectKey}, machine ${s.machineId}) ${result.status}: ${result.error}`);
     } finally {
-      clearTimeout(timer);
+      clock.stop();
       flush();
       this.slots.release();
     }
+    // Background commands do not outlive their step.
+    for (const jobId of r.jobs) void this.call(s.machineId, s.stepId, "job_kill", { jobId }).catch(() => {});
     await writes;
     this.running.delete(s.stepId);
     if (this.closed) return; // shutting down: the step is failed at the next start
@@ -470,7 +585,7 @@ export class Relay {
     projectId: string,
     machineId: string,
     stepId: string,
-    r: { status: "succeeded" | "failed" | "cancelled"; output?: unknown; error?: string; usage?: unknown },
+    r: { status: FinalState; output?: unknown; error?: string; usage?: unknown },
   ) {
     const step = await this.write(projectId, stepId, async (c) => {
       await c.query("UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, finished_at = now() WHERE id = $1", [
@@ -515,10 +630,14 @@ export class Relay {
     return true;
   }
 
-  async cancel(projectId: string, stepId: string) {
+  async cancel(projectId: string, stepId: string, by = "uma pessoa") {
     const s = await this.db.tx(projectId, (c) => loadStep(c, stepId));
     if (!s) return false;
-    this.running.get(stepId)?.abort.abort();
+    const r = this.running.get(stepId);
+    if (r && !r.abort.signal.aborted) {
+      r.stopped = { status: "cancelled", reason: `cancelado por ${by}` };
+      r.abort.abort();
+    }
     return true;
   }
 
@@ -536,4 +655,12 @@ function verifySignature(publicKey: string, nonce: string, signature: string) {
   } catch {
     return false;
   }
+}
+
+/** "30 min", "4 h", "24 h", "90 s". */
+export function fmtDuration(ms: number) {
+  const sec = Math.round(ms / 1000);
+  if (sec < 120) return `${sec} s`;
+  if (sec < 7200) return `${Math.round(sec / 60)} min`;
+  return `${Math.round(sec / 3600)} h`;
 }
