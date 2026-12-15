@@ -362,10 +362,13 @@ export class Relay {
         askQuestions: (questions) => ask("question", { questions }),
         askPermission: async (tool, detail) => (await ask("permission", { tool, detail })).allow === true,
       };
+      ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);
       result = { status: "succeeded", output: out.output, usage: out.usage };
     } catch (e) {
       result = { status: r.abort.signal.aborted ? "cancelled" : "failed", error: (e as Error).message, usage: (e as { usage?: unknown }).usage };
+      // Also in the server's own log, so a failure on a remote machine shows up where the operator looks.
+      console.error(`step ${s.stepId} (${s.type}, project ${s.projectKey}, machine ${s.machineId}) ${result.status}: ${result.error}`);
     } finally {
       clearTimeout(timer);
       this.slots.release();

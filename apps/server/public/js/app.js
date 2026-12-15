@@ -855,7 +855,7 @@ function tabActivity() {
     const log = s.events.map((e) => `[${e.kind}] ${e.text}`).join("\n");
     const out = s.output !== undefined ? (s.output && s.output.prd_markdown ? s.output.prd_markdown : JSON.stringify(s.output, null, 2)) : "";
     const details = [];
-    if (s.error) details.push(h("div", { class: "alert alert-danger" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "O passo falhou" }), h("span", { class: "small mono", text: s.error }))));
+    if (s.error) details.push(h("div", { class: "alert alert-danger" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "O passo falhou" }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }))));
     if (log) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Log" }), codeBlock(log, { copy: false, log: true })));
     if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Saída" }), codeBlock(out)));
     const summary = h("span", { class: "row grow" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "mono small", text: s.type }),

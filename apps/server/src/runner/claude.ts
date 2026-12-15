@@ -47,11 +47,44 @@ export function systemPrompt(root: string, platform: string, instructions: strin
     .join("\n\n");
 }
 
+/**
+ * The JSON Schema Claude Code takes for the structured output. Zod writes a
+ * `$schema` of draft 2020-12, which Claude Code's validator does not know
+ * ("--json-schema is not a valid JSON Schema: no schema with key or ref ..."),
+ * so the process exits before the run starts. The draft key is left out.
+ */
+export function outputSchema(output: z.ZodType) {
+  const { $schema: _draft, ...schema } = z.toJSONSchema(output) as Record<string, unknown>;
+  return schema;
+}
+
+/** One line for the step log of what a tool was called with (long values cut). */
+export function toolSummary(name: string, input: unknown) {
+  if (!input || typeof input !== "object") return name;
+  const o = input as Record<string, unknown>;
+  const main = o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.description ?? o.prompt;
+  if (typeof main !== "string") return name;
+  const line = main.replace(/\s+/g, " ").trim();
+  return `${name}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
+}
+
+function resultText(content: unknown) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((c) => (c && typeof c === "object" && "text" in c ? String(c.text) : "")).join("\n");
+  return "";
+}
+
 /** Runs Claude with a structured output and returns it validated. */
 export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodType, o: ClaudeRunOptions) {
   const abortController = new AbortController();
   ctx.signal.addEventListener("abort", () => abortController.abort(), { once: true });
   ctx.emit("status", "starting Claude");
+  // Claude Code's own stderr: startup errors, crashes and warnings land here.
+  let stderrTail = "";
+  const stderr = (data: string) => {
+    stderrTail = (stderrTail + data).slice(-4000);
+    for (const line of data.split("\n")) if (line.trim()) ctx.emit("log", `[claude stderr] ${line.trimEnd()}`);
+  };
   const root = o.cwd ?? ctx.cwd;
   const state = new RunState(root);
   const { server } = remoteTools(ctx, state, o.tools);
@@ -72,24 +105,52 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         mcpServers: { [server.name]: server },
         strictMcpConfig: true,
         canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
-        outputFormat: { type: "json_schema", schema: z.toJSONSchema(output) as Record<string, unknown> },
+        outputFormat: { type: "json_schema", schema: outputSchema(output) },
+        stderr,
         settingSources: [],
         systemPrompt: systemPrompt(root, platform, await projectInstructions(ctx, root)),
       },
     });
-    for await (const msg of run) {
-      if (msg.type === "assistant") {
-        for (const block of msg.message.content) {
-          if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", block.text);
-          if (block.type === "tool_use") ctx.emit("tool_use", block.name);
+    try {
+      for await (const msg of run) {
+        if (msg.type === "system" && msg.subtype === "init") {
+          const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
+          ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);
+          for (const m of msg.mcp_servers) if (m.status !== "connected") ctx.emit("log", `MCP server ${m.name} is ${m.status}: the remote tools may be missing`);
+        } else if (msg.type === "system" && msg.subtype === "api_retry") {
+          const why = msg.no_response ? `no response in ${msg.no_response.waited_ms} ms` : `HTTP ${msg.error_status ?? "?"} ${msg.error ?? ""}`;
+          ctx.emit("log", `API call failed (${why}); retry ${msg.attempt}/${msg.max_retries} in ${Math.round(msg.retry_delay_ms / 1000)} s`);
+        } else if (msg.type === "assistant") {
+          if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
+          for (const block of msg.message.content) {
+            if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", block.text);
+            if (block.type === "tool_use") ctx.emit("tool_use", toolSummary(block.name, block.input));
+          }
+        } else if (msg.type === "user" && Array.isArray(msg.message.content)) {
+          for (const block of msg.message.content) {
+            if (block.type === "tool_result" && block.is_error) ctx.emit("log", `tool failed: ${resultText(block.content).slice(0, 2000)}`);
+          }
+        } else if (msg.type === "result") {
+          const usage = { costUsd: msg.total_cost_usd, durationMs: msg.duration_ms, turns: msg.num_turns };
+          ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, US$ ${msg.total_cost_usd.toFixed(4)}`);
+          if (msg.subtype !== "success") {
+            const detail = msg.errors?.length ? `: ${msg.errors.join("; ")}` : "";
+            for (const d of msg.permission_denials ?? []) ctx.emit("log", `permission denied: ${toolSummary(d.tool_name, d.tool_input)}`);
+            throw Object.assign(new Error(`Claude run ended with ${msg.subtype}${detail}`), { usage });
+          }
+          const parsed = output.safeParse(msg.structured_output);
+          if (!parsed.success) {
+            ctx.emit("log", `structured output: ${JSON.stringify(msg.structured_output ?? null).slice(0, 2000)}`);
+            throw Object.assign(new Error(`structured output invalid: ${parsed.error.issues[0]?.message ?? ""}`), { usage });
+          }
+          return { output: parsed.data as Record<string, unknown>, usage };
         }
-      } else if (msg.type === "result") {
-        const usage = { costUsd: msg.total_cost_usd, durationMs: msg.duration_ms, turns: msg.num_turns };
-        if (msg.subtype !== "success") throw Object.assign(new Error(`Claude run ended with ${msg.subtype}`), { usage });
-        const parsed = output.safeParse(msg.structured_output);
-        if (!parsed.success) throw Object.assign(new Error(`structured output invalid: ${parsed.error.issues[0]?.message ?? ""}`), { usage });
-        return { output: parsed.data as Record<string, unknown>, usage };
       }
+    } catch (e) {
+      // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
+      const err = e as Error;
+      if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;
+      throw err;
     }
     throw new Error("Claude run ended without a result");
   } finally {
