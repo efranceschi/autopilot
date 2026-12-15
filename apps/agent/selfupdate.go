@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ var httpClient = &http.Client{Timeout: 10 * time.Minute}
 // and checks it against the hash the server publishes. Returns its path and hash.
 func fetchAgent(server, dir string) (path, sum string, err error) {
 	base := fmt.Sprintf("%s/agent/download/%s/%s", strings.TrimRight(server, "/"), runtime.GOOS, runtime.GOARCH)
-	want, err := get(base+".sha256", 4096)
+	want, err := getWaiting(base+".sha256", 4096)
 	if err != nil {
 		return "", "", err
 	}
@@ -53,6 +54,32 @@ func fetchAgent(server, dir string) (path, sum string, err error) {
 	return path, wantSum, nil
 }
 
+// Right after a merge the server may still wait for the new version to be
+// published: it answers 503 "sendo publicada" with Retry-After. Wait for it.
+var (
+	publishTries = 20
+	sleep        = time.Sleep
+)
+
+type pendingError struct{ wait time.Duration }
+
+func (pendingError) Error() string { return "a versão nova do agente ainda está sendo publicada" }
+
+func getWaiting(url string, limit int64) ([]byte, error) {
+	for i := 1; ; i++ {
+		body, err := get(url, limit)
+		var p pendingError
+		if !errors.As(err, &p) || i > publishTries {
+			if errors.As(err, &p) {
+				return nil, fmt.Errorf("%w há mais de %d tentativas; veja o workflow \"Agent binaries\" do repositório", err, publishTries)
+			}
+			return body, err
+		}
+		say("A versão nova do agente ainda está sendo publicada; tentando de novo em %s (%d/%d)", p.wait, i, publishTries)
+		sleep(p.wait)
+	}
+}
+
 func get(url string, limit int64) ([]byte, error) {
 	res, err := httpClient.Get(url)
 	if err != nil {
@@ -62,6 +89,13 @@ func get(url string, limit int64) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return nil, err
+	}
+	if res.StatusCode == http.StatusServiceUnavailable && strings.Contains(string(body), "sendo publicada") {
+		wait := 30 * time.Second
+		if n, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && n > 0 && n <= 300 {
+			wait = time.Duration(n) * time.Second
+		}
+		return nil, pendingError{wait}
 	}
 	if res.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(body))

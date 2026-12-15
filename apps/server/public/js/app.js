@@ -641,7 +641,8 @@ function tabOverview(l) {
   const pid = state.project.id, pr = l.project;
   // What runs right now comes first, also before the lifecycle starts (a diagnostic step).
   const now = nowRunning();
-  const withNow = (x) => [now, x].filter(Boolean);
+  const queue = queueCard();
+  const withNow = (x) => [queue, now, x].filter(Boolean);
   if (pr.engine === "idle") {
     if (!canManage()) return withNow(card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Um Product Owner ou administrador descreve a ideia e inicia a concepção.")));
     const idea = h("textarea", { class: "textarea", rows: 6, required: true, minLength: 10 });
@@ -658,6 +659,7 @@ function tabOverview(l) {
       h("div", {}, submit)));
   }
   const out = [];
+  if (queue) out.push(queue);
   if (now) out.push(now);
   // Stage tracks: current phase open, others behind a disclosure.
   const phases = ["conception", "planning"];
@@ -861,6 +863,9 @@ function tabIssues(l) {
 // commands print on the machine, appended line by line without redrawing the page.
 const ACTIVE = new Set(["dispatched", "running", "waiting"]);
 const isActive = (s) => ACTIVE.has(s.state);
+/** Waiting to start: its machine is away, or this server has no free place yet. */
+const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line));
+const STUCK_MS = 5 * 60 * 1000;
 const STEP_TYPE = { echo: "Teste de conexão", write_prd: "Escrever PRD", interview: "Entrevista", write_artifact: "Escrever documento", review_artifact: "Revisar documento", write_plan: "Escrever plano", implement_task: "Implementar tarefa", qa_gate: "Gate de qualidade", release_review: "Revisão da release", finalize_release: "Publicar release", deploy_release: "Deploy" };
 const stepLabel = (s) => STEP_TYPE[s.type] || s.type;
 const elapsed = (from, to) => {
@@ -968,16 +973,87 @@ function updateIdle(el) {
   if (!el.hidden) el.replaceChildren(icon("alert", "icon-sm"), ` Sem atividade há ${elapsed(last)}. O comando pode estar travado: espere ou use Parar.`);
 }
 function stopButton(s) {
-  if (!canRunSteps() || !isActive(s)) return null;
+  if (!canRunSteps() || !(isActive(s) || s.state === "queued")) return null;
   const b = btn("Parar", async () => {
     if (!(await confirmDialog({ title: "Parar este passo?", text: `${stepLabel(s)} será cancelado na máquina. O comando em andamento é interrompido.`, ok: "Parar" }))) return;
     await act(b, () => api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/cancel`), "Pedido de parada enviado.");
   }, { size: "sm", variant: "secondary", ic: "x" });
   return b;
 }
+// ── Queue ──
+// Why a step has not started, in words, and whether the person needs to look at the agent at all.
+function waitReason(s) {
+  const host = (s.machine && s.machine.hostname) || "atribuída";
+  const live = s.live || {};
+  if (s.machine && s.machine.revoked) return { tone: "danger", agent: false, text: `A máquina ${host} foi revogada. Mova o passo para outra máquina do projeto ou cancele.` };
+  if (live.line) return { tone: "info", agent: false, text: `Esperando vaga no servidor: ${live.line.running} de ${live.line.capacity} passos rodando agora; este é o ${live.line.position}º da fila. Nada a fazer na máquina: ele começa sozinho.` };
+  if (s.state === "queued" && !live.machineOnline) {
+    const since = live.machineOfflineSince || (s.machine && s.machine.lastSeen);
+    return { tone: "warning", agent: true, text: `A máquina ${host} está offline${since ? ` desde ${fmtDate(since)}` : ""}. O passo começa assim que ela voltar. Confira se o agente está rodando nela (autopilot-agent status) ou mova o passo para outra máquina.` };
+  }
+  return { tone: "info", agent: false, text: "Começando…" };
+}
+let machinesCache = null;
+function projectMachines(pid) {
+  if (!machinesCache || machinesCache.pid !== pid || Date.now() - machinesCache.at > 15000)
+    machinesCache = { pid, at: Date.now(), list: api("GET", `/api/projects/${pid}/machines`).catch(() => []) };
+  return machinesCache.list;
+}
+function queueActions(s) {
+  if (!canRunSteps()) return null;
+  const row = h("div", { class: "row" });
+  const prio = btn("Priorizar", () => act(prio, async () => {
+    const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/prioritize`);
+    state.steps.set(r.stepId, r); scheduleRender();
+  }, "Passo movido para o início da fila."), { size: "sm", variant: "secondary", ic: "play" });
+  row.append(prio);
+  if (s.state === "queued") {
+    const sel = h("select", { class: "select select-sm", "aria-label": "Mover para a máquina" }, h("option", { value: "", text: "Mover para…" }));
+    sel.disabled = true;
+    projectMachines(s.projectId).then((ms) => {
+      for (const m of ms.filter((x) => x.id !== s.machineId)) sel.append(h("option", { value: m.id, text: `${m.hostname}${m.online ? " (online)" : " (offline)"}` }));
+      sel.disabled = sel.options.length <= 1;
+      if (sel.disabled) sel.title = "Não há outra máquina atribuída a este projeto";
+    });
+    sel.addEventListener("change", async () => {
+      if (!sel.value) return;
+      const target = sel.options[sel.selectedIndex].text;
+      const ok = await confirmDialog({ title: "Mover o passo de máquina?", text: `${stepLabel(s)} vai rodar em ${target}. Os arquivos do projeto naquela máquina precisam estar em dia (o workspace de cada máquina é dela).`, ok: "Mover" });
+      if (!ok) { sel.value = ""; return; }
+      await act(sel, async () => {
+        const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/reassign`, { machineId: sel.value });
+        state.steps.set(r.stepId, r); scheduleRender();
+      }, "Passo movido.");
+    });
+    row.append(sel);
+  }
+  row.append(stopButton(s) || "");
+  return row;
+}
+// The overview card: steps that have not started yet, why, for how long, and what can be done from here.
+function queueCard() {
+  const waiting = [...state.steps.values()].filter(inQueue).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  if (!waiting.length) return null;
+  const stuck = waiting.some((s) => Date.now() - new Date(s.createdAt) > STUCK_MS);
+  const c = card({ class: `queue${stuck ? " queue-stuck" : ""}` }, cardHead(h("h2", { class: "row" }, icon("clock"), `Na fila (${waiting.length})`),
+    stuck ? h("span", { class: "badge badge-warning", text: "parado há mais de 5 min" }) : null));
+  const list = h("ul", { class: "list" });
+  for (const s of waiting.slice(0, 10)) {
+    const why = waitReason(s);
+    const old = Date.now() - new Date(s.createdAt) > STUCK_MS;
+    list.append(h("li", { class: "stack-sm", style: "display:block;padding:var(--space-3) 0" },
+      h("div", { class: "row" }, badge(s.state === "queued" ? "queued" : "pending", s.state === "queued" ? "na fila da máquina" : "na fila do servidor"),
+        h("strong", { text: stepLabel(s) }), h("span", { class: `xs ${old ? "text-warning" : "muted"}`, "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` })),
+      h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }),
+      queueActions(s)));
+  }
+  c.append(list);
+  return c;
+}
+
 // The overview card: what runs right now, with the end of its console.
 function nowRunning() {
-  const active = [...state.steps.values()].filter(isActive).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
   const pid = state.project.id;
   const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), "Executando agora"),
@@ -1007,14 +1083,15 @@ function tabActivity() {
     const details = [];
     const errTitle = { timed_out: "O passo esgotou o tempo", cancelled: "O passo foi cancelado" }[s.state] || "O passo falhou";
     if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }))));
-    details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), stopButton(s), retryButton(s)),
+    if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
+    details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
       idleWarning(s), liveConsole(s, { tall: true })));
     if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Saída" }), codeBlock(out)));
-    const took = isActive(s) ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
-    const summary = h("span", { class: "row grow" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
+    const took = isActive(s) || s.state === "queued" ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
+    const summary = h("span", { class: "row grow" }, inQueue(s) && s.state !== "queued" ? badge("queued", "na fila do servidor") : badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
       h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, s.attempt > 1 ? h("span", { class: "badge badge-muted", text: `tentativa ${s.attempt}` }) : null);
     // Running steps open by themselves; what the reader opens or closes stays so across live updates.
-    const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : isActive(s);
+    const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : isActive(s) || s.state === "queued";
     const d = disclosure(summary, details, { open });
     d.addEventListener("toggle", () => state.openSteps.set(s.stepId, d.open));
     list.append(h("li", { style: "display:block" }, d));

@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AgentBinaries } from "../src/routes/agent-install.js";
+import { AgentBinaries, PendingReleaseError } from "../src/routes/agent-install.js";
 
 describe("agent binaries without Go", () => {
   let srv: Server;
@@ -42,9 +42,21 @@ describe("agent binaries without Go", () => {
     await expect(bins.get("linux", "amd64")).rejects.toThrow(/não confere/);
   });
 
-  it("says what to do when nothing is available", async () => {
+  it("tells the version is still being published, and serves it once it is", async () => {
     const bins = new AgentBinaries({ buildDir: mkdtempSync(join(tmpdir(), "ap-bins-")), releasesUrl: url });
     files.clear();
-    await expect(bins.get("darwin", "arm64")).rejects.toThrow(/Go não está instalado.*ainda não existe.*pnpm build:agent/s);
+    await expect(bins.get("darwin", "arm64")).rejects.toThrow(/ainda está sendo publicada.*Agent binaries/s);
+    await expect(bins.get("darwin", "arm64")).rejects.toBeInstanceOf(PendingReleaseError);
+    // Published a moment later: the next request gets it (a failure is not cached).
+    const hash = bins.version().split("+")[1];
+    const bin = Buffer.from("publicado");
+    files.set(`/releases/agent-${hash}/SHA256SUMS`, Buffer.from(`${createHash("sha256").update(bin).digest("hex")}  autopilot-agent-darwin-arm64\n`));
+    files.set(`/releases/agent-${hash}/autopilot-agent-darwin-arm64`, bin);
+    expect(readFileSync((await bins.get("darwin", "arm64")).path, "utf8")).toBe("publicado");
+  });
+
+  it("says what to do when the download fails otherwise", async () => {
+    const bins = new AgentBinaries({ buildDir: mkdtempSync(join(tmpdir(), "ap-bins-")), releasesUrl: "http://127.0.0.1:9/nada" });
+    await expect(bins.get("darwin", "amd64")).rejects.toThrow(/Go não está instalado.*pnpm build:agent/s);
   });
 });

@@ -119,26 +119,63 @@ interface RunningStep {
   stopped?: { status: "cancelled" | "timed_out"; reason: string };
   /** Background commands this step started on its machine (stopped when it ends). */
   jobs: Set<string>;
+  /** Waiting for a place on this server (more steps than it runs at once). */
+  inLine?: boolean;
   asks: Map<string, (a: AskAnswer) => void>;
 }
 
-class Slots {
+/** Places for steps running at once on this server; the rest wait in line, by priority then arrival. */
+export class Slots {
   private free: number;
-  private readonly waiting: (() => void)[] = [];
-  constructor(n: number) {
-    this.free = n;
+  private seq = 0;
+  private readonly waiting: { stepId: string; priority: number; seq: number; go: () => void }[] = [];
+  constructor(readonly capacity: number) {
+    this.free = capacity;
   }
-  async acquire() {
-    if (this.free > 0) {
+  /** Waits for a place. Rejects if the signal aborts first (the step was cancelled in line). */
+  async acquire(stepId: string, priority = 0, signal?: AbortSignal) {
+    if (this.free > 0 && !this.waiting.length) {
       this.free--;
       return;
     }
-    await new Promise<void>((r) => this.waiting.push(r));
+    await new Promise<void>((resolve, reject) => {
+      const entry = { stepId, priority, seq: this.seq++, go: () => (signal?.removeEventListener("abort", onAbort), resolve()) };
+      const onAbort = () => {
+        const i = this.waiting.indexOf(entry);
+        if (i >= 0) this.waiting.splice(i, 1);
+        reject(new Error("cancelado na fila"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiting.push(entry);
+      this.sort();
+    });
   }
   release() {
     const next = this.waiting.shift();
-    if (next) next();
+    if (next) next.go();
     else this.free++;
+  }
+  /** 1-based place in line, or null when the step is not waiting. */
+  position(stepId: string) {
+    const i = this.waiting.findIndex((w) => w.stepId === stepId);
+    return i < 0 ? null : i + 1;
+  }
+  waitingIds() {
+    return this.waiting.map((w) => w.stepId);
+  }
+  get busy() {
+    return this.capacity - this.free;
+  }
+  /** Moves a waiting step ahead of the others. */
+  prioritize(stepId: string, priority: number) {
+    const w = this.waiting.find((x) => x.stepId === stepId);
+    if (!w) return false;
+    w.priority = priority;
+    this.sort();
+    return true;
+  }
+  private sort() {
+    this.waiting.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
   }
 }
 
@@ -158,7 +195,7 @@ export class Relay {
   private readonly sweeper: NodeJS.Timeout;
   private readonly heartbeatSec: number;
   private readonly graceMs: number;
-  private readonly slots: Slots;
+  readonly slots: Slots;
   readonly serverKey: string;
 
   constructor(
@@ -268,6 +305,7 @@ export class Relay {
       if (machineId && this.live.get(machineId)?.ws === ws) {
         this.live.delete(machineId);
         this.offlineSince.set(machineId, Date.now());
+        this.notifyMachineQueue(machineId);
       }
     });
   }
@@ -321,6 +359,7 @@ export class Relay {
         l.ws.terminate();
         this.live.delete(id);
         this.offlineSince.set(id, now);
+        this.notifyMachineQueue(id);
       }
     }
     // Calls to a machine that stayed away longer than the grace fail.
@@ -469,11 +508,25 @@ export class Relay {
       if (pending && !flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
     };
     const limits = STEP_LIMITS[s.type] ?? { maxTurns: 30, timeoutSec: 1800 };
-    const clock = new StepClock(limits.timeoutSec * 1000, () => stop("timed_out", `tempo esgotado: o passo passou de ${fmtDuration(limits.timeoutSec * 1000)} trabalhando`));
     const askLimit = this.opts.askTimeoutMs ?? 24 * 3600_000;
     let result: { status: FinalState; output?: unknown; error?: string; usage?: unknown };
-    await this.slots.acquire();
+    let acquired = false;
+    // The clock starts once the step has a place: waiting in line does not use its time.
+    let clock: StepClock | null = null;
     try {
+      const place = this.slots.acquire(s.stepId, s.priority ?? 0, r.abort.signal);
+      if (this.slots.position(s.stepId) !== null) {
+        r.inLine = true;
+        this.notifyLine();
+      }
+      await place;
+      acquired = true;
+      if (r.inLine) {
+        r.inLine = false;
+        this.notifyLine();
+      }
+      clock = new StepClock(limits.timeoutSec * 1000, () => stop("timed_out", `tempo esgotado: o passo passou de ${fmtDuration(limits.timeoutSec * 1000)} trabalhando`));
+      const theClock = clock;
       const executor = this.opts.executors[s.type as StepType];
       if (!executor) throw new Error(`step type ${s.type} is not enabled on this server`);
       const machine = this.machine(s.machineId, s.stepId, r.jobs);
@@ -482,14 +535,14 @@ export class Relay {
         new Promise<AskAnswer>((resolveAsk, rejectAsk) => {
           const askId = `ask_${randomUUID()}`;
           // While a person is asked, the step's clock stops; the question has its own deadline.
-          clock.pause();
+          theClock.pause();
           const deadline = setTimeout(
             () => stop("timed_out", `${kind === "question" ? "pergunta" : "pedido de permissão"} sem resposta em ${fmtDuration(askLimit)}`),
             askLimit,
           );
           const settle = () => {
             clearTimeout(deadline);
-            clock.resume();
+            theClock.resume();
           };
           r.asks.set(askId, (a) => {
             settle();
@@ -529,9 +582,11 @@ export class Relay {
       // Also in the server's own log, so a failure on a remote machine shows up where the operator looks.
       console.error(`step ${s.stepId} (${s.type}, project ${s.projectKey}, machine ${s.machineId}) ${result.status}: ${result.error}`);
     } finally {
-      clock.stop();
+      clock?.stop();
       flush();
-      this.slots.release();
+      if (acquired) this.slots.release();
+      r.inLine = false;
+      this.notifyLine(); // the others moved up
     }
     // Background commands do not outlive their step.
     for (const jobId of r.jobs) void this.call(s.machineId, s.stepId, "job_kill", { jobId }).catch(() => {});
@@ -630,9 +685,56 @@ export class Relay {
     return true;
   }
 
+  /** Where a waiting step stands now: is its machine online, and its place in this server's line. */
+  liveInfo(stepId: string, machineId: string) {
+    const position = this.slots.position(stepId);
+    return {
+      machineOnline: this.live.has(machineId),
+      /** Since when this server has not heard from the machine (null: online, or not seen since it started). */
+      machineOfflineSince: this.live.has(machineId) ? null : (this.offlineSince.get(machineId) ?? null),
+      line: position === null ? null : { position, running: this.slots.busy, capacity: this.slots.capacity },
+    };
+  }
+
+  /** Tells the pages again about every step waiting for a place (their positions changed). */
+  private notifyLine() {
+    for (const id of this.slots.waitingIds()) {
+      const r = this.running.get(id);
+      if (!r) continue;
+      void this.db
+        .tx(r.projectId, (c) => loadStep(c, id))
+        .then((st) => st && this.notify(st))
+        .catch(() => {});
+    }
+  }
+
+  /** Tells the pages about the steps queued for a machine (it came or went). */
+  private notifyMachineQueue(machineId: string) {
+    if (this.closed) return;
+    void this.db.pool
+      .query("SELECT id, project_id FROM machine_queued_steps($1)", [machineId])
+      .then(async (q) => {
+        for (const row of q.rows) {
+          const st = await this.db.tx(row.project_id, (c) => loadStep(c, row.id));
+          if (st) this.notify(st);
+        }
+      })
+      .catch(() => {});
+  }
+
+  /** Moves a step ahead: first in this server's line, and first when its machine comes back. */
+  prioritize(stepId: string, priority: number) {
+    if (this.slots.prioritize(stepId, priority)) this.notifyLine();
+  }
+
   async cancel(projectId: string, stepId: string, by = "uma pessoa") {
     const s = await this.db.tx(projectId, (c) => loadStep(c, stepId));
     if (!s) return false;
+    // Still queued (its machine is away): it never started, so it just ends.
+    if (s.state === "queued" && !this.running.has(stepId)) {
+      await this.recordResult(projectId, s.machineId, stepId, { status: "cancelled", error: `cancelado na fila por ${by}` });
+      return true;
+    }
     const r = this.running.get(stepId);
     if (r && !r.abort.signal.aborted) {
       r.stopped = { status: "cancelled", reason: `cancelado por ${by}` };

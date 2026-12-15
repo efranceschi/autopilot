@@ -6,7 +6,7 @@ import { EngineError } from "../lifecycle/engine.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
 import { canAdmin, canProject, type ProjectAction, type ProjectRole } from "../permissions.js";
-import { FINAL_STATES, audit, loadStep } from "../steps-repo.js";
+import { FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["product_owner", "approver", "developer", "viewer"]);
@@ -45,6 +45,11 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
 }
 
 export function registerProjectRoutes({ app, db, relay, engine, opts }: AppContext) {
+  /** A step as the pages see it: with where it stands now, if it waits. */
+  const loadStep = async (c: Client, stepId: string) => {
+    const st = await loadStepRow(c, stepId);
+    return st && { ...st, live: relay.liveInfo(st.stepId, st.machineId) };
+  };
   const P = "/api/projects";
 
   const access = (req: Req, reply: FastifyReply, projectId: string, action: ProjectAction) =>
@@ -296,6 +301,63 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     if (!id) return reply.code(409).send({ error: "nenhuma máquina atribuída a este projeto" });
     await relay.dispatch(s.projectId, id);
     return reply.code(201).send(await db.tx(s.projectId, (c) => loadStep(c, id)));
+  });
+
+  // A queued step goes to another machine of the project (its machine is away or gone).
+  app.post<StepParams>(`${P}/:projectId/steps/:stepId/reassign`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = z.object({ machineId: Uuid }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const s = await stepOf(req, reply, req.params.projectId, req.params.stepId, "run_steps");
+    if (!s) return;
+    if (s.state !== "queued") return reply.code(409).send({ error: "só um passo na fila de uma máquina muda de máquina" });
+    const moved = await db.tx(s.projectId, async (c) => {
+      const ok = await c.query(
+        `SELECT 1 FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+          WHERE mp.project_id = $1 AND m.id = $2 AND m.revoked_at IS NULL`,
+        [s.projectId, body.data.machineId],
+      );
+      if (!ok.rowCount) return "machine";
+      const r = await c.query("UPDATE steps SET machine_id = $2 WHERE id = $1 AND state = 'queued'", [s.stepId, body.data.machineId]);
+      if (!r.rowCount) return "state";
+      await audit(c, s.projectId, "step.reassigned", { userId: req.user.id, target: s.stepId, detail: { from: s.machineId, to: body.data.machineId } });
+      return "ok";
+    });
+    if (moved === "machine") return reply.code(409).send({ error: "essa máquina não está atribuída a este projeto" });
+    if (moved === "state") return reply.code(409).send({ error: "o passo já saiu da fila" });
+    await relay.dispatch(s.projectId, s.stepId);
+    return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
+  });
+
+  // Moves a waiting step ahead of the others (latest choice first).
+  app.post<StepParams>(`${P}/:projectId/steps/:stepId/prioritize`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const s = await stepOf(req, reply, req.params.projectId, req.params.stepId, "run_steps");
+    if (!s) return;
+    if (s.state !== "queued" && !s.live.line) return reply.code(409).send({ error: "só um passo esperando na fila pode ser priorizado" });
+    const priority = Math.floor(Date.now() / 1000);
+    await db.tx(s.projectId, async (c) => {
+      await c.query("UPDATE steps SET priority = $2 WHERE id = $1", [s.stepId, priority]);
+      await audit(c, s.projectId, "step.prioritized", { userId: req.user.id, target: s.stepId });
+    });
+    relay.prioritize(s.stepId, priority);
+    return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
+  });
+
+  // The machines of the project, for moving a step (any member may see them).
+  app.get<{ Params: { projectId: string } }>(`${P}/:projectId/machines`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!(await access(req, reply, req.params.projectId, "view"))) return;
+    const rows = await db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query(
+          `SELECT m.id, m.hostname, m.last_seen AS "lastSeen" FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+            WHERE mp.project_id = $1 AND m.revoked_at IS NULL ORDER BY m.hostname`,
+          [req.params.projectId],
+        )
+      ).rows,
+    );
+    return rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
   });
 
   app.post<StepParams>(`${P}/:projectId/steps/:stepId/cancel`, async (req, reply) => {
