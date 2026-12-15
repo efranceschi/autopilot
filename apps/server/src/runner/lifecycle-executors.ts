@@ -202,12 +202,15 @@ async function exportDoc(ctx: StepContext, name: string, content: string) {
 }
 
 /** Files Auto Pilot itself writes into a new workspace: they do not make a project "existing". */
-const OWN_FILES = new Set([".gitignore", ...["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`)]);
+const OWN_FILES = new Set(["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`));
+
+/** Hidden files and folders (.cache, .venv, .DS_Store...) and caches are not the project's code. */
+const isNoise = (rel: string) => rel.split("/").some((part) => part.startsWith(".") || part === "__pycache__");
 
 /**
  * Whether the workspace already has a project in it (brownfield): any file
- * other than what Auto Pilot writes itself (.git, node_modules and .autopilot
- * are skipped by the machine). An unreachable folder counts as new.
+ * other than what Auto Pilot writes itself and hidden files (.git, node_modules
+ * and .autopilot are skipped by the machine). An unreachable folder counts as new.
  */
 export async function hasExistingCode(ctx: Pick<StepContext, "machine" | "cwd" | "path" | "signal">) {
   try {
@@ -217,12 +220,13 @@ export async function hasExistingCode(ctx: Pick<StepContext, "machine" | "cwd" |
   }
 }
 
-/** Up to `limit` files of the folder that Auto Pilot did not write, relative to it ("/" separated). */
+/** Up to `limit` files of the folder that are the project's own, relative to it ("/" separated). */
 export async function projectFiles(ctx: Pick<StepContext, "machine" | "cwd" | "path" | "signal">, limit = 50) {
-  const r = await ctx.machine.call("glob", { pattern: "**/*", path: ctx.cwd, limit: limit + OWN_FILES.size }, { signal: ctx.signal });
+  // Hidden entries at the top are left out by the pattern, so a big .cache cannot fill the answer.
+  const r = await ctx.machine.call("glob", { pattern: "{[!.]*,[!.]*/**}", path: ctx.cwd, limit: 500 }, { signal: ctx.signal });
   return r.files
     .map((f: string) => ctx.path.relative(ctx.cwd, ctx.path.resolve(ctx.cwd, f)).split(ctx.path.sep).join("/"))
-    .filter((f: string) => !OWN_FILES.has(f))
+    .filter((f: string) => !OWN_FILES.has(f) && !isNoise(f))
     .slice(0, limit);
 }
 

@@ -46,6 +46,7 @@ describe("brownfield interview", () => {
     expect(await hasExistingCode(fakeCtx([".gitignore", "docs/brief.md", "docs/prd.md"]).ctx)).toBe(false);
     expect(await hasExistingCode(fakeCtx(["docs/brief.md", "package.json"]).ctx)).toBe(true);
     expect(await hasExistingCode(fakeCtx(["docs/manual.md"]).ctx)).toBe(true);
+    expect(await hasExistingCode(fakeCtx([".cache/pip/http-v2/a.body", ".env", "src/__pycache__/x.pyc", "lib/.DS_Store"]).ctx)).toBe(false);
     const broken = fakeCtx([]).ctx;
     broken.machine.call = async () => {
       throw new Error("offline");
