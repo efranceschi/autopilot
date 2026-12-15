@@ -5,7 +5,7 @@ import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepContext } from "../src/runner/executor.js";
 import { RunState, remoteTools } from "../src/runner/remote-tools.js";
-import { localMachine } from "./local-machine.js";
+import { agentBuilt, localMachine } from "./agent.js";
 
 function setup(extra = {}) {
   const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-tools-")));
@@ -28,7 +28,7 @@ function setup(extra = {}) {
   return { ws, state, call };
 }
 
-describe("remote tools", () => {
+describe.skipIf(!agentBuilt())("remote tools", () => {
   it("reads with line numbers, and edits or overwrites only what was read", async () => {
     const { ws, call } = setup();
     writeFileSync(join(ws, "a.txt"), "um\ndois\ntrês\n");

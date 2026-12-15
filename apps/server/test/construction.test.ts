@@ -6,10 +6,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { allowRoot } from "../../agent/src/config.js";
 import type { Executor } from "../src/runner/executor.js";
-import { pair } from "../../agent/src/pair.js";
-import { Tunnel } from "../../agent/src/tunnel.js";
+import { agentBuilt, pairAgent, pairOnly, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
@@ -65,12 +63,12 @@ const fakes: Record<string, Executor> = {
   },
 };
 
-describe.skipIf(!pgUp)("construction and releases", () => {
+describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client, approver: Client, po: Client;
   let machineId: string;
-  const tunnels: Tunnel[] = [];
+  const tunnels: AgentHandle[] = [];
 
   beforeAll(async () => {
     env = await freshDatabase();
@@ -88,9 +86,9 @@ describe.skipIf(!pgUp)("construction and releases", () => {
     po = p.c;
     (globalThis as any).ids = { approver: a.userId, po: p.userId };
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
-    const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
+    const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
-    const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
+    const tunnel = cfg;
     tunnels.push(tunnel);
     tunnel.start();
     await until(() => srv.relay.isOnline(machineId));

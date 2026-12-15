@@ -6,9 +6,7 @@ import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { allowRoot } from "../../agent/src/config.js";
-import { pair } from "../../agent/src/pair.js";
-import { Tunnel } from "../../agent/src/tunnel.js";
+import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import type { Executor } from "../src/runner/executor.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 
@@ -28,11 +26,11 @@ const echo: Executor = async (ctx) => {
   return { output: { stdout: r.stdout, streamed: out.join(""), refused } };
 };
 
-describe.skipIf(!pgUp)("remote execution", () => {
+describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client;
-  let tunnel: Tunnel;
+  let tunnel: AgentHandle;
   let root: string;
 
   beforeAll(async () => {
@@ -51,10 +49,10 @@ describe.skipIf(!pgUp)("remote execution", () => {
     const projectId = (await owner.post(`/api/projects`, { key: "notas", name: "Notas" })).body.id;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     root = realpathSync(mkdtempSync(join(tmpdir(), "ap-remote-")));
-    const cfg = allowRoot(await pair(srv.base, code), root);
-    expect(cfg.serverPublicKey).toBe(srv.relay.serverKey); // pinned at pairing
+    const cfg = await pairAgent(srv.base, code, root);
+    expect(cfg.config().serverPublicKey).toBe(srv.relay.serverKey); // pinned at pairing
     await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] });
-    tunnel = new Tunnel({ config: cfg, log: () => {}, auditFile: join(root, "audit.jsonl"), minBackoffMs: 50 });
+    tunnel = cfg;
     tunnel.start();
     await until(() => srv.relay.isOnline(cfg.agentId));
 
@@ -69,7 +67,7 @@ describe.skipIf(!pgUp)("remote execution", () => {
     expect(done.output.streamed).toContain("olá");
     expect(done.output.refused).toMatch(/outside the folders allowed/);
     expect(readFileSync(join(root, "notas", "nota.txt"), "utf8")).toBe("olá");
-    const audit = readFileSync(join(root, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const audit = readFileSync(join(cfg.home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(audit.map((a) => [a.op, a.ok])).toEqual([["workspace", true], ["write_file", true], ["exec", true], ["read_file", false]]);
   });
 });

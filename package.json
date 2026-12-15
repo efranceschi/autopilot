@@ -6,9 +6,10 @@
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "vitest run",
+    "test": "vitest run && cd apps/agent && go test ./...",
     "dev:server": "pnpm --filter @auto-pilot/server dev",
-    "agent": "pnpm --filter @auto-pilot/agent start"
+    "agent": "cd apps/agent && go run . ",
+    "build:agent": "tsx apps/server/src/build-agent.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

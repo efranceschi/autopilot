@@ -12,7 +12,7 @@ import type { StepEnvelope } from "@auto-pilot/protocol";
 import { constructionExecutors } from "../src/runner/construction-executors.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { isRiskyCommand } from "../src/runner/permissions.js";
-import { localMachine } from "./local-machine.js";
+import { agentBuilt, localMachine } from "./agent.js";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
@@ -55,7 +55,7 @@ const implInput = (key: string, files: string) => ({
   sources: [],
 });
 
-describe("construction executors (real git)", () => {
+describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
   it("builds tasks side by side in worktrees, integrates them, gates and publishes the release", async () => {
     const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
     mkdirSync(join(ws, "docs"));

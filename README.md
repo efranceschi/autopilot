@@ -14,7 +14,7 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 | --- | --- |
 | `packages/protocol` | Mensagens entre servidor e agente e as operações que a máquina executa, validadas com zod nos dois lados |
 | `apps/server` | API, Postgres com Row-Level Security, página web mínima, relay WebSocket das máquinas e o executor de passos (Claude Agent SDK com ferramentas remotas) |
-| `apps/agent` | `autopilot-agent`: pareamento, túnel só de saída e execução das operações pedidas, dentro da política da máquina. Não depende do Claude |
+| `apps/agent` | `autopilot-agent`, em Go (binário único, sem dependências na máquina): instalação com entrevista, pareamento, túnel só de saída e execução das operações pedidas, dentro da política da máquina. Não depende do Claude |
 
 O que já funciona:
 
@@ -49,7 +49,7 @@ O que já funciona:
 
 - **Reinício do servidor**: passos em andamento quando o servidor para não continuam; ao subir, ele os marca como falhos e o projeto espera *Continuar*. Uma máquina que cai no meio de uma operação tem 60 s para voltar.
 
-Ainda não: credencial da Anthropic por projeto (Workload Identity Federation), long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, agente em binário único, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+Ainda não: credencial da Anthropic por projeto (Workload Identity Federation), long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
 
 ## Interface web
 
@@ -57,7 +57,7 @@ A interface (`apps/server/public`) segue o design system do projeto: tokens em `
 
 ## Como rodar
 
-Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor, com uma credencial da Anthropic no ambiente do servidor (`ANTHROPIC_API_KEY`, por enquanto uma só para todo o servidor). Na máquina: Node 22+ e git 2.38+; ripgrep e bubblewrap são opcionais.
+Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor, com uma credencial da Anthropic no ambiente do servidor (`ANTHROPIC_API_KEY`, por enquanto uma só para todo o servidor). O servidor gera o agente com o Go 1.24+ (dependências no `vendor/`, sem rede) ou serve binários prontos de `AUTOPILOT_AGENT_DIST` (`pnpm build:agent`). Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
 
 ```bash
 pnpm install
@@ -85,7 +85,13 @@ pnpm dev:server
 curl -fsSL http://<servidor>:8787/agent/install.sh | sh -s -- <CÓDIGO>
 ```
 
-O servidor empacota o agente num único arquivo JavaScript (`/agent/autopilot-agent.cjs`) e serve o script de instalação (`/agent/install.sh`; no Windows, `/agent/install.ps1`, experimental). O script confere o sha256 do arquivo, cria o comando `~/.local/bin/autopilot-agent`, pareia a máquina, libera `~/autopilot-workspaces` e deixa o agente rodando como serviço do usuário (systemd `--user` no Linux, launchd no macOS; sem systemd, em segundo plano). Rodar o mesmo comando sem o código atualiza o agente e o reinicia. Para desenvolver o agente a partir do repositório: `pnpm agent pair|allow|run`.
+O servidor entrega o agente, um binário Go para Linux, macOS e Windows (amd64 e arm64), em `/agent/download/<so>/<arq>` com o sha256 ao lado, e o script de instalação em `/agent/install.sh` (no Windows, `/agent/install.ps1`, experimental). O script confere o sha256 e roda `autopilot-agent setup`, que entrevista quem instala:
+
+- **Como rodar**: como serviço, sempre ligado (systemd no Linux, launchd no macOS, tarefa agendada no Windows), ou só quando a pessoa rodar `autopilot-agent run`.
+- **Qual usuário roda o agente** (serviço no Linux): os comandos dos projetos rodam com as permissões e credenciais dele (git, chaves SSH, ferramentas). O serviço é o modelo `autopilot-agent@.service` com `User=%i`, e cada usuário ganha a própria instância `autopilot-agent@<usuário>`, então vários usuários podem rodar agentes na mesma máquina. Configurar outro usuário pede `sudo`.
+- **Pasta dos projetos** (padrão `~/autopilot-workspaces`): o agente só mexe dentro dela.
+
+Sem terminal (ou com `--yes`), valem as opções `--mode service|manual`, `--user <usuário>` e `--dir <pasta>`; o padrão é a execução manual. Rodar o mesmo comando sem o código atualiza o binário instalado e reinicia os serviços. Para desenvolver o agente a partir do repositório: `pnpm agent pair|allow|run` (usa `go run`).
 
 Atribua a máquina ao projeto, abra o projeto, escolha `write_prd`, descreva a aplicação e envie. As perguntas do Claude aparecem no cartão do passo para quem tem papel no projeto.
 
