@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Auto Pilot · Guia de estilo</title>
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/ui.css">
 <style>
@@ -30,6 +34,25 @@
     <h1>Guia de estilo</h1>
     <p class="muted prose">Tokens e componentes da interface, com todos os estados. Os valores vêm de <code>css/tokens.css</code>; os componentes, de <code>css/ui.css</code>. Troque o tema do sistema para ver o modo escuro.</p>
   </header>
+
+  <section>
+    <h2>Marca</h2>
+    <div class="stack">
+      <p class="muted prose small">O símbolo é um A aberto, de traço contínuo, com um ponto no lugar da barra: o sistema segue a rota e a pessoa fica no centro, no controle. Use os arquivos de <code>/brand</code>; não redesenhe, não recolora fora das versões abaixo e não aplique efeitos.</p>
+      <div class="grid-2">
+        <div class="card" style="align-items:flex-start"><span class="state-label">Fundo claro · logo.svg</span><img src="/brand/logo.svg" alt="Auto Pilot" width="191" height="48"></div>
+        <div class="card" style="align-items:flex-start;background:var(--nav-bg);border-color:var(--nav-bg)"><span class="state-label" style="color:var(--nav-muted)">Fundo escuro · logo-dark.svg</span><img src="/brand/logo-dark.svg" alt="Auto Pilot" width="191" height="48"></div>
+      </div>
+      <div class="card"><div class="row" style="gap:var(--space-5);align-items:flex-end">
+        <div class="stack-sm" style="align-items:flex-start"><img src="/brand/logo-mark.svg" alt="" width="96" height="96"><span class="state-label">Ícone de app</span></div>
+        <div class="stack-sm" style="align-items:flex-start"><img src="/brand/logo-mark.svg" alt="" width="48" height="48"><span class="state-label">48 px</span></div>
+        <div class="stack-sm" style="align-items:flex-start"><img src="/brand/logo-mark.svg" alt="" width="32" height="32"><span class="state-label">32 px</span></div>
+        <div class="stack-sm" style="align-items:flex-start"><img src="/brand/favicon.svg" alt="" width="16" height="16"><span class="state-label">Favicon 16 px</span></div>
+        <div class="stack-sm" style="align-items:flex-start"><img src="/brand/logo-mono.svg" alt="Auto Pilot" width="143" height="36" style="filter:none"><span class="state-label">Monocromático · logo-mono.svg</span></div>
+      </div>
+      <p class="small muted">Área de respiro: no mínimo metade da altura do símbolo em volta do logotipo. Tamanho mínimo: símbolo com 16 px, logotipo com 24 px de altura.</p></div>
+    </div>
+  </section>
 
   <section>
     <h2>Cores: regra 60-30-10</h2>
