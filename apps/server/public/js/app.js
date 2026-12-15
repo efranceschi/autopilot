@@ -2140,10 +2140,10 @@ function peoplePicker(pid) {
  * agent already has (asked live, level by level as the person types "/"), and
  * accepts a new name, which is created on the agent only after a confirmation.
  */
-function folderPicker(key, agentOf, initial) {
+function folderPicker(agentOf, initial) {
   const listId = "folderList", inputId = "folderInput", hintId = "folderHint";
   const input = h("input", { class: "input mono", id: inputId, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId,
-    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: key, value: initial });
+    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: "(a pasta liberada no agente)", value: initial });
   const list = h("ul", { class: "combo-list", id: listId, role: "listbox", "aria-label": "Pastas no agente", hidden: true });
   const hint = h("span", { class: "hint", id: hintId });
   const cache = new Map(); // "<agent>|<parent>" -> Promise<listing>
@@ -2152,7 +2152,7 @@ function folderPicker(key, agentOf, initial) {
   const clean = (v) => v.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   const split = (v) => { const i = v.lastIndexOf("/"); return i < 0 ? ["", v] : [v.slice(0, i + 1), v.slice(i + 1)]; };
   const norm = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const defaultHint = () => `Relativa à pasta liberada no agente (vazio: ${key}) ou um caminho absoluto dentro dela. Digite para ver as pastas que já existem.`;
+  const defaultHint = () => "Vazio: a própria pasta liberada no agente. Ou uma subpasta dela (relativa ou caminho absoluto). Digite para ver as pastas que já existem.";
 
   function listing(agent, parent) {
     const k = `${agent.id}|${parent}`;
@@ -2180,7 +2180,7 @@ function folderPicker(key, agentOf, initial) {
   async function draw() {
     const agent = agentOf(), mine = ++seq;
     if (!agent) { open(false); hint.textContent = "Escolha o agente para ver as pastas dele."; return; }
-    if (!agent.online) { open(false); hint.textContent = `${agent.hostname} está offline: não dá para ver as pastas agora. Sem pasta, o projeto usa ${key}.`; return; }
+    if (!agent.online) { open(false); hint.textContent = `${agent.hostname} está offline: não dá para ver as pastas agora. Vazio, o projeto usa a pasta liberada no agente.`; return; }
     const [parent, prefix] = split(input.value.trim());
     let r;
     try { r = await listing(agent, parent); }
@@ -2200,7 +2200,7 @@ function folderPicker(key, agentOf, initial) {
     open(matches.length > 0 && !(matches.length === 1 && exact) && document.activeElement === input);
     highlight(-1);
     const typed = clean(input.value);
-    if (!typed) hint.textContent = `Sem pasta, o projeto usa ${key} dentro de ${r.root}.`;
+    if (!typed) hint.textContent = `Vazio: o projeto usa a própria pasta liberada, ${r.root}.`;
     else if (!r.exists) hint.textContent = `Pasta nova: ${parent.replace(/\/$/, "")} ainda não existe. Ao salvar, você confirma a criação.`;
     else if (exact) hint.textContent = "Pasta que já existe no agente.";
     else if (prefix) hint.textContent = "Pasta nova: ao salvar, você confirma a criação no agente.";
@@ -2250,8 +2250,7 @@ function agentCard(pid) {
       cur = (await api("GET", `/api/projects/${pid}/agent`)).agent;
       if (isAdmin()) agents = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at);
     } catch (e) { box.lastChild.replaceWith(errorCard(e, () => renderProject(true))); return; }
-    const key = state.project.key;
-    const where = (a) => (a.path || key);
+    const where = (a) => (a.path || "a pasta liberada no agente");
     if (!isAdmin()) {
       box.lastChild.replaceWith(cur
         ? h("p", { class: "small" }, h("strong", { text: cur.hostname }), ` · ${cur.online ? "online" : "offline"} · pasta `, h("span", { class: "mono", text: where(cur) }))
@@ -2260,7 +2259,7 @@ function agentCard(pid) {
     }
     const sel = h("select", { class: "select" }, h("option", { value: "", text: "Nenhum" }),
       ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : " (offline)"}`, selected: cur && cur.id === a.id })));
-    const picker = folderPicker(key, () => agents.find((a) => a.id === sel.value), (cur && cur.path) || "");
+    const picker = folderPicker(() => agents.find((a) => a.id === sel.value), (cur && cur.path) || "");
     sel.addEventListener("change", () => picker.agentChanged());
     const save = btn("Salvar agente", null, { variant: "primary", type: "submit" });
     const form = h("form", { class: "stack", onsubmit: async (e) => {

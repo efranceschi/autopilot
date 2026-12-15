@@ -154,7 +154,7 @@ describe.skipIf(!pgUp || !agentBuilt())("running steps", () => {
   it("stops the background commands of a step when it ends", async () => {
     const done = await final(await send("background"));
     expect(done.state).toBe("succeeded");
-    const pid = await pidIn(join(root, "ctl", "job.pid"));
+    const pid = await pidIn(join(root, "job.pid"));
     await until(() => !alive(pid));
   });
 

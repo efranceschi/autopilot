@@ -186,7 +186,7 @@ export const deployExecutor: Executor = async (ctx) => {
   const parsed = DeployInput.safeParse(ctx.step.input);
   if (!parsed.success) throw new Error("invalid deploy input");
   ctx.emit("status", `deploying ${parsed.data.tag}`);
-  const output = await ctx.machine.call("deploy", { projectKey: ctx.step.projectId, ...parsed.data }, { signal: ctx.signal });
+  const output = await ctx.machine.call("deploy", { projectKey: ctx.step.projectId, path: ctx.cwd, ...parsed.data }, { signal: ctx.signal });
   return { output };
 };
 
