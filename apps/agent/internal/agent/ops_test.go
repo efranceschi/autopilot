@@ -409,3 +409,26 @@ func TestFoldersListAndCreate(t *testing.T) {
 		t.Fatalf("escape with ..: %v", err)
 	}
 }
+
+func TestGlobSkipHidden(t *testing.T) {
+	root := tempRoot(t)
+	o := NewOps(&Config{AllowedRoots: []string{root}}, "")
+	os.MkdirAll(filepath.Join(root, ".cache", "pip"), 0o755)
+	os.WriteFile(filepath.Join(root, ".cache", "pip", "a.body"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(root, ".env"), []byte("x"), 0o644)
+	os.MkdirAll(filepath.Join(root, "src"), 0o755)
+	os.WriteFile(filepath.Join(root, "src", "app.py"), []byte("x"), 0o644)
+	files := func(skip bool) int {
+		r, err := run(t, o, "glob", map[string]any{"pattern": "**/*", "path": root, "skipHidden": skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(r.(*GlobResult).Files)
+	}
+	if n := files(false); n != 3 {
+		t.Fatalf("without skipHidden: %d files", n)
+	}
+	if n := files(true); n != 1 {
+		t.Fatalf("with skipHidden: %d files", n)
+	}
+}

@@ -252,6 +252,8 @@ type GlobArgs struct {
 	Pattern string `json:"pattern"`
 	Path    string `json:"path"`
 	Limit   int    `json:"limit"`
+	// Leaves out hidden files and does not walk into hidden folders (.cache, .venv...).
+	SkipHidden bool `json:"skipHidden"`
 	// Bytes of result at most (the model gets no more than this anyway).
 	MaxBytes int `json:"maxBytes"`
 }

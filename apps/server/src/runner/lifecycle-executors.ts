@@ -222,8 +222,9 @@ export async function hasExistingCode(ctx: Pick<StepContext, "machine" | "cwd" |
 
 /** Up to `limit` files of the folder that are the project's own, relative to it ("/" separated). */
 export async function projectFiles(ctx: Pick<StepContext, "machine" | "cwd" | "path" | "signal">, limit = 50) {
-  // Hidden entries at the top are left out by the pattern, so a big .cache cannot fill the answer.
-  const r = await ctx.machine.call("glob", { pattern: "{[!.]*,[!.]*/**}", path: ctx.cwd, limit: 500 }, { signal: ctx.signal });
+  // The agent does not walk into hidden folders, so a big .cache costs nothing; agents
+  // older than skipHidden walk it, and the pattern still keeps it out of the answer.
+  const r = await ctx.machine.call("glob", { pattern: "{[!.]*,[!.]*/**}", path: ctx.cwd, limit: 500, skipHidden: true }, { signal: ctx.signal });
   return r.files
     .map((f: string) => ctx.path.relative(ctx.cwd, ctx.path.resolve(ctx.cwd, f)).split(ctx.path.sep).join("/"))
     .filter((f: string) => !OWN_FILES.has(f) && !isNoise(f))

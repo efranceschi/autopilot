@@ -13,6 +13,9 @@ import { projectFiles } from "../runner/lifecycle-executors.js";
 
 type Params = { Params: { projectId: string } };
 
+/** Folders that alone do not make a project: Auto Pilot's own docs and caches. */
+const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
+
 /** The request when the product owner takes over existing code without saying what to change. */
 export const TAKE_OVER =
   "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
@@ -189,10 +192,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     });
     if (!found.key) return reply.code(404).send({ error: "projeto não encontrado" });
     if (!found.machine) return { state: "unknown", reason: found.assigned ? "offline" : "no_agent" };
-    const signal = AbortSignal.timeout(15_000);
+    const signal = AbortSignal.timeout(30_000);
     try {
       const machine = relay.machine(found.machine.id, null);
       const ws = await machine.call("workspace", { projectKey: found.key, ...(found.machine.path ? { path: found.machine.path } : {}) }, { signal });
+      // A visible folder at the top (src, app...) already says there is a project: one cheap listing.
+      const top = await machine.call("folders", { path: ws.path }, { signal }).catch(() => null);
+      if (top?.folders.some((f) => !OWN_FOLDERS.has(f))) return { state: "existing" };
       const files = await projectFiles({ machine, cwd: ws.path, path: pathFor(ws.platform), signal }, 1);
       return { state: files.length ? "existing" : "empty" };
     } catch {

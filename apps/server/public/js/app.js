@@ -1226,9 +1226,11 @@ function startForm(pid) {
   return slot;
 }
 
-function startFormFor(pid, ws) {
+function startFormFor(pid, ws, ask = false) {
   const existing = ws.state === "existing";
-  let mode = existing ? "existing" : "idea";
+  // The choice shows when the folder has code, when it could not be looked at, or when the person asks for it.
+  const choose = existing || ws.state === "unknown" || ask;
+  let mode = existing || ask ? "existing" : "idea";
   const idea = h("textarea", { class: "textarea", rows: 6 });
   const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado" }), h("option", { value: "unattended", text: "Autônomo" }));
   const preset = h("select", { class: "select" }, h("option", { value: "standard", text: "Padrão (corte 80)" }), h("option", { value: "prototype", text: "Protótipo (corte 70)" }), h("option", { value: "premium", text: "Premium (corte 88)" }));
@@ -1247,22 +1249,25 @@ function startFormFor(pid, ws) {
   const choice = (m, label, desc) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": "false", "data-mode": m, onclick: () => { mode = m; sync(); } },
     h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
     h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc })));
-  const options = existing ? [
-    choice("existing", "Assumir o projeto existente (Recomendado)", "O Claude estuda o código antes de perguntar."),
+  const options = choose ? [
+    choice("existing", existing ? "Assumir o projeto existente (Recomendado)" : "Assumir o projeto existente", "O Claude estuda o código antes de perguntar."),
     choice("idea", "Começar pela ideia", "Como um projeto novo."),
   ] : [];
   sync();
-  return h("form", { class: "card stack", onsubmit: async (e) => {
+  let form;
+  // An empty folder goes straight to the idea; one small link covers a folder the check got wrong.
+  const takeOverLink = choose ? null : btn("A pasta já tem código?", () => form.replaceWith(startFormFor(pid, ws, true)), { variant: "ghost", size: "sm" });
+  form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    // Unknown folder: no mode, the interview decides from what it finds.
-    const body = { idea: idea.value, presence: presence.value, preset: preset.value, ...(ws.state === "unknown" ? {} : { mode }) };
+    const body = { idea: idea.value, presence: presence.value, preset: preset.value, mode };
     await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "existing" ? "Projeto assumido: o Claude vai estudar o código." : "Concepção iniciada.");
-  } }, cardHead(existing ? "Esta pasta já tem um projeto" : "Comece pela ideia"),
-    existing ? null : h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
-    existing ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
+  } }, cardHead(existing ? "Esta pasta já tem um projeto" : choose ? "Como você quer começar?" : "Comece pela ideia", takeOverLink),
+    choose ? null : h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
+    choose ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
     ideaField,
     h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
     h("div", {}, submit));
+  return form;
 }
 
 // ── Tab: overview ──
