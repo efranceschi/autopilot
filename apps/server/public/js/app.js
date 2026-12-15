@@ -1072,9 +1072,10 @@ function renderAsk(step, ask) {
     state.steps.set(s.stepId, s); scheduleRender();
   }, "Resposta enviada.");
   if (ask.kind === "permission") {
-    const c = card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("shield"), h("h2", { text: "Pedido de permissão" })),
-      h("p", { class: "small", text: `O passo ${step.type} quer usar uma ferramenta que exige autorização de uma pessoa.` }),
-      codeBlock(`${ask.tool}${ask.detail ? " " + ask.detail : ""}`, { copy: false }));
+    const title = ask.tool === "bash" ? "Rodar este comando?" : ask.tool === "write" || ask.tool === "edit" ? "Alterar um arquivo fora do projeto?" : "Permitir esta ação?";
+    const what = ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`;
+    const c = card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("shield"), h("h2", { text: title })),
+      codeBlock(what, { copy: false }));
     const allow = btn("Permitir", () => send(allow, {}, true), { variant: "primary", ic: "check" });
     const deny = btn("Negar", () => send(deny, {}, false), { variant: "secondary", ic: "x" });
     c.append(h("div", { class: "btn-group" }, allow, deny));

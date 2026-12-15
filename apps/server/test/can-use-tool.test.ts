@@ -37,12 +37,19 @@ describe("canUseTool bridge", () => {
     expect(await can(R("grep"), { pattern: "x" }, opts)).toEqual({ behavior: "allow" });
   });
 
-  it("asks before reading outside the workspace, and denies when refused", async () => {
-    const asked: string[] = [];
-    const can = makeCanUseTool(ctx({ askPermission: async (tool) => (asked.push(tool), false) }), new RunState("/work/p"));
-    const r = await can(R("read"), { file_path: "/work/p/../other/secret.txt" }, opts);
+  it("does not ask for reads outside the workspace either: the machine bounds them", async () => {
+    const can = makeCanUseTool(ctx({ askPermission: async () => { throw new Error("should not ask"); } }), new RunState("/work/p"));
+    expect(await can(R("glob"), { pattern: "**/*", path: "/opt/other" }, opts)).toEqual({ behavior: "allow" });
+    expect(await can(R("read"), { file_path: "/work/p/../other/x.txt" }, opts)).toEqual({ behavior: "allow" });
+  });
+
+  it("asks before writing outside the workspace, shows only the file, and denies when refused", async () => {
+    const asked: string[][] = [];
+    const can = makeCanUseTool(ctx({ askPermission: async (tool, d) => (asked.push([tool, d]), false) }), new RunState("/work/p"));
+    expect(await can(R("write"), { file_path: "/work/p/src/a.ts", content: "x" }, opts)).toEqual({ behavior: "allow" });
+    const r = await can(R("write"), { file_path: "/etc/hosts", content: "x" }, opts);
     expect(r?.behavior).toBe("deny");
-    expect(asked).toEqual(["read"]);
+    expect(asked).toEqual([["write", "/etc/hosts"]]);
   });
 
   it("runs Bash without asking when the step allows it, but a risky command needs a person and is then approved for the machine", async () => {
@@ -52,7 +59,7 @@ describe("canUseTool bridge", () => {
     expect(await can(R("bash"), { command: "npm test" }, opts)).toEqual({ behavior: "allow" });
     expect(asked).toEqual([]);
     expect(await can(R("bash"), { command: "git push origin main" }, opts)).toEqual({ behavior: "allow" });
-    expect(asked).toHaveLength(1);
+    expect(asked).toEqual(["git push origin main"]);
     expect(state.approved.has("git push origin main")).toBe(true);
   });
 
