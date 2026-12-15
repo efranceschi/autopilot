@@ -4,6 +4,7 @@
  * turned off, and their names are aliased to these, so nothing a run does
  * touches the server's disk.
  */
+import { randomUUID } from "node:crypto";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
@@ -31,6 +32,12 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
 const READ_LINES = 2000;
 const LINE_CHARS = 2000;
+/** Content of one text read: about what the model takes in one tool answer (~25k tokens). */
+const READ_BYTES = 96_000;
+/** Images are shrunk on the machine to what the model uses (it resizes past ~1568 px anyway). */
+const IMAGE_EDGE = 1568;
+/** Base64 of at most 5 MB reaches the model. */
+const IMAGE_BYTES = 3_750_000;
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
@@ -77,17 +84,21 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
         guard(async () => {
           const path = abs(a.file_path);
           if (IMAGE.test(path)) {
-            const r = await m.call("read_file", { path, encoding: "base64", maxBytes: 5 * 1024 * 1024 }, { signal });
+            const r = await m.call("read_file", { path, encoding: "base64", maxBytes: 50 * 1024 * 1024, maxImageEdge: IMAGE_EDGE }, { signal });
             state.hashes.set(path, r.sha256);
+            // An agent from before maxImageEdge sends the file as it is.
+            if (!r.mimeType && r.size > IMAGE_BYTES) return fail(`Imagem grande demais (${(r.size / 1024 / 1024).toFixed(1)} MB). Atualize o agente da máquina para que ele a reduza.`);
             const ext = path.split(".").pop()!.toLowerCase();
-            return { content: [{ type: "image", data: r.content, mimeType: MIME[ext] ?? "image/png" }] as Content[] };
+            const size = r.width ? ` (reduzida na máquina para ${r.width}×${r.height})` : "";
+            return { content: [{ type: "image", data: r.content, mimeType: r.mimeType ?? MIME[ext] ?? "image/png" }, ...(size ? [{ type: "text" as const, text: `${path}${size}` }] : [])] as Content[] };
           }
-          const r = await m.call("read_file", { path, offset: a.offset, limit: a.limit ?? READ_LINES, maxLineChars: LINE_CHARS }, { signal });
+          const r = await m.call("read_file", { path, offset: a.offset, limit: a.limit ?? READ_LINES, maxLineChars: LINE_CHARS, maxContentBytes: READ_BYTES }, { signal });
           state.hashes.set(path, r.sha256);
           if (!r.content && (r.totalLines ?? 0) <= 1) return text("(arquivo vazio)");
           const from = a.offset ?? 1;
           const shown = r.content.split("\n").length;
-          const more = r.totalLines && from - 1 + shown < r.totalLines ? `\n\n(${r.totalLines} linhas no total; leia o resto com offset)` : "";
+          const next = from + shown;
+          const more = r.totalLines && next - 1 < r.totalLines ? `\n\n(${r.totalLines} linhas no total; continue com offset ${next})` : "";
           return text(numbered(r.content, from) + more);
         }),
     ),
@@ -175,6 +186,8 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
               trackCwd: true,
               background: a.run_in_background ?? false,
               approved: state.approved.has(a.command),
+              // Long output is cut in the answer, but stays whole on the machine to be read in parts.
+              saveFullTo: ctx.path.join(state.root, ".autopilot", "saidas", `${randomUUID()}.log`),
             },
             {
               signal,
@@ -185,7 +198,8 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
           if (r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Leia a saída com bash_output.`);
           if (r.cwd) state.shellCwd = r.cwd;
           const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean);
-          const tail = r.timedOut ? `\n(tempo esgotado após ${a.timeout ?? 120_000} ms)` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "";
+          const full = r.fullOutput ? `\n(saída longa cortada no meio; completa na máquina em ${r.fullOutput}: use grep, ou read com offset)` : "";
+          const tail = full + (r.timedOut ? `\n(tempo esgotado após ${a.timeout ?? 120_000} ms)` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");
           return { content: [{ type: "text" as const, text: (parts.join("\n") || "(sem saída)") + tail }], isError: r.code !== 0 };
         }),
     ),

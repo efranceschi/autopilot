@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -251,5 +255,86 @@ func TestTrafficCuts(t *testing.T) {
 	}
 	if er := res.(*ExecResult); !er.liveCut || !strings.HasSuffix(strings.TrimSpace(er.Stdout), "20000") {
 		t.Fatalf("result: cut=%v", er.liveCut)
+	}
+}
+
+func TestLargeReads(t *testing.T) {
+	root := tempRoot(t)
+	o := NewOps(&Config{AllowedRoots: []string{root}}, "")
+	// Text: whole lines up to maxContentBytes; the rest is for a read with offset.
+	f := filepath.Join(root, "longo.txt")
+	os.WriteFile(f, []byte(strings.Repeat(strings.Repeat("x", 99)+"\n", 3000)), 0o644)
+	r, err := run(t, o, "read_file", map[string]any{"path": f, "limit": 2000, "maxContentBytes": 10_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rf := r.(*ReadFileResult); len(strings.Split(rf.Content, "\n")) != 100 || *rf.TotalLines != 3001 {
+		t.Fatalf("lines: %d of %d", len(strings.Split(rf.Content, "\n")), *rf.TotalLines)
+	}
+	// Images: shrunk to the edge asked, JPEG when opaque.
+	big := image.NewRGBA(image.Rect(0, 0, 2000, 1500))
+	rand.Read(big.Pix)
+	for i := 3; i < len(big.Pix); i += 4 {
+		big.Pix[i] = 0xff
+	}
+	var b bytes.Buffer
+	png.Encode(&b, big)
+	img := filepath.Join(root, "foto.png")
+	os.WriteFile(img, b.Bytes(), 0o644)
+	r, err = run(t, o, "read_file", map[string]any{"path": img, "encoding": "base64", "maxBytes": 50 << 20, "maxImageEdge": 1568})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf := r.(*ReadFileResult)
+	raw, _ := unb64(rf.Content)
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || format != "jpeg" || cfg.Width != 1568 || cfg.Height != 1176 || rf.MimeType != "image/jpeg" || rf.Width != 1568 {
+		t.Fatalf("shrunk: %v %s %dx%d %+v", err, format, cfg.Width, cfg.Height, rf.MimeType)
+	}
+	if rf.Sha256 != sha(b.Bytes()) || len(raw) >= b.Len()/2 {
+		t.Fatalf("hash must be the file's; %d of %d bytes", len(raw), b.Len())
+	}
+	// Large in pixels but small in bytes (a flat screenshot): smaller as it is.
+	var flat bytes.Buffer
+	png.Encode(&flat, image.NewRGBA(image.Rect(0, 0, 4000, 3000)))
+	os.WriteFile(filepath.Join(root, "liso.png"), flat.Bytes(), 0o644)
+	r, _ = run(t, o, "read_file", map[string]any{"path": filepath.Join(root, "liso.png"), "encoding": "base64", "maxBytes": 50 << 20, "maxImageEdge": 1568})
+	if raw, _ := unb64(r.(*ReadFileResult).Content); len(raw) > flat.Len() {
+		t.Fatalf("flat: sent %d bytes for a %d-byte file", len(raw), flat.Len())
+	}
+	// A small image goes as it is.
+	var s bytes.Buffer
+	png.Encode(&s, image.NewRGBA(image.Rect(0, 0, 10, 10)))
+	small := filepath.Join(root, "icone.png")
+	os.WriteFile(small, s.Bytes(), 0o644)
+	r, _ = run(t, o, "read_file", map[string]any{"path": small, "encoding": "base64", "maxImageEdge": 1568})
+	if rf := r.(*ReadFileResult); rf.MimeType != "" || rf.Content != b64(s.Bytes()) {
+		t.Fatalf("small: %+v", rf.MimeType)
+	}
+}
+
+func TestFullOutputStaysOnMachine(t *testing.T) {
+	root := tempRoot(t)
+	o := NewOps(&Config{AllowedRoots: []string{root}}, "")
+	path := filepath.Join(root, ".autopilot", "saidas", "a.log")
+	r, err := run(t, o, "exec", map[string]any{"command": "seq 1 50000", "cwd": root, "saveFullTo": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	er := r.(*ExecResult)
+	full, _ := os.ReadFile(path)
+	if !er.Truncated || er.FullOutput != path || !strings.HasSuffix(string(full), "49999\n50000\n") || !strings.HasPrefix(string(full), "1\n2\n") {
+		t.Fatalf("full: %v %q %d bytes", er.Truncated, er.FullOutput, len(full))
+	}
+	// Short output: no file is kept.
+	short := filepath.Join(root, ".autopilot", "saidas", "b.log")
+	r, _ = run(t, o, "exec", map[string]any{"command": "echo oi", "cwd": root, "saveFullTo": short})
+	if _, err := os.Stat(short); err == nil || r.(*ExecResult).FullOutput != "" {
+		t.Fatal("short output must not leave a file")
+	}
+	// Outside the allowed folders: the command runs, nothing is saved.
+	r, err = run(t, o, "exec", map[string]any{"command": "seq 1 50000", "cwd": root, "saveFullTo": "/tmp/fora.log"})
+	if err != nil || r.(*ExecResult).FullOutput != "" {
+		t.Fatalf("outside: %v", err)
 	}
 }

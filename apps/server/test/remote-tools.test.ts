@@ -1,4 +1,6 @@
 /** Claude's tools as the model sees them, running through the agent's operations (in process). */
+import { randomBytes } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
@@ -6,6 +8,24 @@ import { describe, expect, it } from "vitest";
 import type { StepContext } from "../src/runner/executor.js";
 import { RunState, remoteTools } from "../src/runner/remote-tools.js";
 import { agentBuilt, localMachine } from "./agent.js";
+
+type Raw = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
+const callRaw = async (all: ReturnType<typeof remoteTools>["all"], name: keyof ReturnType<typeof remoteTools>["all"], args: Record<string, unknown>) =>
+  (await (all[name] as any).handler(args, {})) as Raw;
+function setupRaw() {
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-tools-")));
+  const ctx: StepContext = {
+    step: { stepId: "s", attempt: 1, projectId: "p", type: "implement_task", input: {}, limits: { maxTurns: 5, timeoutSec: 60 } },
+    machine: localMachine([ws]),
+    path: posix,
+    cwd: ws,
+    signal: new AbortController().signal,
+    emit: () => {},
+    askQuestions: async () => ({ answers: {} }),
+    askPermission: async () => false,
+  };
+  return { ws, all: remoteTools(ctx, new RunState(ws), ["Read"]).all };
+}
 
 function setup(extra = {}) {
   const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-tools-")));
@@ -26,6 +46,36 @@ function setup(extra = {}) {
     return { text: r.content.map((c) => c.text ?? `[${c.type}]`).join(""), isError: r.isError === true };
   };
   return { ws, state, call };
+}
+
+/** An RGB PNG of random pixels (does not compress: a photo, for size). */
+function noisePng(w: number, h: number) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (b: Buffer) => {
+    let c = 0xffffffff;
+    for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rows = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) randomBytes(w * 3).copy(rows, y * (w * 3 + 1) + 1);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 
 describe.skipIf(!agentBuilt())("remote tools", () => {
@@ -80,5 +130,32 @@ describe.skipIf(!agentBuilt())("remote tools", () => {
     const { state, call } = setup({ riskyCommands: "deny" });
     state.approved.add("sudo true");
     expect((await call("bash", { command: "sudo true" })).text).toMatch(/refused on this machine/);
+  });
+
+  it("long files come in parts the model can take, and photos shrunk on the machine", async () => {
+    const { ws, all } = setupRaw();
+    writeFileSync(join(ws, "longo.txt"), `${"x".repeat(99)}\n`.repeat(3000));
+    const r = await callRaw(all, "read", { file_path: "longo.txt" });
+    const text = r.content[0]!.text!;
+    expect(text.length).toBeLessThan(110_000);
+    const m = text.match(/continue com offset (\d+)/);
+    expect(Number(m?.[1])).toBeGreaterThan(900);
+    const rest = (await callRaw(all, "read", { file_path: "longo.txt", offset: Number(m![1]) })).content[0]!.text!;
+    expect(rest.split("\n")[0]).toMatch(new RegExp(`^\\s*${m![1]}\tx`));
+
+    writeFileSync(join(ws, "foto.png"), noisePng(2400, 1800));
+    const img = await callRaw(all, "read", { file_path: "foto.png" });
+    expect(img.content[0]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+    expect(Buffer.from(img.content[0]!.data!, "base64").length).toBeLessThan(3_750_000);
+    expect(img.content[1]!.text).toContain("1568×1176");
+  });
+
+  it("long command output is cut in the answer but stays whole on the machine", async () => {
+    const { ws, call } = setup();
+    const r = await call("bash", { command: "seq 1 50000" });
+    const m = r.text.match(/completa na máquina em (\S+):/);
+    expect(m?.[1]?.startsWith(join(ws, ".autopilot", "saidas"))).toBe(true);
+    expect((await call("grep", { pattern: "^43210$", path: m![1], output_mode: "content" })).text).toContain("43210:43210");
+    expect((await call("bash", { command: "echo curto" })).text).not.toContain("completa na máquina");
   });
 });

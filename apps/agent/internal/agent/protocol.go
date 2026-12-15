@@ -124,6 +124,9 @@ type ExecArgs struct {
 	// The server rebuilds the output from what it received live: when nothing
 	// was lost or cut, the result does not carry it a second time.
 	OmitStreamed bool `json:"omitStreamed"`
+	// When the result has to cut the output, the whole of it (stdout and
+	// stderr, as they came, up to 50 MB) stays in this file on the machine.
+	SaveFullTo string `json:"saveFullTo"`
 }
 
 // DefaultMaxStream is the live output of one command (the server keeps at most 2 MB per step).
@@ -141,6 +144,9 @@ func (a *ExecArgs) validate() error {
 	}
 	if err := between("timeoutMs", a.TimeoutMs, 100, 2*3600*1000); err != nil {
 		return err
+	}
+	if len(a.SaveFullTo) > maxPath {
+		return argError("saveFullTo is too long")
 	}
 	if err := between("maxStream", a.MaxStream, 0, 100_000_000); err != nil {
 		return err
@@ -171,6 +177,11 @@ type ReadFileArgs struct {
 	IfSha256 string `json:"ifSha256"`
 	// Lines longer than this are cut here (minified files), not after the trip.
 	MaxLineChars int `json:"maxLineChars"`
+	// Text: bytes of content at most; the lines past it are left for a read
+	// with offset (the model takes no more than this in one answer).
+	MaxContentBytes int `json:"maxContentBytes"`
+	// base64: images larger than this many pixels on a side are shrunk here.
+	MaxImageEdge int `json:"maxImageEdge"`
 }
 
 func (a *ReadFileArgs) defaults() { a.Encoding, a.MaxBytes = "utf8", 10*1024*1024 }
@@ -189,6 +200,12 @@ func (a *ReadFileArgs) validate() error {
 	}
 	if len(a.IfSha256) > 128 {
 		return argError("ifSha256 is too long")
+	}
+	if err := between("maxContentBytes", a.MaxContentBytes, 0, 50*1024*1024); err != nil {
+		return err
+	}
+	if err := between("maxImageEdge", a.MaxImageEdge, 0, 100_000); err != nil {
+		return err
 	}
 	return between("maxLineChars", a.MaxLineChars, 0, 10_000_000)
 }
@@ -355,6 +372,8 @@ type ExecResult struct {
 	JobID      string  `json:"jobId,omitempty"`
 	// The output was sent live in full and is left out here (omitStreamed).
 	Streamed bool `json:"streamed,omitempty"`
+	// The file with the whole output, when the result cut it (saveFullTo).
+	FullOutput string `json:"fullOutput,omitempty"`
 	// Some live output was not sent (past maxStream): the result must carry it.
 	liveCut bool
 }
@@ -373,6 +392,10 @@ type ReadFileResult struct {
 	TotalLines *int   `json:"totalLines,omitempty"`
 	// The file still has the hash given in ifSha256: content is left out.
 	Unchanged bool `json:"unchanged,omitempty"`
+	// Set when an image was shrunk (maxImageEdge): its type and size now.
+	MimeType string `json:"mimeType,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
 }
 
 type WriteFileResult struct {
