@@ -1,8 +1,11 @@
 /**
  * Permission callback of a run. Questions go to the web page (or, with
  * autoAnswer, get the first option, which the prompts make the recommended
- * one). Reads, and writes when the step allows them, inside the workspace go
- * through; anything else needs a person. The machine checks again on its side.
+ * one). Reads go through anywhere: the machine keeps them inside its allowed
+ * folders and away from secret files. Writes inside the workspace and safe
+ * commands (when the step allows Bash) go through too. Only what can do harm
+ * needs a person: a write outside the workspace, a risky command, or a
+ * command in a step that does not run commands.
  */
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { isRiskyCommand, type Question } from "@auto-pilot/protocol";
@@ -49,14 +52,22 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
     }
     const name = shortName(toolName);
     if (name && ALWAYS.has(name)) return { behavior: "allow" };
-    if (name && (READ_TOOLS.has(name) || WRITE_TOOLS.has(name))) {
+    if (name && READ_TOOLS.has(name)) return { behavior: "allow" };
+    if (name && WRITE_TOOLS.has(name)) {
       const p = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : root;
       if (inside(p)) return { behavior: "allow" };
     }
     const command = name === "bash" && typeof input.command === "string" ? input.command : null;
     if (command !== null && opts.allowBash && !isRiskyCommand(command)) return { behavior: "allow" };
-    const ok = await ctx.askPermission(name ?? toolName, JSON.stringify(input).slice(0, 500));
+    const ok = await ctx.askPermission(name ?? toolName, permissionDetail(name, input));
     if (ok && command !== null) state.approved.add(command);
     return ok ? { behavior: "allow" } : { behavior: "deny", message: "Denied by the project owner in Auto Pilot." };
   };
+}
+
+/** What the person must judge: the command, or the file, not the whole tool input. */
+export function permissionDetail(name: string | null, input: Record<string, unknown>) {
+  if (name === "bash" && typeof input.command === "string") return input.command.slice(0, 2000);
+  if (name && WRITE_TOOLS.has(name) && typeof input.file_path === "string") return input.file_path;
+  return JSON.stringify(input).slice(0, 500);
 }
