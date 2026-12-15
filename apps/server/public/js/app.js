@@ -381,7 +381,7 @@ function dashboardPoke() {
   dash.pending = setTimeout(() => { dash.pending = null; loadDashboard(); }, 3000);
 }
 async function loadDashboard() {
-  try { dash.data = await api("GET", "/api/dashboard"); dash.error = null; }
+  try { dash.data = await api("GET", "/api/dashboard"); dash.error = null; liveCounts(dash.data); }
   catch (e) { dash.error = e; }
   if (state.route && state.route.page === "dashboard") drawDashboard();
 }
@@ -2594,10 +2594,28 @@ function tabSettings(l) {
 }
 
 // ── Real time ──
+// The top bar shows how many steps are running now, across the person's projects; a click opens the Painel.
+const live = { on: false, running: 0, queued: 0, timer: null };
+function drawLive() {
+  const el = $("liveDot");
+  el.dataset.state = !live.on ? "off" : live.running ? "busy" : "idle";
+  $("liveText").textContent = !live.on ? "Reconectando" : live.running ? `${live.running} em execução` : "Nada em execução";
+  el.title = !live.on ? "Sem conexão; tentando de novo" : live.queued ? `${live.queued} na fila` : "";
+}
+function liveCounts(d) {
+  if (!d || !d.totals) return;
+  live.running = d.totals.running || 0; live.queued = d.totals.queued || 0;
+  drawLive();
+}
+async function refreshLive() {
+  live.timer = null;
+  try { liveCounts(await api("GET", "/api/dashboard")); } catch {}
+}
+function livePoke(delay = 1500) { if (!live.timer) live.timer = setTimeout(refreshLive, delay); }
 function setLive(on) {
-  $("liveDot").dataset.state = on ? "on" : "off";
-  $("liveText").textContent = on ? "Tempo real" : "Reconectando";
-  $("liveDot").title = on ? "Atualizações chegam sozinhas" : "Sem conexão em tempo real; tentando de novo";
+  live.on = on;
+  drawLive();
+  if (on) livePoke(0);
 }
 function connectWs() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); }
@@ -2605,7 +2623,7 @@ function connectWs() {
   ws.onopen = () => setLive(true);
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
-    if (m.type === "step" || m.type === "lifecycle") dashboardPoke();
+    if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
     bellPoke(m);
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
