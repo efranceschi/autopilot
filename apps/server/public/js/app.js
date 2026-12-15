@@ -550,6 +550,29 @@ async function renderMachines() {
   try { ms = await api("GET", "/api/machines"); } catch (e) { fail(e); return setView(errorCard(e, renderMachines)); }
   if (state.route.page !== "machines") return;
   const pairOut = h("div", { hidden: true });
+  // After a code is created: watch for the new machine, then "Pronto" closes the card and shows it in the list.
+  const pairStatus = h("p", { class: "small", role: "status", "aria-live": "polite" });
+  let watching = 0;
+  const done = btn("Pronto", () => { watching++; renderMachines(); }, { variant: "primary" });
+  const watchPairing = async (known, until) => {
+    const me = ++watching;
+    pairStatus.replaceChildren(badge("pending", "Aguardando a máquina…"), h("span", { class: "muted", text: " Rode o comando na máquina; esta tela avisa quando ela parear e conectar." }));
+    while (me === watching && state.route.page === "machines" && Date.now() < until + 60_000) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (me !== watching || state.route.page !== "machines") return;
+      let list;
+      try { list = await api("GET", "/api/machines"); } catch { continue; }
+      const fresh = list.find((m) => !known.has(m.id));
+      if (!fresh) continue;
+      if (fresh.online) {
+        pairStatus.replaceChildren(badge("done", "Pareada e online"), h("span", {}, " ", h("strong", { text: fresh.hostname }), " já está conectada. Clique em Pronto e atribua projetos a ela."));
+        done.focus();
+        return;
+      }
+      pairStatus.replaceChildren(badge("pending", "Pareada"), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), " foi registrada; aguardando o agente conectar…"));
+    }
+    if (me === watching && Date.now() >= until) pairStatus.replaceChildren(badge("failed", "Código expirado"), h("span", { class: "muted", text: " Nenhuma máquina usou o código. Gere outro se precisar." }));
+  };
   const pairBtn = isAdmin() ? btn("Parear máquina", async () => {
     await act(pairBtn, async () => {
       const c = await api("POST", "/api/pairing-codes", {});
@@ -560,7 +583,9 @@ async function renderMachines() {
         codeBlock(c.install.unix),
         disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
         disclosure("Já tem o agente instalado?", [codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`)]),
-        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. A máquina aparece aqui assim que conectar. Para atualizar o agente depois, rode autopilot-agent update na máquina." })));
+        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. Para atualizar o agente depois, rode autopilot-agent update na máquina." }),
+        pairStatus, h("div", { class: "row-between" }, h("span"), done)));
+      watchPairing(new Set(ms.map((m) => m.id)), Date.parse(c.expiresAt) || Date.now() + 600_000);
     });
   }, { variant: "primary", ic: "plus" }) : null;
   const online = ms.filter((m) => m.online && !m.revoked_at).length;
