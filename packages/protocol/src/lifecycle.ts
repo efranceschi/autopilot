@@ -44,7 +44,13 @@ const Common = {
 };
 
 // ---- interview ---------------------------------------------------------------
-export const InterviewInput = z.object({ ...Common, idea: z.string().min(1).max(20_000), maxRounds: z.number().int().min(1).max(10).default(4) });
+export const InterviewInput = z.object({
+  ...Common,
+  idea: z.string().min(1).max(20_000),
+  maxRounds: z.number().int().min(1).max(10).default(4),
+  /** idea: a new product; existing: take over the code in the folder. Absent: decided from the folder's contents. */
+  mode: z.enum(["idea", "existing"]).optional(),
+});
 export const InterviewOutput = z.object({
   title: z.string().min(1).max(200),
   brief_markdown: z.string().min(1).max(200_000),

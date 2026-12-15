@@ -8,10 +8,16 @@ import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit } from "../steps-repo.js";
 import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
+import { pathFor } from "../runner/executor.js";
+import { projectFiles } from "../runner/lifecycle-executors.js";
 
 type Params = { Params: { projectId: string } };
 
-export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
+/** The request when the product owner takes over existing code without saying what to change. */
+export const TAKE_OVER =
+  "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
+
+export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -39,7 +45,7 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     return db.tx(req.params.projectId, async (c) => {
       const p = (
         await c.query(
-          `SELECT id, key, name, phase, engine, engine_note, presence, quality_preset, language, idea, lifecycle_started_at, settings
+          `SELECT id, key, name, phase, engine, engine_note, presence, quality_preset, language, idea, start_mode, lifecycle_started_at, settings
              FROM projects WHERE id = $1`,
           [projectId],
         )
@@ -162,18 +168,55 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     return r ?? reply.code(404).send({ error: "revisão não encontrada" });
   });
 
+  /**
+   * What is in the project's folder on its agent, before the lifecycle starts:
+   * "empty" (a new project), "existing" (there is code: the page asks whether to
+   * start from an idea or take it over) or "unknown" (no agent, or it is offline).
+   */
+  app.get<Params>(`${P}/lifecycle/workspace`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const projectId = req.params.projectId;
+    const found = await db.tx(projectId, async (c) => {
+      const p = (await c.query<{ key: string }>("SELECT key FROM projects WHERE id = $1", [projectId])).rows[0];
+      const machines = (
+        await c.query<{ id: string; path: string | null }>(
+          `SELECT m.id, mp.path FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+            WHERE mp.project_id = $1 AND m.revoked_at IS NULL ORDER BY m.paired_at`,
+          [projectId],
+        )
+      ).rows;
+      return { key: p?.key, machine: machines.find((m) => relay.isOnline(m.id)) ?? null, assigned: machines.length > 0 };
+    });
+    if (!found.key) return reply.code(404).send({ error: "projeto não encontrado" });
+    if (!found.machine) return { state: "unknown", reason: found.assigned ? "offline" : "no_agent", files: [] };
+    const signal = AbortSignal.timeout(15_000);
+    try {
+      const machine = relay.machine(found.machine.id, null);
+      const ws = await machine.call("workspace", { projectKey: found.key, ...(found.machine.path ? { path: found.machine.path } : {}) }, { signal });
+      const files = await projectFiles({ machine, cwd: ws.path, path: pathFor(ws.platform), signal }, 8);
+      return { state: files.length ? "existing" : "empty", path: ws.path, files };
+    } catch (e) {
+      return { state: "unknown", reason: "error", error: e instanceof Error ? e.message : String(e), files: [] };
+    }
+  });
+
   app.post<Params>(`${P}/lifecycle/start`, async (req, reply) => {
     const body = z
       .object({
-        idea: z.string().trim().min(10).max(20_000),
+        // From an idea: the idea itself. Taking over existing code: what to change, optional.
+        mode: z.enum(["idea", "existing"]).optional(),
+        idea: z.string().trim().max(20_000).default(""),
         presence: z.enum(["supervised", "unattended"]).default("supervised"),
         preset: z.enum(["prototype", "standard", "premium"]).default("standard"),
         language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default("pt-BR"),
       })
       .safeParse(req.body);
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    if (!body.success) return reply.code(400).send({ error: "descreva a ideia com pelo menos 10 caracteres" });
-    if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, body.data)))) return;
+    if (!body.success || (body.data.mode !== "existing" && body.data.idea.length < 10)) {
+      return reply.code(400).send({ error: "descreva a ideia com pelo menos 10 caracteres" });
+    }
+    const data = { ...body.data, idea: body.data.idea || TAKE_OVER };
+    if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
     return reply.code(201).send({ ok: true });
   });
 

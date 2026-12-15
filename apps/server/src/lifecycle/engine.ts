@@ -36,6 +36,7 @@ interface ProjectRow {
   presence: "supervised" | "unattended";
   language: string;
   idea: string | null;
+  start_mode: "idea" | "existing" | null;
   engine: string;
   settings: { parallel?: number; commands?: { build?: string; test?: string }; deploy?: { enabled?: boolean } };
 }
@@ -112,20 +113,24 @@ export class Engine {
 
   // ---- entry points ------------------------------------------------------------
 
-  async start(projectId: string, userId: string, opts: { idea: string; presence: ProjectRow["presence"]; preset: Preset; language: string }) {
+  async start(
+    projectId: string,
+    userId: string,
+    opts: { idea: string; presence: ProjectRow["presence"]; preset: Preset; language: string; mode?: "idea" | "existing" },
+  ) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine !== "idle") throw new EngineError("o ciclo de vida deste projeto já começou");
       await c.query(
-        `UPDATE projects SET idea = $2, presence = $3, quality_preset = $4, language = $5, engine = 'running',
+        `UPDATE projects SET idea = $2, presence = $3, quality_preset = $4, language = $5, start_mode = $6, engine = 'running',
                 engine_note = NULL, phase = 'conception', lifecycle_started_at = now() WHERE id = $1`,
-        [projectId, opts.idea, opts.presence, opts.preset, opts.language],
+        [projectId, opts.idea, opts.presence, opts.preset, opts.language, opts.mode ?? null],
       );
       let seq = 0;
       for (const s of STAGES) {
         await c.query("INSERT INTO project_stages(project_id, stage, seq) VALUES ($1,$2,$3)", [projectId, s.key, seq++]);
       }
-      await audit(c, projectId, "lifecycle.started", { userId, target: projectId, detail: { presence: opts.presence, preset: opts.preset } });
+      await audit(c, projectId, "lifecycle.started", { userId, target: projectId, detail: { presence: opts.presence, preset: opts.preset, mode: opts.mode ?? null } });
     });
     return this.advance(projectId);
   }
@@ -369,7 +374,7 @@ export class Engine {
     if (stage.kind === "produce") {
       const previous = await latestDoc(c, p.id, stage.doc);
       if (stage.doc === "brief") {
-        return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "" }, {});
+        return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
       }
       const sources = await latestDocs(c, p.id, stage.sources);
       const input = {
@@ -607,7 +612,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 async function lockProject(c: Client, projectId: string): Promise<ProjectRow> {
   const p = (
     await c.query(
-      "SELECT id, key, phase, quality_preset, presence, language, idea, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT id, key, phase, quality_preset, presence, language, idea, start_mode, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
       [projectId],
     )
   ).rows[0];

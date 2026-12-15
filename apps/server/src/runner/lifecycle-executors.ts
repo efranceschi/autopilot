@@ -211,11 +211,19 @@ const OWN_FILES = new Set([".gitignore", ...["brief", "codebase", "prd", "archit
  */
 export async function hasExistingCode(ctx: Pick<StepContext, "machine" | "cwd" | "path" | "signal">) {
   try {
-    const r = await ctx.machine.call("glob", { pattern: "**/*", path: ctx.cwd, limit: 50 }, { signal: ctx.signal });
-    return r.files.some((f: string) => !OWN_FILES.has(ctx.path.relative(ctx.cwd, ctx.path.resolve(ctx.cwd, f)).split(ctx.path.sep).join("/")));
+    return (await projectFiles(ctx)).length > 0;
   } catch {
     return false;
   }
+}
+
+/** Up to `limit` files of the folder that Auto Pilot did not write, relative to it ("/" separated). */
+export async function projectFiles(ctx: Pick<StepContext, "machine" | "cwd" | "path" | "signal">, limit = 50) {
+  const r = await ctx.machine.call("glob", { pattern: "**/*", path: ctx.cwd, limit: limit + OWN_FILES.size }, { signal: ctx.signal });
+  return r.files
+    .map((f: string) => ctx.path.relative(ctx.cwd, ctx.path.resolve(ctx.cwd, f)).split(ctx.path.sep).join("/"))
+    .filter((f: string) => !OWN_FILES.has(f))
+    .slice(0, limit);
 }
 
 function lifecycleExecutor(type: LifecycleStepType): Executor {
@@ -225,7 +233,8 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
     if (!parsed.success) throw new Error(`invalid input for ${type}: ${parsed.error.issues[0]?.message ?? ""}`);
     const input = parsed.data as any;
     if (type === "interview") {
-      input.existing = await hasExistingCode(ctx);
+      // The product owner's choice wins; without one, the folder decides.
+      input.existing = input.mode ? input.mode === "existing" : await hasExistingCode(ctx);
       ctx.emit("log", input.existing ? "projeto existente: estudando o código antes de perguntar" : "projeto novo: entrevista a partir da ideia");
     }
     const tools = type === "interview" ? ["Read", "Glob", "Grep", "AskUserQuestion"] : ["Read", "Glob", "Grep"];
