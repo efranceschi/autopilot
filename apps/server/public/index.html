@@ -11,6 +11,7 @@
 <link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/ui.css">
+<script src="/js/theme.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -59,19 +60,41 @@
   <nav class="brand" aria-label="Início"><a href="#/projects" class="row" style="color:inherit;text-decoration:none"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a></nav>
   <header class="topbar">
     <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
-    <span class="badge badge-muted" id="adminBadge" title="Cria projetos, pareia máquinas e gerencia pessoas" hidden>Administrador</span>
     <span class="grow"></span>
     <span class="live-dot" id="liveDot" data-state="idle" role="status"><span class="live-text" id="liveText">Conectando</span></span>
-    <span class="avatar" id="avatar" aria-hidden="true"></span>
-    <span class="small user-name" id="userName"></span>
-    <button class="btn btn-ghost btn-icon" id="logoutBtn" aria-label="Sair" title="Sair"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-logout"/></svg></button>
+    <div class="user-menu">
+      <button class="user-btn" id="userBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu">
+        <span class="avatar" id="avatar" aria-hidden="true"></span>
+        <span class="small user-name" id="userName"></span>
+        <svg class="icon icon-sm user-caret" aria-hidden="true"><use href="/icons.svg#i-chevron-down"/></svg>
+      </button>
+      <div class="menu" id="userMenu" role="menu" aria-labelledby="userBtn" hidden>
+        <div class="menu-head" role="presentation">
+          <strong id="menuName"></strong>
+          <span class="xs muted" id="menuEmail"></span>
+          <span class="badge badge-muted" id="adminBadge" title="Cria projetos, pareia máquinas e gerencia pessoas" hidden>Administrador</span>
+        </div>
+        <div class="menu-group" role="group" aria-label="Administração" data-admin>
+          <a href="#/settings" role="menuitem" data-nav="settings" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-settings"/></svg>Configurações</a>
+        </div>
+        <div class="menu-group" role="group" aria-labelledby="menuThemeLabel">
+          <span class="menu-label" id="menuThemeLabel">Tema</span>
+          <button role="menuitemradio" data-theme-pick="auto" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-monitor"/></svg>Automático</button>
+          <button role="menuitemradio" data-theme-pick="light" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sun"/></svg>Claro</button>
+          <button role="menuitemradio" data-theme-pick="dark" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-moon"/></svg>Escuro</button>
+        </div>
+        <div class="menu-group" role="group" aria-label="Sessão">
+          <button role="menuitem" id="logoutBtn" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-logout"/></svg>Sair</button>
+        </div>
+      </div>
+    </div>
   </header>
   <nav class="sidenav" id="sidenav" aria-label="Principal">
     <a href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
     <a href="#/machines" data-nav="machines" data-admin title="Máquinas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Máquinas</span></a>
-    <a href="#/people" data-nav="people" data-admin title="Pessoas"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Pessoas</span></a>
-    <a href="#/claude" data-nav="claude" data-admin title="Credencial do Claude"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-key"/></svg><span class="nav-label">Credencial do Claude</span></a>
-    <a href="#/updates" data-nav="updates" data-admin title="Atualizações"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-refresh"/></svg><span class="nav-label">Atualizações</span></a>
+    <a href="#/settings" data-nav="settings" data-admin title="Configurações"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-settings"/></svg><span class="nav-label">Configurações</span></a>
+    <span class="grow"></span>
+    <button class="nav-toggle" id="navToggle" aria-controls="sidenav" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sidebar"/></svg><span class="nav-label" id="navToggleLabel">Recolher menu</span></button>
   </nav>
   <main class="main" id="main" tabindex="-1">
     <div class="main-inner" id="view"></div>

@@ -75,7 +75,7 @@ function empty(ic, title, text, action) {
   return h("div", { class: "empty" }, icon(ic, "icon-lg"), h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
 }
 function skeleton(lines = 3) {
-  return h("div", { class: "stack", "aria-busy": "true", "aria-label": "Carregando" }, h("span", { class: "skeleton sk-title" }),
+  return h("div", { class: "stack", role: "status", "aria-busy": "true", "aria-label": "Carregando" }, h("span", { class: "skeleton sk-title" }),
     ...Array.from({ length: lines }, (_, i) => h("span", { class: "skeleton sk-line", style: `width:${90 - i * 15}%` })));
 }
 function disclosure(summary, body, { open = false, onopen } = {}) {
@@ -286,7 +286,10 @@ async function boot() {
   }
   $("authView").hidden = true; $("appView").hidden = false;
   $("userName").textContent = state.me.user.name; $("avatar").textContent = initials(state.me.user.name);
+  $("menuName").textContent = state.me.user.name; $("menuEmail").textContent = state.me.user.email || "";
+  $("userBtn").setAttribute("aria-label", `Conta de ${state.me.user.name}`);
   $("adminBadge").hidden = !isAdmin();
+  syncThemeMenu(); syncNavToggle();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
   try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
   await refreshClaudeStatus();
@@ -312,9 +315,9 @@ function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
-  if (parts[0] === "people" && isAdmin()) return { page: "people" };
-  if (parts[0] === "updates" && isAdmin()) return { page: "updates" };
-  if (parts[0] === "claude" && isAdmin()) return { page: "claude" };
+  // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
+  const section = parts[0] === "settings" ? (parts[1] || "people") : parts[0];
+  if (isAdmin() && (parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && SETTINGS.some((x) => x.id === section)) return { page: section, settings: true };
   return { page: "projects" };
 }
 async function route() {
@@ -322,10 +325,10 @@ async function route() {
   const r = parseRoute();
   const prev = state.route; state.route = r;
   for (const a of document.querySelectorAll("[data-nav]")) {
-    const on = a.dataset.nav === (r.page === "project" ? "projects" : r.page);
+    const on = a.dataset.nav === (r.page === "project" ? "projects" : r.settings ? "settings" : r.page);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
-  closeMenu();
+  closeMenu(); closeUserMenu(false);
   const sameProject = prev && prev.page === "project" && r.page === "project" && prev.id === r.id && state.project;
   if (r.page === "projects") return renderProjects();
   if (r.page === "machines") return renderMachines();
@@ -335,7 +338,28 @@ async function route() {
   if (sameProject) return renderProject(true);
   return openProject(r.id);
 }
-function setView(...nodes) { $("view").replaceChildren(...nodes.filter(Boolean)); }
+function setView(...nodes) {
+  nodes = nodes.filter(Boolean);
+  if (state.route && state.route.settings) nodes = settingsFrame(nodes);
+  $("view").replaceChildren(...nodes);
+}
+// Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
+const SETTINGS = [
+  { id: "people", label: "Pessoas", ic: "users", hint: "Quem entra e quem administra" },
+  { id: "claude", label: "Credencial do Claude", ic: "key", hint: "Token da assinatura" },
+  { id: "updates", label: "Atualizações", ic: "refresh", hint: "Versão do servidor" },
+];
+function settingsFrame(nodes) {
+  for (const n of nodes) for (const h1 of n.querySelectorAll ? [...(n.matches("h1") ? [n] : []), ...n.querySelectorAll("h1")] : []) {
+    const h2 = h("h2", { class: "h-section", text: h1.textContent }); h1.replaceWith(h2);
+  }
+  const cur = state.route.page;
+  const menu = h("nav", { class: "settings-nav", "aria-label": "Seções de configurações" },
+    ...SETTINGS.map((x) => h("a", { href: `#/settings/${x.id}`, "aria-current": x.id === cur ? "page" : null },
+      icon(x.ic), h("span", { class: "settings-nav-text" }, h("span", { text: x.label }), h("span", { class: "xs muted", text: x.hint })))));
+  return [h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Configurações" }), h("p", { class: "muted small", text: "Do servidor inteiro. Só administradores veem." }))),
+    h("div", { class: "settings" }, menu, h("div", { class: "settings-body stack-lg" }, ...nodes))];
+}
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 
 // ── Projects ──
@@ -638,7 +662,7 @@ async function refreshClaudeStatus() {
 /** What to do about a credential error: a link for administrators, who to ask for everyone else. */
 function credentialFix(text) {
   if (!text || !CREDENTIAL_ERROR.test(text)) return null;
-  return isAdmin() ? h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), "Abrir Credencial do Claude"))
+  return isAdmin() ? h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/settings/claude" }, icon("key"), "Abrir Credencial do Claude"))
     : h("span", { class: "small muted", text: "Peça a um administrador do servidor para conferir a credencial da Anthropic." });
 }
 /** The overview's warning while the server has no credential. */
@@ -647,7 +671,7 @@ function credentialBanner() {
   if (!c || c.configured) return null;
   return alertBox("danger", "key", "O servidor está sem credencial da Anthropic",
     h("span", { class: "small", text: "Os passos que usam o Claude vão falhar até ela ser configurada. O Claude roda no servidor, então o login do Claude Code nas máquinas não conta." }),
-    isAdmin() ? h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/claude" }, icon("key"), "Configurar credencial"))
+    isAdmin() ? h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/settings/claude" }, icon("key"), "Configurar credencial"))
       : h("span", { class: "small muted", text: "Peça a um administrador do servidor para configurá-la." }));
 }
 
@@ -1755,6 +1779,66 @@ $("menuBtn").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("sidenav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
+
+// Side menu: collapse or expand (from 768px). Without a choice, large screens show it open and medium screens compact.
+const wideNav = matchMedia("(min-width: 1200px)");
+function navCollapsed() {
+  const v = document.documentElement.dataset.nav;
+  return v ? v === "collapsed" : !wideNav.matches;
+}
+function syncNavToggle() {
+  const collapsed = navCollapsed();
+  $("navToggle").setAttribute("aria-expanded", String(!collapsed));
+  $("navToggleLabel").textContent = collapsed ? "Expandir menu" : "Recolher menu";
+  $("navToggle").title = collapsed ? "Expandir menu" : "Recolher menu";
+}
+$("navToggle").addEventListener("click", () => {
+  const v = navCollapsed() ? "expanded" : "collapsed";
+  document.documentElement.dataset.nav = v;
+  try { localStorage.setItem("autopilot.nav", v); } catch {}
+  syncNavToggle();
+});
+wideNav.addEventListener("change", syncNavToggle);
+
+// Theme: automatic (system), light or dark; applied before paint by theme.js.
+function syncThemeMenu() {
+  const t = document.documentElement.dataset.theme || "auto";
+  for (const b of document.querySelectorAll("[data-theme-pick]")) b.setAttribute("aria-checked", String(b.dataset.themePick === t));
+}
+for (const b of document.querySelectorAll("[data-theme-pick]")) b.addEventListener("click", () => {
+  const t = b.dataset.themePick;
+  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("autopilot.theme", t); } catch {}
+  syncThemeMenu();
+  announce(`Tema: ${b.textContent.trim()}.`);
+});
+
+// Account menu on the avatar: a menu button with arrow-key navigation (WAI-ARIA menu pattern).
+const menuItems = () => [...$("userMenu").querySelectorAll('[role^="menuitem"]')].filter((x) => x.offsetParent !== null);
+function openUserMenu(focusLast) {
+  $("userMenu").hidden = false; $("userBtn").setAttribute("aria-expanded", "true");
+  const items = menuItems(); (focusLast ? items[items.length - 1] : items[0])?.focus();
+}
+function closeUserMenu(returnFocus = true) {
+  if ($("userMenu").hidden) return;
+  $("userMenu").hidden = true; $("userBtn").setAttribute("aria-expanded", "false");
+  if (returnFocus) $("userBtn").focus();
+}
+$("userBtn").addEventListener("click", () => ($("userMenu").hidden ? openUserMenu(false) : closeUserMenu()));
+$("userBtn").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openUserMenu(e.key === "ArrowUp"); }
+});
+$("userMenu").addEventListener("keydown", (e) => {
+  const items = menuItems(); const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); closeUserMenu(); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  else if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
+  else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
+  else if (e.key === "Tab") closeUserMenu(false);
+});
+$("userMenu").addEventListener("click", (e) => { if (e.target.closest('a[role="menuitem"]')) closeUserMenu(false); });
+document.addEventListener("click", (e) => { if (!e.target.closest(".user-menu")) closeUserMenu(false); });
 $("ssoForm").addEventListener("submit", () => { $("ssoButton").setAttribute("aria-busy", "true"); });
 
 if (loginError) {
