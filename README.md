@@ -90,3 +90,23 @@ O servidor empacota o agente num único arquivo JavaScript (`/agent/autopilot-ag
 Atribua a máquina ao projeto, abra o projeto, escolha `write_prd`, descreva a aplicação e envie. As perguntas do Claude aparecem no cartão do passo para quem tem papel no projeto.
 
 Para expor o servidor fora da rede local, coloque-o atrás de um proxy com TLS e defina `AUTOPILOT_PUBLIC_URL=https://...`; o cookie passa a ser `Secure` e os agentes usam `wss://`.
+
+## Atualizar o servidor
+
+Um administrador atualiza o Auto Pilot pela própria interface, na página **Atualizações**: *Procurar atualizações* busca no git (`git fetch`) o branch que o servidor segue e lista os commits novos; *Atualizar agora* avança o checkout, instala as dependências quando `package.json` ou `pnpm-lock.yaml` mudaram e reinicia o servidor. As migrações do banco rodam quando ele sobe (com `DATABASE_OWNER_URL`), e a página recarrega sozinha na versão nova.
+
+- Só avança (fast-forward) um checkout limpo: com arquivos alterados à mão ou commits locais que não estão no remoto, a página explica e não mexe em nada.
+- Se a instalação falhar, ou se a versão nova não carregar ou não subir, o servidor volta sozinho para o commit anterior e a página mostra o erro.
+- Passos em andamento são interrompidos pelo reinício (a página avisa antes) e os projetos esperam *Continuar*.
+- Cada atualização vai para a auditoria (`server.update_started`).
+
+O servidor precisa rodar a partir de um clone git do repositório, com acesso de leitura ao remoto (repositório público ou credencial do git configurada para o usuário do serviço). Variáveis:
+
+| Variável | Padrão | O que faz |
+| --- | --- | --- |
+| `AUTOPILOT_UPDATE_REMOTE` | `origin` | remoto de onde vem a versão nova |
+| `AUTOPILOT_UPDATE_BRANCH` | o branch do checkout | branch que o servidor segue |
+| `AUTOPILOT_UPDATE_INSTALL` | `pnpm install --frozen-lockfile` | comando que instala as dependências (vazio não instala) |
+| `AUTOPILOT_RESTART` | `auto` | `exit`: sai com código 75 e deixa o supervisor (systemd com `Restart=on-failure`, Docker com política de restart, pm2) subir de novo; `spawn`: o próprio servidor inicia o substituto. `auto` escolhe `exit` sob systemd, Docker, Kubernetes ou pm2 |
+| `AUTOPILOT_UPDATES` | ligado | `off` desliga a atualização pela interface (a página só mostra a versão) |
+| `AUTOPILOT_DATA_DIR` | `data` | onde ficam a atualização pendente e o resultado da última |
