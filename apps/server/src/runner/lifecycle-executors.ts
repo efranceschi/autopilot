@@ -1,16 +1,15 @@
 /**
  * Executors for the lifecycle step types. Each one validates its input with
  * the protocol schema, runs Claude Code (Agent SDK) with a structured output,
- * validates the output with the same schema the server uses, and exports the
- * document to docs/ in the project's workspace.
+ * validates the output with the same schema the engine uses, and exports the
+ * document to docs/ in the project's workspace on the machine.
  */
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
-import { makeCanUseTool } from "./claude-executor.js";
+import { runClaude } from "./claude.js";
 import type { Executor, StepContext } from "./executor.js";
+
+export { runClaude };
 
 const DOC_TITLES: Record<string, string> = {
   brief: "Brief (resultado da entrevista)",
@@ -145,57 +144,10 @@ function prompt(type: LifecycleStepType, input: any): string {
   }
 }
 
-export interface ClaudeRunOptions {
-  tools: string[];
-  autoAnswer: boolean;
-  /** Folder Claude works in (default: the step's workspace). */
-  cwd?: string;
-  /** Lets Bash run without asking (inside the OS sandbox when available), except risky commands. */
-  allowBash?: boolean;
-}
-
-/** Runs Claude with a structured output and returns it validated. */
-export async function runClaude(ctx: StepContext, text: string, output: z.ZodType, o: ClaudeRunOptions) {
-  const abortController = new AbortController();
-  ctx.signal.addEventListener("abort", () => abortController.abort(), { once: true });
-  ctx.emit("status", "starting Claude Code");
-  const cwd = o.cwd ?? ctx.cwd;
-  const run = query({
-    prompt: text,
-    options: {
-      cwd,
-      maxTurns: ctx.step.limits.maxTurns,
-      abortController,
-      permissionMode: "default",
-      tools: o.tools,
-      canUseTool: makeCanUseTool(ctx, { autoAnswer: o.autoAnswer, root: cwd, allowBash: o.allowBash }),
-      outputFormat: { type: "json_schema", schema: z.toJSONSchema(output) as Record<string, unknown> },
-      settingSources: [],
-      ...(o.allowBash ? { sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false } } : {}),
-    },
-  });
-  for await (const msg of run) {
-    if (msg.type === "assistant") {
-      for (const block of msg.message.content) {
-        if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", block.text);
-        if (block.type === "tool_use") ctx.emit("tool_use", block.name);
-      }
-    } else if (msg.type === "result") {
-      const usage = { costUsd: msg.total_cost_usd, durationMs: msg.duration_ms, turns: msg.num_turns };
-      if (msg.subtype !== "success") throw Object.assign(new Error(`Claude run ended with ${msg.subtype}`), { usage });
-      const parsed = output.safeParse(msg.structured_output);
-      if (!parsed.success) throw Object.assign(new Error(`structured output invalid: ${parsed.error.issues[0]?.message ?? ""}`), { usage });
-      return { output: parsed.data as Record<string, unknown>, usage };
-    }
-  }
-  throw new Error("Claude run ended without a result");
-}
-
-/** Writes a document to docs/<name>.md in the workspace (the workspace was checked by the tunnel). */
+/** Writes a document to docs/<name>.md in the workspace, on the machine. */
 async function exportDoc(ctx: StepContext, name: string, content: string) {
-  const dir = join(ctx.cwd, "docs");
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, `${name}.md`), content.endsWith("\n") ? content : `${content}\n`);
+  const path = ctx.path.join(ctx.cwd, "docs", `${name}.md`);
+  await ctx.machine.call("write_file", { path, content: content.endsWith("\n") ? content : `${content}\n` }, { signal: ctx.signal });
   ctx.emit("log", `exported docs/${name}.md`);
 }
 
@@ -214,6 +166,29 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
     return r;
   };
 }
+
+const PRD_OUTPUT = z.object({ title: z.string(), prd_markdown: z.string(), open_questions: z.array(z.string()) });
+
+function prdPrompt(description: string) {
+  return [
+    "Você é o redator de PRD do Auto Pilot.",
+    "Escreva um PRD para a aplicação descrita abaixo, em português do Brasil.",
+    "Antes de escrever, faça UMA rodada de até 3 perguntas ao usuário com a ferramenta AskUserQuestion,",
+    "só sobre o que mudaria o PRD (público, escopo do MVP, restrições). Cada pergunta deve ter uma opção recomendada.",
+    "O PRD deve conter: visão, personas, histórias de usuário com prioridade, critérios de aceite testáveis e o que está fora do escopo.",
+    "Não crie nem altere arquivos. Devolva o resultado no formato estruturado pedido.",
+    "",
+    "Descrição da aplicação:",
+    description,
+  ].join("\n");
+}
+
+/** The single-step PRD of the first spike (kept for the step page). */
+export const writePrdExecutor: Executor = async (ctx) => {
+  const description = String(ctx.step.input.description ?? "").trim();
+  if (!description) throw new Error("write_prd needs input.description");
+  return runClaude(ctx, prdPrompt(description), PRD_OUTPUT, { tools: ["Read", "Glob", "Grep", "AskUserQuestion"], autoAnswer: false });
+};
 
 export const lifecycleExecutors = {
   interview: lifecycleExecutor("interview"),

@@ -1,0 +1,68 @@
+import { posix } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { StepContext } from "../src/runner/executor.js";
+import { makeCanUseTool, toQuestions } from "../src/runner/permissions.js";
+import { RunState, remoteName } from "../src/runner/remote-tools.js";
+
+function ctx(over: Partial<StepContext> = {}): StepContext {
+  return {
+    step: { stepId: "s", attempt: 1, projectId: "p", type: "write_prd", input: {}, limits: { maxTurns: 5, timeoutSec: 60 } },
+    machine: { id: "m", call: async () => { throw new Error("no machine in this test"); } },
+    path: posix,
+    cwd: "/work/p",
+    signal: new AbortController().signal,
+    emit: () => {},
+    askQuestions: async () => ({ answers: {} }),
+    askPermission: async () => false,
+    ...over,
+  };
+}
+const opts = { signal: new AbortController().signal } as never;
+const R = remoteName;
+
+describe("canUseTool bridge", () => {
+  it("routes AskUserQuestion to the web and returns the answers in the tool input", async () => {
+    const seen: unknown[] = [];
+    const can = makeCanUseTool(ctx({ askQuestions: async (qs) => (seen.push(qs), { answers: { "Público?": "Equipes" } }) }), new RunState("/work/p"));
+    const input = { questions: [{ question: "Público?", header: "Público", multiSelect: false, options: [{ label: "Equipes", description: "" }, { label: "Pessoas", description: "" }] }] };
+    const r = await can("AskUserQuestion", input, opts);
+    expect(r).toEqual({ behavior: "allow", updatedInput: { ...input, answers: { "Público?": "Equipes" } } });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("allows reads inside the workspace without asking", async () => {
+    const can = makeCanUseTool(ctx({ askPermission: async () => { throw new Error("should not ask"); } }), new RunState("/work/p"));
+    expect(await can(R("read"), { file_path: "/work/p/README.md" }, opts)).toEqual({ behavior: "allow" });
+    expect(await can(R("read"), { file_path: "src/x.ts" }, opts)).toEqual({ behavior: "allow" });
+    expect(await can(R("grep"), { pattern: "x" }, opts)).toEqual({ behavior: "allow" });
+  });
+
+  it("asks before reading outside the workspace, and denies when refused", async () => {
+    const asked: string[] = [];
+    const can = makeCanUseTool(ctx({ askPermission: async (tool) => (asked.push(tool), false) }), new RunState("/work/p"));
+    const r = await can(R("read"), { file_path: "/work/p/../other/secret.txt" }, opts);
+    expect(r?.behavior).toBe("deny");
+    expect(asked).toEqual(["read"]);
+  });
+
+  it("runs Bash without asking when the step allows it, but a risky command needs a person and is then approved for the machine", async () => {
+    const asked: string[] = [];
+    const state = new RunState("/work/p");
+    const can = makeCanUseTool(ctx({ askPermission: async (_t, d) => (asked.push(d), true) }), state, { allowBash: true });
+    expect(await can(R("bash"), { command: "npm test" }, opts)).toEqual({ behavior: "allow" });
+    expect(asked).toEqual([]);
+    expect(await can(R("bash"), { command: "git push origin main" }, opts)).toEqual({ behavior: "allow" });
+    expect(asked).toHaveLength(1);
+    expect(state.approved.has("git push origin main")).toBe(true);
+  });
+
+  it("asks before Bash when the step does not allow it", async () => {
+    const can = makeCanUseTool(ctx({ askPermission: async () => false }), new RunState("/work/p"));
+    expect((await can(R("bash"), { command: "ls" }, opts))?.behavior).toBe("deny");
+  });
+
+  it("normalises malformed questions", () => {
+    expect(toQuestions({ questions: [{ question: 1, options: "x" }] })).toEqual([{ question: "1", header: "", multiSelect: false, options: [] }]);
+    expect(toQuestions({})).toEqual([]);
+  });
+});

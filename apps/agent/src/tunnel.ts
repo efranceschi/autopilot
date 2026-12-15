@@ -1,42 +1,31 @@
-import { createPrivateKey, randomUUID, sign } from "node:crypto";
-import { mkdirSync, realpathSync } from "node:fs";
+import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { hostname, platform } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
-import {
-  PROTOCOL_VERSION,
-  STEP_TYPES,
-  ServerMessage,
-  parseFrame,
-  type AgentMessage,
-  type StepEnvelope,
-} from "@auto-pilot/protocol";
-import { AGENT_VERSION, isInside, type AgentConfig } from "./config.js";
-import type { AskAnswer, Executor, StepContext } from "./executor.js";
-
-export type Executors = Partial<Record<(typeof STEP_TYPES)[number], Executor>>;
-
-interface Running {
-  step: StepEnvelope;
-  abort: AbortController;
-  seq: number;
-  pending: Map<string, (a: AskAnswer) => void>;
-}
+import { PROTOCOL_VERSION, ServerMessage, ToolCallPayload, parseFrame, type AgentMessage } from "@auto-pilot/protocol";
+import { AGENT_VERSION, agentHome, type AgentConfig } from "./config.js";
+import { Denied, Ops } from "./ops.js";
 
 export interface TunnelOptions {
   config: AgentConfig;
-  executors: Executors;
   log?: (msg: string) => void;
+  /** Called when the server key is pinned for the first time (machines paired before protocol 2); save the config. */
+  onPin?: (config: AgentConfig) => void;
+  /** JSONL log of every operation; null turns it off. Default: <agent home>/audit.jsonl. */
+  auditFile?: string | null;
   /** Backoff bounds for reconnecting, in ms. */
   minBackoffMs?: number;
   maxBackoffMs?: number;
 }
 
+/** Calls whose timestamp is further than this from the server clock are refused (replays). */
+const MAX_SKEW_MS = 5 * 60 * 1000;
+
 /**
  * Outbound-only connection to the relay. Authenticates by signing the
- * server's nonce, runs dispatched steps, and keeps frames produced while
- * disconnected in a buffer that is flushed after reconnecting (the server
- * drops duplicates by sequence number and ignores a second result).
+ * server's nonce, then runs the operations the server sends, each one signed
+ * by the server key this machine pinned. Results produced while disconnected
+ * are kept and sent after reconnecting.
  */
 export class Tunnel {
   private ws: WebSocket | null = null;
@@ -44,13 +33,17 @@ export class Tunnel {
   private stopped = false;
   private backoff: number;
   private heartbeat: NodeJS.Timeout | null = null;
+  private clockOffset = 0;
   private readonly outbox: AgentMessage[] = [];
-  readonly running = new Map<string, Running>();
+  private readonly running = new Map<string, AbortController>();
+  private readonly seen = new Map<string, number>();
   private readonly log: (m: string) => void;
+  readonly ops: Ops;
 
   constructor(private readonly opts: TunnelOptions) {
     this.backoff = opts.minBackoffMs ?? 1000;
     this.log = opts.log ?? ((m) => console.log(`[agent] ${m}`));
+    this.ops = new Ops(opts.config, { auditFile: opts.auditFile === undefined ? join(agentHome(), "audit.jsonl") : opts.auditFile });
   }
 
   start() {
@@ -60,7 +53,7 @@ export class Tunnel {
 
   stop() {
     this.stopped = true;
-    for (const r of this.running.values()) r.abort.abort();
+    for (const a of this.running.values()) a.abort();
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.ws?.close(1000, "agent stopping");
   }
@@ -70,8 +63,7 @@ export class Tunnel {
   }
 
   private connect() {
-    const { config } = this.opts;
-    const ws = new WebSocket(config.wsUrl, { maxPayload: 1024 * 1024 });
+    const ws = new WebSocket(this.opts.config.wsUrl, { maxPayload: 64 * 1024 * 1024 });
     this.ws = ws;
     ws.on("message", (raw) => this.onMessage(raw.toString()));
     ws.on("close", () => this.onClose());
@@ -83,7 +75,7 @@ export class Tunnel {
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
     if (this.stopped) return;
-    const wait = this.backoff;
+    const wait = Math.round(this.backoff * (0.75 + Math.random() * 0.5));
     this.backoff = Math.min(this.backoff * 2, this.opts.maxBackoffMs ?? 60_000);
     this.log(`disconnected; reconnecting in ${wait} ms`);
     setTimeout(() => this.connect(), wait).unref();
@@ -95,7 +87,7 @@ export class Tunnel {
 
   private send(m: AgentMessage) {
     if (this.authed && this.ws?.readyState === WebSocket.OPEN) this.sendNow(m);
-    else this.outbox.push(m);
+    else if (m.type === "tool.result") this.outbox.push(m); // output chunks are not worth keeping
   }
 
   private onMessage(raw: string) {
@@ -115,31 +107,29 @@ export class Tunnel {
         return;
       }
       case "welcome": {
+        if (!config.serverPublicKey) {
+          config.serverPublicKey = msg.serverKey;
+          this.opts.onPin?.(config);
+          this.log("pinned the server key");
+        } else if (config.serverPublicKey !== msg.serverKey) {
+          this.log("the server key changed: refusing to connect (pair this machine again if this is expected)");
+          this.stop();
+          return;
+        }
+        this.clockOffset = msg.serverTime - Date.now();
         this.authed = true;
         this.backoff = this.opts.minBackoffMs ?? 1000;
         this.log(`connected as ${msg.agentId}`);
-        this.heartbeat = setInterval(
-          () => this.sendNow({ type: "heartbeat", runningSteps: [...this.running.keys()] }),
-          msg.heartbeatSec * 1000,
-        );
+        this.heartbeat = setInterval(() => this.sendNow({ type: "heartbeat", runningCalls: this.running.size }), msg.heartbeatSec * 1000);
         this.heartbeat.unref();
         for (const m of this.outbox.splice(0)) this.sendNow(m);
         return;
       }
-      case "step.dispatch":
-        void this.runStep(msg.step);
+      case "tool.call":
+        void this.runCall(msg.payload, msg.sig);
         return;
-      case "step.answer": {
-        const r = this.running.get(msg.stepId);
-        const resolveAnswer = r?.pending.get(msg.askId);
-        if (r && resolveAnswer) {
-          r.pending.delete(msg.askId);
-          resolveAnswer({ answers: msg.answers, allow: msg.allow });
-        }
-        return;
-      }
-      case "step.cancel":
-        this.running.get(msg.stepId)?.abort.abort();
+      case "tool.cancel":
+        this.running.get(msg.callId)?.abort();
         return;
       case "error":
         this.log(`server error: ${msg.message}`);
@@ -147,63 +137,53 @@ export class Tunnel {
     }
   }
 
-  /** Workspace for a project: <first allowed root>/<projectId>, refused if it escapes the root. */
-  private workspaceFor(projectId: string) {
-    const root = this.opts.config.allowedRoots[0];
-    if (!root) throw new Error("no allowed folder configured on this machine (run: autopilot-agent allow <dir>)");
-    if (!/^[A-Za-z0-9._-]+$/.test(projectId)) throw new Error("invalid project id");
-    const dir = join(root, projectId);
-    mkdirSync(dir, { recursive: true });
-    const real = realpathSync(dir);
-    if (!isInside(root, real)) throw new Error("workspace escapes the allowed folder");
-    return real;
+  /** Verifies the server's signature and freshness; returns the call or null. */
+  private verifyCall(payload: string, sig: string) {
+    const pub = this.opts.config.serverPublicKey;
+    if (!pub) return null;
+    try {
+      const key = createPublicKey({ key: Buffer.from(pub, "base64"), format: "der", type: "spki" });
+      if (!verify(null, Buffer.from(payload), key, Buffer.from(sig, "base64"))) return null;
+    } catch {
+      return null;
+    }
+    const call = parseFrame(ToolCallPayload, payload);
+    if (!call) return null;
+    const now = Date.now() + this.clockOffset;
+    if (Math.abs(now - call.ts) > MAX_SKEW_MS) return null;
+    for (const [id, t] of this.seen) if (now - t > 2 * MAX_SKEW_MS) this.seen.delete(id);
+    if (this.seen.has(call.callId)) return null;
+    this.seen.set(call.callId, call.ts);
+    return call;
   }
 
-  private async runStep(step: StepEnvelope) {
-    const { stepId, attempt } = step;
-    const fail = (error: string) => this.send({ type: "step.result", stepId, attempt, status: "failed", error });
-    if (this.running.has(stepId)) return; // already running (redelivery after reconnect)
-    const executor = this.opts.executors[step.type];
-    if (!executor) return fail(`step type ${step.type} is not enabled on this machine`);
-    if (this.running.size >= this.opts.config.maxParallelSteps) return fail("machine is at capacity");
-
-    let cwd: string;
-    try {
-      cwd = this.workspaceFor(step.projectId);
-    } catch (e) {
-      return fail((e as Error).message);
+  private async runCall(payload: string, sig: string) {
+    const call = this.verifyCall(payload, sig);
+    if (!call) {
+      this.log("refused a call that is not signed by the pinned server key (or is a replay)");
+      let callId = "unknown";
+      try {
+        callId = String(JSON.parse(payload).callId ?? "unknown").slice(0, 128) || "unknown";
+      } catch {
+        // keep unknown
+      }
+      return this.send({ type: "tool.result", callId, ok: false, denied: true, error: "call refused: bad signature or replay" });
     }
-
-    const r: Running = { step, abort: new AbortController(), seq: 0, pending: new Map() };
-    this.running.set(stepId, r);
-    const timer = setTimeout(() => r.abort.abort(), step.limits.timeoutSec * 1000);
-
-    const ask = (kind: "question" | "permission", extra: Partial<Extract<AgentMessage, { type: "step.ask" }>>) =>
-      new Promise<AskAnswer>((resolveAsk, rejectAsk) => {
-        const askId = `ask_${randomUUID()}`;
-        r.pending.set(askId, resolveAsk);
-        r.abort.signal.addEventListener("abort", () => rejectAsk(new Error("step cancelled")), { once: true });
-        this.send({ type: "step.ask", stepId, attempt, askId, kind, questions: [], ...extra });
-      });
-
-    const ctx: StepContext = {
-      step,
-      cwd,
-      signal: r.abort.signal,
-      emit: (kind, text) => this.send({ type: "step.event", stepId, attempt, seq: r.seq++, kind, text: text.slice(0, 16_000) }),
-      askQuestions: (questions) => ask("question", { questions }),
-      askPermission: async (tool, detail) => (await ask("permission", { tool, detail })).allow === true,
-    };
-
+    const abort = new AbortController();
+    this.running.set(call.callId, abort);
     try {
-      const out = await executor(ctx);
-      this.send({ type: "step.result", stepId, attempt, status: "succeeded", output: out.output, usage: out.usage });
+      const result = await this.ops.run(call.op, call.args, {
+        stepId: call.stepId,
+        signal: abort.signal,
+        onOutput: (stream, chunk) => this.send({ type: "tool.output", callId: call.callId, stream, chunk }),
+      });
+      this.send({ type: "tool.result", callId: call.callId, ok: true, result });
     } catch (e) {
-      const status = r.abort.signal.aborted ? "cancelled" : "failed";
-      this.send({ type: "step.result", stepId, attempt, status, error: (e as Error).message, usage: (e as { usage?: never }).usage });
+      const denied = e instanceof Denied;
+      if (denied) this.log(`denied ${call.op}: ${(e as Error).message}`);
+      this.send({ type: "tool.result", callId: call.callId, ok: false, denied, error: (e as Error).message.slice(0, 4000) });
     } finally {
-      clearTimeout(timer);
-      this.running.delete(stepId);
+      this.running.delete(call.callId);
     }
   }
 }

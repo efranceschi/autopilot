@@ -1,0 +1,62 @@
+/**
+ * Permission callback of a run. Questions go to the web page (or, with
+ * autoAnswer, get the first option, which the prompts make the recommended
+ * one). Reads, and writes when the step allows them, inside the workspace go
+ * through; anything else needs a person. The machine checks again on its side.
+ */
+import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import { isRiskyCommand, type Question } from "@auto-pilot/protocol";
+import type { StepContext } from "./executor.js";
+import { shortName, type RunState } from "./remote-tools.js";
+
+export { isRiskyCommand };
+
+const READ_TOOLS = new Set(["read", "glob", "grep"]);
+const WRITE_TOOLS = new Set(["write", "edit"]);
+const ALWAYS = new Set(["bash_output", "kill_shell"]);
+
+/** Turns AskUserQuestion input into protocol questions, defensively. */
+export function toQuestions(input: Record<string, unknown>): Question[] {
+  const raw = Array.isArray(input.questions) ? input.questions : [];
+  return raw.map((q: any) => ({
+    question: String(q?.question ?? ""),
+    header: String(q?.header ?? "").slice(0, 40),
+    multiSelect: Boolean(q?.multiSelect),
+    options: (Array.isArray(q?.options) ? q.options : []).slice(0, 4).map((o: any) => ({
+      label: String(o?.label ?? ""),
+      description: String(o?.description ?? ""),
+    })),
+  }));
+}
+
+export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAnswer?: boolean; allowBash?: boolean } = {}): CanUseTool {
+  const root = state.root;
+  const inside = (p: string) => {
+    const full = ctx.path.isAbsolute(p) ? ctx.path.normalize(p) : ctx.path.join(root, p);
+    const rel = ctx.path.relative(root, full);
+    return rel === "" || (!rel.startsWith("..") && !ctx.path.isAbsolute(rel));
+  };
+  return async (toolName, input): Promise<PermissionResult> => {
+    if (toolName === "AskUserQuestion") {
+      const questions = toQuestions(input);
+      if (opts.autoAnswer) {
+        const answers = Object.fromEntries(questions.map((q) => [q.question, q.options[0]?.label ?? ""]));
+        ctx.emit("log", `answered by policy: ${JSON.stringify(answers)}`);
+        return { behavior: "allow", updatedInput: { ...input, answers } };
+      }
+      const { answers } = await ctx.askQuestions(questions);
+      return { behavior: "allow", updatedInput: { ...input, answers } };
+    }
+    const name = shortName(toolName);
+    if (name && ALWAYS.has(name)) return { behavior: "allow" };
+    if (name && (READ_TOOLS.has(name) || WRITE_TOOLS.has(name))) {
+      const p = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : root;
+      if (inside(p)) return { behavior: "allow" };
+    }
+    const command = name === "bash" && typeof input.command === "string" ? input.command : null;
+    if (command !== null && opts.allowBash && !isRiskyCommand(command)) return { behavior: "allow" };
+    const ok = await ctx.askPermission(name ?? toolName, JSON.stringify(input).slice(0, 500));
+    if (ok && command !== null) state.approved.add(command);
+    return ok ? { behavior: "allow" } : { behavior: "deny", message: "Denied by the project owner in Auto Pilot." };
+  };
+}

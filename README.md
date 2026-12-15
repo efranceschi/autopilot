@@ -1,18 +1,20 @@
 # Auto Pilot
 
-Plataforma web para desenvolver aplicações com agentes, de forma orquestrada e com metodologia ágil. É a reescrita do [dev-kit](https://github.com/efranceschi/dev-kit) como aplicação multiusuário: o ciclo de vida dos projetos vive num banco de dados, e as máquinas que rodam o Claude Code apenas executam os passos que o servidor envia, por meio de um agente conectado por túnel reverso.
+Plataforma web para desenvolver aplicações com agentes, de forma orquestrada e com metodologia ágil. É a reescrita do [dev-kit](https://github.com/efranceschi/dev-kit) como aplicação multiusuário: o ciclo de vida dos projetos vive num banco de dados, e o Claude roda no servidor. As máquinas dos usuários só executam, por meio de um agente leve conectado por túnel de saída, as operações que o servidor pede (ler e gravar arquivos, rodar comandos, git), sem Claude Code instalado.
 
 Especificação: documento "Auto Pilot: especificação do harness de desenvolvimento".
 
 ## Estado atual
 
+**Protocolo 2 (execução remota)**: o Claude Agent SDK roda no servidor, com as ferramentas próprias de arquivo e shell desligadas; as ferramentas `read`, `write`, `edit`, `glob`, `grep` e `bash` são um servidor MCP em processo que repassa cada chamada à máquina do passo. Proposta: documento "Auto Pilot: agente remoto leve".
+
 **Fase 4 (operação)**, sobre a construção e as releases (fase 3), o motor de concepção e planejamento (fase 2), a plataforma (fase 1) e o spike (fase 0).
 
 | Pacote | O que faz |
 | --- | --- |
-| `packages/protocol` | Mensagens entre servidor e agente, validadas com zod nos dois lados |
-| `apps/server` | API, relay WebSocket das máquinas, Postgres com Row-Level Security e uma página web mínima |
-| `apps/agent` | `autopilot-agent`: pareamento, túnel só de saída e execução de passos com o Claude Agent SDK |
+| `packages/protocol` | Mensagens entre servidor e agente e as operações que a máquina executa, validadas com zod nos dois lados |
+| `apps/server` | API, Postgres com Row-Level Security, página web mínima, relay WebSocket das máquinas e o executor de passos (Claude Agent SDK com ferramentas remotas) |
+| `apps/agent` | `autopilot-agent`: pareamento, túnel só de saída e execução das operações pedidas, dentro da política da máquina. Não depende do Claude |
 
 O que já funciona:
 
@@ -20,7 +22,8 @@ O que já funciona:
 - **Organizações**: papéis `owner`, `admin` e `member`; convites por link de uso único válidos por 7 dias e presos ao e-mail convidado; a organização sempre mantém um dono.
 - **Segregação**: toda tabela da organização tem `org_id` e política RLS sobre `app.org_id`. O servidor conecta como `autopilot_app`, que não enxerga outras organizações nem sem filtro; buscas entre organizações (login, pareamento, identidade da máquina) passam por funções `SECURITY DEFINER` estreitas.
 - **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403.
-- **Máquinas**: pareadas por organização com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519.
+- **Máquinas**: pareadas por organização com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519, e o servidor assina cada operação com a própria chave Ed25519, que a máquina fixa no pareamento: chamada sem essa assinatura, repetida ou com horário fora de 5 minutos é recusada.
+- **Política da máquina** (só ela muda, o servidor não): caminhos só dentro das pastas liberadas (`allow`), com symlinks resolvidos; arquivos de segredo (`.env`, `*.pem`, chaves SSH, `.npmrc`…) nunca são lidos nem buscados; comandos arriscados (`git push`, `sudo`, `ssh`, `curl | sh`…) só rodam com aprovação de uma pessoa, ou nunca (`policy --risky deny`); variáveis de ambiente com cara de segredo não passam para os comandos; `policy --sandbox bwrap` roda os comandos no bubblewrap, gravando só nas pastas liberadas e em `/tmp`; cada operação vai para `~/.autopilot-agent/audit.jsonl`.
 - **Passos**: gravados no banco com eventos, perguntas e resultado. Perguntas exigem `answer_questions`; pedidos de permissão de ferramenta exigem `authorize_sensitive`.
 - **Auditoria**: pareamentos, convites, papéis, passos, respostas, revogações, revisões e decisões.
 - **Ciclo de vida (concepção e planejamento)**: o motor no servidor (`apps/server/src/lifecycle`) segue as etapas do dev-kit 3.x: entrevista → PRD → revisão do PRD → *Confirmar PRD* → arquitetura → UX → UI (só com interface) → revisão de design → plano → revisão do plano → *Confirmar plano*. Decide o próximo passo só a partir do banco, com o projeto travado em transação, então reinícios não perdem nada.
@@ -31,7 +34,7 @@ O que já funciona:
   - Um passo que falha bloqueia o projeto até alguém clicar em *Continuar*.
 
 - **Construção** (`apps/server/src/lifecycle/construction.ts`): os marcos de uma release são construídos um após o outro; dentro do marco, as tarefas rodam em ordem de dependência, até N ao mesmo tempo (`parallel`, 1 a 6, padrão 2).
-  - **No agente**, cada tarefa roda num `git worktree` próprio (`task/T-001`) e é integrada à branch `release/R<n>` sem checkout (`git merge-tree`); conflito bloqueia a tarefa, e *Continuar* tenta de novo a partir da branch atualizada. O Claude escreve código e testes; o git fica com o agente, então nenhum passo faz push nem reescreve histórico. O Bash roda no sandbox do Claude Code, e comandos arriscados (`git push`, `sudo`, `curl | sh`, `ssh`…) sempre pedem permissão a uma pessoa.
+  - **Na máquina**, cada tarefa roda num `git worktree` próprio (`task/T-001`) e é integrada à branch `release/R<n>` sem checkout (`git merge-tree`); conflito bloqueia a tarefa, e *Continuar* tenta de novo a partir da branch atualizada. O Claude escreve código e testes; o git é decidido pelo servidor e roda como comandos comuns na máquina, então nenhum passo faz push nem reescreve histórico. Comandos arriscados (`git push`, `sudo`, `curl | sh`, `ssh`…) sempre pedem permissão a uma pessoa, e a máquina confere de novo.
   - **Gate de QA** por marco: piso obrigatório (build, testes, nenhum segredo no diff), critério de saída do marco e revisão pontuada (spec, testes, segurança, qualidade, desempenho e a11y quando há interface) com corte de gate do preset (85 no padrão). Reprovado, vira tarefas de correção no mesmo marco; até 3 rodadas, depois uma pessoa decide (no modo autônomo, aceita sozinho só sem achado crítico/alto, com piso cumprido e segurança no mínimo). O gate aprende os comandos de build e teste do projeto.
   - **Release**: com todos os marcos fechados, o Claude escreve a revisão da release (entregas contra o PRD, riscos, como testar e reverter) e propõe a versão. **Só Aprovador (ou administrador) aprova**, mesmo no modo autônomo. Rejeitar cria um marco de correções na mesma release; aprovar faz o merge em `main` e cria a tag `v<versão>` com a revisão na mensagem.
 
@@ -44,11 +47,13 @@ O que já funciona:
 - **Deploy** (opcional, por projeto): depois da aprovação e da tag, a máquina roda o comando de deploy num checkout da tag, verifica a saúde e, se falhar, reverte para a tag anterior. Uma falha vira uma issue *expedite*. **O comando fica só na máquina** (`autopilot-agent deploy <projeto> --command "..." --health <url> --rollback "..."`): o servidor pede o deploy, mas nunca diz o que roda.
 - **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam.
 
-Ainda não: MFA, SSO, envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+- **Reinício do servidor**: passos em andamento quando o servidor para não continuam; ao subir, ele os marca como falhos e o projeto espera *Continuar*. Uma máquina que cai no meio de uma operação tem 60 s para voltar.
+
+Ainda não: credencial da Anthropic por organização (Workload Identity Federation), long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, agente em binário único, MFA, SSO, envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
 
 ## Como rodar
 
-Requisitos: Node 22+, pnpm 10, Postgres 16, e Claude Code autenticado na máquina do agente.
+Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor, com uma credencial da Anthropic no ambiente do servidor (`ANTHROPIC_API_KEY`, por enquanto uma só para todo o servidor). Na máquina: Node 22+ e git 2.38+; ripgrep e bubblewrap são opcionais.
 
 ```bash
 pnpm install
@@ -57,10 +62,12 @@ pnpm test                                     # os testes de banco usam AUTOPILO
 
 export DATABASE_URL=postgres://autopilot_app:app@127.0.0.1/autopilot
 export DATABASE_OWNER_URL=postgres://autopilot_owner:owner@127.0.0.1/autopilot   # aplica as migrações ao subir
+export ANTHROPIC_API_KEY=...                  # o Claude roda aqui, não nas máquinas
+# AUTOPILOT_SIGNING_KEY_FILE (padrão data/signing-key.pem): criada no primeiro start; guarde-a, as máquinas só confiam nela
 pnpm dev:server
 # abra http://127.0.0.1:8787, crie a conta, um projeto e gere um código de pareamento
 
-# na máquina que roda o Claude Code
+# na máquina onde o código vai ficar (não precisa de Claude Code)
 pnpm agent pair http://<servidor>:8787 <CÓDIGO>
 pnpm agent allow ~/autopilot-workspaces
 pnpm agent run

@@ -7,7 +7,9 @@ import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
 import { canProject, type OrgRole, type ProjectRole } from "./permissions.js";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
 import { Relay } from "./relay.js";
+import { defaultExecutors, type Executors } from "./runner/index.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerOrgRoutes } from "./routes/orgs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
@@ -23,6 +25,12 @@ export interface ServerOptions {
   signup?: "open" | "first-user" | "closed";
   heartbeatSec?: number;
   logger?: boolean;
+  /** PKCS#8 PEM of the Ed25519 key that signs calls to machines. Default: a fresh key (machines paired with another key refuse it). */
+  signingKeyPem?: string;
+  /** What runs each step type (default: the real executors, which call Claude). */
+  executors?: Executors;
+  maxConcurrentSteps?: number;
+  reconnectGraceMs?: number;
 }
 
 export interface SessionUser {
@@ -75,8 +83,14 @@ export async function buildServer(opts: ServerOptions) {
       if (canProject(t.org.role, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
     }
   };
-  const relay = new Relay(db, (orgId, step) => void notify(orgId, step).catch(() => {}), opts.heartbeatSec, (orgId, stepId) => {
-    void engine.onStepFinal(orgId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed"));
+  const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
+  const relay = new Relay(db, (orgId, step) => void notify(orgId, step).catch(() => {}), {
+    heartbeatSec: opts.heartbeatSec,
+    onFinal: (orgId, stepId) => void engine.onStepFinal(orgId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
+    executors: opts.executors ?? defaultExecutors(),
+    signingKey,
+    maxConcurrentSteps: opts.maxConcurrentSteps,
+    reconnectGraceMs: opts.reconnectGraceMs,
   });
   const engine: Engine = new Engine({
     db,
@@ -84,9 +98,11 @@ export async function buildServer(opts: ServerOptions) {
     dispatch: (orgId, stepId) => relay.dispatch(orgId, stepId),
     changed: (orgId, projectId) => void notifyProject(orgId, projectId).catch(() => {}),
   });
+  const interrupted = await relay.failInterrupted();
+  if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
 
   await app.register(fastifyCookie);
-  await app.register(fastifyWebsocket, { options: { maxPayload: 1024 * 1024 } });
+  await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 * 1024 } });
   await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)) });
 
   // Session from cookie; org context for /api/orgs/:orgId/*.

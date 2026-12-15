@@ -1,10 +1,5 @@
 #!/usr/bin/env -S npx tsx
 import { allowRoot, loadConfig, saveConfig } from "./config.js";
-import { echoExecutor } from "./executor.js";
-import { writePrdExecutor } from "./claude-executor.js";
-import { lifecycleExecutors } from "./lifecycle-executors.js";
-import { constructionExecutors } from "./construction-executors.js";
-import { deployExecutor } from "./deploy-executor.js";
 import { pair } from "./pair.js";
 import { Tunnel } from "./tunnel.js";
 
@@ -16,7 +11,9 @@ const usage = `autopilot-agent <command>
   deploy <project-key> --command "<cmd>" [--health <url>] [--rollback "<cmd>"]
                              how this machine deploys a project (the server cannot set it)
   deploy <project-key> --remove
-  run                        connect to the server and run steps
+  policy [--risky ask|deny] [--sandbox none|bwrap]
+                             risky commands (sudo, git push, ssh...) and command isolation
+  run                        connect to the server and run what it asks, within this machine's policy
   status                     show this machine's configuration`;
 
 async function main() {
@@ -26,7 +23,7 @@ async function main() {
       if (!url || !code) throw new Error(usage);
       const cfg = await pair(url, code);
       const old = loadConfig();
-      if (old) cfg.allowedRoots = old.allowedRoots;
+      if (old) Object.assign(cfg, { allowedRoots: old.allowedRoots, deploy: old.deploy, denyRead: old.denyRead, riskyCommands: old.riskyCommands, sandbox: old.sandbox });
       saveConfig(cfg);
       console.log(`Paired as ${cfg.agentId}. Next: autopilot-agent allow <dir> && autopilot-agent run`);
       return;
@@ -57,6 +54,23 @@ async function main() {
       console.log(JSON.stringify(cfg.deploy[key] ?? "removed", null, 2));
       return;
     }
+    case "policy": {
+      const cfg = loadConfig();
+      if (!cfg) throw new Error("pair first");
+      const opt = (name: string) => {
+        const i = args.indexOf(name);
+        return i >= 0 ? args[i + 1] : undefined;
+      };
+      const risky = opt("--risky");
+      const sandbox = opt("--sandbox");
+      if (risky && risky !== "ask" && risky !== "deny") throw new Error(usage);
+      if (sandbox && sandbox !== "none" && sandbox !== "bwrap") throw new Error(usage);
+      if (risky) cfg.riskyCommands = risky as "ask" | "deny";
+      if (sandbox) cfg.sandbox = sandbox as "none" | "bwrap";
+      saveConfig(cfg);
+      console.log(JSON.stringify({ riskyCommands: cfg.riskyCommands ?? "ask", sandbox: cfg.sandbox ?? "none" }));
+      return;
+    }
     case "status": {
       const cfg = loadConfig();
       if (!cfg) return console.log("Not paired.");
@@ -67,10 +81,10 @@ async function main() {
     case "run": {
       const cfg = loadConfig();
       if (!cfg) throw new Error("Not paired. Run: autopilot-agent pair <server-url> <code>");
-      const tunnel = new Tunnel({ config: cfg, executors: { echo: echoExecutor, write_prd: writePrdExecutor, ...lifecycleExecutors, ...constructionExecutors(), deploy_release: deployExecutor((key) => loadConfig()?.deploy?.[key]) } });
+      const tunnel = new Tunnel({ config: cfg, onPin: saveConfig });
       tunnel.start();
       const stop = () => {
-        console.log("stopping: cancelling running steps");
+        console.log("stopping: cancelling running commands");
         tunnel.stop();
         setTimeout(() => process.exit(0), 500);
       };

@@ -2,7 +2,6 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { echoExecutor } from "../../agent/src/executor.js";
 import { pair } from "../../agent/src/pair.js";
 import { Tunnel } from "../../agent/src/tunnel.js";
 import { allowRoot } from "../../agent/src/config.js";
@@ -152,7 +151,7 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
       const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
       expect((await owner.put(`/api/orgs/${orgId}/machines/${cfg.agentId}/projects`, { projectIds: [projectId] })).status).toBe(200);
 
-      const tunnel = new Tunnel({ config: cfg, executors: { echo: echoExecutor }, log: () => {}, minBackoffMs: 50 });
+      const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
@@ -185,7 +184,7 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
     it("a revoked machine is disconnected and cannot come back", async () => {
       const code = (await owner.post(`/api/orgs/${orgId}/pairing-codes`)).body.code;
       const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
-      const tunnel = new Tunnel({ config: cfg, executors: {}, log: () => {}, minBackoffMs: 50, maxBackoffMs: 100 });
+      const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50, maxBackoffMs: 100 });
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));

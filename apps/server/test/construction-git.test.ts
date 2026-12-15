@@ -1,16 +1,18 @@
 /**
- * Construction executors against a real git repository, with a scripted
- * stand-in for Claude that edits files in the folder it is given.
+ * Construction executors against a real git repository, through the agent's
+ * operations (in process), with a scripted stand-in for Claude that edits
+ * files in the folder it is given.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepEnvelope } from "@auto-pilot/protocol";
-import { constructionExecutors } from "../src/construction-executors.js";
-import type { StepContext } from "../src/executor.js";
-import { isRiskyCommand } from "../src/claude-executor.js";
+import { constructionExecutors } from "../src/runner/construction-executors.js";
+import type { StepContext } from "../src/runner/executor.js";
+import { isRiskyCommand } from "../src/runner/permissions.js";
+import { localMachine } from "./local-machine.js";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
@@ -18,6 +20,8 @@ function ctx(ws: string, type: string, input: Record<string, unknown>): StepCont
   const step = { stepId: "s", attempt: 1, projectId: "p", type, input, limits: { maxTurns: 5, timeoutSec: 60 } } as unknown as StepEnvelope;
   return {
     step,
+    machine: localMachine([ws]),
+    path: posix,
     cwd: ws,
     signal: new AbortController().signal,
     emit: () => {},
@@ -53,7 +57,7 @@ const implInput = (key: string, files: string) => ({
 
 describe("construction executors (real git)", () => {
   it("builds tasks side by side in worktrees, integrates them, gates and publishes the release", async () => {
-    const ws = mkdtempSync(join(tmpdir(), "ap-git-"));
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
     mkdirSync(join(ws, "docs"));
     writeFileSync(join(ws, "docs", "prd.md"), "# PRD\n"); // exported by conception, before the repository exists
     const ex = constructionExecutors(fakeClaude);
@@ -86,7 +90,7 @@ describe("construction executors (real git)", () => {
   });
 
   it("refuses a task whose changes conflict with what was integrated meanwhile", async () => {
-    const ws = mkdtempSync(join(tmpdir(), "ap-git-"));
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
     const ex = constructionExecutors(fakeClaude);
     await ex.implement_task(ctx(ws, "implement_task", implInput("T-001", "x.txt")));
     // Simulate a concurrent integration: release/R1 moves on after T-002's worktree was cut.

@@ -23,9 +23,6 @@ importers:
 
   apps/agent:
     dependencies:
-      '@anthropic-ai/claude-agent-sdk':
-        specifier: ^0.3.347
-        version: 0.3.347(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
       '@auto-pilot/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -42,6 +39,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@anthropic-ai/claude-agent-sdk':
+        specifier: ^0.3.347
+        version: 0.3.347(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
       '@auto-pilot/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

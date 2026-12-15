@@ -178,6 +178,6 @@ export function registerOrgRoutes({ app, db, relay, opts }: AppContext) {
     ]);
     if (!r) return reply.code(403).send({ error: "invalid or expired code" });
     await db.tx(r.org_id, (c) => audit(c, r.org_id, "machine.paired", { machineId: r.machine_id, detail: { hostname: body.data.hostname } }));
-    return { agentId: r.machine_id, wsUrl: opts.publicUrl.replace(/^http/, "ws") + "/v1/agent" };
+    return { agentId: r.machine_id, wsUrl: opts.publicUrl.replace(/^http/, "ws") + "/v1/agent", serverKey: relay.serverKey };
   });
 }
