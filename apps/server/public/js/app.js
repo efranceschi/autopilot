@@ -486,29 +486,54 @@ function projectStatus(p) {
   }).catch(() => el.replaceChildren(h("span", { class: "xs muted", text: "Estado indisponível" })));
   return el;
 }
+// Green: the project's agent is connected. Red: it is away. Grey: the project has no agent yet.
+function agentInfo(a) {
+  if (!a) return { cls: "dot-off", text: "Nenhum agente escolhido" };
+  return a.online ? { cls: "dot-on", text: `Agente ${a.hostname} conectado` }
+    : { cls: "dot-down", text: `Agente ${a.hostname} desconectado${a.lastSeen ? ` · visto ${ago(a.lastSeen)}` : ""}` };
+}
+function agentDot(p) {
+  const i = agentInfo(p.agent);
+  return h("span", { class: `dot ${i.cls}`, role: "img", "aria-label": i.text, title: i.text, "data-agent-dot": p.id });
+}
+function updateAgentDots(projectId) {
+  const p = state.projects.find((x) => x.id === projectId);
+  if (!p) return;
+  const i = agentInfo(p.agent);
+  for (const el of document.querySelectorAll(`[data-agent-dot="${projectId}"]`)) {
+    el.className = `dot ${i.cls}`; el.title = i.text; el.setAttribute("aria-label", i.text);
+  }
+}
 const rolesText = (p) => p.my_roles.length ? p.my_roles.map((r) => ROLES[r]).join(", ") : "Administrador";
 function projectsBody(view) {
   if (view === "list") {
     return h("ul", { class: "card card-flush project-list", "aria-label": "Projetos" }, ...state.projects.map((p) => h("li", {},
       h("a", { class: "project-row", href: `#/p/${p.id}` },
-        h("span", { class: "project-row-name" }, h("strong", { text: p.name }), p.description ? h("span", { class: "xs muted", text: p.description }) : null),
+        h("span", { class: "project-row-name" }, h("span", { class: "name-line" }, agentDot(p), h("strong", { text: p.name })), p.description ? h("span", { class: "xs muted", text: p.description }) : null),
         h("span", { class: "badge badge-muted mono", text: p.key }),
         projectStatus(p),
         h("span", { class: "xs muted project-row-roles", text: rolesText(p) })))));
   }
   if (view === "small") {
     return h("div", { class: "grid-cards-sm" }, ...state.projects.map((p) => h("a", { class: "card card-interactive card-sm", href: `#/p/${p.id}`, title: p.description || p.name },
-      h("div", { class: "card-sm-title" }, h("h2", { class: "h-card-sm", text: p.name }), h("span", { class: "xs muted mono", text: p.key })),
+      h("div", { class: "card-sm-title" }, h("div", { class: "name-line" }, agentDot(p), h("h2", { class: "h-card-sm", text: p.name })), h("span", { class: "xs muted mono", text: p.key })),
       projectStatus(p))));
   }
   return h("div", { class: "grid-2" }, ...state.projects.map((p) => h("a", { class: "card card-interactive", href: `#/p/${p.id}` },
-    h("div", { class: "row-between" }, h("h2", { text: p.name }), h("span", { class: "badge badge-muted mono", text: p.key })),
+    h("div", { class: "row-between" }, h("div", { class: "name-line" }, agentDot(p), h("h2", { text: p.name })), h("span", { class: "badge badge-muted mono", text: p.key })),
     p.description ? h("p", { class: "muted small", text: p.description }) : null,
     projectStatus(p),
     h("p", { class: "xs muted", text: p.my_roles.length ? `Seus papéis: ${rolesText(p)}` : "Você vê como administrador" }))));
 }
 function renderProjects() {
   projectStatusCache.clear();
+  // The agents may have come or gone since the list was loaded: refresh their dots.
+  api("GET", "/api/projects").then((list) => {
+    for (const fresh of list) {
+      const p = state.projects.find((x) => x.id === fresh.id);
+      if (p) { p.agent = fresh.agent; updateAgentDots(p.id); }
+    }
+  }).catch(() => {});
   const formCard = isAdmin() ? newProjectForm() : null;
   if (formCard) formCard.hidden = true;
   let view = projectsView();
@@ -2341,6 +2366,14 @@ function connectWs() {
     }
     if (m.type === "step_event" && state.project && m.projectId === state.project.id) onStepEvent(m.stepId, m.event);
     if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) refreshLifecycle();
+    if (m.type === "agent") {
+      const p = state.projects.find((x) => x.id === m.projectId);
+      if (p && p.agent && p.agent.id === m.machineId) {
+        p.agent.online = m.online;
+        if (!m.online) p.agent.lastSeen = new Date().toISOString();
+        updateAgentDots(m.projectId);
+      }
+    }
   };
   ws.onclose = () => { setLive(false); setTimeout(() => state.me && connectWs(), 2000); };
   state.ws = ws;
