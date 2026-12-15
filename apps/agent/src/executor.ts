@@ -40,5 +40,5 @@ export const echoExecutor: Executor = async (ctx) => {
     },
   ]);
   ctx.emit("log", `answer: ${a.answers[q] ?? "(none)"}`);
-  return { output: { description: ctx.step.input.description ?? "", answer: a.answers[q] ?? null } };
+  return { output: { description: String(ctx.step.input.description ?? ""), answer: a.answers[q] ?? null } };
 };

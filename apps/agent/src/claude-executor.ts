@@ -47,10 +47,21 @@ export function toQuestions(input: Record<string, unknown>): Question[] {
   }));
 }
 
-export function makeCanUseTool(ctx: StepContext): CanUseTool {
+/**
+ * Permission callback. Questions go to the web page (or, with autoAnswer, get
+ * the first option, which the prompts make the recommended one). Reads and
+ * writes inside the workspace are allowed; anything else needs a person.
+ */
+export function makeCanUseTool(ctx: StepContext, opts: { autoAnswer?: boolean } = {}): CanUseTool {
   return async (toolName, input): Promise<PermissionResult> => {
     if (toolName === "AskUserQuestion") {
-      const { answers } = await ctx.askQuestions(toQuestions(input));
+      const questions = toQuestions(input);
+      if (opts.autoAnswer) {
+        const answers = Object.fromEntries(questions.map((q) => [q.question, q.options[0]?.label ?? ""]));
+        ctx.emit("log", `answered by policy: ${JSON.stringify(answers)}`);
+        return { behavior: "allow", updatedInput: { ...input, answers } };
+      }
+      const { answers } = await ctx.askQuestions(questions);
       return { behavior: "allow", updatedInput: { ...input, answers } };
     }
     if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
@@ -63,7 +74,7 @@ export function makeCanUseTool(ctx: StepContext): CanUseTool {
 }
 
 export const writePrdExecutor: Executor = async (ctx) => {
-  const description = ctx.step.input.description?.trim();
+  const description = String(ctx.step.input.description ?? "").trim();
   if (!description) throw new Error("write_prd needs input.description");
 
   const abortController = new AbortController();

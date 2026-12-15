@@ -8,7 +8,7 @@ import { z } from "zod";
 export const PROTOCOL_VERSION = 1;
 
 /** Step types the agent is willing to run. Anything else is refused. */
-export const STEP_TYPES = ["write_prd", "echo"] as const;
+export const STEP_TYPES = ["echo", "write_prd", "interview", "write_artifact", "review_artifact", "write_plan"] as const;
 export const StepType = z.enum(STEP_TYPES);
 export type StepType = z.infer<typeof StepType>;
 
@@ -32,8 +32,8 @@ export const StepEnvelope = z.object({
   attempt: z.number().int().min(1),
   projectId: Id,
   type: StepType,
-  /** Free text inputs for the step (for write_prd: the product description). */
-  input: z.record(z.string(), z.string()).default({}),
+  /** Inputs of the step; each step type validates its own (see lifecycle.ts). */
+  input: z.record(z.string(), z.unknown()).default({}),
   limits: z
     .object({
       maxTurns: z.number().int().min(1).max(200).default(30),
@@ -159,3 +159,5 @@ export function parseFrame<T>(schema: z.ZodType<T>, raw: unknown): T | null {
   const r = schema.safeParse(data);
   return r.success ? r.data : null;
 }
+
+export * from "./lifecycle.js";
