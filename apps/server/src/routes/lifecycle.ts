@@ -245,6 +245,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
         // The branch releases come from and merge into (learned from the repository when not set).
+        // Spending limit for the project (0: none); past it no new step starts.
+        budget: z.object({ limitUsd: z.number().min(0).max(1_000_000) }).optional(),
+        // Supervised stops at confirmations and questions; unattended decides by the recommendation.
+        presence: z.enum(["supervised", "unattended"]).optional(),
         // On call: developers may also authorize risky commands and unblock the project.
         oncall: z.boolean().optional(),
         // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
@@ -253,10 +257,12 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const { presence, ...rest } = body.data;
     const settings = await db.tx(req.params.projectId, async (c) => {
+      if (presence) await c.query("UPDATE projects SET presence = $2 WHERE id = $1", [req.params.projectId, presence]);
       const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
         req.params.projectId,
-        JSON.stringify(body.data),
+        JSON.stringify(rest),
       ]);
       await audit(c, req.params.projectId, "project.settings", { userId: req.user!.id, target: req.params.projectId, detail: body.data });
       return r.rows[0].settings;

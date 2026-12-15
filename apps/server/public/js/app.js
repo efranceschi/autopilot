@@ -431,7 +431,7 @@ function drawDashboard() {
   const flight = card({ class: "card-flush" }, cardHead("Em andamento", h("span", { class: "xs muted", text: `${t.running} executando · ${t.queued} na fila` })),
     d.inFlight.length ? h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/activity` },
       s.state === "queued" ? icon("clock") : h("span", { class: "spinner", "aria-hidden": "true" }),
-      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? "na fila" : "executando"} · ${ago(s.createdAt)}` })),
+      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: s.taskKey ? `Implementar ${s.taskKey}: ${s.taskTitle || ""}` : STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? "na fila" : "executando"} · ${ago(s.createdAt)}` })),
       icon("chevron-right", "icon-sm"))))) : h("div", { class: "dash-empty" }, icon("circle"), h("span", { class: "small muted", text: "Nenhum passo rodando agora." })));
 
   const rows = d.projects.map((p) => h("tr", {},
@@ -818,6 +818,8 @@ function credentialFix(text) {
 function credentialBanner() {
   const c = state.claude;
   if (!c || c.configured) return null;
+  // Only an administrator can fix it: everyone else gets one line.
+  if (!isAdmin()) return h("p", { class: "small text-danger row" }, icon("key", "icon-sm"), "O Claude está sem credencial no servidor: os passos vão falhar até um administrador configurá-la.");
   return alertBox("danger", "key", "O servidor está sem credencial da Anthropic",
     h("span", { class: "small", text: "Os passos que usam o Claude vão falhar até ela ser configurada. O Claude roda no servidor, então o login do Claude Code nas máquinas não conta." }),
     isAdmin() ? h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/settings/claude" }, icon("key"), "Configurar credencial"))
@@ -929,6 +931,17 @@ function engineBadge(engine) {
   return badge(key, ENGINE[engine] || engine);
 }
 
+const CONSTRUCTION_STAGE = { implement: "Implementação", qa_gate: "Gates de qualidade", release_review: "Revisão da release", finalize_release: "Publicação", deploy_release: "Deploy", avulso: "Passos avulsos" };
+/** A stage's name for people (never its key). */
+function stageName(l, key) {
+  if (!key) return "–";
+  if (key.startsWith("gate:")) return "Gate de qualidade";
+  if (key.startsWith("release:")) return "Aprovação da release";
+  const st = (l.stages || []).find((x) => x.key === key);
+  return st ? st.label : CONSTRUCTION_STAGE[key] || key;
+}
+/** A document title as people write it: "ARCHITECTURE" becomes "Architecture". */
+const docTitle = (t) => (t && t === t.toUpperCase() && t.length > 3 ? t.charAt(0) + t.slice(1).toLowerCase() : t);
 function renderProject(keepScroll) {
   const p = state.project, l = state.lifecycle, pr = l.project, tab = state.route.tab;
   const y = window.scrollY;
@@ -965,6 +978,13 @@ function renderProject(keepScroll) {
   panel.append(...[].concat(render(l)).filter(Boolean));
   setView(head, attention, tabs, panel);
   if (keepScroll) window.scrollTo(0, y);
+  // Phones: the sticky "decision" button would cover the decision card's own buttons; it hides while the card is on screen.
+  const target = $("decisao"), sticky = primary && primary.classList.contains("sticky-mobile") && primary.tagName === "A" ? primary : null;
+  if (state.decisionObserver) state.decisionObserver.disconnect();
+  if (target && sticky && "IntersectionObserver" in window) {
+    state.decisionObserver = new IntersectionObserver(([e]) => sticky.classList.toggle("sticky-hidden", e.isIntersecting));
+    state.decisionObserver.observe(target);
+  }
 }
 
 // The one primary action of the project page, top right (sticky at the bottom on phones).
@@ -1003,14 +1023,28 @@ function attentionSummary(l) {
     h("a", { class: "btn btn-secondary btn-sm", href: `#/p/${state.project.id}/overview` }, "Ver na visão geral"));
 }
 
+/** Spending close to the project's limit (80% or more), before it stops. */
+function budgetWarning(l) {
+  const limit = Number(l.project.settings && l.project.settings.budget && l.project.settings.budget.limitUsd) || 0;
+  if (!limit || l.project.engine === "blocked") return null;
+  const spent = l.costs.reduce((n, c) => n + Number(c.costUsd || 0), 0);
+  if (spent < limit * 0.8) return null;
+  return h("div", { class: "alert alert-warning" }, icon("gauge"), h("div", { class: "alert-body" },
+    h("span", { class: "alert-title", text: `${money(spent)} de ${money(limit)} do orçamento usados.` }),
+    h("span", { class: "small", text: "Ao chegar no limite, o projeto para até alguém aumentá-lo." })));
+}
+
 // "Precisa de você": decisions and questions, above everything else.
 function renderAttention(l) {
   const pid = state.project.id;
   const items = [];
+  const bw = budgetWarning(l);
+  if (bw) items.push(bw);
   if (l.project.engine === "blocked") {
     items.push(h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"), h("div", { class: "alert-body" },
       h("span", { class: "alert-title", text: "O projeto está bloqueado" }),
-      h("span", { class: "small", text: l.project.engine_note || "Um passo falhou." }),
+      h("span", { class: "small", text: humanFailure(l.project.engine_note || "Um passo falhou.") }),
+      humanFailure(l.project.engine_note || "") !== (l.project.engine_note || "") ? disclosure("Detalhes", codeBlock(l.project.engine_note, { copy: true })) : null,
       credentialFix(l.project.engine_note),
       h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (can("resume") ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
         : can("resume") ? "Corrija a causa (agente offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
@@ -1047,7 +1081,7 @@ function renderCheckpoint(pid, cp) {
 
 const SEV_BADGE = { critical: "danger", high: "danger", medium: "warning", low: "muted" };
 const DIMENSIONS = { spec: "Especificação", sequencing: "Sequência", security: "Segurança", tests: "Testes", testability: "Testabilidade", a11y: "Acessibilidade",
-  clarity: "Clareza", completeness: "Completude", consistency: "Consistência", feasibility: "Viabilidade", scope: "Escopo", ux: "UX", ui: "UI", architecture: "Arquitetura", performance: "Desempenho", quality: "Qualidade" };
+  clarity: "Clareza", completeness: "Completude", consistency: "Consistência", feasibility: "Viabilidade", scope: "Escopo", ux: "UX", ui: "UI", architecture: "Arquitetura", performance: "Desempenho", quality: "Qualidade", code_quality: "Qualidade do código" };
 const dimLabel = (d) => DIMENSIONS[d] || d;
 
 /** The last round of a review or QA gate, visually: the overall score against the cut-off, each dimension against its minimum, then the findings that block. */
@@ -1097,6 +1131,7 @@ function renderAsk(step, ask) {
     const title = ask.tool === "bash" ? "Rodar este comando?" : ask.tool === "write" || ask.tool === "edit" ? "Alterar um arquivo fora do projeto?" : "Permitir esta ação?";
     const what = ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`;
     const c = card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("shield"), h("h2", { text: title })),
+      h("p", { class: "small muted", text: `Pedido por ${stepLabel(step)}.` }),
       codeBlock(what, { copy: false }));
     if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." })); return c; }
     const allow = btn("Permitir", () => send(allow, {}, true), { variant: "primary", ic: "check" });
@@ -1127,7 +1162,7 @@ function renderAsk(step, ask) {
   });
   const submit = btn("Enviar respostas", () => send(submit, answers), { variant: "primary" });
   return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
-    h("p", { class: "small muted", text: `Passo ${step.type}. Escolha uma opção ou escreva a resposta.` }), ...qs, h("div", {}, submit));
+    h("p", { class: "small muted", text: `${stepLabel(step)}. Escolha uma opção ou escreva a resposta.` }), ...qs, h("div", {}, submit));
 }
 
 // ── Construction board ──
@@ -1310,7 +1345,9 @@ function constructionBoard(l) {
   const tasks = l.plan.filter((t) => t.key);
   if (!tasks.length) return null;
   const releases = [...new Set(l.plan.map((t) => t.releaseSeq))];
-  const relSeq = releases.find((r) => l.plan.some((t) => t.releaseSeq === r && t.releaseStatus !== "released")) ?? releases[releases.length - 1];
+  // An open hotfix goes before everything, as the engine builds it first.
+  const hotfix = l.releases.find((r) => r.kind === "hotfix" && r.status !== "released");
+  const relSeq = hotfix ? hotfix.seq : releases.find((r) => l.plan.some((t) => t.releaseSeq === r && t.releaseStatus !== "released")) ?? releases[releases.length - 1];
   const relRows = l.plan.filter((t) => t.releaseSeq === relSeq);
   const rel = relRows[0];
   const milestones = [];
@@ -1347,7 +1384,7 @@ function constructionBoard(l) {
   });
   return card({ class: "board-card" },
     h("div", { class: "board-head" },
-      h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("span", { class: "eyebrow", text: `Release ${relSeq} · ${rel.release}` }),
+      h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, hotfix ? h("span", { class: "badge badge-danger", style: "align-self:flex-start", text: "Hotfix na frente" }) : null, h("span", { class: "eyebrow", text: `Release ${relSeq} · ${rel.release}` }),
         h("h2", { class: `moment moment-${moment.tone}` }, icon(moment.ic), h("span", { text: moment.text }))),
       scopePick),
     h("div", { class: "board-progress" }, journey,
@@ -1417,7 +1454,7 @@ function startFormFor(pid, ws, ask = false) {
     choose ? null : h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
     ideaField,
-    h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
+    h("div", { class: "form-grid" }, field("Presença", presence, "Autônomo decide sozinho pela recomendação."), field("Nível de qualidade", preset, "Nota mínima nas revisões e nos gates.")),
     h("div", {}, submit));
   return form;
 }
@@ -1471,7 +1508,7 @@ function tabOverview(l) {
     const list = h("ul", { class: "list" });
     for (const a of docs) {
       const body = h("div");
-      list.append(h("li", { style: "display:block" }, disclosure(h("span", { class: "row grow" }, icon("file"), h("strong", { text: DOCS[a.kind] || a.kind }), h("span", { class: "badge badge-muted", text: `v${a.version}` }), a.title ? h("span", { class: "small muted", text: a.title }) : null),
+      list.append(h("li", { style: "display:block" }, disclosure(h("span", { class: "row grow" }, icon("file"), h("strong", { text: DOCS[a.kind] || a.kind }), h("span", { class: "badge badge-muted", text: `v${a.version}` }), a.title && docTitle(a.title).toLowerCase() !== (DOCS[a.kind] || "").toLowerCase() ? h("span", { class: "small muted", text: docTitle(a.title) }) : null),
         body, { onopen: async (box) => {
           if (box.dataset.loaded) return; box.replaceChildren(skeleton(4));
           try {
@@ -1500,15 +1537,15 @@ function tabOverview(l) {
   }
   if (l.costs.length) {
     const total = l.costs.reduce((s, c) => s + Number(c.costUsd), 0);
-    const rows = l.costs.map((c) => h("tr", {}, td("Etapa", c.stage), td("Passos", String(c.steps), "num"), td("Custo", `US$ ${Number(c.costUsd).toFixed(2)}`, "num"), td("Tempo", `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
-    grid.append(card({ class: "card-flush" }, cardHead("Custos", h("span", { class: "small num", text: `Total US$ ${total.toFixed(2)}` })),
+    const rows = l.costs.map((c) => h("tr", {}, td("Etapa", stageName(l, c.stage)), td("Passos", String(c.steps), "num"), td("Custo", money(c.costUsd), "num"), td("Tempo", `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
+    grid.append(card({ class: "card-flush" }, cardHead("Custos", h("span", { class: "small num", text: `Total ${money(total)}` })),
       table(["Etapa", { label: "Passos", num: true }, { label: "Custo", num: true }, { label: "Tempo", num: true }], rows)));
   }
   if (grid.children.length) out.push(grid);
 
   const history = l.checkpoints.filter((c) => c.status !== "open");
   if (history.length) {
-    const rows = history.map((c) => h("tr", {}, td("Quando", fmtDate(c.decidedAt || c.createdAt)), td("Etapa", c.stage), td("Decisão", c.decision || c.status),
+    const rows = history.map((c) => h("tr", {}, td("Quando", fmtDate(c.decidedAt || c.createdAt)), td("Etapa", stageName(l, c.stage)), td("Decisão", c.decision || c.status),
       td("Por", c.byPolicy ? "política (autônomo)" : c.decidedBy || "–"), td("Nota", h("span", { class: "muted", text: c.note || "" }))));
     out.push(disclosure(`Histórico de decisões (${history.length})`, table(["Quando", "Etapa", "Decisão", "Por", "Nota"], rows)));
   }
@@ -1671,7 +1708,17 @@ const isActive = (s) => ACTIVE.has(s.state);
 const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line));
 const STUCK_MS = 5 * 60 * 1000;
 const STEP_TYPE = { echo: "Teste de conexão", write_prd: "Escrever PRD", interview: "Entrevista", write_artifact: "Escrever documento", review_artifact: "Revisar documento", write_plan: "Escrever plano", implement_task: "Implementar tarefa", qa_gate: "Gate de qualidade", release_review: "Revisão da release", finalize_release: "Publicar release", deploy_release: "Deploy" };
-const stepLabel = (s) => STEP_TYPE[s.type] || s.type;
+/** A step's name with what it works on: the task, the milestone, the release or the document. */
+const stepLabel = (s) => {
+  const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};
+  const cut = (t) => (t.length > 72 ? `${t.slice(0, 71)}…` : t);
+  if (i.task && i.task.key) return cut(`${s.type === "implement_task" ? "Implementar" : base} ${i.task.key}: ${i.task.title}`);
+  if (s.type === "qa_gate" && i.milestone && i.milestone.label) return `${base} de ${i.milestone.label}`;
+  if (i.release && i.release.seq) return `${base} R${i.release.seq}`;
+  if (s.type === "write_artifact" && i.kind) return `Escrever ${DOCS[i.kind] || i.kind}`;
+  if (s.type === "review_artifact" && i.target) return `Revisar ${({ prd: "PRD", design: "design", plan: "plano" })[i.target] || i.target}`;
+  return base;
+};
 const elapsed = (from, to) => {
   const sec = Math.max(0, Math.round(((to ? new Date(to) : new Date()) - new Date(from)) / 1000));
   return sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
@@ -2489,12 +2536,15 @@ function tabSettings(l) {
   const test = h("input", { class: "input mono", placeholder: "pnpm test", value: (st.commands && st.commands.test) || "" });
   const deploy = h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
   const oncall = h("input", { type: "checkbox", checked: !!st.oncall });
+  const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado", selected: pr.presence !== "unattended" }), h("option", { value: "unattended", text: "Autônomo", selected: pr.presence === "unattended" }));
+  const budget = h("input", { class: "input input-num", type: "number", min: 0, step: 1, value: (st.budget && st.budget.limitUsd) || "" });
   const save = btn("Salvar construção", null, { variant: "primary", type: "submit" });
   out.push(h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked }, oncall: oncall.checked }); await refreshLifecycle(); await reloadProjectHeader(); }, "Configuração salva.");
+    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked }, oncall: oncall.checked, presence: presence.value, budget: { limitUsd: Number(budget.value) || 0 } }); await refreshLifecycle(); await reloadProjectHeader(); }, "Configuração salva.");
   } }, cardHead("Construção"),
-    h("div", { class: "form-grid" }, field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
+    h("div", { class: "form-grid" }, field("Presença", presence, "Autônomo decide sozinho pela recomendação."), field("Orçamento (US$)", budget, "Vazio: sem limite. Ao atingir, o projeto para."),
+      field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
     h("label", { class: "check" }, oncall, "Plantão: desenvolvedores também autorizam comandos e clicam em Continuar"),
     h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),

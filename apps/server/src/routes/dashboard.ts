@@ -50,7 +50,8 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
         ).rows[0];
         const active = (
           await c.query(
-            `SELECT id AS "stepId", type, state, stage, created_at AS "createdAt", machine_id AS "machineId"
+            `SELECT id AS "stepId", type, state, stage, created_at AS "createdAt", machine_id AS "machineId",
+                    input->'task'->>'key' AS "taskKey", input->'task'->>'title' AS "taskTitle"
                FROM steps WHERE project_id = $1 AND state IN ('queued', 'dispatched', 'waiting') ORDER BY created_at DESC LIMIT 20`,
             [p.id],
           )

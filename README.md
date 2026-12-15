@@ -55,7 +55,7 @@ O que já funciona:
   - Aprovar publica **pelo PR**: o CI precisa ter passado (falha ou CI rodando param a publicação com o motivo), o GitHub faz o merge (proteção de branch e revisões obrigatórias valem), a tag vai no commit do merge e é enviada, e a branch base local acompanha por fast-forward quando isso não mexe no trabalho da pessoa. Um PR já mergeado à mão também vale.
   - **Issues do GitHub**: o Product Owner importa as abertas (`POST /issues/import`); tipo e gravidade vêm dos rótulos (`bug`, `critical`, `high`...), e cada uma entra só uma vez. Quando a release que a resolve é publicada, a issue é fechada no GitHub com um comentário.
 - **Deploy** (opcional, por projeto): depois da aprovação e da tag, a máquina roda o comando de deploy num checkout da tag, verifica a saúde e, se falhar, reverte para a tag anterior. Uma falha vira uma issue *expedite*. **O comando fica só na máquina** (`autopilot-agent deploy <projeto> --command "..." --health <url> --rollback "..."`): o servidor pede o deploy, mas nunca diz o que roda.
-- **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam.
+- **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam. Um **orçamento** por projeto (Configurações > Construção) avisa a partir de 80% e, ao ser atingido, nenhum passo novo começa: o projeto para até alguém aumentar o limite e clicar em *Continuar*. A presença (supervisionado ou autônomo) também muda ali, a qualquer momento.
 
 - **Reinício do servidor**: passos em andamento quando o servidor para não continuam; ao subir, ele os marca como falhos e o projeto espera *Continuar*. Uma máquina que cai no meio de uma operação tem 60 s para voltar.
 
