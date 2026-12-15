@@ -1,0 +1,187 @@
+/**
+ * Operations the server asks a machine to run. The agent is a plain executor:
+ * it knows nothing about the lifecycle, only these operations, each checked
+ * against the policy set on the machine (allowed folders, unreadable files,
+ * risky commands) before it runs.
+ *
+ * Every call travels as a JSON string signed with the server's Ed25519 key,
+ * which the agent pinned at pairing, so a relay or a TLS-inspecting proxy in
+ * the path cannot inject a command.
+ */
+import { z } from "zod";
+
+const Path = z.string().min(1).max(4096);
+const MAX_TIMEOUT_MS = 2 * 3600 * 1000;
+
+export const ExecArgs = z
+  .object({
+    /** A shell command line (run with bash, or sh when bash is missing). */
+    command: z.string().min(1).max(100_000).optional(),
+    /** A program and its arguments, run without a shell. */
+    argv: z.array(z.string().max(100_000)).min(1).max(1000).optional(),
+    cwd: Path,
+    timeoutMs: z.number().int().min(100).max(MAX_TIMEOUT_MS).default(120_000),
+    env: z.record(z.string(), z.string()).default({}),
+    stdin: z.string().max(10_000_000).optional(),
+    /** Reports the shell's folder at the end (shell commands only), so the next command can start there. */
+    trackCwd: z.boolean().default(false),
+    /** Keeps running after the call returns; read it with job_output. */
+    background: z.boolean().default(false),
+    /** A person approved this command in Auto Pilot (needed for risky commands). */
+    approved: z.boolean().default(false),
+    /** Characters kept of each stream (head and tail). */
+    maxOutput: z.number().int().min(1000).max(10_000_000).default(30_000),
+  })
+  .refine((a) => Boolean(a.command) !== Boolean(a.argv), "give either command or argv");
+export const ExecResult = z.object({
+  code: z.number().int().nullable(),
+  signal: z.string().nullable(),
+  stdout: z.string(),
+  stderr: z.string(),
+  truncated: z.boolean(),
+  durationMs: z.number(),
+  timedOut: z.boolean(),
+  /** The shell's folder after the command (trackCwd). */
+  cwd: z.string().optional(),
+  /** Set for background commands. */
+  jobId: z.string().optional(),
+});
+
+export const JobOutputArgs = z.object({ jobId: z.string().min(1).max(128) });
+export const JobOutputResult = z.object({ running: z.boolean(), code: z.number().int().nullable(), stdout: z.string(), stderr: z.string() });
+export const JobKillArgs = z.object({ jobId: z.string().min(1).max(128) });
+
+export const ReadFileArgs = z.object({
+  path: Path,
+  /** First line, from 1 (text only). */
+  offset: z.number().int().min(1).optional(),
+  limit: z.number().int().min(1).max(100_000).optional(),
+  encoding: z.enum(["utf8", "base64"]).default("utf8"),
+  maxBytes: z.number().int().min(1).max(50 * 1024 * 1024).default(10 * 1024 * 1024),
+});
+export const ReadFileResult = z.object({
+  content: z.string(),
+  sha256: z.string(),
+  size: z.number(),
+  totalLines: z.number().optional(),
+});
+
+export const WriteFileArgs = z.object({
+  path: Path,
+  content: z.string().max(50 * 1024 * 1024),
+  encoding: z.enum(["utf8", "base64"]).default("utf8"),
+  /**
+   * Hash the file must have now. null: the file must not exist. Absent: no check
+   * (used by the server's own exports, never by Claude's writes).
+   */
+  expectedSha256: z.string().nullable().optional(),
+});
+export const WriteFileResult = z.object({ sha256: z.string(), size: z.number() });
+
+export const EditFileArgs = z.object({
+  path: Path,
+  oldString: z.string().min(1),
+  newString: z.string(),
+  replaceAll: z.boolean().default(false),
+  expectedSha256: z.string().optional(),
+});
+export const EditFileResult = z.object({ sha256: z.string(), replacements: z.number().int() });
+
+export const GlobArgs = z.object({ pattern: z.string().min(1).max(1000), path: Path, limit: z.number().int().min(1).max(10_000).default(1000) });
+export const GlobResult = z.object({ files: z.array(z.string()), truncated: z.boolean() });
+
+export const GrepArgs = z.object({
+  pattern: z.string().min(1).max(10_000),
+  path: Path,
+  glob: z.string().max(1000).optional(),
+  ignoreCase: z.boolean().default(false),
+  mode: z.enum(["files", "content", "count"]).default("files"),
+  context: z.number().int().min(0).max(20).default(0),
+  limit: z.number().int().min(1).max(10_000).default(500),
+});
+export const GrepResult = z.object({ output: z.string(), truncated: z.boolean() });
+
+export const StatArgs = z.object({ path: Path });
+export const StatResult = z.object({
+  exists: z.boolean(),
+  type: z.enum(["file", "dir", "other"]).optional(),
+  size: z.number().optional(),
+  mtimeMs: z.number().optional(),
+});
+
+export const MkdirArgs = z.object({ path: Path });
+export const RemoveArgs = z.object({ path: Path, recursive: z.boolean().default(false) });
+
+/** The project's folder on this machine (created inside the first allowed folder). */
+export const WorkspaceArgs = z.object({ projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/) });
+export const WorkspaceResult = z.object({
+  path: z.string(),
+  platform: z.string(),
+  shell: z.string(),
+  sandbox: z.string(),
+});
+
+/** Runs the deploy configured on this machine for the project; the server only names the version. */
+export const DeployArgs = z.object({
+  projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+  version: z.string(),
+  tag: z.string(),
+  previousTag: z.string().nullable().optional(),
+});
+export const DeployResult = z.object({
+  deployed: z.boolean(),
+  skipped: z.boolean(),
+  healthy: z.boolean().optional(),
+  rolledBack: z.boolean(),
+  log: z.string(),
+});
+
+export const TOOL_OPS = {
+  exec: { args: ExecArgs, result: ExecResult },
+  job_output: { args: JobOutputArgs, result: JobOutputResult },
+  job_kill: { args: JobKillArgs, result: z.object({ killed: z.boolean() }) },
+  read_file: { args: ReadFileArgs, result: ReadFileResult },
+  write_file: { args: WriteFileArgs, result: WriteFileResult },
+  edit_file: { args: EditFileArgs, result: EditFileResult },
+  glob: { args: GlobArgs, result: GlobResult },
+  grep: { args: GrepArgs, result: GrepResult },
+  stat: { args: StatArgs, result: StatResult },
+  mkdir: { args: MkdirArgs, result: z.object({}) },
+  remove: { args: RemoveArgs, result: z.object({}) },
+  workspace: { args: WorkspaceArgs, result: WorkspaceResult },
+  deploy: { args: DeployArgs, result: DeployResult },
+} as const;
+export type ToolOp = keyof typeof TOOL_OPS;
+export const ToolOpName = z.enum(Object.keys(TOOL_OPS) as [ToolOp, ...ToolOp[]]);
+export type OpArgs<O extends ToolOp> = z.input<(typeof TOOL_OPS)[O]["args"]>;
+export type OpResult<O extends ToolOp> = z.infer<(typeof TOOL_OPS)[O]["result"]>;
+
+/** What the server signs. Sent as a JSON string so both sides verify the same bytes. */
+export const ToolCallPayload = z.object({
+  callId: z.string().min(1).max(128),
+  /** The step this call belongs to (for the machine's own log). */
+  stepId: z.string().max(128).nullable(),
+  op: ToolOpName,
+  args: z.unknown(),
+  /** Server clock, ms. The agent refuses calls too far from it. */
+  ts: z.number(),
+});
+export type ToolCallPayload = z.infer<typeof ToolCallPayload>;
+
+/** Commands never run without a person, on the server's side and on the machine's. */
+const RISKY_COMMANDS = [
+  /\bsudo\b/,
+  /\bgit\s+push\b/,
+  /\bgit\s+remote\b/,
+  /\brm\s+-[a-z]*r[a-z]*f?\s+(\/|~|\$HOME)(\s|$)/i,
+  /\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/,
+  /\b(ssh|scp|rsync)\b/,
+  /\bchmod\s+-R\s+777\b/,
+  /\bdocker\s+(push|login)\b/,
+  /\bnpm\s+publish\b/,
+  /\bmkfs\b/,
+  /\bdd\s+if=/,
+];
+export function isRiskyCommand(cmd: string) {
+  return RISKY_COMMANDS.some((r) => r.test(cmd));
+}

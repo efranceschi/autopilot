@@ -3,10 +3,12 @@
  * it into the release branch; run a milestone's QA gate; write the release
  * review; publish an approved release (merge into main and tag).
  *
- * Claude does the creative part (code, tests, review); everything git is done
- * here, by the agent, so a run can never push or rewrite history.
+ * Claude does the creative part (code, tests, review); everything git is decided
+ * here, on the server, and runs on the machine as plain git commands, so a run
+ * can never push or rewrite history.
  */
 import {
+  DeployInput,
   FinalizeInput,
   GateInput,
   GateOutput,
@@ -15,10 +17,9 @@ import {
   ReleaseReviewInput,
   ReleaseReviewOutput,
 } from "@auto-pilot/protocol";
-import { join } from "node:path";
 import type { z } from "zod";
 import type { Executor, StepContext } from "./executor.js";
-import { addWorktree, changedFiles, commitPending, ensureBranch, ensureRepo, git, head, mergeInto, removeWorktree, withLock } from "./git.js";
+import { addWorktree, changedFiles, commitPending, ensureBranch, ensureRepo, git, head, mergeInto, removeWorktree, withLock, worktreeDir } from "./git.js";
 import { LANGUAGE, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 
 type Runner = typeof runClaude;
@@ -40,11 +41,11 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     const ws = ctx.cwd;
     const { task } = input;
     const branch = `task/${task.key}`;
-    const dir = await withLock(ws, async () => {
-      await ensureRepo(ws);
-      await commitPending(ws, "Documentos do projeto (Auto Pilot)");
-      await ensureBranch(ws, input.releaseBranch);
-      return addWorktree(ws, task.key, input.releaseBranch, branch);
+    const dir = await withLock(ctx, ws, async () => {
+      await ensureRepo(ctx, ws);
+      await commitPending(ctx, ws, "Documentos do projeto (Auto Pilot)");
+      await ensureBranch(ctx, ws, input.releaseBranch);
+      return addWorktree(ctx, ws, task.key, input.releaseBranch, branch);
     });
     try {
       const prompt = [
@@ -71,17 +72,17 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         allowBash: true,
       });
       const out = r.output as z.infer<typeof ImplementClaudeOutput>;
-      const commit = await withLock(ws, async () => {
-        await commitPending(dir, `${task.key}: ${task.title}`);
-        const base = await head(ws, `refs/heads/${input.releaseBranch}`);
-        const files = await changedFiles(dir, base, "HEAD");
-        const merged = await mergeInto(ws, input.releaseBranch, branch, `Integra ${task.key}: ${task.title}`);
+      const commit = await withLock(ctx, ws, async () => {
+        await commitPending(ctx, dir, `${task.key}: ${task.title}`);
+        const base = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
+        const files = await changedFiles(ctx, dir, base, "HEAD");
+        const merged = await mergeInto(ctx, ws, input.releaseBranch, branch, `Integra ${task.key}: ${task.title}`);
         return { merged, files };
       });
       ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${commit.merged.slice(0, 10)} (${commit.files.length} file(s))`);
       return { output: { ...out, commit: commit.merged, files: commit.files }, usage: r.usage };
     } finally {
-      await withLock(ws, () => removeWorktree(ws, dir));
+      await withLock(ctx, ws, () => removeWorktree(ctx, ws, dir));
     }
   };
 }
@@ -90,13 +91,13 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
   return async (ctx) => {
     const input = parseInput(GateInput, ctx);
     const ws = ctx.cwd;
-    const dir = await withLock(ws, async () => {
-      await ensureRepo(ws);
-      await ensureBranch(ws, input.releaseBranch);
-      return addWorktree(ws, `gate-${input.milestone.label}`, input.releaseBranch);
+    const dir = await withLock(ctx, ws, async () => {
+      await ensureRepo(ctx, ws);
+      await ensureBranch(ctx, ws, input.releaseBranch);
+      return addWorktree(ctx, ws, `gate-${input.milestone.label}`, input.releaseBranch);
     });
     try {
-      const base = input.baseCommit ?? (await git(ws, "merge-base", "main", input.releaseBranch));
+      const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", "main", input.releaseBranch));
       const prompt = [
         `You are the QA gate of Auto Pilot for milestone ${input.milestone.label} (${input.milestone.title}), round ${input.round}.`,
         "The current folder is the release branch as it is now (a detached worktree). Do not edit files; you only judge.",
@@ -119,7 +120,7 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
       const r = await claude(ctx, prompt, GateOutput, { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true });
       return r;
     } finally {
-      await withLock(ws, () => removeWorktree(ws, worktreeDir(ws, `gate-${input.milestone.label}`)));
+      await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, `gate-${input.milestone.label}`)));
     }
   };
 }
@@ -129,10 +130,10 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
     const input = parseInput(ReleaseReviewInput, ctx);
     const ws = ctx.cwd;
     const name = `release-R${input.release.seq}`;
-    const dir = await withLock(ws, async () => {
-      await ensureRepo(ws);
-      await ensureBranch(ws, input.releaseBranch);
-      return addWorktree(ws, name, input.releaseBranch);
+    const dir = await withLock(ctx, ws, async () => {
+      await ensureRepo(ctx, ws);
+      await ensureBranch(ctx, ws, input.releaseBranch);
+      return addWorktree(ctx, ws, name, input.releaseBranch);
     });
     try {
       const prompt = [
@@ -152,7 +153,7 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
         .join("\n\n");
       return await claude(ctx, prompt, ReleaseReviewOutput, { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true });
     } finally {
-      await withLock(ws, () => removeWorktree(ws, worktreeDir(ws, name)));
+      await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, name)));
     }
   };
 }
@@ -161,26 +162,33 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
 export const finalizeExecutor: Executor = async (ctx) => {
   const input = parseInput(FinalizeInput, ctx);
   const ws = ctx.cwd;
-  return withLock(ws, async () => {
-    await ensureRepo(ws);
-    const branch = (await git(ws, "rev-parse", "--abbrev-ref", "HEAD")).trim();
+  return withLock(ctx, ws, async () => {
+    await ensureRepo(ctx, ws);
+    const branch = (await git(ctx, ws, "rev-parse", "--abbrev-ref", "HEAD")).trim();
     if (branch !== "main") throw new Error(`the workspace must be on main to publish a release (it is on ${branch})`);
-    await commitPending(ws, "Documentos do projeto (Auto Pilot)");
+    await commitPending(ctx, ws, "Documentos do projeto (Auto Pilot)");
     const tag = `v${input.version}`;
-    await git(ws, "merge", "--no-ff", "-q", "-m", `Release ${tag}`, input.releaseBranch);
+    await git(ctx, ws, "merge", "--no-ff", "-q", "-m", `Release ${tag}`, input.releaseBranch);
     if (input.notes) {
       // The release review goes into the tag message, so `git show v1.2.0` explains the release.
-      await git(ws, "tag", "-a", tag, "-m", `Release ${tag}\n\n${input.notes.slice(0, 50_000)}`);
+      await git(ctx, ws, "tag", "-a", tag, "-m", `Release ${tag}\n\n${input.notes.slice(0, 50_000)}`);
     } else {
-      await git(ws, "tag", "-a", tag, "-m", `Release ${tag}`);
+      await git(ctx, ws, "tag", "-a", tag, "-m", `Release ${tag}`);
     }
-    const mainCommit = await head(ws);
+    const mainCommit = await head(ctx, ws);
     ctx.emit("log", `released ${tag} at ${mainCommit.slice(0, 10)}`);
     return { output: { tag, mainCommit } };
   });
 };
 
-const worktreeDir = (ws: string, name: string) => join(ws, ".autopilot", "worktrees", name);
+/** Asks the machine to deploy; what runs is configured only on the machine. */
+export const deployExecutor: Executor = async (ctx) => {
+  const parsed = DeployInput.safeParse(ctx.step.input);
+  if (!parsed.success) throw new Error("invalid deploy input");
+  ctx.emit("status", `deploying ${parsed.data.tag}`);
+  const output = await ctx.machine.call("deploy", { projectKey: ctx.step.projectId, ...parsed.data }, { signal: ctx.signal });
+  return { output };
+};
 
 export function constructionExecutors(claude: Runner = runClaude) {
   return {

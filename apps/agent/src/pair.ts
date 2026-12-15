@@ -24,5 +24,6 @@ export async function pair(serverUrl: string, code: string): Promise<AgentConfig
     privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
     allowedRoots: [],
     maxParallelSteps: 2,
+    serverPublicKey: body.serverKey,
   };
 }

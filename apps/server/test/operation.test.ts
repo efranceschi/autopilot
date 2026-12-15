@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { allowRoot } from "../../agent/src/config.js";
-import type { Executor } from "../../agent/src/executor.js";
+import type { Executor } from "../src/runner/executor.js";
 import { pair } from "../../agent/src/pair.js";
 import { Tunnel } from "../../agent/src/tunnel.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
@@ -72,7 +72,7 @@ describe.skipIf(!pgUp)("operation (issues, hotfix, maintenance, scope change, de
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db);
+    srv = await startServer(env.db, { executors: fakes });
     owner = srv.client();
     expect((await owner.signup("dono@example.com")).isAdmin).toBe(true);
     const member = async (email: string, role: string) => {
@@ -92,7 +92,7 @@ describe.skipIf(!pgUp)("operation (issues, hotfix, maintenance, scope change, de
     const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
-    const tunnel = new Tunnel({ config: cfg, executors: fakes, log: () => {}, minBackoffMs: 50 });
+    const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
     tunnels.push(tunnel);
     tunnel.start();
     await until(() => srv.relay.isOnline(machineId));

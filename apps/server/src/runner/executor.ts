@@ -1,4 +1,6 @@
+import { posix, win32 } from "node:path";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
+import type { Machine } from "./machine.js";
 
 export type EventKind = "status" | "assistant_text" | "tool_use" | "log";
 
@@ -7,10 +9,17 @@ export interface AskAnswer {
   allow?: boolean;
 }
 
+/**
+ * What a step runs with. Steps run on the server; everything that touches the
+ * project (files, git, commands) goes to the machine through `machine`.
+ */
 export interface StepContext {
   step: StepEnvelope;
-  /** Workspace folder for this step, inside an allowed root. */
+  machine: Machine;
+  /** The project's workspace folder on the machine. */
   cwd: string;
+  /** Path functions for the machine's platform. */
+  path: typeof posix;
   signal: AbortSignal;
   emit(kind: EventKind, text: string): void;
   askQuestions(questions: Question[]): Promise<AskAnswer>;
@@ -42,3 +51,5 @@ export const echoExecutor: Executor = async (ctx) => {
   ctx.emit("log", `answer: ${a.answers[q] ?? "(none)"}`);
   return { output: { description: String(ctx.step.input.description ?? ""), answer: a.answers[q] ?? null } };
 };
+
+export const pathFor = (platform: string) => (platform === "win32" ? win32 : posix);

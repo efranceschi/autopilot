@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
-export const AGENT_VERSION = "0.0.1";
+export const AGENT_VERSION = "0.2.0";
 
 export interface AgentConfig {
   serverUrl: string;
@@ -13,6 +13,17 @@ export interface AgentConfig {
   /** Folders the owner of this machine allowed workspaces in. The server cannot change this list. */
   allowedRoots: string[];
   maxParallelSteps: number;
+  /**
+   * base64 SPKI of the server's signing key, pinned at pairing (or at the first
+   * connection of a machine paired before protocol 2). Calls not signed by it are refused.
+   */
+  serverPublicKey?: string;
+  /** File patterns that are never read or searched (matched on the file name). Default: DEFAULT_DENY_READ. */
+  denyRead?: string[];
+  /** Risky commands (sudo, git push, ssh...): "ask" runs them only when a person approved; "deny" never. */
+  riskyCommands?: "ask" | "deny";
+  /** "bwrap": commands run in bubblewrap, writing only inside the allowed folders and /tmp. */
+  sandbox?: "none" | "bwrap";
   /**
    * Deploys per project key, set only on this machine (autopilot-agent deploy):
    * the server can ask for a deploy but never says what runs.
@@ -30,6 +41,9 @@ export interface DeployTarget {
   healthTries?: number;
   healthDelayMs?: number;
 }
+
+/** Secrets that must not reach the server (and through it, the model). */
+export const DEFAULT_DENY_READ = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".npmrc", ".pypirc", ".netrc", "credentials.json", "*.keystore"];
 
 export function agentHome() {
   return process.env.AUTOPILOT_AGENT_HOME ?? join(homedir(), ".autopilot-agent");

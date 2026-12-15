@@ -1,0 +1,213 @@
+/**
+ * The tools Claude uses, as an in-process MCP server: each call becomes an
+ * operation on the step's machine. Claude Code's own file and shell tools are
+ * turned off, and their names are aliased to these, so nothing a run does
+ * touches the server's disk.
+ */
+import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+import type { StepContext } from "./executor.js";
+import { MachineError } from "./machine.js";
+
+export const REMOTE_SERVER = "maquina";
+const PREFIX = `mcp__${REMOTE_SERVER}__`;
+
+/** Claude Code's names → ours. Used to pick tools and as toolAliases. */
+export const REMOTE_TOOL_NAMES: Record<string, string> = {
+  Read: "read",
+  Write: "write",
+  Edit: "edit",
+  Glob: "glob",
+  Grep: "grep",
+  Bash: "bash",
+  BashOutput: "bash_output",
+  KillShell: "kill_shell",
+};
+export const remoteName = (short: string) => PREFIX + short;
+/** "mcp__maquina__read" → "read"; anything else → null. */
+export const shortName = (toolName: string) => (toolName.startsWith(PREFIX) ? toolName.slice(PREFIX.length) : null);
+
+const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+const READ_LINES = 2000;
+const LINE_CHARS = 2000;
+
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
+const fail = (t: string) => ({ content: [{ type: "text" as const, text: t }], isError: true });
+
+/** State one run keeps: hashes of what Claude read (to write only over what it saw), the shell's folder, approvals. */
+export class RunState {
+  readonly hashes = new Map<string, string>();
+  /** Commands a person approved in this run (risky commands need it on the machine too). */
+  readonly approved = new Set<string>();
+  constructor(
+    readonly root: string,
+    public shellCwd: string = root,
+  ) {}
+}
+
+function numbered(content: string, firstLine: number) {
+  return content
+    .split("\n")
+    .map((l, i) => `${String(firstLine + i).padStart(6)}\t${l.length > LINE_CHARS ? `${l.slice(0, LINE_CHARS)}…` : l}`)
+    .join("\n");
+}
+
+/** Builds the tools for one run. `names` are Claude Code names (Read, Bash...). */
+export function remoteTools(ctx: StepContext, state: RunState, names: string[]) {
+  const abs = (p: string | undefined) => (p ? (ctx.path.isAbsolute(p) ? ctx.path.normalize(p) : ctx.path.join(state.root, p)) : state.root);
+  const guard = async <T>(fn: () => Promise<T>) => {
+    try {
+      return await fn();
+    } catch (e) {
+      const denied = e instanceof MachineError && e.denied;
+      return fail(`${denied ? "Recusado pela política da máquina: " : ""}${(e as Error).message}`);
+    }
+  };
+  const m = ctx.machine;
+  const signal = ctx.signal;
+
+  const all = {
+    read: tool(
+      "read",
+      "Reads a file of the project on the machine. Returns lines numbered from 1 (cat -n). Use offset and limit for long files. Images come back as images.",
+      { file_path: z.string().describe("Absolute path, or relative to the workspace"), offset: z.number().int().min(1).optional(), limit: z.number().int().min(1).optional() },
+      async (a) =>
+        guard(async () => {
+          const path = abs(a.file_path);
+          if (IMAGE.test(path)) {
+            const r = await m.call("read_file", { path, encoding: "base64", maxBytes: 5 * 1024 * 1024 }, { signal });
+            state.hashes.set(path, r.sha256);
+            const ext = path.split(".").pop()!.toLowerCase();
+            return { content: [{ type: "image", data: r.content, mimeType: MIME[ext] ?? "image/png" }] as Content[] };
+          }
+          const r = await m.call("read_file", { path, offset: a.offset, limit: a.limit ?? READ_LINES }, { signal });
+          state.hashes.set(path, r.sha256);
+          if (!r.content && (r.totalLines ?? 0) <= 1) return text("(arquivo vazio)");
+          const from = a.offset ?? 1;
+          const shown = r.content.split("\n").length;
+          const more = r.totalLines && from - 1 + shown < r.totalLines ? `\n\n(${r.totalLines} linhas no total; leia o resto com offset)` : "";
+          return text(numbered(r.content, from) + more);
+        }),
+    ),
+    write: tool(
+      "write",
+      "Writes a whole file on the machine. An existing file must have been read first in this run.",
+      { file_path: z.string(), content: z.string() },
+      async (a) =>
+        guard(async () => {
+          const path = abs(a.file_path);
+          const r = await m.call("write_file", { path, content: a.content, expectedSha256: state.hashes.get(path) ?? null }, { signal });
+          state.hashes.set(path, r.sha256);
+          return text(`Gravado ${path} (${r.size} bytes).`);
+        }),
+    ),
+    edit: tool(
+      "edit",
+      "Replaces exact text in a file on the machine. old_string must be unique unless replace_all. Read the file first.",
+      { file_path: z.string(), old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() },
+      async (a) =>
+        guard(async () => {
+          const path = abs(a.file_path);
+          const seen = state.hashes.get(path);
+          if (!seen) return fail("Leia o arquivo antes de editá-lo.");
+          const r = await m.call(
+            "edit_file",
+            { path, oldString: a.old_string, newString: a.new_string, replaceAll: a.replace_all ?? false, expectedSha256: seen },
+            { signal },
+          );
+          state.hashes.set(path, r.sha256);
+          return text(`Editado ${path} (${r.replacements} substituição(ões)).`);
+        }),
+    ),
+    glob: tool(
+      "glob",
+      "Finds files by glob pattern (e.g. src/**/*.ts) under a folder of the project, newest first.",
+      { pattern: z.string(), path: z.string().optional() },
+      async (a) =>
+        guard(async () => {
+          const r = await m.call("glob", { pattern: a.pattern, path: abs(a.path) }, { signal });
+          if (!r.files.length) return text("Nenhum arquivo encontrado.");
+          return text(r.files.join("\n") + (r.truncated ? "\n(lista cortada)" : ""));
+        }),
+    ),
+    grep: tool(
+      "grep",
+      "Searches file contents with a regular expression (ripgrep syntax). output_mode: files_with_matches (default), content (with line numbers) or count.",
+      {
+        pattern: z.string(),
+        path: z.string().optional(),
+        glob: z.string().optional(),
+        output_mode: z.enum(["files_with_matches", "content", "count"]).optional(),
+        case_insensitive: z.boolean().optional(),
+        context: z.number().int().min(0).max(20).optional(),
+        head_limit: z.number().int().min(1).max(10_000).optional(),
+      },
+      async (a) =>
+        guard(async () => {
+          const mode = a.output_mode === "content" ? "content" : a.output_mode === "count" ? "count" : "files";
+          const r = await m.call(
+            "grep",
+            { pattern: a.pattern, path: abs(a.path), glob: a.glob, mode, ignoreCase: a.case_insensitive ?? false, context: a.context ?? 0, limit: a.head_limit ?? 500 },
+            { signal },
+          );
+          return text((r.output || "Nada encontrado.") + (r.truncated ? "\n(resultado cortado)" : ""));
+        }),
+    ),
+    bash: tool(
+      "bash",
+      "Runs a shell command on the machine, in the project. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers.",
+      {
+        command: z.string(),
+        timeout: z.number().int().min(1000).max(600_000).optional().describe("ms, default 120000"),
+        run_in_background: z.boolean().optional(),
+        description: z.string().optional(),
+      },
+      async (a) =>
+        guard(async () => {
+          const chunks: string[] = [];
+          let size = 0;
+          const r = await m.call(
+            "exec",
+            {
+              command: a.command,
+              cwd: state.shellCwd,
+              timeoutMs: a.timeout ?? 120_000,
+              trackCwd: true,
+              background: a.run_in_background ?? false,
+              approved: state.approved.has(a.command),
+            },
+            {
+              signal,
+              onOutput: (_s, c) => {
+                if (size < 4000) chunks.push(c);
+                size += c.length;
+              },
+            },
+          );
+          if (r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Leia a saída com bash_output.`);
+          if (r.cwd) state.shellCwd = r.cwd;
+          const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean);
+          const tail = r.timedOut ? `\n(tempo esgotado após ${a.timeout ?? 120_000} ms)` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "";
+          return { content: [{ type: "text" as const, text: (parts.join("\n") || "(sem saída)") + tail }], isError: r.code !== 0 };
+        }),
+    ),
+    bash_output: tool("bash_output", "Reads new output of a background command.", { job_id: z.string() }, async (a) =>
+      guard(async () => {
+        const r = await m.call("job_output", { jobId: a.job_id }, { signal });
+        return text(`${r.running ? "rodando" : `terminou (saída ${r.code})`}\n${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ""}`);
+      }),
+    ),
+    kill_shell: tool("kill_shell", "Stops a background command.", { job_id: z.string() }, async (a) =>
+      guard(async () => text((await m.call("job_kill", { jobId: a.job_id }, { signal })).killed ? "Parado." : "Não estava rodando.")),
+    ),
+  };
+
+  const wanted = new Set(names.map((n) => REMOTE_TOOL_NAMES[n]).filter(Boolean) as string[]);
+  if (wanted.has("bash")) wanted.add("bash_output").add("kill_shell");
+  const tools = Object.entries(all)
+    .filter(([k]) => wanted.has(k))
+    .map(([, t]) => t);
+  return { server: createSdkMcpServer({ name: REMOTE_SERVER, version: "1.0.0", tools }), tools, all };
+}

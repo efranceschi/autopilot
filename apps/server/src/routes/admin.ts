@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { PairRequest } from "@auto-pilot/protocol";
 import { requireAdmin, type AppContext } from "../app.js";
+import { installCommands } from "./agent-install.js";
 import { audit } from "../steps-repo.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -67,7 +68,7 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
       await audit(c, null, "machine.pairing_code_created", { userId: req.user.id });
       return r.rows[0];
     });
-    return reply.code(201).send({ code: row.code, expiresAt: row.expires_at, serverUrl: opts.publicUrl });
+    return reply.code(201).send({ code: row.code, expiresAt: row.expires_at, serverUrl: opts.publicUrl, install: installCommands(opts.publicUrl, row.code) });
   });
 
   app.get("/api/machines", async (req, reply) => {
@@ -134,6 +135,6 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
     if (!r?.machine_id) return reply.code(403).send({ error: "invalid or expired code" });
     const machineId = r.machine_id;
     await db.tx(null, (c) => audit(c, null, "machine.paired", { machineId, detail: { hostname: body.data.hostname } }));
-    return { agentId: machineId, wsUrl: opts.publicUrl.replace(/^http/, "ws") + "/v1/agent" };
+    return { agentId: machineId, wsUrl: opts.publicUrl.replace(/^http/, "ws") + "/v1/agent", serverKey: relay.serverKey };
   });
 }

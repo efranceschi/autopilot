@@ -6,13 +6,16 @@ import fastifyWebsocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
 import { canProject, type ProjectRole } from "./permissions.js";
 import type { OidcOptions } from "./oidc.js";
 import { Relay } from "./relay.js";
+import { defaultExecutors, type Executors } from "./runner/index.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerAdminRoutes } from "./routes/admin.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
+import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { Engine } from "./lifecycle/engine.js";
 import type { PublicStep } from "./steps-repo.js";
 
@@ -29,6 +32,12 @@ export interface ServerOptions {
   oidc?: OidcOptions;
   heartbeatSec?: number;
   logger?: boolean;
+  /** PKCS#8 PEM of the Ed25519 key that signs calls to machines. Default: a fresh key (machines paired with another key refuse it). */
+  signingKeyPem?: string;
+  /** What runs each step type (default: the real executors, which call Claude). */
+  executors?: Executors;
+  maxConcurrentSteps?: number;
+  reconnectGraceMs?: number;
 }
 
 export interface SessionUser {
@@ -69,8 +78,14 @@ export async function buildServer(opts: ServerOptions) {
   const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: step });
   /** Tells the pages that may view the project to reload its lifecycle. */
   const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
-  const relay = new Relay(db, (step) => void notify(step).catch(() => {}), opts.heartbeatSec, (projectId, stepId) => {
-    void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed"));
+  const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
+  const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
+    heartbeatSec: opts.heartbeatSec,
+    onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
+    executors: opts.executors ?? defaultExecutors(),
+    signingKey,
+    maxConcurrentSteps: opts.maxConcurrentSteps,
+    reconnectGraceMs: opts.reconnectGraceMs,
   });
   const engine: Engine = new Engine({
     db,
@@ -78,9 +93,11 @@ export async function buildServer(opts: ServerOptions) {
     dispatch: (projectId, stepId) => relay.dispatch(projectId, stepId),
     changed: (projectId) => void notifyProject(projectId).catch(() => {}),
   });
+  const interrupted = await relay.failInterrupted();
+  if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
 
   await app.register(fastifyCookie);
-  await app.register(fastifyWebsocket, { options: { maxPayload: 1024 * 1024 } });
+  await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 * 1024 } });
   await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)) });
 
   // Session from cookie.
@@ -109,6 +126,7 @@ export async function buildServer(opts: ServerOptions) {
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
+  registerAgentInstallRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
