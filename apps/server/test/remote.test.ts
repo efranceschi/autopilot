@@ -14,6 +14,7 @@ import { Client, freshDatabase, postgresAvailable, startServer, until } from "./
 const pgUp = await postgresAvailable();
 
 const echo: Executor = async (ctx) => {
+  if (ctx.step.input.description === "releitura") return reread(ctx);
   const file = ctx.path.join(ctx.cwd, "nota.txt");
   await ctx.machine.call("write_file", { path: file, content: String(ctx.step.input.description ?? "") });
   const out: string[] = [];
@@ -36,12 +37,38 @@ const echo: Executor = async (ctx) => {
   return { output: { stdout: r.stdout, streamed: out.join(""), refused } };
 };
 
+// Reads a file twice and runs a command with long output: what the tunnel spares.
+async function reread(ctx: Parameters<Executor>[0]): ReturnType<Executor> {
+  const file = ctx.path.join(ctx.cwd, "grande.txt");
+  await ctx.machine.call("write_file", { path: file, content: "linha\n".repeat(20_000) });
+  const first = await ctx.machine.call("read_file", { path: file });
+  const again = await ctx.machine.call("read_file", { path: file });
+  await ctx.machine.call("write_file", { path: file, content: "mudou\n" });
+  const changed = await ctx.machine.call("read_file", { path: file });
+  const long = await ctx.machine.call("exec", { command: "seq 1 20000", cwd: ctx.cwd });
+  let live = "";
+  const huge = await ctx.machine.call("exec", { command: "seq 1 300000", cwd: ctx.cwd, maxStream: 100_000 }, { onOutput: (_, c) => (live += c) });
+  return {
+    output: {
+      same: first.content === again.content && first.sha256 === again.sha256 && again.content.length === 120_000,
+      changed: changed.content,
+      longHead: long.stdout.slice(0, 8),
+      longTail: long.stdout.slice(-12),
+      longCut: long.truncated,
+      longOmitted: long.stdout.includes("caracteres omitidos"),
+      hugeTail: huge.stdout.slice(-14),
+      hugeLiveCut: live.includes("saída ao vivo cortada") && live.length < 101_000,
+    },
+  };
+}
+
 describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client;
   let tunnel: AgentHandle;
   let root: string;
+  let projectId: string;
 
   beforeAll(async () => {
     env = await freshDatabase();
@@ -56,7 +83,7 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
 
   it("runs the step on the server and its operations on the machine, inside the allowed folder", async () => {
     await owner.signup("dono@example.com");
-    const projectId = (await owner.post(`/api/projects`, { key: "notas", name: "Notas" })).body.id;
+    projectId = (await owner.post(`/api/projects`, { key: "notas", name: "Notas" })).body.id;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     root = realpathSync(mkdtempSync(join(tmpdir(), "ap-remote-")));
     const cfg = await pairAgent(srv.base, code, root);
@@ -95,5 +122,42 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     page.close();
     const audit = readFileSync(join(cfg.home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(audit.map((a) => [a.op, a.ok])).toEqual([["workspace", true], ["write_file", true], ["exec", true], ["read_file", false]]);
+
+    // The step shows what its calls cost on the tunnel, which is compressed.
+    expect(done.traffic.calls).toBe(4);
+    expect(done.traffic.compressed).toBe(true);
+    expect(Object.keys(done.traffic.ops).sort()).toEqual(["exec", "read_file", "workspace", "write_file"]);
+    expect(done.traffic.ops.exec.received).toBeGreaterThan(0);
+    expect(done.traffic.ops.exec.saved).toBeGreaterThan(0); // the output came live, not twice
+  });
+
+  it("does not send again a file read unchanged, nor output that came live", async () => {
+    const created = await owner.post(`/api/projects/${projectId}/steps`, { type: "echo", input: { description: "releitura" } });
+    const path = `/api/projects/${projectId}/steps/${created.body.stepId}`;
+    expect(created.body).toMatchObject({ stepId: expect.any(String) });
+    let last: any;
+    const done = await until(async () => {
+      const s = (await owner.get(path)).body;
+      last = s;
+      return ["succeeded", "failed"].includes(s.state) && s;
+    }, 12_000).catch((e) => {
+      console.log(JSON.stringify({ ...last, events: last?.events?.slice(-5) }).slice(0, 3000));
+      throw e;
+    });
+    expect(done.error).toBeUndefined();
+    expect(done.output).toEqual({
+      same: true,
+      changed: "mudou\n",
+      longHead: "1\n2\n3\n4\n",
+      longTail: "19999\n20000\n",
+      longCut: true,
+      longOmitted: true,
+      hugeTail: "299999\n300000\n",
+      hugeLiveCut: true,
+    });
+    const reads = done.traffic.ops.read_file;
+    expect(reads.calls).toBe(3);
+    expect(reads.saved).toBe(120_000); // the second read came from the server's copy
+    expect(reads.received).toBeLessThan(2 * 120_000);
   });
 });

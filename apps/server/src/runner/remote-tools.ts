@@ -82,7 +82,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
             const ext = path.split(".").pop()!.toLowerCase();
             return { content: [{ type: "image", data: r.content, mimeType: MIME[ext] ?? "image/png" }] as Content[] };
           }
-          const r = await m.call("read_file", { path, offset: a.offset, limit: a.limit ?? READ_LINES }, { signal });
+          const r = await m.call("read_file", { path, offset: a.offset, limit: a.limit ?? READ_LINES, maxLineChars: LINE_CHARS }, { signal });
           state.hashes.set(path, r.sha256);
           if (!r.content && (r.totalLines ?? 0) <= 1) return text("(arquivo vazio)");
           const from = a.offset ?? 1;

@@ -71,10 +71,14 @@ func (o *Ops) glob(ctx context.Context, a *GlobArgs) (*GlobResult, error) {
 	}
 	sort.SliceStable(found, func(i, j int) bool { return found[i].m.After(found[j].m) })
 	files := make([]string, 0, min(len(found), a.Limit))
+	size := 0
 	for i := 0; i < len(found) && i < a.Limit; i++ {
+		if size += len(found[i].f) + 1; size > a.MaxBytes {
+			break
+		}
 		files = append(files, found[i].f)
 	}
-	return &GlobResult{Files: files, Truncated: len(found) > a.Limit}, nil
+	return &GlobResult{Files: files, Truncated: len(files) < len(found)}, nil
 }
 
 func (o *Ops) denyPatterns() []string {
@@ -140,7 +144,23 @@ func (o *Ops) ripgrep(ctx context.Context, base string, a *GrepArgs) (*GrepResul
 			lines = append(lines, l)
 		}
 	}
-	return &GrepResult{Output: strings.Join(lines[:min(len(lines), a.Limit)], "\n"), Truncated: len(lines) > a.Limit}, nil
+	return grepResult(lines, a), nil
+}
+
+// grepResult keeps at most limit lines and maxBytes bytes of a search.
+func grepResult(lines []string, a *GrepArgs) *GrepResult {
+	var b strings.Builder
+	n := 0
+	for ; n < len(lines) && n < a.Limit; n++ {
+		if b.Len()+len(lines[n])+1 > a.MaxBytes {
+			break
+		}
+		if n > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(lines[n])
+	}
+	return &GrepResult{Output: b.String(), Truncated: n < len(lines)}
 }
 
 // walkGrep is the search without ripgrep: enough for small projects.
@@ -216,5 +236,5 @@ func (o *Ops) walkGrep(ctx context.Context, base string, a *GrepArgs) (*GrepResu
 	if err != nil && !errors.Is(err, errStop) {
 		return nil, err
 	}
-	return &GrepResult{Output: strings.Join(out[:min(len(out), a.Limit)], "\n"), Truncated: len(out) > a.Limit}, nil
+	return grepResult(out, a), nil
 }

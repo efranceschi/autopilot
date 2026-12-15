@@ -117,7 +117,8 @@ func (t *Tunnel) send(ctx context.Context, c *websocket.Conn, m any) error {
 }
 
 // deliver sends a message now, or keeps a result for the next connection.
-func (t *Tunnel) deliver(m any) {
+// It reports whether the message went out now.
+func (t *Tunnel) deliver(m any) bool {
 	t.mu.Lock()
 	c, up := t.conn, t.authed
 	if !up || c == nil {
@@ -125,7 +126,7 @@ func (t *Tunnel) deliver(m any) {
 			t.outbox = append(t.outbox, r) // output chunks are not worth keeping
 		}
 		t.mu.Unlock()
-		return
+		return false
 	}
 	t.mu.Unlock()
 	if err := t.send(context.Background(), c, m); err != nil {
@@ -134,12 +135,70 @@ func (t *Tunnel) deliver(m any) {
 			t.outbox = append(t.outbox, r)
 			t.mu.Unlock()
 		}
+		return false
 	}
+	return true
+}
+
+// Live output is sent in pieces of up to outputPiece bytes, at most every outputEvery:
+// a command that prints line by line does not become one frame per line.
+const (
+	outputPiece = 32 * 1024
+	outputEvery = 100 * time.Millisecond
+)
+
+// outputBatch joins the live output of one call into fewer frames.
+type outputBatch struct {
+	t      *Tunnel
+	callID string
+	mu     sync.Mutex
+	stream string
+	buf    []byte
+	timer  *time.Timer
+	// Some output could not be sent (disconnected): the result must carry it.
+	lost bool
+}
+
+func (b *outputBatch) add(stream, chunk string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if stream != b.stream && len(b.buf) > 0 {
+		b.flushLocked()
+	}
+	b.stream = stream
+	b.buf = append(b.buf, chunk...)
+	if len(b.buf) >= outputPiece {
+		b.flushLocked()
+	} else if b.timer == nil {
+		b.timer = time.AfterFunc(outputEvery, b.flush)
+	}
+}
+
+func (b *outputBatch) flush() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.flushLocked()
+}
+
+func (b *outputBatch) flushLocked() {
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if len(b.buf) == 0 {
+		return
+	}
+	if !b.t.deliver(outputMsg{Type: "tool.output", CallID: b.callID, Stream: b.stream, Chunk: string(b.buf)}) {
+		b.lost = true
+	}
+	b.buf = b.buf[:0]
 }
 
 func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	c, _, err := websocket.Dial(dctx, t.cfg.WsURL, nil)
+	// permessage-deflate, if the server takes it: JSON frames, file contents and
+	// command output shrink several times. A server without it connects as before.
+	c, _, err := websocket.Dial(dctx, t.cfg.WsURL, &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
 	cancel()
 	if err != nil {
 		return false, err
@@ -305,9 +364,22 @@ func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
 		delete(t.running, call.CallID)
 		t.mu.Unlock()
 	}()
-	result, err := t.Ops.Run(cctx, call.Op, call.Args, call.StepID, func(stream, chunk string) {
-		t.deliver(outputMsg{Type: "tool.output", CallID: call.CallID, Stream: stream, Chunk: chunk})
-	})
+	out := &outputBatch{t: t, callID: call.CallID}
+	result, err := t.Ops.Run(cctx, call.Op, call.Args, call.StepID, out.add)
+	out.flush() // all output goes before the result
+	if r, ok := result.(*ExecResult); ok && err == nil && r.JobID == "" {
+		var opt struct {
+			OmitStreamed bool `json:"omitStreamed"`
+		}
+		_ = json.Unmarshal(call.Args, &opt)
+		out.mu.Lock()
+		lost := out.lost
+		out.mu.Unlock()
+		if opt.OmitStreamed && !lost && !r.liveCut {
+			// The server has every byte already: it rebuilds stdout and stderr from them.
+			r.Stdout, r.Stderr, r.Streamed = "", "", true
+		}
+	}
 	if err != nil {
 		denied := IsDenied(err)
 		if denied {

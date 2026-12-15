@@ -1219,6 +1219,8 @@ function tabActivity() {
     details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
       idleWarning(s), liveConsole(s, { tall: true })));
     if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Saída" }), codeBlock(out)));
+    const tr = trafficBlock(s.traffic || (s.live && s.live.traffic));
+    if (tr) details.push(tr);
     const took = isActive(s) || s.state === "queued" ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
     const summary = h("span", { class: "row grow" }, inQueue(s) && s.state !== "queued" ? badge("queued", "na fila do servidor") : badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
       h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, s.attempt > 1 ? h("span", { class: "badge badge-muted", text: `tentativa ${s.attempt}` }) : null);
@@ -1229,6 +1231,24 @@ function tabActivity() {
     list.append(h("li", { style: "display:block" }, d));
   }
   return card({ class: "card-flush" }, cardHead("Passos recentes", h("span", { class: "xs muted", text: `${steps.length} no total` })), list);
+}
+
+// What the step's calls to its machine cost on the tunnel: total, and per operation in a table.
+const OP_LABEL = { exec: "Comandos", read_file: "Leituras", write_file: "Gravações", edit_file: "Edições", grep: "Buscas (grep)", glob: "Listagens (glob)", job_output: "Saída em segundo plano", job_kill: "Parar comando", workspace: "Workspace", stat: "Stat", mkdir: "Criar pasta", remove: "Remover", deploy: "Deploy" };
+function fmtBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0).replace(".", ",")} KB`;
+  return `${(n / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
+}
+function fmtMs(ms) { return ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1).replace(".", ",")} s` : `${Math.round(ms / 60_000)} min`; }
+function trafficBlock(t) {
+  if (!t || !t.calls) return null;
+  const line = `${t.calls} chamada${t.calls === 1 ? "" : "s"} · ${fmtBytes(t.sent)} enviados · ${fmtBytes(t.received)} recebidos · ${fmtMs(t.ms)} esperando a máquina` +
+    (t.saved ? ` · ${fmtBytes(t.saved)} poupados` : "") + (t.compressed ? " · túnel comprimido (valores antes da compressão)" : "");
+  const rows = Object.entries(t.ops || {}).map(([op, o]) => h("tr", {}, td("Operação", OP_LABEL[op] || op), td("Chamadas", String(o.calls), "num"),
+    td("Enviados", fmtBytes(o.sent), "num"), td("Recebidos", fmtBytes(o.received), "num"), td("Poupados", o.saved ? fmtBytes(o.saved) : "–", "num"), td("Espera", fmtMs(o.ms), "num")));
+  return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com a máquina" }), h("p", { class: "small muted", text: line }),
+    disclosure(h("span", { class: "small", text: "Por operação" }), table(["Operação", { label: "Chamadas", num: true }, { label: "Enviados", num: true }, { label: "Recebidos", num: true }, { label: "Poupados", num: true }, { label: "Espera", num: true }], rows)));
 }
 
 // ── Tab: settings ──

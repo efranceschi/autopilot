@@ -8,7 +8,7 @@ export async function loadStep(c: Client, stepId: string) {
   const s = (
     await c.query(
       `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.attempt, s.input, s.state,
-              s.output, s.error, s.usage, s.created_by, s.created_at, s.finished_at, s.priority,
+              s.output, s.error, s.usage, s.traffic, s.created_by, s.created_at, s.finished_at, s.priority,
               m.hostname AS machine_hostname, m.last_seen AS machine_last_seen, m.revoked_at IS NOT NULL AS machine_revoked
          FROM steps s JOIN projects p ON p.id = s.project_id LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = $1`,
       [stepId],
@@ -40,6 +40,8 @@ export async function loadStep(c: Client, stepId: string) {
     output: s.output ?? undefined,
     error: s.error ?? undefined,
     usage: s.usage ?? undefined,
+    /** Bytes and time of the step's calls to its machine (finished steps). */
+    traffic: s.traffic ?? undefined,
     createdBy: s.created_by,
     createdAt: s.created_at,
     finishedAt: s.finished_at,
