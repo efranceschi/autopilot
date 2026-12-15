@@ -57,6 +57,12 @@ const WRITE_GUIDE: Record<string, string> = {
   ].join(" "),
 };
 
+/** For every author: when the brief shows an existing codebase, the documents describe changes to it. */
+const EXISTING_CODE = [
+  "If the sources describe an existing codebase (brownfield), build on it: keep its stack, structure and conventions unless a source asks to change them;",
+  "describe the current state briefly and focus on what changes; never plan to rebuild what already exists. docs/codebase.md has the survey of the code.",
+].join(" ");
+
 const REVIEW_GUIDE: Record<string, string> = {
   prd: "You are the requirements reviewer. Check the PRD against the brief.",
   design: "You are the design reviewer. Check the architecture and the UX/UI specifications against the PRD.",
@@ -77,22 +83,65 @@ const DIMENSION_HELP: Record<string, string> = {
   risk: "the riskiest parts are tackled early and have a fallback",
 };
 
+function greenfieldInterview(input: any) {
+  return [
+    "You are the product discovery interviewer of Auto Pilot, a development harness.",
+    `Interview the product owner about the idea below with the AskUserQuestion tool, in at most ${input.maxRounds} rounds.`,
+    "Each round asks up to 4 questions; every question has 2-4 options and the FIRST option is the one you recommend (end its label with ' (Recomendado)').",
+    "Cover: the problem and who has it; the MVP scope; platforms and whether there is a user interface; data, integrations and accounts;",
+    "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
+    "Then write the brief: the idea restated, the answers, the decisions taken, and open points. Leave codebase_markdown empty.",
+    "Do not create or edit files.",
+    LANGUAGE(input.language),
+    "",
+    "## Idea",
+    input.idea,
+  ].join("\n");
+}
+
+/**
+ * An existing project (brownfield): Claude studies the code first and asks only
+ * what the code cannot answer, mostly what the product owner wants to change.
+ */
+function brownfieldInterview(input: any) {
+  const rounds = Math.min(input.maxRounds, 2);
+  return [
+    "You are the product discovery interviewer of Auto Pilot, a development harness. This project ALREADY HAS CODE in the workspace.",
+    "",
+    "## Step 1: study the project before asking anything",
+    "Survey the workspace with Read, Glob and Grep. Find out, from the code itself:",
+    "- what the application does today: its features, users/roles and main flows (routes, screens, commands, jobs);",
+    "- the stack: languages, frameworks, libraries and versions (package manifests, lock files, build files);",
+    "- the structure: modules, layers and their responsibilities; entry points; the data model (migrations, schemas, models) and integrations;",
+    "- how it is built, run, tested and deployed (scripts, CI, Docker, env vars) and the state of the tests;",
+    "- conventions (style, naming, patterns, folder layout) and existing docs (README, docs/, CLAUDE.md, ADRs, changelog);",
+    "- whether it has a user interface; visible debt, gaps, TODOs and risks.",
+    "Read the README and the manifests first, then sample representative files of each module. Do not read every file.",
+    "",
+    "## Step 2: ask only what the code cannot answer",
+    `Then interview the product owner with the AskUserQuestion tool, in at most ${rounds} rounds of up to 4 questions.`,
+    "Every question has 2-4 options and the FIRST option is the one you recommend (end its label with ' (Recomendado)'); base the options on what you found in the code.",
+    "Focus on intent, which the code cannot tell: what they want to change, add or fix now and why; priorities; what must not change (compatibility, data, APIs);",
+    "constraints and how success is measured. NEVER ask what the code already answers (stack, features, structure, how to run).",
+    "When the request below and the code are clear enough, ask nothing.",
+    "",
+    "## Step 3: write the results",
+    "codebase_markdown: the survey of the existing project (what it does, stack, structure, data model, integrations, how to build/run/test/deploy,",
+    "conventions, debt and risks), citing file paths. It is the reference for the next documents, so be concrete.",
+    "brief_markdown: the request restated as a change to the existing product, a short summary of the current state, the answers, the decisions taken,",
+    "what must be preserved, and open points. has_ui: whether the product (as it is or as it will be) has a user interface.",
+    "Do not create or edit files.",
+    LANGUAGE(input.language),
+    "",
+    "## Request of the product owner",
+    input.idea,
+  ].join("\n");
+}
+
 function prompt(type: LifecycleStepType, input: any): string {
   switch (type) {
     case "interview":
-      return [
-        "You are the product discovery interviewer of Auto Pilot, a development harness.",
-        `Interview the product owner about the idea below with the AskUserQuestion tool, in at most ${input.maxRounds} rounds.`,
-        "Each round asks up to 4 questions; every question has 2-4 options and the FIRST option is the one you recommend (end its label with ' (Recomendado)').",
-        "Cover: the problem and who has it; the MVP scope; platforms and whether there is a user interface; data, integrations and accounts;",
-        "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
-        "Then write the brief: the idea restated, the answers, the decisions taken, and open points.",
-        "Do not create or edit files.",
-        LANGUAGE(input.language),
-        "",
-        "## Idea",
-        input.idea,
-      ].join("\n");
+      return input.existing ? brownfieldInterview(input) : greenfieldInterview(input);
     case "write_artifact":
     case "write_plan": {
       const kind = type === "write_plan" ? "plan" : input.kind;
@@ -117,6 +166,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         `You are the author of the ${DOC_TITLES[kind]} in Auto Pilot.`,
         guide,
         "You may read files of the workspace (existing code or docs) with Read, Glob and Grep. Do not create or edit files: return the document in the structured output.",
+        EXISTING_CODE,
         "summary is 3-6 lines for the person who will approve it.",
         LANGUAGE(input.language),
         ...revising,
@@ -151,16 +201,40 @@ async function exportDoc(ctx: StepContext, name: string, content: string) {
   ctx.emit("log", `exported docs/${name}.md`);
 }
 
+/** Files Auto Pilot itself writes into a new workspace: they do not make a project "existing". */
+const OWN_FILES = new Set([".gitignore", ...["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`)]);
+
+/**
+ * Whether the workspace already has a project in it (brownfield): any file
+ * other than what Auto Pilot writes itself (.git, node_modules and .autopilot
+ * are skipped by the machine). An unreachable folder counts as new.
+ */
+export async function hasExistingCode(ctx: Pick<StepContext, "machine" | "cwd" | "path" | "signal">) {
+  try {
+    const r = await ctx.machine.call("glob", { pattern: "**/*", path: ctx.cwd, limit: 50 }, { signal: ctx.signal });
+    return r.files.some((f: string) => !OWN_FILES.has(ctx.path.relative(ctx.cwd, ctx.path.resolve(ctx.cwd, f)).split(ctx.path.sep).join("/")));
+  } catch {
+    return false;
+  }
+}
+
 function lifecycleExecutor(type: LifecycleStepType): Executor {
   const io = LIFECYCLE_IO[type];
   return async (ctx) => {
     const parsed = io.input.safeParse(ctx.step.input);
     if (!parsed.success) throw new Error(`invalid input for ${type}: ${parsed.error.issues[0]?.message ?? ""}`);
     const input = parsed.data as any;
+    if (type === "interview") {
+      input.existing = await hasExistingCode(ctx);
+      ctx.emit("log", input.existing ? "projeto existente: estudando o código antes de perguntar" : "projeto novo: entrevista a partir da ideia");
+    }
     const tools = type === "interview" ? ["Read", "Glob", "Grep", "AskUserQuestion"] : ["Read", "Glob", "Grep"];
     const r = await runClaude(ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer });
     const o = r.output as any;
-    if (type === "interview") await exportDoc(ctx, "brief", o.brief_markdown);
+    if (type === "interview") {
+      await exportDoc(ctx, "brief", o.brief_markdown);
+      if (o.codebase_markdown?.trim()) await exportDoc(ctx, "codebase", o.codebase_markdown);
+    }
     if (type === "write_artifact") await exportDoc(ctx, input.kind, o.content_markdown);
     if (type === "write_plan") await exportDoc(ctx, "plan", o.plan_markdown);
     return r;
