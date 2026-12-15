@@ -10,6 +10,9 @@ import { audit } from "../steps-repo.js";
 import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
+import { MAX_DIFF } from "@auto-pilot/protocol";
+import { diff, GitError, resolveBase } from "../runner/git.js";
+import { offlineMessage, projectRemote } from "../runner/workspace.js";
 
 type Params = { Params: { projectId: string } };
 
@@ -235,6 +238,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
         commands: z.object({ build: Cmd, test: Cmd }).optional(),
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
+        // The branch releases come from and merge into (learned from the repository when not set).
+        baseBranch: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-")).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
@@ -247,6 +252,62 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       return r.rows[0].settings;
     });
     return settings;
+  });
+
+  // ---- changes: what a task or a release changed in the code ----
+  app.get<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/changes`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    if (!/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(404).send({ error: "tarefa não encontrada" });
+    const t = await db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query(
+          "SELECT key, title, status, summary, commit, files, diff FROM tasks WHERE project_id = $1 AND key = $2",
+          [req.params.projectId, req.params.key],
+        )
+      ).rows[0],
+    );
+    return t ?? reply.code(404).send({ error: "tarefa não encontrada" });
+  });
+
+  /** A release's changes, read live from the project's agent: base...release while it is open, the merge once it is out. */
+  app.get<{ Params: { projectId: string; releaseId: string } }>(`${P}/releases/:releaseId/changes`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    if (!z.string().uuid().safeParse(req.params.releaseId).success) return reply.code(404).send({ error: "release não encontrada" });
+    const rel = await db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query(
+          `SELECT r.seq, r.status, r.main_commit, p.settings->>'baseBranch' AS base
+             FROM releases r JOIN projects p ON p.id = r.project_id WHERE r.id = $1 AND r.project_id = $2`,
+          [req.params.releaseId, req.params.projectId],
+        )
+      ).rows[0],
+    );
+    if (!rel) return reply.code(404).send({ error: "release não encontrada" });
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    try {
+      let range: string;
+      if (rel.main_commit) range = `${rel.main_commit}^1..${rel.main_commit}`;
+      else {
+        const base = await resolveBase(remote, remote.cwd, rel.base ?? undefined);
+        range = `${base}...release/R${rel.seq}`;
+      }
+      return { diff: await diff(remote, remote.cwd, range, MAX_DIFF) };
+    } catch (e) {
+      if (e instanceof GitError) return reply.code(409).send({ error: "As mudanças ainda não existem no repositório." });
+      throw e;
+    }
+  });
+
+  /** A change asked from a task's diff: a fix task in the release being built. */
+  app.post<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/adjust`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    const body = z.object({ note: z.string().trim().min(3).max(20_000) }).safeParse(req.body);
+    if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "descreva o ajuste" });
+    let out: unknown;
+    if (!(await run(reply, async () => (out = await engine.adjustTask(req.params.projectId, req.params.key, req.user!.id, body.data.note))))) return;
+    return reply.code(201).send(out);
   });
 
   // ---- issues (phase 4) ----

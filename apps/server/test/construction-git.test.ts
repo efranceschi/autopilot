@@ -108,6 +108,55 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "show", "release/R1:x.txt")).toBe("outra coisa");
   });
 
+  it("respects an existing repository: its default branch, the person's uncommitted work and their checkout", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    sh(ws, "init", "-q", "-b", "master");
+    sh(ws, "config", "user.email", "dev@example.com");
+    sh(ws, "config", "user.name", "Dev");
+    writeFileSync(join(ws, "app.txt"), "v1\n");
+    writeFileSync(join(ws, ".gitignore"), "dist/\n");
+    sh(ws, "add", "-A");
+    sh(ws, "commit", "-qm", "inicial");
+    // The person's work in progress: a change to a tracked file, a staged new file and an untracked one.
+    writeFileSync(join(ws, "app.txt"), "v1 editando\n");
+    writeFileSync(join(ws, "novo.txt"), "staged\n");
+    sh(ws, "add", "novo.txt");
+    writeFileSync(join(ws, "rascunho.txt"), "solto\n");
+    mkdirSync(join(ws, "docs"));
+    writeFileSync(join(ws, "docs", "prd.md"), "# PRD\n");
+    writeFileSync(join(ws, "docs", "meu.md"), "anotação minha\n");
+    const ex = constructionExecutors(fakeClaude);
+
+    const a = await ex.implement_task(ctx(ws, "implement_task", implInput("T-001", "src/a.txt")));
+    const out = a.output as any;
+    expect(out.baseBranch).toBe("master");
+    expect(out.files).toEqual(["src/a.txt"]);
+    expect(out.diff).toContain("+++ b/src/a.txt");
+    expect(out.diff).toContain("+T-001");
+    // Only Auto Pilot's own document was committed; the rest of the work in progress is untouched.
+    expect(sh(ws, "log", "-1", "--format=%s", "master")).toBe("Documentos do projeto (Auto Pilot)");
+    expect(sh(ws, "show", "--name-only", "--format=", "master")).toBe("docs/prd.md");
+    expect(sh(ws, "status", "--porcelain").split("\n").map((l) => l.trim()).sort()).toEqual(["?? docs/meu.md", "?? rascunho.txt", "A  novo.txt", "M app.txt"]);
+    expect(readFileSync(join(ws, ".gitignore"), "utf8")).toBe("dist/\n"); // .autopilot/ goes to .git/info/exclude
+    expect(sh(ws, "merge-base", "master", "release/R1")).toBe(sh(ws, "rev-parse", "master"));
+
+    // Publishing with the checkout dirty on the base branch is refused, and says what to do.
+    await expect(
+      ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0" })),
+    ).rejects.toThrow(/alterações não salvas em app.txt.*git stash/);
+
+    // On another branch, the release merges into master without touching the checkout.
+    sh(ws, "stash", "-q");
+    sh(ws, "checkout", "-q", "-b", "feature/x");
+    sh(ws, "stash", "pop", "-q");
+    const fin = await ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0", baseBranch: "master" }));
+    expect(fin.output).toMatchObject({ tag: "v0.1.0", mainCommit: sh(ws, "rev-parse", "master") });
+    expect(sh(ws, "show", "master:src/a.txt")).toBe("T-001");
+    expect(sh(ws, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/x");
+    expect(readFileSync(join(ws, "app.txt"), "utf8")).toBe("v1 editando\n");
+    expect(sh(ws, "rev-list", "-n", "1", "v0.1.0")).toBe(sh(ws, "rev-parse", "master"));
+  });
+
   it("never lets Bash push, use sudo or pipe downloads into a shell", () => {
     expect(isRiskyCommand("npm test")).toBe(false);
     expect(isRiskyCommand("git status && git diff main..HEAD")).toBe(false);

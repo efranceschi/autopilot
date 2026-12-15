@@ -143,8 +143,12 @@ export const LIFECYCLE_IO = {
 export type LifecycleStepType = keyof typeof LIFECYCLE_IO;
 
 // ---- construction (phase 3) --------------------------------------------------------
-/** Git layout the agent keeps in the project workspace: main <- release/R<n> <- task/<key>. */
-export const GitRef = z.string().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((s) => !s.includes(".."), "invalid ref");
+/** Git layout the agent keeps in the project workspace: <base> <- release/R<n> <- task/<key>. */
+export const GitRef = z.string().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((s) => !s.includes("..") && !s.startsWith("-"), "invalid ref");
+/** The project's default branch (main, master, trunk, develop...). Empty: the agent detects it. */
+const BaseBranch = { baseBranch: GitRef.optional() };
+/** A task's or release's changes as a unified diff, cut at this many characters. */
+export const MAX_DIFF = 400_000;
 
 export const TaskSpec = z.object({
   key: z.string().regex(/^T-[0-9]{3,5}$/),
@@ -158,6 +162,7 @@ export const TaskSpec = z.object({
 
 export const ImplementInput = z.object({
   ...Common,
+  ...BaseBranch,
   releaseBranch: GitRef,
   milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default("") }),
   task: TaskSpec,
@@ -170,6 +175,10 @@ export const ImplementOutput = z.object({
   /** Filled by the agent, not by Claude. */
   commit: z.string().max(64).optional(),
   files: z.array(z.string().max(500)).max(500).optional(),
+  /** The task's own changes (unified diff against where it started), for review. */
+  diff: z.string().max(MAX_DIFF + 200).optional(),
+  /** The branch releases come from, as the agent found it. */
+  baseBranch: GitRef.optional(),
 });
 /** What Claude itself returns for an implementation (the agent adds commit and files). */
 export const ImplementClaudeOutput = ImplementOutput.pick({ summary: true, tests: true });
@@ -182,6 +191,7 @@ export const HardFloor = z.object({
 });
 export const GateInput = z.object({
   ...Common,
+  ...BaseBranch,
   releaseBranch: GitRef,
   baseCommit: z.string().max(64).optional(),
   milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default(""), exit_check: z.string().max(2000).default("") }),
@@ -203,6 +213,7 @@ export const GateOutput = z.object({
 
 export const ReleaseReviewInput = z.object({
   ...Common,
+  ...BaseBranch,
   releaseBranch: GitRef,
   release: z.object({
     seq: z.number().int(),
@@ -221,7 +232,7 @@ export const ReleaseReviewOutput = z.object({
   summary: z.string().max(4000).default(""),
 });
 
-export const FinalizeInput = z.object({ releaseBranch: GitRef, version: z.string().regex(/^\d+\.\d+\.\d+$/), notes: z.string().max(200_000).default("") });
+export const FinalizeInput = z.object({ ...BaseBranch, releaseBranch: GitRef, version: z.string().regex(/^\d+\.\d+\.\d+$/), notes: z.string().max(200_000).default("") });
 export const FinalizeOutput = z.object({ tag: z.string().max(80), mainCommit: z.string().max(64) });
 
 // ---- operation (phase 4) -------------------------------------------------------------
