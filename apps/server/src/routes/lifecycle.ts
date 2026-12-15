@@ -5,6 +5,7 @@ import { requireOrg, type AppContext } from "../app.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
+import { audit } from "../steps-repo.js";
 
 type Params = { Params: { orgId: string; projectId: string } };
 
@@ -36,7 +37,7 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     return db.tx(req.org!.orgId, async (c) => {
       const p = (
         await c.query(
-          `SELECT id, key, name, phase, engine, engine_note, presence, quality_preset, language, idea, lifecycle_started_at
+          `SELECT id, key, name, phase, engine, engine_note, presence, quality_preset, language, idea, lifecycle_started_at, settings
              FROM projects WHERE id = $1`,
           [projectId],
         )
@@ -72,15 +73,32 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
       ).rows;
       const plan = (
         await c.query(
-          `SELECT r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", m.seq AS "milestoneSeq", m.title AS milestone,
-                  m.goal AS "milestoneGoal", m.exit_check AS "exitCheck", t.key, t.title, t.class, t.estimate, t.status,
+          `SELECT r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
+                  m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
+                  m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
+                  t.key, t.title, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
                   t.acceptance, t.depends_on AS "dependsOn"
              FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
             WHERE r.project_id = $1 ORDER BY r.seq, m.seq, t.seq`,
           [projectId],
         )
       ).rows;
-      return { project: p, stages, openCheckpoint: checkpoints.find((x) => x.status === "open") ?? null, checkpoints, artifacts, reviews, plan };
+      const releases = (
+        await c.query(
+          `SELECT id, seq, title, status, version, tag, review_markdown AS review, started_at AS "startedAt", released_at AS "releasedAt"
+             FROM releases WHERE project_id = $1 ORDER BY seq`,
+          [projectId],
+        )
+      ).rows;
+      const gates = (
+        await c.query(
+          `SELECT m.label, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores, g.hard_floor AS "hardFloor",
+                  g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount", g.created_at AS "createdAt"
+             FROM gates g JOIN milestones m ON m.id = g.milestone_id WHERE g.project_id = $1 ORDER BY g.created_at`,
+          [projectId],
+        )
+      ).rows;
+      return { project: p, releases, gates, stages, openCheckpoint: checkpoints.find((x) => x.status === "open") ?? null, checkpoints, artifacts, reviews, plan };
     });
   });
 
@@ -134,6 +152,24 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
     return reply.code(201).send({ ok: true });
   });
 
+  app.patch<Params>(`${P}/settings`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const Cmd = z.string().trim().max(500).optional();
+    const body = z
+      .object({ parallel: z.number().int().min(1).max(6).optional(), commands: z.object({ build: Cmd, test: Cmd }).optional() })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const settings = await db.tx(req.org!.orgId, async (c) => {
+      const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
+        req.params.projectId,
+        JSON.stringify(body.data),
+      ]);
+      await audit(c, req.org!.orgId, "project.settings", { userId: req.user!.id, target: req.params.projectId, detail: body.data });
+      return r.rows[0].settings;
+    });
+    return settings;
+  });
+
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
     if (!(await run(reply, () => engine.resume(req.org!.orgId, req.params.projectId, req.user!.id)))) return;
@@ -141,9 +177,12 @@ export function registerLifecycleRoutes({ app, db, engine }: AppContext) {
   });
 
   app.post<{ Params: { orgId: string; projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/decide`, async (req, reply) => {
-    if (!(await guard(req as Req, reply, "confirm_checkpoints"))) return;
+    if (!(await guard(req as Req, reply, "view"))) return;
     const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional() }).safeParse(req.body);
     if (!body.success || !z.string().uuid().safeParse(req.params.checkpointId).success) return reply.code(400).send({ error: "dados inválidos" });
+    // Releases are approved by approvers; the other checkpoints by the product owner.
+    const action = await engine.checkpointAction(req.org!.orgId, req.params.projectId, req.params.checkpointId);
+    if (!(await guard(req as Req, reply, action))) return;
     const ok = await run(reply, () =>
       engine.decide(req.org!.orgId, req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note),
     );

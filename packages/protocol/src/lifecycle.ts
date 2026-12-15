@@ -26,7 +26,10 @@ export const Finding = z.object({
   id: z.string().min(1).max(40),
   dimension: z.string().min(1).max(40),
   severity: Severity,
-  artifact: DocKind,
+  /** The document that must change, or "code" for findings of a QA gate. */
+  artifact: z.enum([...DOC_KINDS, "code"]),
+  /** For code findings: the file (and line) it points at. */
+  file: z.string().max(500).optional(),
   section: z.string().max(200).default(""),
   title: z.string().min(1).max(300),
   detail: z.string().max(4000).default(""),
@@ -125,3 +128,87 @@ export const LIFECYCLE_IO = {
   write_plan: { input: WritePlanInput, output: WritePlanOutput },
 } as const;
 export type LifecycleStepType = keyof typeof LIFECYCLE_IO;
+
+// ---- construction (phase 3) --------------------------------------------------------
+/** Git layout the agent keeps in the project workspace: main <- release/R<n> <- task/<key>. */
+export const GitRef = z.string().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((s) => !s.includes(".."), "invalid ref");
+
+export const TaskSpec = z.object({
+  key: z.string().regex(/^T-[0-9]{3,5}$/),
+  title: z.string().min(1).max(300),
+  description: z.string().max(8000).default(""),
+  acceptance: z.array(z.string().max(1000)).max(30).default([]),
+  kind: z.enum(["feature", "fix"]).default("feature"),
+  /** For fix tasks: the gate findings to fix. */
+  findings: z.array(Finding).max(50).default([]),
+});
+
+export const ImplementInput = z.object({
+  ...Common,
+  releaseBranch: GitRef,
+  milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default("") }),
+  task: TaskSpec,
+  sources: z.array(SourceDoc).max(10),
+  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+});
+export const ImplementOutput = z.object({
+  summary: z.string().min(1).max(4000),
+  tests: z.string().max(4000).default(""),
+  /** Filled by the agent, not by Claude. */
+  commit: z.string().max(64).optional(),
+  files: z.array(z.string().max(500)).max(500).optional(),
+});
+/** What Claude itself returns for an implementation (the agent adds commit and files). */
+export const ImplementClaudeOutput = ImplementOutput.pick({ summary: true, tests: true });
+
+export const HardFloor = z.object({
+  build_ok: z.boolean(),
+  tests_ok: z.boolean(),
+  secrets_found: z.boolean(),
+  evidence: z.string().max(8000).default(""),
+});
+export const GateInput = z.object({
+  ...Common,
+  releaseBranch: GitRef,
+  baseCommit: z.string().max(64).optional(),
+  milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default(""), exit_check: z.string().max(2000).default("") }),
+  round: z.number().int().min(1),
+  dimensions: z.array(z.string().min(1).max(40)).min(1).max(12),
+  tasks: z.array(TaskSpec).max(200),
+  sources: z.array(SourceDoc).max(10),
+  previousFindings: z.array(Finding).max(200).default([]),
+  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+});
+export const GateOutput = z.object({
+  hard_floor: HardFloor,
+  exit_check: z.object({ passed: z.boolean(), evidence: z.string().max(4000).default("") }),
+  findings: z.array(Finding).max(200),
+  summary: z.string().max(4000).default(""),
+  /** Commands the gate used, so later rounds and tasks run the same ones. */
+  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+});
+
+export const ReleaseReviewInput = z.object({
+  ...Common,
+  releaseBranch: GitRef,
+  release: z.object({ seq: z.number().int(), title: z.string().max(200), goal: z.string().max(2000).default("") }),
+  milestones: z.array(z.object({ label: z.string(), title: z.string(), gate: z.string().max(2000).default("") })).max(50),
+  sources: z.array(SourceDoc).max(10),
+  previousVersion: z.string().max(40).optional(),
+  rejection: z.string().max(20_000).optional(),
+});
+export const ReleaseReviewOutput = z.object({
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  review_markdown: z.string().min(1).max(200_000),
+  summary: z.string().max(4000).default(""),
+});
+
+export const FinalizeInput = z.object({ releaseBranch: GitRef, version: z.string().regex(/^\d+\.\d+\.\d+$/), notes: z.string().max(200_000).default("") });
+export const FinalizeOutput = z.object({ tag: z.string().max(80), mainCommit: z.string().max(64) });
+
+export const CONSTRUCTION_IO = {
+  implement_task: { input: ImplementInput, output: ImplementOutput },
+  qa_gate: { input: GateInput, output: GateOutput },
+  release_review: { input: ReleaseReviewInput, output: ReleaseReviewOutput },
+  finalize_release: { input: FinalizeInput, output: FinalizeOutput },
+} as const;

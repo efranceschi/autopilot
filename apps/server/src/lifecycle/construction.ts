@@ -1,0 +1,409 @@
+/**
+ * Construction and releases (phase 3), as in dev-kit 3.x: the milestones of a
+ * release are built one after the other; inside a milestone, tasks run in
+ * dependency order, a few at once; a QA gate closes the milestone (hard floor,
+ * exit check, scored review) or creates fix tasks; when every milestone of a
+ * release is closed, a release review waits for an approver, and approval
+ * merges the release into main and tags it.
+ *
+ * Everything here runs inside the engine's transaction, with the project row
+ * locked; nothing is kept in memory.
+ */
+import { FinalizeOutput, GateOutput, ImplementOutput, ReleaseReviewOutput, type Finding } from "@auto-pilot/protocol";
+import type { z } from "zod";
+import type { Client } from "../db/db.js";
+import { audit } from "../steps-repo.js";
+import { MAX_REVIEW_ROUNDS } from "./flow.js";
+import { CUTOFFS, DIMENSION_MIN, scoreReview, type Preset } from "./scoring.js";
+
+export const CONSTRUCTION_STAGES = ["implement", "qa_gate", "release_review", "finalize_release"] as const;
+export const MAX_FIX_ROUNDS = MAX_REVIEW_ROUNDS;
+
+export interface ConstructionProject {
+  id: string;
+  presence: "supervised" | "unattended";
+  quality_preset: Preset;
+  language: string;
+  settings: { parallel?: number; commands?: { build?: string; test?: string } };
+}
+
+/** What the engine gives this module. */
+export interface Host {
+  createStep(c: Client, orgId: string, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null>;
+  sources(c: Client, projectId: string): Promise<{ kind: string; version: number; content: string }[]>;
+  openCheckpoint(c: Client, orgId: string, projectId: string, stage: string, kind: "rounds_exhausted" | "release", summary: string, decided?: { decision: string; note: string }): Promise<void>;
+  setEngine(c: Client, projectId: string, engine: "running" | "waiting" | "blocked" | "done", note: string | null): Promise<void>;
+}
+
+export type ActResult = { dispatch: string[]; stop: boolean };
+
+const releaseBranch = (seq: number) => `release/R${seq}`;
+
+export class Construction {
+  constructor(private readonly host: Host) {}
+
+  /** One move of construction. `stop` ends the engine loop. */
+  async act(c: Client, orgId: string, p: ConstructionProject): Promise<ActResult> {
+    const release = (
+      await c.query("SELECT * FROM releases WHERE project_id = $1 AND status <> 'released' ORDER BY seq LIMIT 1", [p.id])
+    ).rows[0];
+    if (!release) {
+      await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [p.id]);
+      await this.host.setEngine(c, p.id, "done", "Todas as releases foram entregues.");
+      await audit(c, orgId, "lifecycle.construction_done", { target: p.id });
+      return { dispatch: [], stop: true };
+    }
+    const branch = releaseBranch(release.seq);
+
+    switch (release.status) {
+      case "planned":
+        await c.query("UPDATE releases SET status = 'building', started_at = now() WHERE id = $1", [release.id]);
+        await audit(c, orgId, "release.started", { target: release.id, detail: { seq: release.seq } });
+        return { dispatch: [], stop: false };
+      case "awaiting_approval":
+        await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${release.seq}`);
+        return { dispatch: [], stop: true };
+      case "reviewing":
+      case "finalizing": {
+        const stage = release.status === "reviewing" ? "release_review" : "finalize_release";
+        if (await this.hasRunning(c, p.id, stage, "releaseId", release.id)) return { dispatch: [], stop: true };
+        const input =
+          stage === "release_review"
+            ? await this.releaseReviewInput(c, p, release, branch)
+            : { releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" };
+        return this.started(await this.host.createStep(c, orgId, p.id, stage, stage, input, { releaseId: release.id }));
+      }
+    }
+
+    // building
+    const ms = (
+      await c.query("SELECT * FROM milestones WHERE release_id = $1 AND status <> 'closed' ORDER BY seq LIMIT 1", [release.id])
+    ).rows[0];
+    if (!ms) {
+      await c.query("UPDATE releases SET status = 'reviewing' WHERE id = $1", [release.id]);
+      return { dispatch: [], stop: false };
+    }
+    const label = `M${release.seq}.${ms.seq}`;
+    if (ms.status === "planned") {
+      await c.query("UPDATE milestones SET status = 'active', label = $2, started_at = now() WHERE id = $1", [ms.id, label]);
+      await audit(c, orgId, "milestone.started", { target: ms.id, detail: { label } });
+      return { dispatch: [], stop: false };
+    }
+    const milestone = { label, title: ms.title, goal: ms.goal };
+
+    if (ms.status === "qa") {
+      if (await this.hasRunning(c, p.id, "qa_gate", "milestoneId", ms.id)) return { dispatch: [], stop: true };
+      const round = ms.fix_round + 1;
+      const tasks = (await c.query("SELECT key, title, description, acceptance, kind FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])).rows;
+      const previous = (await c.query("SELECT findings FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [ms.id])).rows[0];
+      const input = {
+        language: p.language,
+        autoAnswer: true,
+        releaseBranch: branch,
+        ...(ms.base_commit ? { baseCommit: ms.base_commit } : {}),
+        milestone: { ...milestone, exit_check: ms.exit_check },
+        round,
+        dimensions: await this.gateDimensions(c, p.id),
+        tasks: tasks.map((t) => ({ key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind })),
+        sources: await this.host.sources(c, p.id),
+        previousFindings: previous?.findings ?? [],
+        commands: p.settings.commands ?? {},
+      };
+      return this.started(await this.host.createStep(c, orgId, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round }));
+    }
+
+    // active: start the tasks whose dependencies are done, up to the parallel limit.
+    const tasks = (await c.query("SELECT * FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])).rows;
+    const doneKeys = new Set(
+      (await c.query("SELECT key FROM tasks WHERE project_id = $1 AND status = 'done'", [p.id])).rows.map((r) => r.key as string),
+    );
+    const running = tasks.filter((t) => t.status === "doing").length;
+    const slots = Math.max(0, Math.min(6, p.settings.parallel ?? 2) - running);
+    const runnable = tasks.filter((t) => t.status === "todo" && (t.depends_on as string[]).every((k) => doneKeys.has(k))).slice(0, slots);
+    const dispatch: string[] = [];
+    const sources = runnable.length ? await this.host.sources(c, p.id) : [];
+    for (const t of runnable) {
+      const input = {
+        language: p.language,
+        autoAnswer: p.presence === "unattended",
+        releaseBranch: branch,
+        milestone,
+        task: { key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind, findings: t.origin?.findings ?? [] },
+        sources,
+        commands: p.settings.commands ?? {},
+      };
+      const id = await this.host.createStep(c, orgId, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key });
+      if (!id) return { dispatch, stop: true };
+      await c.query("UPDATE tasks SET status = 'doing', blocked_reason = NULL, started_at = coalesce(started_at, now()) WHERE id = $1", [t.id]);
+      dispatch.push(id);
+    }
+    if (dispatch.length) {
+      await this.host.setEngine(c, p.id, "running", `${label}: construindo ${runnable.map((t) => t.key).join(", ")}`);
+      return { dispatch, stop: true };
+    }
+    if (running) return { dispatch: [], stop: true };
+    if (tasks.every((t) => t.status === "done")) {
+      await c.query("UPDATE milestones SET status = 'qa' WHERE id = $1", [ms.id]);
+      return { dispatch: [], stop: false };
+    }
+    const blocked = tasks.filter((t) => t.status === "blocked");
+    const waiting = tasks.filter((t) => t.status === "todo");
+    const note = blocked.length
+      ? `${label}: tarefas bloqueadas: ${blocked.map((t) => `${t.key} (${t.blocked_reason ?? "?"})`).join("; ")}`
+      : `${label}: ${waiting.map((t) => t.key).join(", ")} dependem de tarefas que não estão prontas`;
+    await this.host.setEngine(c, p.id, "blocked", note);
+    return { dispatch: [], stop: true };
+  }
+
+  /** Stores the result of a construction step. Returns false when the step is stale (nothing changed). */
+  async absorb(c: Client, orgId: string, p: ConstructionProject, s: StepRow): Promise<boolean> {
+    if (!(await this.isCurrent(c, p.id, s))) return false;
+    const ok = s.state === "succeeded";
+    const err = s.error ?? (s.state === "cancelled" ? "passo cancelado" : "passo falhou");
+    switch (s.stage) {
+      case "implement": {
+        if (!ok) {
+          await c.query("UPDATE tasks SET status = 'blocked', blocked_reason = $2 WHERE id = $1", [s.stage_meta.taskId, err.slice(0, 500)]);
+          await audit(c, orgId, "task.blocked", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, error: err } });
+          return true;
+        }
+        const o = parse(ImplementOutput, s.output);
+        await c.query("UPDATE tasks SET status = 'done', commit = $2, summary = $3, done_at = now() WHERE id = $1", [s.stage_meta.taskId, o.commit ?? null, o.summary]);
+        await audit(c, orgId, "task.done", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, commit: o.commit } });
+        return true;
+      }
+      case "qa_gate":
+        if (!ok) return this.blockOn(c, orgId, p.id, `Gate: ${err}`);
+        return this.absorbGate(c, orgId, p, s, parse(GateOutput, s.output));
+      case "release_review": {
+        if (!ok) return this.blockOn(c, orgId, p.id, `Revisão da release: ${err}`);
+        const o = parse(ReleaseReviewOutput, s.output);
+        const r = (await c.query("SELECT seq FROM releases WHERE id = $1", [s.stage_meta.releaseId])).rows[0];
+        await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3 WHERE id = $1", [
+          s.stage_meta.releaseId, o.version, o.review_markdown,
+        ]);
+        await this.host.openCheckpoint(c, orgId, p.id, `release:${s.stage_meta.releaseId}`, "release", `Release R${r.seq} (versão ${o.version})\n\n${o.summary}`);
+        await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${r.seq}`);
+        return true;
+      }
+      case "finalize_release": {
+        if (!ok) return this.blockOn(c, orgId, p.id, `Publicação da release: ${err}`);
+        const o = parse(FinalizeOutput, s.output);
+        await c.query("UPDATE releases SET status = 'released', tag = $2, main_commit = $3, released_at = now() WHERE id = $1", [
+          s.stage_meta.releaseId, o.tag, o.mainCommit,
+        ]);
+        await audit(c, orgId, "release.released", { target: s.stage_meta.releaseId, detail: { tag: o.tag } });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A person (or the policy) settles a gate or release checkpoint. */
+  async decide(c: Client, orgId: string, p: ConstructionProject, stage: string, decision: string, note?: string) {
+    const [kind, id] = stage.split(":") as [string, string];
+    if (kind === "gate") {
+      if (decision === "accept") {
+        await c.query("UPDATE milestones SET status = 'closed', forced = true, closed_at = now() WHERE id = $1", [id]);
+        await audit(c, orgId, "milestone.closed", { target: id, detail: { forced: true } });
+      } else if (decision === "another_round") {
+        const gate = (await c.query("SELECT * FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [id])).rows[0];
+        await c.query("UPDATE milestones SET extra_rounds = extra_rounds + 1 WHERE id = $1", [id]);
+        await this.createFixTasks(c, orgId, p.id, id, gate);
+      } else {
+        await this.blockOn(c, orgId, p.id, "parado por decisão após esgotar as rodadas do gate");
+      }
+      return;
+    }
+    if (kind === "release") {
+      if (decision === "approve") {
+        await c.query("UPDATE releases SET status = 'finalizing' WHERE id = $1", [id]);
+        await audit(c, orgId, "release.approved", { target: id });
+        return;
+      }
+      // Rejected: a fixes milestone in the same release, then the release comes back for approval.
+      const r = (await c.query("SELECT seq FROM releases WHERE id = $1", [id])).rows[0];
+      const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM milestones WHERE release_id = $1", [id])).rows[0].n as number;
+      const ms = (
+        await c.query(
+          `INSERT INTO milestones(org_id, project_id, release_id, seq, title, goal, exit_check, kind)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'fixes') RETURNING id`,
+          [orgId, p.id, id, seq, `Correções da release R${r.seq}`, "Atender ao que foi pedido na rejeição da release", "As mudanças pedidas estão feitas e testadas"],
+        )
+      ).rows[0].id as string;
+      await insertTask(c, orgId, p.id, ms, { title: `Mudanças pedidas na release R${r.seq}`, description: note ?? "", kind: "fix", origin: { rejection: true } });
+      await c.query("UPDATE releases SET status = 'building', version = NULL, review_markdown = NULL WHERE id = $1", [id]);
+      await audit(c, orgId, "release.rejected", { target: id, detail: { note } });
+    }
+  }
+
+  /** Blocked tasks of the open milestone get another try. */
+  async resume(c: Client, projectId: string) {
+    await c.query("UPDATE tasks SET status = 'todo' WHERE project_id = $1 AND status = 'blocked'", [projectId]);
+  }
+
+  // ---- internals ---------------------------------------------------------------
+
+  private async absorbGate(c: Client, orgId: string, p: ConstructionProject, s: StepRow, o: z.infer<typeof GateOutput>) {
+    const msId = s.stage_meta.milestoneId!;
+    const ms = (await c.query("SELECT * FROM milestones WHERE id = $1", [msId])).rows[0];
+    const round = s.stage_meta.round ?? ms.fix_round + 1;
+    const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
+    const dims = await this.gateDimensions(c, p.id);
+    const result = scoreReview(dims, findings, CUTOFFS[p.quality_preset].gate);
+    const floor: string[] = [];
+    if (!o.hard_floor.build_ok) floor.push("o build falhou");
+    if (!o.hard_floor.tests_ok) floor.push("os testes falharam");
+    if (o.hard_floor.secrets_found) floor.push("há segredo no código");
+    if (!o.exit_check.passed) floor.push("o critério de saída não foi cumprido");
+    const reasons = [...floor, ...result.reasons];
+    const passed = reasons.length === 0;
+    await c.query(
+      `INSERT INTO gates(org_id, project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (milestone_id, round) DO NOTHING`,
+      [orgId, p.id, msId, round, JSON.stringify(o.hard_floor), JSON.stringify(o.exit_check), JSON.stringify(findings), JSON.stringify(result.scores),
+        result.overall, result.cutoff, passed, JSON.stringify(reasons), o.summary, s.id],
+    );
+    // The gate learns the build and test commands once; later tasks and rounds use them.
+    if (!p.settings.commands?.test && (o.commands.test || o.commands.build)) {
+      await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(o.commands)]);
+    }
+    await audit(c, orgId, passed ? "gate.passed" : "gate.failed", { target: msId, detail: { round, overall: result.overall, reasons } });
+    if (passed) {
+      await c.query("UPDATE milestones SET status = 'closed', closed_at = now() WHERE id = $1", [msId]);
+      await audit(c, orgId, "milestone.closed", { target: msId, detail: { round } });
+      return true;
+    }
+    const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
+    if (round < MAX_FIX_ROUNDS + ms.extra_rounds) {
+      await this.createFixTasks(c, orgId, p.id, msId, gate);
+      return true;
+    }
+    const text = `Gate de ${ms.label ?? ms.title}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${reasons.join("\n")}`;
+    // The policy accepts only what dev-kit would: no critical or high open, hard floor met, security at its minimum.
+    const safe =
+      !findings.some((f) => f.severity === "critical" || f.severity === "high") &&
+      floor.length === 0 &&
+      (result.scores.security ?? 100) >= (DIMENSION_MIN.security ?? 90);
+    if (p.presence === "unattended" && safe) {
+      await this.host.openCheckpoint(c, orgId, p.id, `gate:${msId}`, "rounds_exhausted", text, { decision: "accept", note: "decidido pela política (modo autônomo)" });
+      await this.decide(c, orgId, p, `gate:${msId}`, "accept");
+      return true;
+    }
+    await c.query("UPDATE milestones SET status = 'qa' WHERE id = $1", [msId]);
+    await this.host.openCheckpoint(c, orgId, p.id, `gate:${msId}`, "rounds_exhausted", text);
+    await this.host.setEngine(c, p.id, "waiting", `Aguardando decisão: gate de ${ms.label ?? ms.title}`);
+    return true;
+  }
+
+  /** Fix tasks for a failed gate: one per critical/high finding, the mediums together, and one per hard-floor failure. */
+  private async createFixTasks(c: Client, orgId: string, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number }) {
+    const fixes: { title: string; description: string; findings: Finding[] }[] = [];
+    for (const f of gate.findings.filter((x) => x.severity === "critical" || x.severity === "high")) {
+      fixes.push({ title: `Corrigir ${f.id}: ${f.title}`.slice(0, 300), description: `${f.detail}\n\nSugestão: ${f.suggestion}`, findings: [f] });
+    }
+    const mediums = gate.findings.filter((x) => x.severity === "medium");
+    if (mediums.length) fixes.push({ title: `Corrigir ${mediums.length} achado(s) médio(s) do gate`, description: mediums.map((m) => `- ${m.id}: ${m.title}`).join("\n"), findings: mediums });
+    const hf = gate.hard_floor;
+    if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: "Fazer o build e os testes passarem", description: hf.evidence, findings: [] });
+    if (hf.secrets_found) fixes.push({ title: "Remover segredos do código", description: hf.evidence, findings: [] });
+    if (!gate.exit_check.passed) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
+    if (!fixes.length) fixes.push({ title: "Subir a nota do gate", description: "O gate não passou no corte; veja os achados.", findings: gate.findings });
+    for (const f of fixes) await insertTask(c, orgId, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings } });
+    await c.query("UPDATE milestones SET status = 'active', fix_round = $2 WHERE id = $1", [msId, gate.round]);
+    await audit(c, orgId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
+  }
+
+  private async gateDimensions(c: Client, projectId: string) {
+    const hasUi = (await c.query("SELECT 1 FROM artifacts WHERE project_id = $1 AND kind = 'ui' LIMIT 1", [projectId])).rowCount;
+    return ["spec", "tests", "security", "code_quality", "performance", ...(hasUi ? ["a11y"] : [])];
+  }
+
+  private async releaseReviewInput(c: Client, p: ConstructionProject, release: { id: string; seq: number; title: string; goal: string }, branch: string) {
+    const ms = (
+      await c.query(
+        `SELECT m.label, m.title, (SELECT 'nota ' || g.overall || ' / ' || g.cutoff || CASE WHEN g.passed THEN ' (passou)' ELSE ' (aceito sem passar)' END
+                                    FROM gates g WHERE g.milestone_id = m.id ORDER BY g.round DESC LIMIT 1) AS gate
+           FROM milestones m WHERE m.release_id = $1 ORDER BY m.seq`,
+        [release.id],
+      )
+    ).rows;
+    const prev = (await c.query("SELECT version FROM releases WHERE project_id = $1 AND status = 'released' ORDER BY seq DESC LIMIT 1", [p.id])).rows[0];
+    const rejection = (
+      await c.query("SELECT note FROM checkpoints WHERE stage = $1 AND decision = 'reject' ORDER BY decided_at DESC LIMIT 1", [`release:${release.id}`])
+    ).rows[0];
+    return {
+      language: p.language,
+      autoAnswer: true,
+      releaseBranch: branch,
+      release: { seq: release.seq, title: release.title, goal: release.goal },
+      milestones: ms.map((m) => ({ label: m.label ?? "", title: m.title, gate: m.gate ?? "" })),
+      sources: (await this.host.sources(c, p.id)).filter((d) => d.kind === "prd"),
+      ...(prev?.version ? { previousVersion: prev.version } : {}),
+      ...(rejection?.note ? { rejection: rejection.note } : {}),
+    };
+  }
+
+  private async hasRunning(c: Client, projectId: string, stage: string, metaKey: string, id: string) {
+    return !!(
+      await c.query(
+        "SELECT 1 FROM steps WHERE project_id = $1 AND stage = $2 AND stage_meta->>$3 = $4 AND state IN ('queued','dispatched','waiting') LIMIT 1",
+        [projectId, stage, metaKey, id],
+      )
+    ).rowCount;
+  }
+
+  /** The step is the latest one for its task, gate or release, and that thing still waits for it. */
+  private async isCurrent(c: Client, projectId: string, s: StepRow) {
+    const key = s.stage === "implement" ? "taskId" : s.stage === "qa_gate" ? "milestoneId" : "releaseId";
+    const id = (s.stage_meta as Record<string, string>)[key];
+    const latest = (
+      await c.query("SELECT id FROM steps WHERE project_id = $1 AND stage = $2 AND stage_meta->>$3 = $4 ORDER BY created_at DESC LIMIT 1", [projectId, s.stage, key, id])
+    ).rows[0]?.id;
+    if (latest !== s.id) return false;
+    const status =
+      s.stage === "implement"
+        ? (await c.query("SELECT status FROM tasks WHERE id = $1", [id])).rows[0]?.status === "doing"
+        : s.stage === "qa_gate"
+          ? (await c.query("SELECT status FROM milestones WHERE id = $1", [id])).rows[0]?.status === "qa"
+          : ["reviewing", "finalizing"].includes((await c.query("SELECT status FROM releases WHERE id = $1", [id])).rows[0]?.status);
+    return status;
+  }
+
+  private async blockOn(c: Client, orgId: string, projectId: string, note: string) {
+    await this.host.setEngine(c, projectId, "blocked", note);
+    await audit(c, orgId, "lifecycle.blocked", { target: projectId, detail: { note } });
+    return true;
+  }
+
+  private started(id: string | null): ActResult {
+    return id ? { dispatch: [id], stop: true } : { dispatch: [], stop: true };
+  }
+}
+
+export interface StepRow {
+  id: string;
+  stage: string;
+  state: string;
+  output: unknown;
+  error: string | null;
+  stage_meta: { taskId?: string; key?: string; milestoneId?: string; round?: number; releaseId?: string };
+}
+
+class OutputError extends Error {}
+export { OutputError as ConstructionOutputError };
+
+function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
+  const r = schema.safeParse(value);
+  if (!r.success) throw new OutputError(`resultado fora do formato: ${r.error.issues[0]?.path.join(".") ?? ""} ${r.error.issues[0]?.message ?? ""}`.trim());
+  return r.data;
+}
+
+async function insertTask(c: Client, orgId: string, projectId: string, milestoneId: string, t: { title: string; description: string; kind: "fix" | "feature"; origin: object }) {
+  const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
+  await c.query(
+    `INSERT INTO tasks(org_id, project_id, milestone_id, key, seq, title, description, class, kind, origin)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'current',$8,$9)`,
+    [orgId, projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.kind, JSON.stringify(t.origin)],
+  );
+}

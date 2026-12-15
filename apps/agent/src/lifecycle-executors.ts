@@ -21,12 +21,12 @@ const DOC_TITLES: Record<string, string> = {
   plan: "Plano (releases, marcos e tarefas)",
 };
 
-function docsBlock(title: string, docs: readonly SourceDoc[]) {
+export function docsBlock(title: string, docs: readonly SourceDoc[]) {
   if (!docs.length) return "";
   return [`## ${title}`, ...docs.map((d) => `<document kind="${d.kind}" version="${d.version}">\n${d.content}\n</document>`)].join("\n\n");
 }
 
-function findingsBlock(findings: readonly Finding[]) {
+export function findingsBlock(findings: readonly Finding[]) {
   if (!findings.length) return "";
   return [
     "## Findings to address",
@@ -34,7 +34,7 @@ function findingsBlock(findings: readonly Finding[]) {
   ].join("\n");
 }
 
-const LANGUAGE = (lang: string) => `Write every human-readable text in the language "${lang}".`;
+export const LANGUAGE = (lang: string) => `Write every human-readable text in the language "${lang}".`;
 
 const WRITE_GUIDE: Record<string, string> = {
   prd: [
@@ -145,22 +145,33 @@ function prompt(type: LifecycleStepType, input: any): string {
   }
 }
 
+export interface ClaudeRunOptions {
+  tools: string[];
+  autoAnswer: boolean;
+  /** Folder Claude works in (default: the step's workspace). */
+  cwd?: string;
+  /** Lets Bash run without asking (inside the OS sandbox when available), except risky commands. */
+  allowBash?: boolean;
+}
+
 /** Runs Claude with a structured output and returns it validated. */
-async function runClaude(ctx: StepContext, text: string, output: z.ZodType, tools: string[], autoAnswer: boolean) {
+export async function runClaude(ctx: StepContext, text: string, output: z.ZodType, o: ClaudeRunOptions) {
   const abortController = new AbortController();
   ctx.signal.addEventListener("abort", () => abortController.abort(), { once: true });
   ctx.emit("status", "starting Claude Code");
+  const cwd = o.cwd ?? ctx.cwd;
   const run = query({
     prompt: text,
     options: {
-      cwd: ctx.cwd,
+      cwd,
       maxTurns: ctx.step.limits.maxTurns,
       abortController,
       permissionMode: "default",
-      tools,
-      canUseTool: makeCanUseTool(ctx, { autoAnswer }),
+      tools: o.tools,
+      canUseTool: makeCanUseTool(ctx, { autoAnswer: o.autoAnswer, root: cwd, allowBash: o.allowBash }),
       outputFormat: { type: "json_schema", schema: z.toJSONSchema(output) as Record<string, unknown> },
       settingSources: [],
+      ...(o.allowBash ? { sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false } } : {}),
     },
   });
   for await (const msg of run) {
@@ -195,7 +206,7 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
     if (!parsed.success) throw new Error(`invalid input for ${type}: ${parsed.error.issues[0]?.message ?? ""}`);
     const input = parsed.data as any;
     const tools = type === "interview" ? ["Read", "Glob", "Grep", "AskUserQuestion"] : ["Read", "Glob", "Grep"];
-    const r = await runClaude(ctx, prompt(type, input), io.output, tools, input.autoAnswer);
+    const r = await runClaude(ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer });
     const o = r.output as any;
     if (type === "interview") await exportDoc(ctx, "brief", o.brief_markdown);
     if (type === "write_artifact") await exportDoc(ctx, input.kind, o.content_markdown);

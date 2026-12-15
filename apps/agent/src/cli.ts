@@ -3,6 +3,7 @@ import { allowRoot, loadConfig, saveConfig } from "./config.js";
 import { echoExecutor } from "./executor.js";
 import { writePrdExecutor } from "./claude-executor.js";
 import { lifecycleExecutors } from "./lifecycle-executors.js";
+import { constructionExecutors } from "./construction-executors.js";
 import { pair } from "./pair.js";
 import { Tunnel } from "./tunnel.js";
 
@@ -43,7 +44,7 @@ async function main() {
     case "run": {
       const cfg = loadConfig();
       if (!cfg) throw new Error("Not paired. Run: autopilot-agent pair <server-url> <code>");
-      const tunnel = new Tunnel({ config: cfg, executors: { echo: echoExecutor, write_prd: writePrdExecutor, ...lifecycleExecutors } });
+      const tunnel = new Tunnel({ config: cfg, executors: { echo: echoExecutor, write_prd: writePrdExecutor, ...lifecycleExecutors, ...constructionExecutors() } });
       tunnel.start();
       const stop = () => {
         console.log("stopping: cancelling running steps");

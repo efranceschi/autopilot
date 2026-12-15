@@ -1,6 +1,7 @@
 /**
  * The lifecycle engine end to end: real server, real Postgres, real tunnel,
- * with scripted executors in place of Claude.
+ * with scripted executors in place of Claude. Construction (phase 3) is
+ * covered by construction.test.ts; here the projects stop as it starts.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -211,7 +212,7 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
     expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);
     l = await until(async () => {
       const x = await life();
-      return x.project.engine === "done" && x;
+      return x.project.phase === "construction" && x;
     });
     expect(l.project.phase).toBe("construction");
     expect(l.plan.map((t: any) => [t.key, t.title, t.dependsOn])).toEqual([
@@ -242,7 +243,7 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
 
     l = await until(async () => {
       const x = await life();
-      return x.project.engine === "done" && x;
+      return x.project.phase === "construction" && x;
     }, 15000);
     expect(l.reviews.filter((r: any) => r.target === "prd").map((r: any) => r.passed)).toEqual([false, false, false]);
     expect(l.stages.find((s: any) => s.key === "prd_review")).toMatchObject({ status: "done", forced: true, round: 3 });
@@ -269,7 +270,7 @@ describe.skipIf(!pgUp)("lifecycle engine", () => {
     expect((await owner.post(`${base}/lifecycle/resume`)).status).toBe(200);
     l = await until(async () => {
       const x = await life();
-      return x.project.engine === "done" && x;
+      return x.project.phase === "construction" && x;
     }, 15000);
     expect(l.project.phase).toBe("construction");
   });

@@ -112,6 +112,9 @@
 const STATUS = { pending: "a fazer", running: "em andamento", waiting: "aguardando você", done: "feito", skipped: "não se aplica", failed: "falhou" };
 const PHASES = { conception: "Concepção", planning: "Planejamento", construction: "Construção", stable: "Estável" };
 const ENGINE = { idle: "não iniciado", running: "trabalhando", waiting: "aguardando decisão", blocked: "bloqueado", done: "concluído" };
+const TASK = { todo: "a fazer", doing: "em andamento", review: "em revisão", done: "feita", blocked: "bloqueada" };
+const MS = { planned: "planejado", active: "em construção", qa: "no gate", closed: "fechado" };
+const REL = { planned: "planejada", building: "em construção", reviewing: "em revisão", awaiting_approval: "aguardando aprovação", finalizing: "publicando", released: "publicada" };
 const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
 const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
 const state = { me: null, org: null, project: null, steps: new Map(), ws: null };
@@ -266,32 +269,64 @@ async function loadLifecycle() {
     box.append(el("h3", { textContent: "Revisões" }), el("table", {}, el("thead", {}, el("tr", {}, ...["Revisão", "Nota / corte", "Resultado", "Motivos", ""].map(t => el("th", { textContent: t })))), tb), findings);
   }
 
+  if (l.releases.length) {
+    const viewer = el("pre", { hidden: true });
+    const row = el("p", {}, "Releases: ");
+    for (const r of l.releases) {
+      row.append(el("span", { textContent: `R${r.seq} ${r.title}: ${REL[r.status]}${r.version ? ` (${r.tag || "v" + r.version})` : ""} ` }));
+      if (r.review) row.append(el("button", { textContent: "revisão", onclick: () => { viewer.hidden = false; viewer.textContent = r.review; } }));
+    }
+    box.append(row, viewer);
+  }
+
   if (l.plan.length) {
     const tb = el("tbody");
     let last = "";
     for (const t of l.plan) {
       const head = `${t.releaseSeq}.${t.milestoneSeq}`;
       if (head !== last) {
-        tb.append(el("tr", {}, el("th", { colSpan: 4, textContent: `Release ${t.releaseSeq} · ${t.release} — Marco ${head}: ${t.milestone}${t.exitCheck ? ` (saída: ${t.exitCheck})` : ""}` })));
+        const ms = t.milestoneStatus ? ` · ${MS[t.milestoneStatus]}${t.fixRound ? `, ${t.fixRound} rodada(s) de correção` : ""}${t.forced ? ", aceito sem passar" : ""}` : "";
+        tb.append(el("tr", {}, el("th", { colSpan: 5, textContent: `R${t.releaseSeq} · ${t.release} — ${t.label || "M" + head}: ${t.milestone}${t.exitCheck ? ` (saída: ${t.exitCheck})` : ""}${ms}` })));
         last = head;
       }
-      if (t.key) tb.append(el("tr", {}, el("td", { textContent: t.key }), el("td", { textContent: t.title }),
-        el("td", { className: "muted", textContent: `${t.class} · ${t.estimate || "-"}` }), el("td", { className: "muted", textContent: (t.dependsOn || []).length ? `depois de ${t.dependsOn.join(", ")}` : "" })));
+      if (t.key) tb.append(el("tr", {}, el("td", { textContent: t.key }), el("td", { textContent: (t.kind === "fix" ? "(correção) " : "") + t.title }),
+        el("td", { className: `st-${t.status === "done" ? "done" : t.status === "doing" ? "running" : t.status === "blocked" ? "failed" : "pending"}`, textContent: TASK[t.status] || t.status, title: t.blockedReason || "" }),
+        el("td", { className: "muted", textContent: `${t.class} · ${t.estimate || "-"}` }), el("td", { className: "muted", textContent: (t.dependsOn || []).length ? `depois de ${t.dependsOn.join(", ")}` : (t.commit ? t.commit.slice(0, 10) : "") })));
     }
-    box.append(el("h3", { textContent: "Backlog" }), el("table", {}, tb));
+    box.append(el("h3", { textContent: "Backlog e marcos" }), el("table", {}, tb));
+  }
+
+  if (l.gates.length) {
+    const tb = el("tbody");
+    for (const g of l.gates) tb.append(el("tr", {}, el("td", { textContent: `${g.label} #${g.round}` }), el("td", { textContent: `${g.overall} / ${g.cutoff}` }),
+      el("td", { textContent: g.passed ? "passou" : "não passou" }), el("td", { className: "muted", textContent: (g.reasons || []).join("; ") })));
+    box.append(el("h3", { textContent: "Gates de QA" }), el("table", {}, tb));
+  }
+
+  if (canManage()) {
+    const st = p.settings || {};
+    const par = el("input", { type: "number", min: 1, max: 6, value: st.parallel || 2, style: "width:4rem" });
+    const build = el("input", { placeholder: "comando de build", value: (st.commands && st.commands.build) || "" });
+    const test = el("input", { placeholder: "comando de testes", value: (st.commands && st.commands.test) || "" });
+    box.append(el("h3", { textContent: "Construção" }), el("p", {}, "Tarefas ao mesmo tempo ", par, " ", build, " ", test, " ",
+      el("button", { textContent: "Salvar", onclick: async () => {
+        try { await api("PATCH", O(`/projects/${pid}/settings`), { parallel: Number(par.value), commands: { build: build.value, test: test.value } }); say("Configuração salva."); }
+        catch (e) { say(e.message); } } })));
   }
 }
 
 function renderCheckpoint(pid, cp) {
   const div = el("section", { className: "checkpoint" });
-  div.append(el("h3", { textContent: cp.kind === "confirm" ? "Sua confirmação" : "Revisão sem passar: decida" }), el("pre", { textContent: cp.summary }));
-  const allowed = isAdmin() || myRoles().includes("product_owner");
-  if (!allowed) { div.append(el("p", { className: "muted", textContent: "Aguardando o Product Owner." })); return div; }
-  const note = el("textarea", { placeholder: "Mudanças pedidas (obrigatório para pedir mudanças)" });
+  const title = { confirm: "Sua confirmação", rounds_exhausted: "Rodadas esgotadas: decida", release: "Aprovação da release" }[cp.kind];
+  div.append(el("h3", { textContent: title }), el("pre", { textContent: cp.summary }));
+  const who = cp.kind === "release" ? "approver" : "product_owner";
+  const allowed = isAdmin() || myRoles().includes(who);
+  if (!allowed) { div.append(el("p", { className: "muted", textContent: `Aguardando ${ROLES[who]}.` })); return div; }
+  const note = el("textarea", { placeholder: cp.kind === "release" ? "O que precisa mudar (obrigatório para rejeitar)" : "Mudanças pedidas (obrigatório para pedir mudanças)" });
   for (const o of cp.options) div.append(el("button", { textContent: o.label, onclick: async () => {
     try { await api("POST", O(`/projects/${pid}/checkpoints/${cp.id}/decide`), { decision: o.id, note: note.value || undefined }); say(""); loadLifecycle(); }
     catch (e) { say(e.message); } } }));
-  if (cp.kind === "confirm") div.append(note);
+  if (cp.kind !== "rounds_exhausted") div.append(note);
   return div;
 }
 

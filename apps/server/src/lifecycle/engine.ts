@@ -18,6 +18,7 @@ import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
+import { CONSTRUCTION_STAGES, Construction, ConstructionOutputError, type StepRow } from "./construction.js";
 
 export interface EngineDeps {
   db: Db;
@@ -36,6 +37,7 @@ interface ProjectRow {
   language: string;
   idea: string | null;
   engine: string;
+  settings: { parallel?: number; commands?: { build?: string; test?: string } };
 }
 
 interface StageRow {
@@ -70,6 +72,10 @@ export const CHECKPOINT_OPTIONS = {
     { id: "another_round", label: "Mais uma rodada" },
     { id: "stop", label: "Parar" },
   ],
+  release: [
+    { id: "approve", label: "Aprovar a release" },
+    { id: "reject", label: "Rejeitar com mudanças" },
+  ],
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
 
@@ -83,7 +89,26 @@ export class EngineError extends Error {
 }
 
 export class Engine {
-  constructor(private readonly deps: EngineDeps) {}
+  private readonly construction: Construction;
+
+  constructor(private readonly deps: EngineDeps) {
+    this.construction = new Construction({
+      createStep: (c, orgId, projectId, stage, type, input, meta) => this.createStep(c, orgId, projectId, stage, type, input, meta),
+      sources: (c, projectId) => latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]),
+      openCheckpoint: (c, orgId, projectId, stage, kind, summary, decided) => openCheckpoint(c, orgId, projectId, stage, kind, summary, decided),
+      setEngine: async (c, projectId, engine, note) => {
+        await c.query("UPDATE projects SET engine = $2, engine_note = $3 WHERE id = $1", [projectId, engine, note]);
+      },
+    });
+  }
+
+  /** The permission a checkpoint needs: releases are approved by approvers, the rest by the product owner. */
+  async checkpointAction(orgId: string, projectId: string, checkpointId: string) {
+    const kind = await this.deps.db.tx(orgId, async (c) =>
+      (await c.query("SELECT kind FROM checkpoints WHERE id = $1 AND project_id = $2", [checkpointId, projectId])).rows[0]?.kind as string | undefined,
+    );
+    return kind === "release" ? ("approve_release" as const) : ("confirm_checkpoints" as const);
+  }
 
   // ---- entry points ------------------------------------------------------------
 
@@ -115,6 +140,7 @@ export class Engine {
           WHERE project_id = $1 AND status = 'failed'`,
         [projectId],
       );
+      await this.construction.resume(c, projectId);
       await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
       await audit(c, orgId, "lifecycle.resumed", { userId, target: projectId });
     });
@@ -124,7 +150,7 @@ export class Engine {
   /** A person settles the open checkpoint. */
   async decide(orgId: string, projectId: string, checkpointId: string, userId: string, decision: string, note?: string) {
     await this.deps.db.tx(orgId, async (c) => {
-      await lockProject(c, projectId);
+      const p = await lockProject(c, projectId);
       const cp = (
         await c.query("SELECT id, stage, kind, status FROM checkpoints WHERE id = $1 AND project_id = $2", [checkpointId, projectId])
       ).rows[0];
@@ -132,8 +158,9 @@ export class Engine {
       if (cp.status !== "open") throw new EngineError("checkpoint já decidido");
       const valid = CHECKPOINT_OPTIONS[cp.kind as CheckpointKind].map((o) => o.id as string);
       if (!valid.includes(decision)) throw new EngineError("decisão inválida", 400);
-      if (decision === "request_changes" && !note?.trim()) throw new EngineError("descreva as mudanças pedidas", 400);
-      await this.applyDecision(c, orgId, projectId, cp.stage, cp.kind, decision, note);
+      if ((decision === "request_changes" || decision === "reject") && !note?.trim()) throw new EngineError("descreva as mudanças pedidas", 400);
+      if (cp.stage.includes(":")) await this.construction.decide(c, orgId, p, cp.stage, decision, note);
+      else await this.applyDecision(c, orgId, projectId, cp.stage, cp.kind, decision, note);
       await c.query(
         "UPDATE checkpoints SET status = 'decided', decision = $2, note = $3, decided_by = $4, decided_at = now() WHERE id = $1",
         [checkpointId, decision, note ?? null, userId],
@@ -151,7 +178,16 @@ export class Engine {
         await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error FROM steps WHERE id = $1", [stepId])
       ).rows[0];
       if (!s?.stage) return null;
-      await lockProject(c, s.project_id);
+      const p = await lockProject(c, s.project_id);
+      if ((CONSTRUCTION_STAGES as readonly string[]).includes(s.stage)) {
+        try {
+          if (!(await this.construction.absorb(c, orgId, p, s as StepRow))) return null;
+        } catch (e) {
+          if (!(e instanceof ConstructionOutputError)) throw e;
+          await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [s.project_id, e.message]);
+        }
+        return s.project_id as string;
+      }
       const st = await stageRow(c, s.project_id, s.stage);
       // Only the step the stage is waiting for may move it (a late or duplicated result changes nothing).
       if (!st || st.status !== "running" || (await currentStepOf(c, s.project_id, s.stage)) !== stepId) return null;
@@ -182,9 +218,14 @@ export class Engine {
         const stages = await stageRows(c, projectId);
         const next = stages.find((s) => s.status !== "done" && s.status !== "skipped");
         if (!next) {
-          await c.query("UPDATE projects SET phase = 'construction', engine = 'done', engine_note = NULL WHERE id = $1", [projectId]);
-          await audit(c, orgId, "lifecycle.planning_done", { target: projectId });
-          break;
+          if (p.phase === "conception" || p.phase === "planning") {
+            await c.query("UPDATE projects SET phase = 'construction', engine_note = NULL WHERE id = $1", [projectId]);
+            await audit(c, orgId, "lifecycle.planning_done", { target: projectId });
+          }
+          const r = await this.construction.act(c, orgId, p);
+          out.push(...r.dispatch);
+          if (r.stop) break;
+          continue;
         }
         if (next.status === "running" || next.status === "waiting") break;
         if (next.status === "failed") {
@@ -287,6 +328,15 @@ export class Engine {
   }
 
   private async newStep(c: Client, orgId: string, p: ProjectRow, stage: string, type: string, input: object, meta: object): Promise<string | "blocked"> {
+    const id = await this.createStep(c, orgId, p.id, stage, type, input, meta);
+    if (!id) return "blocked";
+    await setStage(c, p.id, stage, { status: "running" });
+    return id;
+  }
+
+  /** Creates a step on the project's machine (an online one first). Returns null and blocks the project when there is none. */
+  private async createStep(c: Client, orgId: string, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null> {
+    const p = { id: projectId };
     const machines = (
       await c.query(
         `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
@@ -300,7 +350,7 @@ export class Engine {
         p.id,
         "Nenhuma máquina atribuída ao projeto. Atribua uma e continue.",
       ]);
-      return "blocked";
+      return null;
     }
     const id = (
       await c.query(
@@ -309,8 +359,8 @@ export class Engine {
         [orgId, p.id, machineId, type, JSON.stringify(input), stage, JSON.stringify(meta)],
       )
     ).rows[0].id as string;
-    await setStage(c, p.id, stage, { status: "running" });
-    await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `${stageByKey(stage).label}: ${type}`]);
+    const label = STAGES.find((x) => x.key === stage)?.label;
+    if (label) await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `${label}: ${type}`]);
     await audit(c, orgId, "step.created", { target: id, detail: { type, stage, machineId, by: "engine" } });
     return id;
   }
@@ -439,7 +489,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 async function lockProject(c: Client, projectId: string): Promise<ProjectRow> {
   const p = (
     await c.query(
-      "SELECT id, key, phase, quality_preset, presence, language, idea, engine FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT id, key, phase, quality_preset, presence, language, idea, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
       [projectId],
     )
   ).rows[0];
