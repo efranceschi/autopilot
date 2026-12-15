@@ -244,9 +244,10 @@ async function act(button, fn, okMsg) {
   finally { if (button && button.isConnected) { button.removeAttribute("aria-busy"); button.disabled = false; } }
 }
 
-function confirmDialog({ title, text, ok }) {
+function confirmDialog({ title, text, ok, danger = true }) {
   const d = $("confirmDialog");
   $("confirmTitle").textContent = title; $("confirmText").textContent = text; $("confirmOk").textContent = ok;
+  $("confirmOk").className = `btn ${danger ? "btn-danger-solid" : "btn-primary"}`;
   d.returnValue = "";
   return new Promise((resolve) => { d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true }); d.showModal(); });
 }
@@ -2054,6 +2055,112 @@ function peoplePicker(pid) {
   return form;
 }
 
+/**
+ * The project's folder on its agent: a combobox that suggests the folders the
+ * agent already has (asked live, level by level as the person types "/"), and
+ * accepts a new name, which is created on the agent only after a confirmation.
+ */
+function folderPicker(key, agentOf, initial) {
+  const listId = "folderList", inputId = "folderInput", hintId = "folderHint";
+  const input = h("input", { class: "input mono", id: inputId, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId,
+    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: key, value: initial });
+  const list = h("ul", { class: "combo-list", id: listId, role: "listbox", "aria-label": "Pastas no agente", hidden: true });
+  const hint = h("span", { class: "hint", id: hintId });
+  const cache = new Map(); // "<agent>|<parent>" -> Promise<listing>
+  let matches = [], active = -1, seq = 0, timer = 0;
+  const optionId = (i) => `folderOpt${i}`;
+  const clean = (v) => v.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const split = (v) => { const i = v.lastIndexOf("/"); return i < 0 ? ["", v] : [v.slice(0, i + 1), v.slice(i + 1)]; };
+  const norm = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const defaultHint = () => `Relativa à pasta liberada no agente (vazio: ${key}) ou um caminho absoluto dentro dela. Digite para ver as pastas que já existem.`;
+
+  function listing(agent, parent) {
+    const k = `${agent.id}|${parent}`;
+    if (!cache.has(k)) {
+      const p = api("GET", `/api/machines/${agent.id}/folders?path=${encodeURIComponent(parent.replace(/\/$/, ""))}`);
+      p.catch(() => cache.delete(k));
+      cache.set(k, p);
+    }
+    return cache.get(k);
+  }
+  function open(show) { list.hidden = !show; input.setAttribute("aria-expanded", String(show)); if (!show) { active = -1; input.removeAttribute("aria-activedescendant"); } }
+  function highlight(i) {
+    active = i;
+    for (const [j, li] of [...list.children].entries()) li.setAttribute("aria-selected", String(j === i));
+    if (i >= 0 && list.children[i]) { input.setAttribute("aria-activedescendant", optionId(i)); list.children[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  }
+  function pick(name) {
+    const [parent] = split(input.value.trim());
+    input.value = parent + name;
+    open(false);
+    hint.textContent = "Pasta que já existe no agente. Digite / para entrar nela.";
+  }
+  /** What the agent says about the folder being typed: suggestions and whether it is new. */
+  async function draw() {
+    const agent = agentOf(), mine = ++seq;
+    if (!agent) { open(false); hint.textContent = "Escolha o agente para ver as pastas dele."; return; }
+    if (!agent.online) { open(false); hint.textContent = `${agent.hostname} está offline: não dá para ver as pastas agora. Sem pasta, o projeto usa ${key}.`; return; }
+    const [parent, prefix] = split(input.value.trim());
+    let r;
+    try { r = await listing(agent, parent); }
+    catch (e) {
+      if (mine !== seq) return;
+      open(false);
+      hint.textContent = e.status === 404 && parent ? `A pasta ${parent} não existe no agente.` : (e.message ? `Não foi possível ver as pastas: ${e.message}.` : "Não foi possível ver as pastas do agente.");
+      return;
+    }
+    if (mine !== seq) return;
+    const q = norm(prefix);
+    const all = r.exists ? r.folders : [];
+    matches = all.filter((n) => norm(n).startsWith(q)).slice(0, 50);
+    const exact = all.some((n) => n === prefix);
+    list.replaceChildren(...matches.map((n, i) => h("li", { id: optionId(i), role: "option", class: "combo-opt", "aria-selected": "false",
+      onmousedown: (e) => { e.preventDefault(); pick(n); } }, icon("folder"), h("span", { class: "mono", text: parent + n }))));
+    open(matches.length > 0 && !(matches.length === 1 && exact) && document.activeElement === input);
+    highlight(-1);
+    const typed = clean(input.value);
+    if (!typed) hint.textContent = `Sem pasta, o projeto usa ${key} dentro de ${r.root}.`;
+    else if (!r.exists) hint.textContent = `Pasta nova: ${parent.replace(/\/$/, "")} ainda não existe. Ao salvar, você confirma a criação.`;
+    else if (exact) hint.textContent = "Pasta que já existe no agente.";
+    else if (prefix) hint.textContent = "Pasta nova: ao salvar, você confirma a criação no agente.";
+    else hint.textContent = all.length ? `${all.length}${r.truncated ? "+" : ""} pastas aqui. Escolha uma ou digite um nome novo.` : "Nenhuma pasta aqui ainda. Digite o nome da nova pasta.";
+  }
+  const later = () => { clearTimeout(timer); timer = setTimeout(draw, 150); };
+  input.addEventListener("input", later);
+  input.addEventListener("focus", later);
+  input.addEventListener("blur", () => setTimeout(() => open(false), 100));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); if (list.hidden) { draw(); return; } highlight(Math.min(matches.length - 1, active + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); highlight(Math.max(0, active - 1)); }
+    else if ((e.key === "Enter" || e.key === "Tab") && !list.hidden && active >= 0) { e.preventDefault(); pick(matches[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); open(false); }
+  });
+  hint.textContent = defaultHint();
+  return {
+    field: h("div", { class: "field" }, h("label", { for: inputId, text: "Pasta do projeto no agente" }), h("div", { class: "combo" }, input, list), hint),
+    value: () => clean(input.value),
+    agentChanged() { cache.clear(); seq++; open(false); hint.textContent = defaultHint(); },
+    /** True when the folder exists, or the person agreed to create it (and it was created). */
+    async ensure(path) {
+      const agent = agentOf();
+      if (!agent || !agent.online) return true; // nothing to ask now: the agent makes it on the first step
+      let r;
+      try { r = await api("GET", `/api/machines/${agent.id}/folders?path=${encodeURIComponent(path)}`); }
+      catch (e) { if (e.status === 409) return true; throw e; } // offline or an old agent: same as above
+      if (r.notFolder) throw new Error(`${r.path} é um arquivo, não uma pasta`);
+      if (r.exists) return true;
+      const ok = await confirmDialog({ title: "Criar a pasta no agente?", text: `A pasta ${r.path} não existe em ${agent.hostname}. Criar agora e usar como pasta do projeto?`, ok: "Criar pasta", danger: false });
+      if (!ok) { input.focus(); return false; }
+      await api("POST", `/api/machines/${agent.id}/folders`, { path });
+      cache.clear();
+      toast(`Pasta ${r.path} criada em ${agent.hostname}.`);
+      hint.textContent = "Pasta que já existe no agente.";
+      return true;
+    },
+  };
+}
+
 /** The agent that runs this project and the project's folder there. Only administrators choose it. */
 function agentCard(pid) {
   const box = card({ class: "stack" }, cardHead("Agente"), skeleton(2));
@@ -2073,15 +2180,22 @@ function agentCard(pid) {
     }
     const sel = h("select", { class: "select" }, h("option", { value: "", text: "Nenhum" }),
       ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : " (offline)"}`, selected: cur && cur.id === a.id })));
-    const path = h("input", { class: "input mono", placeholder: key, value: (cur && cur.path) || "", spellcheck: false, autocomplete: "off" });
+    const picker = folderPicker(key, () => agents.find((a) => a.id === sel.value), (cur && cur.path) || "");
+    sel.addEventListener("change", () => picker.agentChanged());
     const save = btn("Salvar agente", null, { variant: "primary", type: "submit" });
     const form = h("form", { class: "stack", onsubmit: async (e) => {
       e.preventDefault();
-      await act(save, () => api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value || null, path: path.value.trim() || null }), "Agente do projeto salvo.");
+      const path = picker.value();
+      await act(save, async () => {
+        // A folder the agent does not have yet is created only after the person confirms it.
+        if (sel.value && path && !(await picker.ensure(path))) return false;
+        await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value || null, path: path || null });
+        toast("Agente do projeto salvo.");
+      });
     } },
       h("p", { class: "small muted", text: "O projeto roda em um agente; um agente pode rodar vários projetos. Os passos só mexem na pasta do projeto, que o próprio agente confere: ela precisa estar dentro da pasta liberada na instalação." }),
       agents.length ? null : h("p", { class: "small", }, "Nenhum agente pareado ainda. ", h("a", { href: "#/machines", text: "Adicionar agente" })),
-      h("div", { class: "form-grid" }, field("Agente", sel), field("Pasta do projeto no agente", path, `Relativa à pasta liberada no agente (vazio: ${key}) ou um caminho absoluto dentro dela.`)),
+      h("div", { class: "form-grid" }, field("Agente", sel), picker.field),
       h("div", {}, save));
     box.lastChild.replaceWith(form);
   })();

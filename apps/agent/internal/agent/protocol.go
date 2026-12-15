@@ -319,6 +319,22 @@ type WorkspaceArgs struct {
 	Path string `json:"path"`
 }
 
+// FoldersArgs lists (or creates) a folder named like a project's folder:
+// relative to the first allowed folder, or absolute inside an allowed one.
+// Empty: the first allowed folder itself.
+type FoldersArgs struct {
+	Path   string `json:"path"`
+	Create bool   `json:"create"`
+}
+
+func (a *FoldersArgs) defaults() {}
+func (a *FoldersArgs) validate() error {
+	if len(a.Path) > maxPath {
+		return argError("path too long")
+	}
+	return nil
+}
+
 func (a *WorkspaceArgs) defaults() {}
 func (a *WorkspaceArgs) validate() error {
 	if !projectKeyRe.MatchString(a.ProjectKey) {
@@ -429,6 +445,24 @@ type StatResult struct {
 	Type    string   `json:"type,omitempty"`
 	Size    *int64   `json:"size,omitempty"`
 	MtimeMs *float64 `json:"mtimeMs,omitempty"`
+}
+
+// FoldersResult answers "folders": where a project's folder would be and the
+// folders next to it, for choosing or creating it from the server's UI.
+type FoldersResult struct {
+	// The first allowed folder (relative paths start there).
+	Root string `json:"root"`
+	// The asked folder, resolved.
+	Path string `json:"path"`
+	// It exists and is a folder.
+	Exists bool `json:"exists"`
+	// It exists but is not a folder.
+	NotFolder bool `json:"notFolder,omitempty"`
+	// Created by this call (create: true).
+	Created bool `json:"created,omitempty"`
+	// Its subfolders (names, hidden ones left out), when it exists.
+	Folders   []string `json:"folders"`
+	Truncated bool     `json:"truncated,omitempty"`
 }
 
 type WorkspaceResult struct {

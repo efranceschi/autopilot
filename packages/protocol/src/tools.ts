@@ -158,6 +158,25 @@ export const WorkspaceResult = z.object({
   sandbox: z.string(),
 });
 
+/**
+ * Lists (or, with create, makes) a folder named like a project's folder:
+ * relative to the first allowed folder, or absolute inside an allowed one.
+ * Empty: the first allowed folder. Never touches anything outside them.
+ */
+export const FoldersArgs = z.object({
+  path: z.string().max(4096).default(""),
+  create: z.boolean().default(false),
+});
+export const FoldersResult = z.object({
+  root: z.string(),
+  path: z.string(),
+  exists: z.boolean(),
+  notFolder: z.boolean().optional(),
+  created: z.boolean().optional(),
+  folders: z.array(z.string()),
+  truncated: z.boolean().optional(),
+});
+
 /** Runs the deploy configured on this machine for the project; the server only names the version. */
 export const DeployArgs = z.object({
   projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
@@ -186,6 +205,7 @@ export const TOOL_OPS = {
   mkdir: { args: MkdirArgs, result: z.object({}) },
   remove: { args: RemoveArgs, result: z.object({}) },
   workspace: { args: WorkspaceArgs, result: WorkspaceResult },
+  folders: { args: FoldersArgs, result: FoldersResult },
   deploy: { args: DeployArgs, result: DeployResult },
 } as const;
 export type ToolOp = keyof typeof TOOL_OPS;
