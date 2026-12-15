@@ -1,0 +1,12 @@
+# Auto Pilot: instruções para o Claude
+
+## Interface: simplicidade primeiro
+
+Pedido do dono do produto: a interface mostra só o que a pessoa precisa para decidir ou agir agora.
+
+- **Uma pergunta, poucas palavras.** Um card pergunta uma coisa. O título já diz o contexto, então não repita em um parágrafo o que o título diz.
+- **Opções curtas.** O rótulo diz a ação ("Assumir o projeto existente") e a descrição, quando houver, tem uma linha curta. Explicações de como o sistema funciona por dentro ficam fora da tela.
+- **Nada de dados crus.** Não mostre caminhos, listas de arquivos, ids, hashes ou saídas de ferramentas na interface, a não ser em telas de diagnóstico (Atividade, detalhes de um passo).
+- **Dicas só quando evitam um erro.** Um campo leva dica (hint) apenas se, sem ela, a pessoa provavelmente preencheria errado.
+- **O caso comum não pede nada.** Se o sistema consegue decidir sozinho (por exemplo, detectar que a pasta tem código), ele decide e só pergunta quando há uma escolha real.
+- **Na dúvida, tire.** Antes de entregar uma tela, releia cada frase e remova o que a pessoa não sentiria falta.

@@ -279,13 +279,23 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
 
   it("asks how to start when the folder already has code, and takes it over without an idea", async () => {
     const { base, life } = await newProject("legado", { review: () => [] });
-    expect((await owner.get(`${base}/lifecycle/workspace`)).body).toMatchObject({ state: "empty", files: [] });
+    expect((await owner.get(`${base}/lifecycle/workspace`)).body).toEqual({ state: "empty" });
     // What Auto Pilot writes itself does not make a project "existing".
     mkdirSync(join(allowed, "legado", "docs"), { recursive: true });
     writeFileSync(join(allowed, "legado", "docs", "brief.md"), "# Brief");
+    // Nor do hidden files and folders, however many there are.
+    for (let i = 0; i < 600; i++) {
+      const dir = join(allowed, "legado", ".cache", "pip", String(i % 7));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${i}.body`), "x");
+    }
+    writeFileSync(join(allowed, "legado", ".env"), "X=1");
+    expect((await owner.get(`${base}/lifecycle/workspace`)).body.state).toBe("empty");
+    mkdirSync(join(allowed, "legado", "src", ".cache"), { recursive: true });
+    writeFileSync(join(allowed, "legado", "src", ".cache", "x"), "x");
     expect((await owner.get(`${base}/lifecycle/workspace`)).body.state).toBe("empty");
     writeFileSync(join(allowed, "legado", "package.json"), "{}");
-    expect((await owner.get(`${base}/lifecycle/workspace`)).body).toMatchObject({ state: "existing", files: ["package.json"] });
+    expect((await owner.get(`${base}/lifecycle/workspace`)).body).toEqual({ state: "existing" });
     expect((await dev.get(`${base}/lifecycle/workspace`)).status).toBe(404);
 
     // From an idea, the idea is still required.

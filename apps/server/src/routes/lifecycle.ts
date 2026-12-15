@@ -188,15 +188,15 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       return { key: p?.key, machine: machines.find((m) => relay.isOnline(m.id)) ?? null, assigned: machines.length > 0 };
     });
     if (!found.key) return reply.code(404).send({ error: "projeto não encontrado" });
-    if (!found.machine) return { state: "unknown", reason: found.assigned ? "offline" : "no_agent", files: [] };
+    if (!found.machine) return { state: "unknown", reason: found.assigned ? "offline" : "no_agent" };
     const signal = AbortSignal.timeout(15_000);
     try {
       const machine = relay.machine(found.machine.id, null);
       const ws = await machine.call("workspace", { projectKey: found.key, ...(found.machine.path ? { path: found.machine.path } : {}) }, { signal });
-      const files = await projectFiles({ machine, cwd: ws.path, path: pathFor(ws.platform), signal }, 8);
-      return { state: files.length ? "existing" : "empty", path: ws.path, files };
-    } catch (e) {
-      return { state: "unknown", reason: "error", error: e instanceof Error ? e.message : String(e), files: [] };
+      const files = await projectFiles({ machine, cwd: ws.path, path: pathFor(ws.platform), signal }, 1);
+      return { state: files.length ? "existing" : "empty" };
+    } catch {
+      return { state: "unknown", reason: "error" };
     }
   });
 

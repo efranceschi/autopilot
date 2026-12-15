@@ -1211,7 +1211,7 @@ function constructionBoard(l) {
 const workspaceScans = new Map();
 function workspaceScan(pid) {
   if (!workspaceScans.has(pid)) {
-    workspaceScans.set(pid, api("GET", `/api/projects/${pid}/lifecycle/workspace`).catch(() => ({ state: "unknown", reason: "error", files: [] })));
+    workspaceScans.set(pid, api("GET", `/api/projects/${pid}/lifecycle/workspace`).catch(() => ({ state: "unknown", reason: "error" })));
   }
   return workspaceScans.get(pid);
 }
@@ -1239,7 +1239,7 @@ function startFormFor(pid, ws) {
     idea.required = !takeOver;
     idea.minLength = takeOver ? 0 : 10;
     ideaField.replaceChildren(takeOver
-      ? field("O que você quer mudar (opcional)", idea, "Uma funcionalidade nova, um problema a corrigir, uma melhoria. Em branco, o Auto Pilot entende e documenta o projeto e pergunta os próximos passos.")
+      ? field("O que você quer mudar (opcional)", idea)
       : field("Ideia da aplicação", idea, "O problema, quem usa e o que a aplicação precisa fazer."));
     submit.lastChild.textContent = takeOver ? "Assumir o projeto" : "Iniciar concepção";
     for (const o of options) o.setAttribute("aria-checked", String(o.dataset.mode === mode));
@@ -1248,28 +1248,17 @@ function startFormFor(pid, ws) {
     h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
     h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc })));
   const options = existing ? [
-    choice("existing", "Assumir o projeto existente (Recomendado)", "O Claude estuda o código primeiro e só pergunta o que o código não responde: o que mudar, prioridades e o que preservar."),
-    choice("idea", "Começar pela ideia", "Trata como um produto novo: a entrevista parte da sua ideia, sem levar o código da pasta em conta."),
+    choice("existing", "Assumir o projeto existente (Recomendado)", "O Claude estuda o código antes de perguntar."),
+    choice("idea", "Começar pela ideia", "Como um projeto novo."),
   ] : [];
   sync();
-  const files = existing && ws.files.length
-    ? h("p", { class: "xs muted" }, "Na pasta ", h("span", { class: "mono", text: ws.path }), ": ", h("span", { class: "mono", text: ws.files.slice(0, 5).join(", ") }), ws.files.length > 5 ? " e outros" : "")
-    : null;
-  const unknownNote = ws.state === "unknown"
-    ? h("p", { class: "xs muted", text: ws.reason === "no_agent"
-      ? "O projeto ainda não tem agente, então a pasta não foi verificada. Se ela já tiver código, o Auto Pilot estuda o projeto antes de perguntar."
-      : "Não deu para olhar a pasta do projeto agora (agente offline). Se ela já tiver código, o Auto Pilot estuda o projeto antes de perguntar." })
-    : null;
   return h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
     // Unknown folder: no mode, the interview decides from what it finds.
     const body = { idea: idea.value, presence: presence.value, preset: preset.value, ...(ws.state === "unknown" ? {} : { mode }) };
     await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "existing" ? "Projeto assumido: o Claude vai estudar o código." : "Concepção iniciada.");
   } }, cardHead(existing ? "Esta pasta já tem um projeto" : "Comece pela ideia"),
-    h("p", { class: "muted prose", text: existing
-      ? "Encontramos código na pasta do projeto. Como você quer começar?"
-      : "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
-    files, unknownNote,
+    existing ? null : h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
     existing ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
     ideaField,
     h("div", { class: "form-grid" }, field("Presença", presence, "Supervisionado para nas confirmações; autônomo decide pela recomendação."), field("Nível de qualidade", preset, "Nota mínima para um documento passar na revisão.")),
