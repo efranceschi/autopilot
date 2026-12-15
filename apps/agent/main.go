@@ -1,0 +1,216 @@
+// Command autopilot-agent runs on the machines where Auto Pilot's projects are
+// built. It keeps an outbound connection to the server and executes the
+// operations the server signs, within the policy set on this machine.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/efranceschi/autopilot/apps/agent/internal/agent"
+)
+
+const usage = `autopilot-agent <comando>
+  setup --server <url> [--code <CÓDIGO>]
+                             instala com uma entrevista: serviço ou execução manual, usuário e pasta
+  pair <server-url> <code>   registra esta máquina com um código de uso único
+  allow <dir>                libera workspaces dentro de <dir> (decidido só nesta máquina)
+  deploy <projeto> --command "<cmd>" [--health <url>] [--rollback "<cmd>"]
+                             como esta máquina faz o deploy de um projeto (o servidor não define isso)
+  deploy <projeto> --remove
+  policy [--risky ask|deny] [--sandbox none|bwrap]
+                             comandos arriscados (sudo, git push, ssh...) e isolamento dos comandos
+  run                        conecta ao servidor e executa o que ele pede, dentro da política desta máquina
+  status                     mostra a configuração desta máquina
+  version                    mostra a versão`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// flag returns the value after name in args ("" when absent).
+func flag(args []string, name string) string {
+	for i, a := range args {
+		if a == name && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
+}
+
+func mustConfig() (*agent.Config, error) {
+	cfg, err := agent.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, errors.New("esta máquina ainda não foi pareada: autopilot-agent pair <server-url> <código>")
+	}
+	return cfg, nil
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Println(usage)
+		return nil
+	}
+	cmd, args := args[0], args[1:]
+	switch cmd {
+	case "pair":
+		if len(args) < 2 {
+			return errors.New(usage)
+		}
+		cfg, err := agent.Pair(args[0], args[1])
+		if err != nil {
+			return err
+		}
+		if old, _ := agent.LoadConfig(); old != nil {
+			cfg.AllowedRoots, cfg.Deploy, cfg.DenyRead, cfg.RiskyCommands, cfg.Sandbox = old.AllowedRoots, old.Deploy, old.DenyRead, old.RiskyCommands, old.Sandbox
+		}
+		if err := agent.SaveConfig(cfg); err != nil {
+			return err
+		}
+		fmt.Printf("Pareada como %s. Próximo passo: autopilot-agent allow <pasta> && autopilot-agent run\n", cfg.AgentID)
+	case "allow":
+		cfg, err := mustConfig()
+		if err != nil {
+			return err
+		}
+		if len(args) < 1 {
+			return errors.New("uso: autopilot-agent allow <pasta>")
+		}
+		if err := cfg.AllowRoot(args[0]); err != nil {
+			return err
+		}
+		if err := agent.SaveConfig(cfg); err != nil {
+			return err
+		}
+		fmt.Printf("Pastas liberadas: %v\n", cfg.AllowedRoots)
+	case "deploy":
+		cfg, err := mustConfig()
+		if err != nil {
+			return err
+		}
+		if len(args) < 1 {
+			return errors.New(usage)
+		}
+		key := args[0]
+		if cfg.Deploy == nil {
+			cfg.Deploy = map[string]agent.DeployTarget{}
+		}
+		if hasFlag(args, "--remove") {
+			delete(cfg.Deploy, key)
+		} else {
+			command := flag(args, "--command")
+			if command == "" {
+				return errors.New(usage)
+			}
+			cfg.Deploy[key] = agent.DeployTarget{Command: command, HealthURL: flag(args, "--health"), Rollback: flag(args, "--rollback")}
+		}
+		if err := agent.SaveConfig(cfg); err != nil {
+			return err
+		}
+		return printJSON(cfg.Deploy[key])
+	case "policy":
+		cfg, err := mustConfig()
+		if err != nil {
+			return err
+		}
+		risky, sandbox := flag(args, "--risky"), flag(args, "--sandbox")
+		if risky != "" && risky != "ask" && risky != "deny" || sandbox != "" && sandbox != "none" && sandbox != "bwrap" {
+			return errors.New(usage)
+		}
+		if risky != "" {
+			cfg.RiskyCommands = risky
+		}
+		if sandbox != "" {
+			cfg.Sandbox = sandbox
+		}
+		if err := agent.SaveConfig(cfg); err != nil {
+			return err
+		}
+		r, s := cfg.RiskyCommands, cfg.Sandbox
+		if r == "" {
+			r = "ask"
+		}
+		if s == "" {
+			s = "none"
+		}
+		return printJSON(map[string]string{"riskyCommands": r, "sandbox": s})
+	case "status":
+		cfg, err := agent.LoadConfig()
+		if err != nil {
+			return err
+		}
+		if cfg == nil {
+			fmt.Println("Esta máquina não está pareada.")
+			return nil
+		}
+		cfg.PrivateKeyPem = ""
+		var m map[string]any
+		b, _ := json.Marshal(cfg)
+		_ = json.Unmarshal(b, &m)
+		delete(m, "privateKeyPem")
+		m["agentVersion"] = agent.Version
+		return printJSON(m)
+	case "version", "--version", "-v":
+		fmt.Println(agent.Version)
+	case "run":
+		cfg, err := mustConfig()
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		t := agent.NewTunnel(cfg, agent.TunnelOptions{
+			AuditFile: filepath.Join(agent.Home(), "audit.jsonl"),
+			OnPin:     func(c *agent.Config) { _ = agent.SaveConfig(c) },
+		})
+		err = t.Run(ctx)
+		if errors.Is(err, agent.ErrKeyChanged) {
+			// Under a service manager: wait instead of restarting in a loop.
+			<-ctx.Done()
+		}
+		return err
+	case "serve-stdio":
+		cfg, err := mustConfig()
+		if err != nil {
+			return err
+		}
+		return agent.ServeStdio(context.Background(), agent.NewOps(cfg, ""), os.Stdin, os.Stdout)
+	case "setup":
+		return setup(args)
+	case "help", "--help", "-h":
+		fmt.Println(usage)
+	default:
+		return fmt.Errorf("comando desconhecido: %s\n\n%s", cmd, usage)
+	}
+	return nil
+}
+
+func printJSON(v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}

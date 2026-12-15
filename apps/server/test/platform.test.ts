@@ -2,9 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { pair } from "../../agent/src/pair.js";
-import { Tunnel } from "../../agent/src/tunnel.js";
-import { allowRoot } from "../../agent/src/config.js";
+import { agentBuilt, pairAgent, pairOnly, type AgentHandle } from "./agent.js";
 import { canProject } from "../src/permissions.js";
 import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer, until } from "./helpers.js";
 import { startMockIdp } from "./oidc-mock.js";
@@ -25,10 +23,10 @@ describe("permission matrix", () => {
   });
 });
 
-describe.skipIf(!pgUp)("platform (Postgres)", () => {
+describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
-  const tunnels: Tunnel[] = [];
+  const tunnels: AgentHandle[] = [];
 
   beforeAll(async () => {
     env = await freshDatabase();
@@ -254,10 +252,10 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
 
     it("runs a step on the project's machine; questions follow project roles", async () => {
       const code = (await owner.post(`/api/pairing-codes`)).body.code;
-      const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
+      const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
       expect((await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] })).status).toBe(200);
 
-      const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
+      const tunnel = cfg;
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
@@ -289,8 +287,8 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
 
     it("a revoked machine is disconnected and cannot come back", async () => {
       const code = (await owner.post(`/api/pairing-codes`)).body.code;
-      const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
-      const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50, maxBackoffMs: 100 });
+      const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
+      const tunnel = cfg;
       tunnels.push(tunnel);
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
@@ -302,8 +300,8 @@ describe.skipIf(!pgUp)("platform (Postgres)", () => {
 
     it("pairing codes are single use", async () => {
       const code = (await owner.post(`/api/pairing-codes`)).body.code;
-      await pair(srv.base, code);
-      await expect(pair(srv.base, code)).rejects.toThrow(/403/);
+      await pairOnly(srv.base, code);
+      await expect(pairOnly(srv.base, code)).rejects.toThrow(/403/);
     });
   });
 });

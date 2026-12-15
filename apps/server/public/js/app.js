@@ -287,7 +287,7 @@ async function renderMachines() {
       const c = await api("POST", "/api/pairing-codes", {});
       pairOut.hidden = false;
       pairOut.replaceChildren(card({ class: "card-attention" }, cardHead("Instale o agente na máquina que vai executar os passos"),
-        h("p", { class: "small", text: "Copie e cole no terminal da máquina. O comando baixa o agente deste servidor, pareia a máquina e deixa o agente rodando como serviço do usuário. Precisa de Node.js 22+ e git; não precisa de Claude Code." }),
+        h("p", { class: "small", text: "Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git; não precisa de Claude Code." }),
         h("span", { class: "eyebrow", text: "Linux e macOS" }),
         codeBlock(c.install.unix),
         disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
@@ -299,7 +299,7 @@ async function renderMachines() {
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Máquinas" }),
     h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. As máquinas executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })), pairBtn);
   if (!ms.length) return setView(head, pairOut, card({}, empty("server", "Nenhuma máquina pareada",
-    isAdmin() ? "Instale o agente com um comando copiado daqui. Ele só precisa de Node.js 22+ e git, e conecta por um túnel só de saída." : "Peça a um administrador para parear uma máquina.",
+    isAdmin() ? "Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída." : "Peça a um administrador para parear uma máquina.",
     pairBtn ? btn("Gerar código de pareamento", () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
   for (const m of ms) {

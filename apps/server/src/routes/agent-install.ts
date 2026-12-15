@@ -1,215 +1,184 @@
 /**
- * The agent, served by the server itself: one JavaScript file (bundled from
- * apps/agent on first request) and install scripts that download it, check its
- * hash, pair the machine and start it as a service of the user.
+ * The agent, served by the server itself: one Go binary per system and
+ * architecture, and install scripts that download it, check its hash and run
+ * its interview (`autopilot-agent setup`): as a service or by hand, which user
+ * runs it, where the projects live.
  *
  *   curl -fsSL <server>/agent/install.sh | sh -s -- <CÓDIGO>
  *   & ([scriptblock]::Create((irm <server>/agent/install.ps1))) <CÓDIGO>
  *
- * Nothing here is secret: the one-time pairing code is what authorizes a machine.
+ * Binaries come from AUTOPILOT_AGENT_DIST (autopilot-agent-<os>-<arch>[.exe],
+ * e.g. from `pnpm build:agent`) or are built here on first request with the Go
+ * toolchain (dependencies are vendored: no network needed). Nothing here is
+ * secret: the one-time pairing code is what authorizes a machine.
  */
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdir, readFile, rename } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { promisify } from "node:util";
 import type { AppContext } from "../app.js";
 
-const ENTRY = fileURLToPath(new URL("../../../agent/src/cli.ts", import.meta.url));
+const run = promisify(execFile);
 
-let bundle: Promise<{ code: string; sha256: string }> | null = null;
+export const AGENT_SRC = fileURLToPath(new URL("../../../agent", import.meta.url));
+export const TARGETS = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"] as const;
 
-/** Bundles the agent once per process. */
-export function agentBundle() {
-  bundle ??= build({
-    entryPoints: [ENTRY],
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    target: "node22",
-    write: false,
-    minify: false,
-    legalComments: "none",
-    // Optional speedups of ws; it works without them.
-    external: ["bufferutil", "utf-8-validate"],
-    logLevel: "silent",
-  })
-    .then((r) => {
-      const code = r.outputFiles[0]!.text.replace(/^#!.*\n/, "");
-      return { code, sha256: createHash("sha256").update(code).digest("hex") };
-    })
-    .catch((e) => {
-      bundle = null;
-      throw e;
-    });
-  return bundle;
+const fileName = (os: string, arch: string) => `autopilot-agent-${os}-${arch}${os === "windows" ? ".exe" : ""}`;
+
+/** Hash of the agent's sources: a new build when they change. */
+function sourceHash() {
+  const h = createHash("sha256");
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(go|mod|sum|txt)$/.test(name)) h.update(relative(AGENT_SRC, p)).update(readFileSync(p));
+    }
+  };
+  walk(AGENT_SRC);
+  return h.digest("hex").slice(0, 12);
 }
 
-/** Quotes a value for a POSIX shell. */
+/** Builds one target with the Go toolchain into `outDir`. */
+export async function buildAgent(os: string, arch: string, outDir: string, version: string) {
+  await mkdir(outDir, { recursive: true });
+  const out = join(outDir, fileName(os, arch));
+  const tmp = `${out}.tmp-${process.pid}`;
+  try {
+    await run("go", ["build", "-mod=vendor", "-trimpath", "-ldflags", `-s -w -X github.com/efranceschi/autopilot/apps/agent/internal/agent.Version=${version}`, "-o", tmp, "."], {
+      cwd: AGENT_SRC,
+      env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch, GOFLAGS: "" },
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 10 * 60_000,
+    });
+  } catch (e) {
+    const err = e as { code?: string; stderr?: string; message: string };
+    if (err.code === "ENOENT") throw new Error("o servidor não tem o Go instalado para gerar o agente (instale o Go 1.24+ ou defina AUTOPILOT_AGENT_DIST)");
+    throw new Error(`falha ao gerar o agente para ${os}/${arch}: ${(err.stderr || err.message).slice(0, 2000)}`);
+  }
+  await rename(tmp, out);
+  return out;
+}
+
+type Binary = { path: string; sha256: string; name: string };
+
+export class AgentBinaries {
+  private readonly cache = new Map<string, Promise<Binary>>();
+  private hash: string | null = null;
+
+  constructor(private readonly opts: { distDir?: string; buildDir: string }) {}
+
+  version() {
+    this.hash ??= sourceHash();
+    return `0.3.0+${this.hash}`;
+  }
+
+  get(os: string, arch: string): Promise<Binary> {
+    const key = `${os}/${arch}`;
+    if (!(TARGETS as readonly string[]).includes(key)) return Promise.reject(new Error(`sistema não suportado: ${key}`));
+    let p = this.cache.get(key);
+    if (!p) {
+      p = this.load(os, arch);
+      p.catch(() => this.cache.delete(key));
+      this.cache.set(key, p);
+    }
+    return p;
+  }
+
+  private async load(os: string, arch: string): Promise<Binary> {
+    const name = fileName(os, arch);
+    let path = this.opts.distDir ? join(this.opts.distDir, name) : "";
+    if (!path || !existsSync(path)) {
+      const version = this.version();
+      path = join(this.opts.buildDir, version.split("+")[1]!, name);
+      if (!existsSync(path)) await buildAgent(os, arch, join(this.opts.buildDir, version.split("+")[1]!), version);
+    }
+    const sha256 = createHash("sha256").update(await readFile(path)).digest("hex");
+    return { path, sha256, name };
+  }
+}
+
+/** Quotes a value for a POSIX shell / PowerShell. */
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const psq = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
-export function installSh(serverUrl: string, sha256: string) {
+export function installSh(serverUrl: string) {
   return `#!/bin/sh
 # Instala o agente do Auto Pilot nesta máquina (Linux ou macOS).
-#   curl -fsSL ${serverUrl}/agent/install.sh | sh -s -- <CÓDIGO> [pasta-dos-projetos]
-# Sem código, só instala ou atualiza o agente e o reinicia.
+#   curl -fsSL ${serverUrl}/agent/install.sh | sh -s -- <CÓDIGO> [opções]
+# Faz algumas perguntas: rodar como serviço ou manualmente, qual usuário roda
+# o agente e onde ficam os projetos. Opções para instalar sem perguntas:
+#   --mode service|manual  --user <usuário>  --dir <pasta>  --yes
+# Sem código, atualiza o agente já instalado e o reinicia.
 set -eu
 
 SERVER=${shq(serverUrl)}
-SHA256=${shq(sha256)}
-CODE="\${1:-}"
-WORKDIR="\${2:-$HOME/autopilot-workspaces}"
-HOME_DIR="\${AUTOPILOT_AGENT_HOME:-$HOME/.autopilot-agent}"
-BIN_DIR="$HOME_DIR/bin"
-CLI="$BIN_DIR/autopilot-agent.cjs"
+CODE=""
+if [ $# -gt 0 ] && [ "\${1#-}" = "$1" ]; then CODE="$1"; shift; fi
 
-say() { printf '\\033[1m==>\\033[0m %s\\n' "$*"; }
 die() { printf 'erro: %s\\n' "$*" >&2; exit 1; }
 
-command -v node >/dev/null 2>&1 || die "o agente precisa do Node.js 22 ou mais novo: https://nodejs.org/"
-NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
-[ "$NODE_MAJOR" -ge 22 ] || die "o agente precisa do Node.js 22 ou mais novo (esta máquina tem $(node -v))"
-command -v git >/dev/null 2>&1 || die "o agente precisa do git 2.38 ou mais novo"
-NODE=$(command -v node)
-
-say "Baixando o agente de $SERVER"
-mkdir -p "$BIN_DIR"
-chmod 700 "$HOME_DIR"
-TMP="$CLI.download"
-curl -fsSL "$SERVER/agent/autopilot-agent.cjs" -o "$TMP"
-if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$TMP" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$TMP" | cut -d' ' -f1); fi
-[ "$GOT" = "$SHA256" ] || { rm -f "$TMP"; die "o arquivo baixado não confere (sha256 $GOT); tente de novo"; }
-mv "$TMP" "$CLI"
-
-mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/autopilot-agent" <<EOF
-#!/bin/sh
-exec "$NODE" "$CLI" "\\$@"
-EOF
-chmod +x "$HOME/.local/bin/autopilot-agent"
-AGENT="$HOME/.local/bin/autopilot-agent"
-
-if [ -n "$CODE" ]; then
-  say "Pareando esta máquina"
-  "$AGENT" pair "$SERVER" "$CODE"
-  mkdir -p "$WORKDIR"
-  "$AGENT" allow "$WORKDIR"
-fi
-[ -f "$HOME_DIR/config.json" ] || die "esta máquina ainda não foi pareada: rode o comando com o código de pareamento"
-
-say "Iniciando o agente como serviço"
 case "$(uname -s)" in
-  Darwin)
-    PLIST="$HOME/Library/LaunchAgents/com.autopilot.agent.plist"
-    mkdir -p "$HOME/Library/LaunchAgents"
-    cat > "$PLIST" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.autopilot.agent</string>
-  <key>ProgramArguments</key><array><string>$NODE</string><string>$CLI</string><string>run</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>$HOME_DIR/agent.log</string>
-  <key>StandardErrorPath</key><string>$HOME_DIR/agent.log</string>
-</dict></plist>
-EOF
-    launchctl bootout "gui/$(id -u)" "$PLIST" >/dev/null 2>&1 || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST"
-    say "Pronto. Log: $HOME_DIR/agent.log"
-    ;;
-  *)
-    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-      UNIT_DIR="$HOME/.config/systemd/user"
-      mkdir -p "$UNIT_DIR"
-      cat > "$UNIT_DIR/autopilot-agent.service" <<EOF
-[Unit]
-Description=Auto Pilot agent
-After=network-online.target
-
-[Service]
-ExecStart=$NODE $CLI run
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-      systemctl --user daemon-reload
-      systemctl --user enable autopilot-agent >/dev/null 2>&1
-      systemctl --user restart autopilot-agent
-      say "Pronto. Log: journalctl --user -u autopilot-agent -f"
-      say "Para o agente seguir rodando sem sessão aberta: sudo loginctl enable-linger $(id -un)"
-    else
-      pkill -f "$CLI run" >/dev/null 2>&1 || true
-      nohup "$NODE" "$CLI" run >> "$HOME_DIR/agent.log" 2>&1 &
-      say "Pronto (sem systemd: rodando em segundo plano até reiniciar a máquina). Log: $HOME_DIR/agent.log"
-    fi
-    ;;
+  Linux) OS=linux ;;
+  Darwin) OS=darwin ;;
+  *) die "sistema não suportado: $(uname -s) (no Windows, use o comando do PowerShell)" ;;
 esac
-say "Os projetos ficam em $WORKDIR. Política da máquina: $AGENT policy --help"
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) die "arquitetura não suportada: $(uname -m)" ;;
+esac
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+printf '\\033[1m==>\\033[0m Baixando o agente (%s/%s) de %s\\n' "$OS" "$ARCH" "$SERVER"
+curl -fsSL "$SERVER/agent/download/$OS/$ARCH.sha256" -o "$TMP/sha256" || die "o servidor não conseguiu entregar o agente para $OS/$ARCH"
+curl -fsSL "$SERVER/agent/download/$OS/$ARCH" -o "$TMP/autopilot-agent"
+WANT=$(cut -c1-64 "$TMP/sha256")
+if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$TMP/autopilot-agent" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$TMP/autopilot-agent" | cut -d' ' -f1); fi
+[ "$GOT" = "$WANT" ] || die "o arquivo baixado não confere (sha256 $GOT); tente de novo"
+chmod +x "$TMP/autopilot-agent"
+
+set -- --server "$SERVER" \${CODE:+--code "$CODE"} "$@"
+# Piped into sh, stdin is the script: the interview reads from the terminal.
+if [ -t 0 ]; then
+  "$TMP/autopilot-agent" setup "$@"
+elif (exec </dev/tty) 2>/dev/null; then
+  "$TMP/autopilot-agent" setup "$@" </dev/tty
+else
+  "$TMP/autopilot-agent" setup "$@" </dev/null
+fi
 `;
 }
 
-export function installPs1(serverUrl: string, sha256: string) {
-  return `# Instala o agente do Auto Pilot nesta máquina (Windows, PowerShell).
+export function installPs1(serverUrl: string) {
+  return `# Instala o agente do Auto Pilot nesta máquina (Windows, PowerShell; experimental).
 #   & ([scriptblock]::Create((irm ${serverUrl}/agent/install.ps1))) <CÓDIGO>
-param([string]$Code = "", [string]$WorkDir = "$env:USERPROFILE\\autopilot-workspaces")
+param([string]$Code = "", [Parameter(ValueFromRemainingArguments = $true)] $Rest)
 $ErrorActionPreference = "Stop"
 $Server = ${psq(serverUrl)}
-$Sha256 = ${psq(sha256)}
-$HomeDir = if ($env:AUTOPILOT_AGENT_HOME) { $env:AUTOPILOT_AGENT_HOME } else { "$env:USERPROFILE\\.autopilot-agent" }
-$BinDir = "$HomeDir\\bin"
-$Cli = "$BinDir\\autopilot-agent.cjs"
-
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) { throw "O agente precisa do Node.js 22 ou mais novo: https://nodejs.org/" }
-if ([int](& node -p "process.versions.node.split('.')[0]") -lt 22) { throw "O agente precisa do Node.js 22 ou mais novo" }
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "O agente precisa do git 2.38 ou mais novo" }
-
-Write-Host "==> Baixando o agente de $Server"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-Invoke-WebRequest -UseBasicParsing "$Server/agent/autopilot-agent.cjs" -OutFile "$Cli.download"
-$got = (Get-FileHash "$Cli.download" -Algorithm SHA256).Hash.ToLower()
-if ($got -ne $Sha256) { Remove-Item "$Cli.download"; throw "O arquivo baixado não confere (sha256 $got); tente de novo" }
-Move-Item -Force "$Cli.download" $Cli
-
-if ($Code) {
-  Write-Host "==> Pareando esta máquina"
-  & node $Cli pair $Server $Code
-  if ($LASTEXITCODE -ne 0) { throw "O pareamento falhou" }
-  New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-  & node $Cli allow $WorkDir
+$Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+$Dir = Join-Path $env:TEMP ("autopilot-agent-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+try {
+  $Exe = Join-Path $Dir "autopilot-agent.exe"
+  Write-Host "==> Baixando o agente (windows/$Arch) de $Server"
+  $Want = (Invoke-RestMethod "$Server/agent/download/windows/$Arch.sha256").Trim().Substring(0, 64)
+  Invoke-WebRequest -UseBasicParsing "$Server/agent/download/windows/$Arch" -OutFile $Exe
+  $Got = (Get-FileHash $Exe -Algorithm SHA256).Hash.ToLower()
+  if ($Got -ne $Want) { throw "O arquivo baixado não confere (sha256 $Got); tente de novo" }
+  $SetupArgs = @("setup", "--server", $Server)
+  if ($Code) { $SetupArgs += @("--code", $Code) }
+  if ($Rest) { $SetupArgs += $Rest }
+  & $Exe @SetupArgs
+  if ($LASTEXITCODE -ne 0) { throw "A instalação falhou" }
+} finally {
+  Remove-Item -Recurse -Force $Dir -ErrorAction SilentlyContinue
 }
-if (-not (Test-Path "$HomeDir\\config.json")) { throw "Esta máquina ainda não foi pareada: rode o comando com o código de pareamento" }
-
-Write-Host "==> Iniciando o agente (tarefa agendada no logon)"
-$action = New-ScheduledTaskAction -Execute $node.Source -Argument "\`"$Cli\`" run"
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-Register-ScheduledTask -TaskName "AutopilotAgent" -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-Stop-ScheduledTask -TaskName "AutopilotAgent" -ErrorAction SilentlyContinue
-Start-ScheduledTask -TaskName "AutopilotAgent"
-Write-Host "==> Pronto. Os projetos ficam em $WorkDir"
 `;
-}
-
-export function registerAgentInstallRoutes({ app, opts }: AppContext) {
-  const serverUrl = () => opts.publicUrl.replace(/\/+$/, "");
-
-  app.get("/agent/autopilot-agent.cjs", async (_req, reply) => {
-    const b = await agentBundle();
-    return reply.header("content-type", "application/javascript; charset=utf-8").header("x-sha256", b.sha256).header("cache-control", "no-cache").send(b.code);
-  });
-
-  app.get("/agent/install.sh", async (_req, reply) => {
-    const b = await agentBundle();
-    return reply.header("content-type", "text/x-shellscript; charset=utf-8").header("cache-control", "no-cache").send(installSh(serverUrl(), b.sha256));
-  });
-
-  app.get("/agent/install.ps1", async (_req, reply) => {
-    const b = await agentBundle();
-    return reply.header("content-type", "text/plain; charset=utf-8").header("cache-control", "no-cache").send(installPs1(serverUrl(), b.sha256));
-  });
 }
 
 /** The commands the page shows after creating a pairing code. */
@@ -219,4 +188,39 @@ export function installCommands(serverUrl: string, code: string) {
     unix: `curl -fsSL ${s}/agent/install.sh | sh -s -- ${code}`,
     windows: `& ([scriptblock]::Create((irm ${s}/agent/install.ps1))) ${code}`,
   };
+}
+
+export function registerAgentInstallRoutes({ app, opts }: AppContext) {
+  const serverUrl = () => opts.publicUrl.replace(/\/+$/, "");
+  const bins = new AgentBinaries({
+    distDir: process.env.AUTOPILOT_AGENT_DIST ? resolve(process.env.AUTOPILOT_AGENT_DIST) : undefined,
+    buildDir: resolve(process.env.AUTOPILOT_AGENT_BUILD_DIR ?? "data/agent-bin"),
+  });
+
+  app.get<{ Params: { os: string; arch: string } }>("/agent/download/:os/:arch", async (req, reply) => {
+    const sha = req.params.arch.endsWith(".sha256");
+    const arch = sha ? req.params.arch.slice(0, -".sha256".length) : req.params.arch;
+    let b: Binary;
+    try {
+      b = await bins.get(req.params.os, arch);
+    } catch (e) {
+      req.log.error(e);
+      return reply.code(/não suportado/.test((e as Error).message) ? 404 : 503).send({ error: (e as Error).message });
+    }
+    if (sha) return reply.header("content-type", "text/plain; charset=utf-8").header("cache-control", "no-cache").send(`${b.sha256}  ${b.name}\n`);
+    return reply
+      .header("content-type", "application/octet-stream")
+      .header("content-disposition", `attachment; filename="${b.name}"`)
+      .header("x-sha256", b.sha256)
+      .header("cache-control", "no-cache")
+      .send(await readFile(b.path));
+  });
+
+  app.get("/agent/install.sh", async (_req, reply) =>
+    reply.header("content-type", "text/x-shellscript; charset=utf-8").header("cache-control", "no-cache").send(installSh(serverUrl())),
+  );
+
+  app.get("/agent/install.ps1", async (_req, reply) =>
+    reply.header("content-type", "text/plain; charset=utf-8").header("cache-control", "no-cache").send(installPs1(serverUrl())),
+  );
 }

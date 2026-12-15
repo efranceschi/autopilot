@@ -1,26 +1,28 @@
 /**
- * The copy-paste install: the server serves the agent and a script that
- * downloads it, checks its hash, pairs the machine and starts it.
+ * The copy-paste install: the server serves the Go agent per system and a
+ * script that downloads it, checks its hash and runs the agent's setup.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { agentBuilt } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 
 const run = promisify(execFile);
 const pgUp = await postgresAvailable();
 
-describe.skipIf(!pgUp)("agent install", () => {
+describe.skipIf(!pgUp || !agentBuilt())("agent install", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client;
   const home = mkdtempSync(join(tmpdir(), "ap-install-"));
-  const cli = join(home, ".autopilot-agent", "bin", "autopilot-agent.cjs");
-  // No systemd user session here: the script falls back to a background process.
-  const shEnv = { ...process.env, HOME: home, AUTOPILOT_AGENT_HOME: join(home, ".autopilot-agent"), XDG_RUNTIME_DIR: join(home, "no-run") };
+  const bin = join(home, ".local", "bin", "autopilot-agent");
+  const shEnv = { ...process.env, HOME: home, AUTOPILOT_AGENT_HOME: join(home, ".autopilot-agent") };
+  let agent: ReturnType<typeof spawn> | null = null;
 
   beforeAll(async () => {
     env = await freshDatabase();
@@ -28,36 +30,43 @@ describe.skipIf(!pgUp)("agent install", () => {
     owner = srv.client();
   });
   afterAll(async () => {
-    await run("pkill", ["-f", `${cli} run`]).catch(() => {});
+    agent?.kill("SIGKILL");
     await srv?.app.close();
     await env?.drop();
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("serves the agent as one file whose hash the script checks", async () => {
-    const js = await fetch(`${srv.base}/agent/autopilot-agent.cjs`);
-    expect(js.status).toBe(200);
-    const code = await js.text();
+  it("serves the agent for each system, with its hash", async () => {
+    const res = await fetch(`${srv.base}/agent/download/linux/amd64`);
+    expect(res.status).toBe(200);
+    const body = Buffer.from(await res.arrayBuffer());
+    const sum = await (await fetch(`${srv.base}/agent/download/linux/amd64.sha256`)).text();
+    expect(sum.slice(0, 64)).toBe(createHash("sha256").update(body).digest("hex"));
+    expect(res.headers.get("x-sha256")).toBe(sum.slice(0, 64));
+    expect((await fetch(`${srv.base}/agent/download/plan9/amd64`)).status).toBe(404);
     const sh = await (await fetch(`${srv.base}/agent/install.sh`)).text();
-    expect(sh).toContain(`SHA256='${js.headers.get("x-sha256")}'`);
     expect(sh).toContain(`SERVER='${srv.base}'`);
-    expect(code.startsWith("#!")).toBe(false);
-    const ps1 = await (await fetch(`${srv.base}/agent/install.ps1`)).text();
-    expect(ps1).toContain(js.headers.get("x-sha256"));
-  }, 30000);
+    expect(await (await fetch(`${srv.base}/agent/install.ps1`)).text()).toContain("setup");
+  }, 120_000);
 
-  it("the command shown on the page installs, pairs and starts the agent", async () => {
+  it("the command shown on the page installs and pairs the agent; without a code it updates it", async () => {
     await owner.signup("dono@example.com");
     const pc = (await owner.post(`/api/pairing-codes`)).body;
     expect(pc.install.unix).toBe(`curl -fsSL ${srv.base}/agent/install.sh | sh -s -- ${pc.code}`);
-    const { stdout } = await run("sh", ["-c", pc.install.unix], { env: shEnv, timeout: 60000 });
+    // No terminal here: the interview takes its defaults (run by hand), the folder comes from --dir.
+    const dir = join(home, "projetos");
+    const { stdout } = await run("sh", ["-c", `${pc.install.unix} --dir ${dir}`], { env: shEnv, timeout: 120_000 });
     expect(stdout).toContain("Pronto");
     const cfg = JSON.parse(readFileSync(join(home, ".autopilot-agent", "config.json"), "utf8"));
     expect(cfg.serverPublicKey).toBe(srv.relay.serverKey);
-    expect(cfg.allowedRoots).toEqual([join(home, "autopilot-workspaces")]);
-    expect(existsSync(join(home, ".local", "bin", "autopilot-agent"))).toBe(true);
-    await until(() => srv.relay.isOnline(cfg.agentId), 15000);
-    const status = await run(join(home, ".local", "bin", "autopilot-agent"), ["status"], { env: shEnv });
-    expect(status.stdout).toContain(cfg.agentId);
-  }, 90000);
+    expect(cfg.allowedRoots).toEqual([dir]);
+    expect(existsSync(bin)).toBe(true);
+
+    agent = spawn(bin, ["run"], { env: shEnv, stdio: "ignore" });
+    await until(() => srv.relay.isOnline(cfg.agentId), 15_000);
+    expect((await run(bin, ["status"], { env: shEnv })).stdout).toContain(cfg.agentId);
+
+    const upd = await run("sh", ["-c", `curl -fsSL ${srv.base}/agent/install.sh | sh`], { env: shEnv, timeout: 120_000 });
+    expect(upd.stdout).toContain("atualizado");
+  }, 180_000);
 });

@@ -1,0 +1,312 @@
+package agent
+
+// Outbound-only connection to the relay. Authenticates by signing the server's
+// nonce, then runs the operations the server sends, each one signed by the
+// server key this machine pinned. Results produced while disconnected are kept
+// and sent after reconnecting.
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Calls whose timestamp is further than this from the server clock are refused (replays).
+const maxSkew = 5 * time.Minute
+
+// ErrKeyChanged: the server presented a key other than the pinned one.
+var ErrKeyChanged = errors.New("the server key changed: refusing to connect (pair this machine again if this is expected)")
+
+type TunnelOptions struct {
+	Log func(string)
+	// Called when the server key is pinned for the first time; save the config.
+	OnPin      func(*Config)
+	AuditFile  string
+	MinBackoff time.Duration
+	MaxBackoff time.Duration
+}
+
+type Tunnel struct {
+	cfg  *Config
+	opts TunnelOptions
+	Ops  *Ops
+
+	mu          sync.Mutex
+	conn        *websocket.Conn
+	authed      bool
+	clockOffset float64
+	outbox      []resultMsg
+	running     map[string]context.CancelFunc
+	seen        map[string]float64
+}
+
+func NewTunnel(cfg *Config, opts TunnelOptions) *Tunnel {
+	if opts.Log == nil {
+		opts.Log = func(m string) { fmt.Fprintf(os.Stderr, "[agent] %s\n", m) }
+	}
+	if opts.MinBackoff == 0 {
+		opts.MinBackoff = time.Second
+	}
+	if opts.MaxBackoff == 0 {
+		opts.MaxBackoff = time.Minute
+	}
+	return &Tunnel{cfg: cfg, opts: opts, Ops: NewOps(cfg, opts.AuditFile), running: map[string]context.CancelFunc{}, seen: map[string]float64{}}
+}
+
+// Connected reports whether the tunnel is authenticated now.
+func (t *Tunnel) Connected() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.authed
+}
+
+// Run keeps the connection up until ctx ends (nil) or the server key changes.
+func (t *Tunnel) Run(ctx context.Context) error {
+	backoff := t.opts.MinBackoff
+	defer func() {
+		t.mu.Lock()
+		for _, cancel := range t.running {
+			cancel()
+		}
+		t.mu.Unlock()
+		t.Ops.KillJobs()
+	}()
+	for {
+		wasUp, err := t.session(ctx)
+		if errors.Is(err, ErrKeyChanged) {
+			t.opts.Log(err.Error())
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if wasUp {
+			backoff = t.opts.MinBackoff
+		}
+		if err != nil {
+			t.opts.Log("connection: " + err.Error())
+		}
+		wait := time.Duration(float64(backoff) * (0.75 + rand.Float64()*0.5))
+		backoff = min(backoff*2, t.opts.MaxBackoff)
+		t.opts.Log(fmt.Sprintf("disconnected; reconnecting in %d ms", wait.Milliseconds()))
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (t *Tunnel) send(ctx context.Context, c *websocket.Conn, m any) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.Write(wctx, websocket.MessageText, b)
+}
+
+// deliver sends a message now, or keeps a result for the next connection.
+func (t *Tunnel) deliver(m any) {
+	t.mu.Lock()
+	c, up := t.conn, t.authed
+	if !up || c == nil {
+		if r, ok := m.(resultMsg); ok {
+			t.outbox = append(t.outbox, r) // output chunks are not worth keeping
+		}
+		t.mu.Unlock()
+		return
+	}
+	t.mu.Unlock()
+	if err := t.send(context.Background(), c, m); err != nil {
+		if r, ok := m.(resultMsg); ok {
+			t.mu.Lock()
+			t.outbox = append(t.outbox, r)
+			t.mu.Unlock()
+		}
+	}
+}
+
+func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
+	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	c, _, err := websocket.Dial(dctx, t.cfg.WsURL, nil)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	c.SetReadLimit(64 * 1024 * 1024)
+	sctx, stop := context.WithCancel(ctx)
+	defer func() {
+		stop()
+		t.mu.Lock()
+		t.authed = false
+		t.conn = nil
+		t.mu.Unlock()
+		c.Close(websocket.StatusNormalClosure, "agent stopping")
+	}()
+	for {
+		_, raw, err := c.Read(sctx)
+		if err != nil {
+			return wasUp, err
+		}
+		var f serverFrame
+		if json.Unmarshal(raw, &f) != nil {
+			continue
+		}
+		switch f.Type {
+		case "challenge":
+			if len(f.Nonce) < 16 {
+				continue
+			}
+			key, err := parsePrivateKey(t.cfg.PrivateKeyPem)
+			if err != nil {
+				return wasUp, err
+			}
+			host, _ := os.Hostname()
+			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps))}}); err != nil {
+				return wasUp, err
+			}
+			if err := t.send(sctx, c, authMsg{Type: "auth", Signature: b64(ed25519.Sign(key, []byte(f.Nonce)))}); err != nil {
+				return wasUp, err
+			}
+		case "welcome":
+			if t.cfg.ServerPublicKey == "" {
+				t.cfg.ServerPublicKey = f.ServerKey
+				if t.opts.OnPin != nil {
+					t.opts.OnPin(t.cfg)
+				}
+				t.opts.Log("pinned the server key")
+			} else if t.cfg.ServerPublicKey != f.ServerKey {
+				return wasUp, ErrKeyChanged
+			}
+			wasUp = true
+			t.mu.Lock()
+			t.clockOffset = f.ServerTime - nowMs()
+			t.conn, t.authed = c, true
+			pending := t.outbox
+			t.outbox = nil
+			t.mu.Unlock()
+			t.opts.Log("connected as " + f.AgentID)
+			go t.heartbeat(sctx, c, max(1, f.HeartbeatSec))
+			for _, m := range pending {
+				t.deliver(m)
+			}
+		case "tool.call":
+			go t.runCall(sctx, f.Payload, f.Sig)
+		case "tool.cancel":
+			t.mu.Lock()
+			if cancel := t.running[f.CallID]; cancel != nil {
+				cancel()
+			}
+			t.mu.Unlock()
+		case "error":
+			t.opts.Log("server error: " + f.Message)
+		}
+	}
+}
+
+func nowMs() float64 { return float64(time.Now().UnixNano()) / 1e6 }
+
+func (t *Tunnel) heartbeat(ctx context.Context, c *websocket.Conn, sec int) {
+	tick := time.NewTicker(time.Duration(sec) * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			t.mu.Lock()
+			n := len(t.running)
+			t.mu.Unlock()
+			if t.send(ctx, c, heartbeatMsg{Type: "heartbeat", RunningCalls: n}) != nil {
+				return
+			}
+		}
+	}
+}
+
+// verifyCall checks the server's signature and freshness; nil when refused.
+func (t *Tunnel) verifyCall(payload, sig string) *callPayload {
+	if t.cfg.ServerPublicKey == "" {
+		return nil
+	}
+	pub, err := parseServerKey(t.cfg.ServerPublicKey)
+	if err != nil {
+		return nil
+	}
+	s, err := unb64(sig)
+	if err != nil || !ed25519.Verify(pub, []byte(payload), s) {
+		return nil
+	}
+	var call callPayload
+	if json.Unmarshal([]byte(payload), &call) != nil || call.CallID == "" || len(call.CallID) > 128 || call.Op == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := nowMs() + t.clockOffset
+	if math.Abs(now-call.Ts) > float64(maxSkew.Milliseconds()) {
+		return nil
+	}
+	for id, ts := range t.seen {
+		if now-ts > float64(2*maxSkew.Milliseconds()) {
+			delete(t.seen, id)
+		}
+	}
+	if _, dup := t.seen[call.CallID]; dup {
+		return nil
+	}
+	t.seen[call.CallID] = call.Ts
+	return &call
+}
+
+func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
+	call := t.verifyCall(payload, sig)
+	if call == nil {
+		t.opts.Log("refused a call that is not signed by the pinned server key (or is a replay)")
+		var p struct {
+			CallID string `json:"callId"`
+		}
+		_ = json.Unmarshal([]byte(payload), &p)
+		id := p.CallID
+		if id == "" {
+			id = "unknown"
+		}
+		t.deliver(resultMsg{Type: "tool.result", CallID: id[:min(len(id), 128)], OK: false, Denied: true, Error: "call refused: bad signature or replay"})
+		return
+	}
+	// A call outlives the connection that brought it: its result is sent after reconnecting.
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	t.mu.Lock()
+	t.running[call.CallID] = cancel
+	t.mu.Unlock()
+	defer func() {
+		cancel()
+		t.mu.Lock()
+		delete(t.running, call.CallID)
+		t.mu.Unlock()
+	}()
+	result, err := t.Ops.Run(cctx, call.Op, call.Args, call.StepID, func(stream, chunk string) {
+		t.deliver(outputMsg{Type: "tool.output", CallID: call.CallID, Stream: stream, Chunk: chunk})
+	})
+	if err != nil {
+		denied := IsDenied(err)
+		if denied {
+			t.opts.Log(fmt.Sprintf("denied %s: %v", call.Op, err))
+		}
+		msg := err.Error()
+		t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: false, Denied: denied, Error: msg[:min(len(msg), 4000)]})
+		return
+	}
+	t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: true, Result: result})
+}

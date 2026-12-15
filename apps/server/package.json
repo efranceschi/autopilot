@@ -14,7 +14,6 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
-    "esbuild": "^0.28.2",
     "fastify": "^5.12.9",
     "openid-client": "^6.9.1",
     "pg": "^8.23.1",

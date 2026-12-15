@@ -1,0 +1,396 @@
+package agent
+
+// Wire protocol 2 (packages/protocol/src/index.ts and tools.ts are the
+// reference): JSON frames with a "type" field over the WebSocket, and
+// operations whose arguments are checked here before anything runs.
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+)
+
+const ProtocolVersion = 2
+
+type serverFrame struct {
+	Type         string  `json:"type"`
+	Nonce        string  `json:"nonce,omitempty"`
+	AgentID      string  `json:"agentId,omitempty"`
+	HeartbeatSec int     `json:"heartbeatSec,omitempty"`
+	ServerKey    string  `json:"serverKey,omitempty"`
+	ServerTime   float64 `json:"serverTime,omitempty"`
+	Payload      string  `json:"payload,omitempty"`
+	Sig          string  `json:"sig,omitempty"`
+	CallID       string  `json:"callId,omitempty"`
+	Message      string  `json:"message,omitempty"`
+}
+
+type helloInfo struct {
+	Hostname         string `json:"hostname"`
+	Platform         string `json:"platform"`
+	AgentVersion     string `json:"agentVersion"`
+	MaxParallelSteps int    `json:"maxParallelSteps"`
+}
+
+type helloMsg struct {
+	Type     string    `json:"type"`
+	Protocol int       `json:"protocol"`
+	AgentID  string    `json:"agentId"`
+	Info     helloInfo `json:"info"`
+}
+
+type authMsg struct {
+	Type      string `json:"type"`
+	Signature string `json:"signature"`
+}
+
+type heartbeatMsg struct {
+	Type         string `json:"type"`
+	RunningCalls int    `json:"runningCalls"`
+}
+
+type outputMsg struct {
+	Type   string `json:"type"`
+	CallID string `json:"callId"`
+	Stream string `json:"stream"`
+	Chunk  string `json:"chunk"`
+}
+
+type resultMsg struct {
+	Type   string `json:"type"`
+	CallID string `json:"callId"`
+	OK     bool   `json:"ok"`
+	Result any    `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Denied bool   `json:"denied,omitempty"`
+}
+
+// callPayload is what the server signs.
+type callPayload struct {
+	CallID string          `json:"callId"`
+	StepID *string         `json:"stepId"`
+	Op     string          `json:"op"`
+	Args   json.RawMessage `json:"args"`
+	Ts     float64         `json:"ts"`
+}
+
+// ---- operation arguments ------------------------------------------------------
+
+const maxPath = 4096
+
+var projectKeyRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+type argError string
+
+func (e argError) Error() string { return string(e) }
+
+func checkPathArg(name, p string) error {
+	if p == "" || len(p) > maxPath {
+		return argError(name + " must be a path of 1 to 4096 characters")
+	}
+	return nil
+}
+
+func between(name string, v, lo, hi int) error {
+	if v < lo || v > hi {
+		return argError(fmt.Sprintf("%s must be between %d and %d", name, lo, hi))
+	}
+	return nil
+}
+
+type ExecArgs struct {
+	Command    *string           `json:"command"`
+	Argv       []string          `json:"argv"`
+	Cwd        string            `json:"cwd"`
+	TimeoutMs  int               `json:"timeoutMs"`
+	Env        map[string]string `json:"env"`
+	Stdin      *string           `json:"stdin"`
+	TrackCwd   bool              `json:"trackCwd"`
+	Background bool              `json:"background"`
+	Approved   bool              `json:"approved"`
+	MaxOutput  int               `json:"maxOutput"`
+}
+
+func (a *ExecArgs) defaults() { a.TimeoutMs, a.MaxOutput = 120_000, 30_000 }
+func (a *ExecArgs) validate() error {
+	if (a.Command != nil && *a.Command != "") == (len(a.Argv) > 0) {
+		return argError("give either command or argv")
+	}
+	if err := checkPathArg("cwd", a.Cwd); err != nil {
+		return err
+	}
+	if err := between("timeoutMs", a.TimeoutMs, 100, 2*3600*1000); err != nil {
+		return err
+	}
+	return between("maxOutput", a.MaxOutput, 1000, 10_000_000)
+}
+
+type JobArgs struct {
+	JobID string `json:"jobId"`
+}
+
+func (a *JobArgs) defaults() {}
+func (a *JobArgs) validate() error {
+	if a.JobID == "" || len(a.JobID) > 128 {
+		return argError("jobId is required")
+	}
+	return nil
+}
+
+type ReadFileArgs struct {
+	Path     string `json:"path"`
+	Offset   int    `json:"offset"`
+	Limit    int    `json:"limit"`
+	Encoding string `json:"encoding"`
+	MaxBytes int64  `json:"maxBytes"`
+}
+
+func (a *ReadFileArgs) defaults() { a.Encoding, a.MaxBytes = "utf8", 10*1024*1024 }
+func (a *ReadFileArgs) validate() error {
+	if err := checkPathArg("path", a.Path); err != nil {
+		return err
+	}
+	if a.Encoding != "utf8" && a.Encoding != "base64" {
+		return argError("encoding must be utf8 or base64")
+	}
+	if a.Offset < 0 || a.Limit < 0 || a.Limit > 100_000 {
+		return argError("offset and limit must be positive")
+	}
+	if a.MaxBytes < 1 || a.MaxBytes > 50*1024*1024 {
+		return argError("maxBytes out of range")
+	}
+	return nil
+}
+
+type WriteFileArgs struct {
+	Path     string `json:"path"`
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
+	// Hash the file must have now. JSON null: must not exist. Absent: no check.
+	ExpectedSha256 json.RawMessage `json:"expectedSha256"`
+}
+
+func (a *WriteFileArgs) defaults() { a.Encoding = "utf8" }
+func (a *WriteFileArgs) validate() error {
+	if err := checkPathArg("path", a.Path); err != nil {
+		return err
+	}
+	if a.Encoding != "utf8" && a.Encoding != "base64" {
+		return argError("encoding must be utf8 or base64")
+	}
+	return nil
+}
+
+type EditFileArgs struct {
+	Path           string `json:"path"`
+	OldString      string `json:"oldString"`
+	NewString      string `json:"newString"`
+	ReplaceAll     bool   `json:"replaceAll"`
+	ExpectedSha256 string `json:"expectedSha256"`
+}
+
+func (a *EditFileArgs) defaults() {}
+func (a *EditFileArgs) validate() error {
+	if err := checkPathArg("path", a.Path); err != nil {
+		return err
+	}
+	if a.OldString == "" {
+		return argError("oldString is required")
+	}
+	return nil
+}
+
+type GlobArgs struct {
+	Pattern string `json:"pattern"`
+	Path    string `json:"path"`
+	Limit   int    `json:"limit"`
+}
+
+func (a *GlobArgs) defaults() { a.Limit = 1000 }
+func (a *GlobArgs) validate() error {
+	if a.Pattern == "" || len(a.Pattern) > 1000 {
+		return argError("pattern is required")
+	}
+	if err := checkPathArg("path", a.Path); err != nil {
+		return err
+	}
+	return between("limit", a.Limit, 1, 10_000)
+}
+
+type GrepArgs struct {
+	Pattern    string `json:"pattern"`
+	Path       string `json:"path"`
+	Glob       string `json:"glob"`
+	IgnoreCase bool   `json:"ignoreCase"`
+	Mode       string `json:"mode"`
+	Context    int    `json:"context"`
+	Limit      int    `json:"limit"`
+}
+
+func (a *GrepArgs) defaults() { a.Mode, a.Limit = "files", 500 }
+func (a *GrepArgs) validate() error {
+	if a.Pattern == "" || len(a.Pattern) > 10_000 {
+		return argError("pattern is required")
+	}
+	if err := checkPathArg("path", a.Path); err != nil {
+		return err
+	}
+	if a.Mode != "files" && a.Mode != "content" && a.Mode != "count" {
+		return argError("mode must be files, content or count")
+	}
+	if err := between("context", a.Context, 0, 20); err != nil {
+		return err
+	}
+	return between("limit", a.Limit, 1, 10_000)
+}
+
+type PathArgs struct {
+	Path      string `json:"path"`
+	Recursive bool   `json:"recursive"`
+}
+
+func (a *PathArgs) defaults()       {}
+func (a *PathArgs) validate() error { return checkPathArg("path", a.Path) }
+
+type WorkspaceArgs struct {
+	ProjectKey string `json:"projectKey"`
+}
+
+func (a *WorkspaceArgs) defaults() {}
+func (a *WorkspaceArgs) validate() error {
+	if !projectKeyRe.MatchString(a.ProjectKey) {
+		return argError("invalid projectKey")
+	}
+	return nil
+}
+
+type DeployArgs struct {
+	ProjectKey  string  `json:"projectKey"`
+	Version     string  `json:"version"`
+	Tag         string  `json:"tag"`
+	PreviousTag *string `json:"previousTag"`
+}
+
+func (a *DeployArgs) defaults() {}
+func (a *DeployArgs) validate() error {
+	if !projectKeyRe.MatchString(a.ProjectKey) {
+		return argError("invalid projectKey")
+	}
+	if a.Tag == "" {
+		return argError("tag is required")
+	}
+	return nil
+}
+
+type opArgs interface {
+	defaults()
+	validate() error
+}
+
+func parseArgs(raw json.RawMessage, a opArgs) error {
+	a.defaults()
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = []byte("{}")
+	}
+	if err := json.Unmarshal(raw, a); err != nil {
+		return argError("invalid arguments: " + err.Error())
+	}
+	return a.validate()
+}
+
+// ---- results ------------------------------------------------------------------
+
+type ExecResult struct {
+	Code       *int    `json:"code"`
+	Signal     *string `json:"signal"`
+	Stdout     string  `json:"stdout"`
+	Stderr     string  `json:"stderr"`
+	Truncated  bool    `json:"truncated"`
+	DurationMs int64   `json:"durationMs"`
+	TimedOut   bool    `json:"timedOut"`
+	Cwd        string  `json:"cwd,omitempty"`
+	JobID      string  `json:"jobId,omitempty"`
+}
+
+type JobOutputResult struct {
+	Running bool   `json:"running"`
+	Code    *int   `json:"code"`
+	Stdout  string `json:"stdout"`
+	Stderr  string `json:"stderr"`
+}
+
+type ReadFileResult struct {
+	Content    string `json:"content"`
+	Sha256     string `json:"sha256"`
+	Size       int64  `json:"size"`
+	TotalLines *int   `json:"totalLines,omitempty"`
+}
+
+type WriteFileResult struct {
+	Sha256 string `json:"sha256"`
+	Size   int    `json:"size"`
+}
+
+type EditFileResult struct {
+	Sha256       string `json:"sha256"`
+	Replacements int    `json:"replacements"`
+}
+
+type GlobResult struct {
+	Files     []string `json:"files"`
+	Truncated bool     `json:"truncated"`
+}
+
+type GrepResult struct {
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated"`
+}
+
+type StatResult struct {
+	Exists  bool     `json:"exists"`
+	Type    string   `json:"type,omitempty"`
+	Size    *int64   `json:"size,omitempty"`
+	MtimeMs *float64 `json:"mtimeMs,omitempty"`
+}
+
+type WorkspaceResult struct {
+	Path     string `json:"path"`
+	Platform string `json:"platform"`
+	Shell    string `json:"shell"`
+	Sandbox  string `json:"sandbox"`
+}
+
+type DeployResult struct {
+	Deployed   bool   `json:"deployed"`
+	Skipped    bool   `json:"skipped"`
+	Healthy    *bool  `json:"healthy,omitempty"`
+	RolledBack bool   `json:"rolledBack"`
+	Log        string `json:"log"`
+}
+
+// ---- risky commands -------------------------------------------------------------
+
+// Commands never run without a person (same list as the server's isRiskyCommand).
+var riskyCommands = []*regexp.Regexp{
+	regexp.MustCompile(`\bsudo\b`),
+	regexp.MustCompile(`\bgit\s+push\b`),
+	regexp.MustCompile(`\bgit\s+remote\b`),
+	regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)`),
+	regexp.MustCompile(`\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b`),
+	regexp.MustCompile(`\b(ssh|scp|rsync)\b`),
+	regexp.MustCompile(`\bchmod\s+-R\s+777\b`),
+	regexp.MustCompile(`\bdocker\s+(push|login)\b`),
+	regexp.MustCompile(`\bnpm\s+publish\b`),
+	regexp.MustCompile(`\bmkfs\b`),
+	regexp.MustCompile(`\bdd\s+if=`),
+}
+
+// IsRiskyCommand reports whether a command needs a person's approval.
+func IsRiskyCommand(cmd string) bool {
+	for _, r := range riskyCommands {
+		if r.MatchString(cmd) {
+			return true
+		}
+	}
+	return false
+}

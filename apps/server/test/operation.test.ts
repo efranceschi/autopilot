@@ -6,10 +6,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { allowRoot } from "../../agent/src/config.js";
 import type { Executor } from "../src/runner/executor.js";
-import { pair } from "../../agent/src/pair.js";
-import { Tunnel } from "../../agent/src/tunnel.js";
+import { agentBuilt, pairAgent, pairOnly, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
@@ -49,12 +47,12 @@ const fakes: Record<string, Executor> = {
   },
 };
 
-describe.skipIf(!pgUp)("operation (issues, hotfix, maintenance, scope change, deploy)", () => {
+describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance, scope change, deploy)", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client, dev: Client, viewer: Client;
   let machineId: string, base: string;
-  const tunnels: Tunnel[] = [];
+  const tunnels: AgentHandle[] = [];
   const life = async () => (await owner.get(`${base}/lifecycle`)).body;
   const approveRelease = async () => {
     const l = await until(async () => {
@@ -89,10 +87,10 @@ describe.skipIf(!pgUp)("operation (issues, hotfix, maintenance, scope change, de
     await owner.put(`${base}/members/${d.userId}`, { roles: ["developer"] });
     await owner.put(`${base}/members/${v.userId}`, { roles: ["viewer"] });
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
-    const cfg = allowRoot(await pair(srv.base, code), mkdtempSync(join(tmpdir(), "ap-ws-")));
+    const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
-    const tunnel = new Tunnel({ config: cfg, log: () => {}, minBackoffMs: 50 });
+    const tunnel = cfg;
     tunnels.push(tunnel);
     tunnel.start();
     await until(() => srv.relay.isOnline(machineId));
