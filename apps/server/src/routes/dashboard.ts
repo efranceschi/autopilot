@@ -5,7 +5,7 @@
  * flight, recent failures and, for administrators, the machines.
  */
 import { requireUser, type AppContext } from "../app.js";
-import { canProject, type ProjectRole } from "../permissions.js";
+import { canProject, policyOf, type ProjectRole } from "../permissions.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -24,7 +24,7 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       if (!canProject(user.isAdmin, p.my_roles, "view")) continue;
       // One project at a time: row-level security scopes each transaction to one project.
       const r = await db.tx(p.id, async (c) => {
-        const head = (await c.query("SELECT phase, engine, engine_note AS note FROM projects WHERE id = $1", [p.id])).rows[0];
+        const head = (await c.query("SELECT phase, engine, engine_note AS note, settings FROM projects WHERE id = $1", [p.id])).rows[0];
         const cp = (await c.query("SELECT id, kind, stage, summary, created_at AS \"createdAt\" FROM checkpoints WHERE project_id = $1 AND status = 'open' ORDER BY created_at DESC LIMIT 1", [p.id])).rows[0] ?? null;
         const asks = (
           await c.query(
@@ -71,13 +71,15 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       const decider: ProjectRole = r.cp?.kind === "release" ? "approver" : "product_owner";
       const mayDecide = !!r.cp && (user.isAdmin || p.my_roles.includes(decider));
       if (mayDecide) needsYou.push({ ...ref, kind: "decision", checkpointKind: r.cp.kind, stage: r.cp.stage, createdAt: r.cp.createdAt });
-      const mayAnswer = user.isAdmin || p.my_roles.some((x) => x === "product_owner" || x === "developer");
-      if (mayAnswer) for (const a of r.asks) needsYou.push({ ...ref, kind: a.kind === "permission" ? "permission" : "question", stepId: a.stepId, stepType: a.type, createdAt: a.createdAt });
+      // Only what this person may act on: questions need answer_questions, tool permissions need authorize_sensitive.
+      const policy = policyOf(r.head.settings);
+      const may = (a: { kind: string }) => canProject(user.isAdmin, p.my_roles, a.kind === "permission" ? "authorize_sensitive" : "answer_questions", policy);
+      for (const a of r.asks) if (may(a)) needsYou.push({ ...ref, kind: a.kind === "permission" ? "permission" : "question", stepId: a.stepId, stepType: a.type, createdAt: a.createdAt });
       for (const s of r.active) inFlight.push({ ...ref, ...s });
       for (const f of r.failed) failures.push({ ...ref, ...f, error: typeof f.error === "string" ? f.error.split("\n")[0].slice(0, 300) : null });
       projects.push({
         id: p.id, key: p.key, name: p.name, roles: p.my_roles,
-        phase: r.head.phase, engine: r.head.engine, note: r.head.note,
+        phase: r.head.phase, engine: r.head.engine, note: r.head.note, canResume: canProject(user.isAdmin, p.my_roles, "resume", policy),
         decision: r.cp ? { kind: r.cp.kind, stage: r.cp.stage, mine: mayDecide } : null,
         questions: r.asks.length, openIssues: r.issues, ...r.counts,
       });

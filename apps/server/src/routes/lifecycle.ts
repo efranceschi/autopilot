@@ -17,6 +17,10 @@ import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/git
 
 type Params = { Params: { projectId: string } };
 
+/** The request for a maintenance-only project: study the code so issues and hotfixes are done right. */
+export const OPERATE =
+  "Manter o projeto existente: estudar o código (stack, estrutura, como rodar e testar) para corrigir bugs e fazer melhorias pedidas por issues. Não há produto novo a definir.";
+
 /** Folders that alone do not make a project: Auto Pilot's own docs and caches. */
 const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 
@@ -91,10 +95,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
           `SELECT r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
                   m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
                   m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
-                  t.key, t.title, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
+                  t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
                   t.acceptance, t.depends_on AS "dependsOn"
              FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
-            WHERE r.project_id = $1 ORDER BY r.seq, m.seq, t.seq`,
+            WHERE r.project_id = $1 ORDER BY r.seq, m.seq, t.priority DESC, t.seq`,
           [projectId],
         )
       ).rows;
@@ -214,7 +218,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     const body = z
       .object({
         // From an idea: the idea itself. Taking over existing code: what to change, optional.
-        mode: z.enum(["idea", "existing"]).optional(),
+        // operate: maintenance only (issues and hotfixes on existing code, no PRD or plan).
+        mode: z.enum(["idea", "existing", "operate"]).optional(),
         idea: z.string().trim().max(20_000).default(""),
         presence: z.enum(["supervised", "unattended"]).default("supervised"),
         preset: z.enum(["prototype", "standard", "premium"]).default("standard"),
@@ -222,10 +227,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       })
       .safeParse(req.body);
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    if (!body.success || (body.data.mode !== "existing" && body.data.idea.length < 10)) {
+    if (!body.success || (body.data.mode !== "existing" && body.data.mode !== "operate" && body.data.idea.length < 10)) {
       return reply.code(400).send({ error: "descreva a ideia com pelo menos 10 caracteres" });
     }
-    const data = { ...body.data, idea: body.data.idea || TAKE_OVER };
+    const data = { ...body.data, idea: body.data.idea || (body.data.mode === "operate" ? OPERATE : TAKE_OVER) };
     if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
     return reply.code(201).send({ ok: true });
   });
@@ -240,6 +245,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
         // The branch releases come from and merge into (learned from the repository when not set).
+        // On call: developers may also authorize risky commands and unblock the project.
+        oncall: z.boolean().optional(),
         // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
         github: z.object({ enabled: z.boolean() }).optional(),
         baseBranch: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-")).optional(),
@@ -301,6 +308,35 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       if (e instanceof GitError) return reply.code(409).send({ error: "As mudanças ainda não existem no repositório." });
       throw e;
     }
+  });
+
+  /** A person steers one task: try again with a note, done by hand, skip, edit or put first. */
+  app.post<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/action`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    const body = z
+      .object({
+        action: z.enum(["retry", "done", "skip", "edit", "prioritize"]),
+        note: z.string().max(20_000).optional(),
+        title: z.string().trim().min(3).max(300).optional(),
+        description: z.string().max(8000).optional(),
+        acceptance: z.array(z.string().trim().min(1).max(1000)).max(30).optional(),
+      })
+      .safeParse(req.body);
+    if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
+    if (!(await run(reply, () => engine.taskAction(req.params.projectId, req.params.key, req.user!.id, body.data)))) return;
+    return { ok: true };
+  });
+
+  /** A person edits a document by hand (a new version). */
+  app.put<{ Params: { projectId: string; kind: string } }>(`${P}/artifacts/:kind`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "edit_specs"))) return;
+    const kind = DocKind.safeParse(req.params.kind);
+    const body = z.object({ title: z.string().max(200).optional(), content: z.string().trim().min(1).max(400_000) }).safeParse(req.body);
+    if (!kind.success || kind.data === "plan") return reply.code(404).send({ error: "documento não encontrado" });
+    if (!body.success) return reply.code(400).send({ error: "o documento não pode ficar vazio" });
+    let version = 0;
+    if (!(await run(reply, async () => (version = await engine.editDoc(req.params.projectId, kind.data, req.user!.id, body.data))))) return;
+    return { version };
   });
 
   /** The release's pull request as GitHub sees it now: state, checks and review. */
@@ -394,7 +430,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
   });
 
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
-    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!(await guard(req as Req, reply, "resume"))) return;
     if (!(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });

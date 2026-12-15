@@ -12,7 +12,7 @@
 import type { AnthropicCredentials } from "./anthropic-credential.js";
 import type { SessionUser } from "./app.js";
 import type { Db } from "./db/db.js";
-import { canProject, type ProjectRole } from "./permissions.js";
+import { canProject, policyOf, type ProjectRole } from "./permissions.js";
 import type { Relay } from "./relay.js";
 import type { Updater } from "./update/updater.js";
 
@@ -70,7 +70,7 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     if (!canProject(user.isAdmin, p.my_roles, "view")) continue;
     const ref = { projectId: p.id, projectKey: p.key, projectName: p.name };
     const r = await db.tx(p.id, async (c) => {
-      const head = (await c.query("SELECT engine, engine_note AS note FROM projects WHERE id = $1", [p.id])).rows[0];
+      const head = (await c.query("SELECT engine, engine_note AS note, settings FROM projects WHERE id = $1", [p.id])).rows[0];
       const cp = (await c.query("SELECT id, kind, stage, created_at FROM checkpoints WHERE project_id = $1 AND status = 'open' ORDER BY created_at DESC LIMIT 1", [p.id])).rows[0] ?? null;
       const asks = (
         await c.query(
@@ -110,9 +110,12 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
         out.push({ key: `decision:${r.cp.id}`, type: "decision", severity: "important", pending: true, at: iso(r.cp.created_at), ...ref, data: { checkpointKind: r.cp.kind, stage: r.cp.stage } });
       }
     }
-    const mayAct = user.isAdmin || p.my_roles.some((x) => x === "product_owner" || x === "developer");
-    if (mayAct) {
+    // Only what this person may act on: questions, tool permissions (authorize_sensitive) and unblocking (resume).
+    const policy = policyOf(r.head.settings);
+    const may = (action: "answer_questions" | "authorize_sensitive" | "resume") => canProject(user.isAdmin, p.my_roles, action, policy);
+    {
       for (const a of r.asks) {
+        if (!may(a.kind === "permission" ? "authorize_sensitive" : "answer_questions")) continue;
         out.push({
           key: `ask:${a.step_id}:${a.kind}:${iso(a.created_at)}`,
           type: a.kind === "permission" ? "permission" : "question",
@@ -125,7 +128,7 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     if (r.head.engine === "blocked") {
       const ev = r.events.find((e) => e.action === "lifecycle.blocked");
       blockedEventId = ev ? String(ev.id) : null;
-      if (mayAct) {
+      if (may("resume")) {
         out.push({
           key: `blocked:${p.id}:${blockedEventId ?? "now"}`, type: "blocked", severity: "important", pending: true,
           at: iso(ev ? ev.at : new Date()), ...ref, data: { note: r.head.note ?? null },

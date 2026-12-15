@@ -5,7 +5,7 @@
 const STATUS = { pending: "a fazer", running: "em andamento", waiting: "aguardando você", done: "feito", skipped: "não se aplica", failed: "falhou" };
 const PHASES = { conception: "Concepção", planning: "Planejamento", construction: "Construção", stable: "Estável" };
 const ENGINE = { idle: "não iniciado", running: "trabalhando", waiting: "aguardando decisão", blocked: "bloqueado", done: "concluído" };
-const TASK = { todo: "a fazer", doing: "em andamento", review: "em revisão", done: "feita", blocked: "bloqueada" };
+const TASK = { todo: "a fazer", doing: "em andamento", review: "em revisão", done: "feita", blocked: "bloqueada", skipped: "pulada" };
 const MS = { planned: "planejado", active: "em construção", qa: "no gate", closed: "fechado" };
 const REL = { planned: "planejada", building: "em construção", reviewing: "em revisão", awaiting_approval: "aguardando aprovação", finalizing: "publicando", released: "publicada" };
 const CLASS = { expedite: "expedite (hotfix)", current: "current (marco atual)", standard: "standard (manutenção)", intangible: "intangible (polimento)", change: "change (mudança de escopo)" };
@@ -266,6 +266,8 @@ async function api(method, path, body) {
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
 const myRoles = () => (state.project && state.project.myRoles) || [];
 const canManage = () => isAdmin() || myRoles().includes("product_owner");
+/** What the server says this person may do in the open project (roles, plus the on-call switch). */
+const can = (action) => isAdmin() || ((state.project && state.project.myActions) || []).includes(action);
 const canRunSteps = () => isAdmin() || myRoles().some((r) => r === "developer" || r === "product_owner");
 const canReport = () => isAdmin() || myRoles().some((r) => r !== "viewer");
 const initials = (n) => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0].toUpperCase()).join("");
@@ -327,6 +329,8 @@ async function route() {
   if (!state.me) return;
   const r = parseRoute();
   const prev = state.route; state.route = r;
+  // A dialog belongs to the page it opened on.
+  for (const d of document.querySelectorAll("dialog[open]")) if (d.id !== "confirmDialog") d.close();
   for (const a of document.querySelectorAll("[data-nav]")) {
     const on = a.dataset.nav === (r.page === "project" ? "projects" : r.settings ? "settings" : r.page);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -898,6 +902,12 @@ async function openProject(id) {
   focusMain();
 }
 
+/** The project's own record again (roles and what this person may do change with the settings). */
+async function reloadProjectHeader() {
+  if (!state.project) return;
+  try { state.project = await api("GET", `/api/projects/${state.project.id}`); scheduleRender(); } catch { /* the next full load fixes it */ }
+}
+
 async function refreshLifecycle() {
   if (!state.project) return;
   const pid = state.project.id;
@@ -960,11 +970,11 @@ function renderProject(keepScroll) {
 // The one primary action of the project page, top right (sticky at the bottom on phones).
 function primaryAction(l) {
   const pid = state.project.id, pr = l.project;
-  if (pr.engine === "blocked" && canManage()) {
+  if (pr.engine === "blocked" && can("resume")) {
     const b = btn("Continuar", () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }, "Projeto retomado."), { variant: "primary", ic: "play" });
     b.classList.add("sticky-mobile"); return b;
   }
-  if (l.openCheckpoint) {
+  if (l.openCheckpoint && canDecide(l.openCheckpoint)) {
     const go = (e) => {
       e.preventDefault();
       const focus = () => { const t = $("decisao"); if (t) { t.scrollIntoView({ behavior: "smooth", block: "start" }); t.focus({ preventScroll: true }); } };
@@ -975,9 +985,13 @@ function primaryAction(l) {
   return null;
 }
 
+/** Who may answer an ask: questions need answer_questions; tool permissions need authorize_sensitive. */
+const canAnswer = (ask) => can(ask.kind === "permission" ? "authorize_sensitive" : "answer_questions");
+const canDecide = (cp) => can(cp.kind === "release" ? "approve_release" : "confirm_checkpoints");
+/** Only what this person can act on. */
 function pendingCount(l) {
-  let n = l.openCheckpoint ? 1 : 0;
-  for (const s of state.steps.values()) n += s.asks.filter((a) => !a.answered).length;
+  let n = l.openCheckpoint && canDecide(l.openCheckpoint) ? 1 : 0;
+  for (const s of state.steps.values()) n += s.asks.filter((a) => !a.answered && canAnswer(a)).length;
   return n;
 }
 function attentionSummary(l) {
@@ -998,8 +1012,8 @@ function renderAttention(l) {
       h("span", { class: "alert-title", text: "O projeto está bloqueado" }),
       h("span", { class: "small", text: l.project.engine_note || "Um passo falhou." }),
       credentialFix(l.project.engine_note),
-      h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (canManage() ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
-        : canManage() ? "Corrija a causa (agente offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
+      h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (can("resume") ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
+        : can("resume") ? "Corrija a causa (agente offline, conflito, comando) e clique em Continuar." : "Um Product Owner ou administrador precisa clicar em Continuar." }))));
   }
   if (l.openCheckpoint) items.push(renderCheckpoint(pid, l.openCheckpoint));
   for (const s of state.steps.values()) for (const ask of s.asks.filter((a) => !a.answered)) items.push(renderAsk(s, ask));
@@ -1009,7 +1023,7 @@ function renderAttention(l) {
 function renderCheckpoint(pid, cp) {
   const title = { confirm: "Sua confirmação", rounds_exhausted: "As rodadas de revisão acabaram: decida", release: "Aprovação da release" }[cp.kind] || "Decisão pendente";
   const who = cp.kind === "release" ? "approver" : "product_owner";
-  const allowed = isAdmin() || myRoles().includes(who);
+  const allowed = canDecide(cp);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title }), h("span", { class: "grow" }), h("span", { class: "badge badge-muted", text: `Decide: ${ROLES[who]}` })),
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
@@ -1084,11 +1098,14 @@ function renderAsk(step, ask) {
     const what = ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`;
     const c = card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("shield"), h("h2", { text: title })),
       codeBlock(what, { copy: false }));
+    if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." })); return c; }
     const allow = btn("Permitir", () => send(allow, {}, true), { variant: "primary", ic: "check" });
     const deny = btn("Negar", () => send(deny, {}, false), { variant: "secondary", ic: "x" });
     c.append(h("div", { class: "btn-group" }, allow, deny));
     return c;
   }
+  if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
+    h("p", { class: "small muted", text: "Aguardando resposta de quem participa do projeto." }));
   const answers = {};
   const qs = ask.questions.map((q) => {
     // One choice shows a radio dot; several choices (multiSelect) show checkboxes. The mark fills when chosen, so the state is never only a tint.
@@ -1119,7 +1136,7 @@ const BOARD_COLS = [
   { id: "todo", label: "A fazer", match: (t) => t.status === "todo" || t.status === "blocked" },
   { id: "doing", label: "Fazendo", match: (t) => t.status === "doing" },
   { id: "review", label: "Em revisão", match: (t) => t.status === "review" },
-  { id: "done", label: "Pronto", match: (t) => t.status === "done" },
+  { id: "done", label: "Pronto", match: (t) => t.status === "done" || t.status === "skipped" },
 ];
 function constructionMoment(rel, ms, tasks, l) {
   if (!rel) return null;
@@ -1143,14 +1160,15 @@ function taskDialog(t, l) {
     ["Classe · estimativa", h("span", { text: `${t.class} · ${t.estimate || "–"}` })],
     (t.dependsOn || []).length ? ["Depende de", h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
-    t.blockedReason ? ["Por que parou", h("span", { text: t.blockedReason })] : null,
+    t.blockedReason ? ["Por que parou", h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
+      humanFailure(t.blockedReason) !== t.blockedReason ? disclosure("Detalhes", codeBlock(t.blockedReason, { copy: true })) : null)] : null,
   ].filter(Boolean);
   const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: "Critérios de aceite" }),
     h("ul", { class: "md" }, ...t.acceptance.map((a) => h("li", {}, mdInline(typeof a === "string" ? a : a.text || a.criterion || JSON.stringify(a)))))) : null;
   const close = btn("Fechar", () => d.close(), { variant: "secondary" });
   d.replaceChildren(h("div", { class: "dialog-body" },
     h("div", {}, h("span", { class: "xs muted mono", text: t.key }), h("h2", { id: "taskDialogTitle", text: t.title })),
-    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc, taskControls(t, d)),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
       t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null, close));
   d.showModal(); close.focus();
@@ -1238,6 +1256,45 @@ function taskChanges(t) {
 }
 function releaseChanges(rel) {
   changesDialog({ eyebrow: `Release ${rel.seq}`, title: `Mudanças da release: ${rel.title}`, load: () => api("GET", `/api/projects/${state.project.id}/releases/${rel.id}/changes`) });
+}
+/** A failure in one sentence a person can act on; the raw text stays for the details. */
+function humanFailure(raw) {
+  const r = String(raw || "");
+  if (/conflito|CONFLICT/i.test(r)) return "As mudanças desta tarefa conflitam com o que outra tarefa já integrou.";
+  if (/tempo esgotado|timed? ?out/i.test(r)) return "O passo passou do tempo limite.";
+  if (/permiss[aã]o negada|denied/i.test(r)) return "Uma pessoa negou uma permissão que a tarefa pedia.";
+  if (/offline|desconectad|não voltou/i.test(r)) return "O agente ficou desconectado no meio do passo.";
+  if (/resultado fora do formato|invalid input|Invalid option|expected/i.test(r)) return "O Claude devolveu um resultado fora do formato esperado. Tentar de novo costuma resolver.";
+  if (/credencial|credential|401|oauth/i.test(r)) return "A credencial do Claude falhou.";
+  return r.length > 200 ? `${r.slice(0, 200)}…` : r;
+}
+/** What a person can do with an open task: try again with a note, finish or skip it, edit it, put it first. */
+function taskControls(t, d) {
+  if (!can("run_steps") || !(t.status === "todo" || t.status === "blocked") || t.releaseStatus === "released") return null;
+  const pid = state.project.id;
+  const note = h("textarea", { class: "textarea", rows: 2 });
+  const run = (b, action, extra, msg) => act(b, async () => {
+    await api("POST", `/api/projects/${pid}/tasks/${t.key}/action`, { action, ...(note.value.trim() ? { note: note.value } : {}), ...extra });
+    d.close(); await refreshLifecycle();
+  }, msg);
+  const retry = btn("Tentar de novo", () => run(retry, "retry", {}, `${t.key} volta para a fila.`), { variant: "primary", ic: "refresh" });
+  const done = btn("Já fiz à mão", () => run(done, "done", {}, `${t.key} marcada como feita.`), { variant: "secondary", ic: "check" });
+  const skip = btn("Pular", () => run(skip, "skip", {}, `${t.key} pulada.`), { variant: "ghost" });
+  const first = btn("Fazer primeiro", () => run(first, "prioritize", {}, `${t.key} vai primeiro.`), { variant: "ghost" });
+  const edit = btn("Editar", () => {
+    const title = h("input", { class: "input", value: t.title });
+    const desc = h("textarea", { class: "textarea", rows: 5 });
+    desc.value = t.description || "";
+    const save = btn("Salvar", () => act(save, async () => {
+      await api("POST", `/api/projects/${pid}/tasks/${t.key}/action`, { action: "edit", title: title.value, description: desc.value });
+      d.close(); await refreshLifecycle();
+    }, `${t.key} salva.`), { variant: "primary" });
+    box.replaceChildren(field("Título", title), field("Descrição", desc), h("div", { class: "btn-group" }, save));
+  }, { variant: "ghost" });
+  const box = h("div", { class: "stack-sm" },
+    field(t.status === "blocked" ? "Nota para a próxima tentativa (opcional)" : "Nota (opcional)", note),
+    h("div", { class: "btn-group" }, t.status === "blocked" ? retry : first, done, skip, edit));
+  return box;
 }
 function boardCard(t, l) {
   const blocked = t.status === "blocked";
@@ -1331,13 +1388,13 @@ function startFormFor(pid, ws, ask = false) {
   const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
   const sync = () => {
-    const takeOver = mode === "existing";
+    const takeOver = mode === "existing" || mode === "operate";
     idea.required = !takeOver;
     idea.minLength = takeOver ? 0 : 10;
-    ideaField.replaceChildren(takeOver
-      ? field("O que você quer mudar (opcional)", idea)
+    ideaField.replaceChildren(mode === "operate" ? h("span")
+      : takeOver ? field("O que você quer mudar (opcional)", idea)
       : field("Ideia da aplicação", idea, "O problema, quem usa e o que a aplicação precisa fazer."));
-    submit.lastChild.textContent = takeOver ? "Assumir o projeto" : "Iniciar concepção";
+    submit.lastChild.textContent = mode === "operate" ? "Começar a manutenção" : takeOver ? "Assumir o projeto" : "Iniciar concepção";
     for (const o of options) o.setAttribute("aria-checked", String(o.dataset.mode === mode));
   };
   const choice = (m, label, desc) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": "false", "data-mode": m, onclick: () => { mode = m; sync(); } },
@@ -1345,6 +1402,7 @@ function startFormFor(pid, ws, ask = false) {
     h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc })));
   const options = choose ? [
     choice("existing", existing ? "Assumir o projeto existente (Recomendado)" : "Assumir o projeto existente", "O Claude estuda o código antes de perguntar."),
+    choice("operate", "Só manutenção", "Issues e hotfixes, sem PRD nem plano."),
     choice("idea", "Começar pela ideia", "Como um projeto novo."),
   ] : [];
   sync();
@@ -1354,7 +1412,7 @@ function startFormFor(pid, ws, ask = false) {
   form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
     const body = { idea: idea.value, presence: presence.value, preset: preset.value, mode };
-    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "existing" ? "Projeto assumido: o Claude vai estudar o código." : "Concepção iniciada.");
+    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? "Pronto: o Claude estuda o código e você já pode abrir issues." : mode === "existing" ? "Projeto assumido: o Claude vai estudar o código." : "Concepção iniciada.");
   } }, cardHead(existing ? "Esta pasta já tem um projeto" : choose ? "Como você quer começar?" : "Comece pela ideia", takeOverLink),
     choose ? null : h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
@@ -1416,7 +1474,16 @@ function tabOverview(l) {
       list.append(h("li", { style: "display:block" }, disclosure(h("span", { class: "row grow" }, icon("file"), h("strong", { text: DOCS[a.kind] || a.kind }), h("span", { class: "badge badge-muted", text: `v${a.version}` }), a.title ? h("span", { class: "small muted", text: a.title }) : null),
         body, { onopen: async (box) => {
           if (box.dataset.loaded) return; box.replaceChildren(skeleton(4));
-          try { const d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); box.dataset.loaded = "1"; box.replaceChildren(mdView(d.content)); }
+          try {
+            const d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); box.dataset.loaded = "1";
+            const edit = can("edit_specs") && a.kind !== "plan" ? btn("Editar", () => {
+              const ta = h("textarea", { class: "textarea mono", rows: 18 }); ta.value = d.content;
+              const save = btn("Salvar nova versão", () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, "Documento salvo."), { variant: "primary" });
+              box.replaceChildren(ta, h("div", { class: "btn-group" }, save, btn("Cancelar", () => box.replaceChildren(mdView(d.content), h("div", {}, edit)), { variant: "ghost" })));
+              ta.focus();
+            }, { size: "sm" }) : null;
+            box.replaceChildren(mdView(d.content), edit ? h("div", {}, edit) : null);
+          }
           catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
         } })));
     }
@@ -2421,13 +2488,15 @@ function tabSettings(l) {
   const build = h("input", { class: "input mono", placeholder: "pnpm build", value: (st.commands && st.commands.build) || "" });
   const test = h("input", { class: "input mono", placeholder: "pnpm test", value: (st.commands && st.commands.test) || "" });
   const deploy = h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
+  const oncall = h("input", { type: "checkbox", checked: !!st.oncall });
   const save = btn("Salvar construção", null, { variant: "primary", type: "submit" });
   out.push(h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked } }); await refreshLifecycle(); }, "Configuração salva.");
+    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked }, oncall: oncall.checked }); await refreshLifecycle(); await reloadProjectHeader(); }, "Configuração salva.");
   } }, cardHead("Construção"),
     h("div", { class: "form-grid" }, field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
+    h("label", { class: "check" }, oncall, "Plantão: desenvolvedores também autorizam comandos e clicam em Continuar"),
     h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),
     codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`),
     h("div", {}, save)));

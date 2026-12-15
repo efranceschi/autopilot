@@ -5,7 +5,7 @@ import { requireAdmin, requireUser, type AppContext, type SessionUser } from "..
 import { EngineError } from "../lifecycle/engine.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
-import { canAdmin, canProject, type ProjectAction, type ProjectRole } from "../permissions.js";
+import { canAdmin, canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
@@ -30,14 +30,16 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
     return null;
   }
   const r = await db.tx(projectId, async (c) => {
-    const p = (await c.query("SELECT id, key, name, description, created_at, archived_at FROM projects WHERE id = $1", [projectId])).rows[0];
-    return p ? { project: p, roles: await rolesIn(c, projectId, req.user.id) } : null;
+    const p = (await c.query("SELECT id, key, name, description, created_at, archived_at, settings FROM projects WHERE id = $1", [projectId])).rows[0];
+    if (!p) return null;
+    const { settings, ...project } = p;
+    return { project, roles: await rolesIn(c, projectId, req.user.id), policy: policyOf(settings) };
   });
   if (!r || !canProject(req.user.isAdmin, r.roles, "view")) {
     void reply.code(404).send({ error: "projeto não encontrado" });
     return null;
   }
-  if (!canProject(req.user.isAdmin, r.roles, action)) {
+  if (!canProject(req.user.isAdmin, r.roles, action, r.policy)) {
     void reply.code(403).send({ error: "sem permissão" });
     return null;
   }
@@ -109,7 +111,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     if (!requireUser(req, reply)) return;
     const r = await access(req, reply, req.params.projectId, "view");
     if (!r) return;
-    return { ...r.project, myRoles: r.roles };
+    return { ...r.project, myRoles: r.roles, myActions: projectActions(req.user.isAdmin, r.roles, r.policy) };
   });
 
   /** Deletes a project and all its records. The code in the agents' folders stays. */
