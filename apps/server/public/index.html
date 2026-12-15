@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Pilot · spike</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; }
+  section { border: 1px solid #8884; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 0; }
+  code, pre { font-family: ui-monospace, monospace; }
+  pre { white-space: pre-wrap; background: #8881; padding: .5rem; border-radius: 6px; max-height: 320px; overflow: auto; }
+  .muted { opacity: .7; } .online { color: #2a7; } .offline { color: #c44; }
+  .ask { border-left: 3px solid #c80; padding-left: .75rem; margin: .5rem 0; }
+  button { margin: .2rem .3rem .2rem 0; }
+  textarea { width: 100%; min-height: 4rem; }
+</style>
+</head>
+<body>
+<h1>Auto Pilot · fase 0</h1>
+<p class="muted">Spike de execução remota: parear uma máquina, enviar um passo e responder às perguntas do Claude por aqui.</p>
+
+<section>
+  <h2>Máquinas</h2>
+  <button id="newCode">Gerar código de pareamento</button>
+  <p id="codeOut"></p>
+  <ul id="agents"></ul>
+</section>
+
+<section>
+  <h2>Novo passo</h2>
+  <label>Máquina <select id="agentSel"></select></label>
+  <label>Tipo <select id="typeSel"><option value="write_prd">write_prd</option><option value="echo">echo</option></select></label>
+  <p><textarea id="desc" placeholder="Descreva a aplicação (entrada do passo)"></textarea></p>
+  <button id="send">Enviar passo</button> <span id="sendOut" class="muted"></span>
+</section>
+
+<section>
+  <h2>Passos</h2>
+  <div id="steps"></div>
+</section>
+
+<script>
+const token = new URLSearchParams(location.search).get("token") || "";
+const api = (path, body) => fetch(path, {
+  method: body ? "POST" : "GET",
+  headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) },
+  body: body ? JSON.stringify(body) : undefined,
+}).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; });
+
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
+const agents = new Map(); const steps = new Map();
+
+function renderAgents() {
+  const ul = document.getElementById("agents"); ul.replaceChildren();
+  const sel = document.getElementById("agentSel"); const cur = sel.value; sel.replaceChildren();
+  for (const a of agents.values()) {
+    ul.append(el("li", {}, el("strong", { textContent: a.hostname }), " ",
+      el("span", { className: a.online ? "online" : "offline", textContent: a.online ? "online" : "offline" }),
+      el("span", { className: "muted", textContent: ` · ${a.agentId}` })));
+    sel.append(el("option", { value: a.agentId, textContent: a.hostname }));
+  }
+  if (cur) sel.value = cur;
+}
+
+function renderSteps() {
+  const box = document.getElementById("steps"); box.replaceChildren();
+  for (const s of [...steps.values()].sort((a, b) => b.createdAt - a.createdAt)) {
+    const card = el("section");
+    card.append(el("h2", { textContent: `${s.type} · ${s.state}` }), el("div", { className: "muted", textContent: s.stepId }));
+    for (const ask of s.asks.filter(a => !a.answered)) card.append(renderAsk(s, ask));
+    const log = s.events.map(e => `[${e.kind}] ${e.text}`).join("\n");
+    if (log) card.append(el("pre", { textContent: log }));
+    if (s.output !== undefined) card.append(el("h3", { textContent: "Saída" }), el("pre", { textContent: typeof s.output === "string" ? s.output : JSON.stringify(s.output, null, 2) }));
+    if (s.error) card.append(el("pre", { textContent: "Erro: " + s.error }));
+    box.append(card);
+  }
+}
+
+function renderAsk(step, ask) {
+  const div = el("div", { className: "ask" });
+  if (ask.kind === "permission") {
+    div.append(el("p", { textContent: `Permissão: ${ask.tool} ${ask.detail || ""}` }),
+      el("button", { textContent: "Permitir", onclick: () => answer(step, ask, {}, true) }),
+      el("button", { textContent: "Negar", onclick: () => answer(step, ask, {}, false) }));
+    return div;
+  }
+  const answers = {};
+  for (const q of ask.questions) {
+    const p = el("p", {}, el("strong", { textContent: q.question }));
+    const chosen = el("span", { className: "muted" });
+    for (const o of q.options) p.append(el("br"), el("button", { textContent: o.label, title: o.description,
+      onclick: () => { answers[q.question] = o.label; chosen.textContent = " → " + o.label; } }), el("span", { className: "muted", textContent: o.description }));
+    const free = el("input", { placeholder: "ou responda com suas palavras", oninput: e => { answers[q.question] = e.target.value; } });
+    p.append(el("br"), free, chosen);
+    div.append(p);
+  }
+  div.append(el("button", { textContent: "Enviar respostas", onclick: () => answer(step, ask, answers) }));
+  return div;
+}
+
+async function answer(step, ask, answers, allow) {
+  try { const s = await api(`/api/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow }); steps.set(s.stepId, s); renderSteps(); }
+  catch (e) { alertBox(e.message); }
+}
+function alertBox(msg) { document.getElementById("sendOut").textContent = msg; }
+
+document.getElementById("newCode").onclick = async () => {
+  const c = await api("/api/pairing-codes", {});
+  document.getElementById("codeOut").replaceChildren("Na máquina, rode: ",
+    el("code", { textContent: `autopilot-agent pair ${location.origin} ${c.code}` }),
+    el("span", { className: "muted", textContent: " (vale 10 minutos, uso único)" }));
+};
+document.getElementById("send").onclick = async () => {
+  try {
+    const s = await api("/api/steps", { agentId: document.getElementById("agentSel").value, type: document.getElementById("typeSel").value,
+      input: { description: document.getElementById("desc").value } });
+    steps.set(s.stepId, s); renderSteps(); alertBox("enviado");
+  } catch (e) { alertBox(e.message); }
+};
+
+async function load() {
+  for (const a of await api("/api/agents")) agents.set(a.agentId, a);
+  for (const s of await api("/api/steps")) steps.set(s.stepId, s);
+  renderAgents(); renderSteps();
+  const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui?token=${encodeURIComponent(token)}`);
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "agent") { agents.set(m.data.agentId, m.data); renderAgents(); }
+    if (m.type === "step") { steps.set(m.data.stepId, m.data); renderSteps(); }
+    if (m.type === "step.event") { const s = steps.get(m.data.stepId); if (s && !s.events.some(e => e.seq === m.data.seq)) { s.events.push(m.data); renderSteps(); } }
+  };
+  ws.onclose = () => setTimeout(load, 2000);
+}
+load().catch(e => alertBox("Falha ao carregar: " + e.message + " (abra com ?token=...)"));
+</script>
+</body>
+</html>
