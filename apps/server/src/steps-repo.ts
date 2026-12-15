@@ -1,0 +1,55 @@
+import type { Client } from "./db/db.js";
+
+export const FINAL_STATES = ["succeeded", "failed", "cancelled"];
+
+/** A step as the API and the web page see it. Caller must be inside the step's org. */
+export async function loadStep(c: Client, stepId: string) {
+  const s = (
+    await c.query(
+      `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.attempt, s.input, s.state,
+              s.output, s.error, s.usage, s.created_by, s.created_at, s.finished_at
+         FROM steps s JOIN projects p ON p.id = s.project_id WHERE s.id = $1`,
+      [stepId],
+    )
+  ).rows[0];
+  if (!s) return null;
+  const events = (await c.query("SELECT seq, kind, text, at FROM step_events WHERE step_id = $1 ORDER BY seq", [stepId])).rows;
+  const asks = (
+    await c.query(
+      `SELECT ask_id AS "askId", kind, payload, answer, answered_by AS "answeredBy", answered_at IS NOT NULL AS answered
+         FROM step_asks WHERE step_id = $1 ORDER BY created_at`,
+      [stepId],
+    )
+  ).rows.map((a) => ({ ...a, questions: a.payload.questions ?? [], tool: a.payload.tool, detail: a.payload.detail }));
+  return {
+    stepId: s.id as string,
+    projectId: s.project_id as string,
+    projectKey: s.project_key as string,
+    machineId: s.machine_id as string,
+    type: s.type as string,
+    attempt: s.attempt as number,
+    input: s.input,
+    state: s.state as string,
+    output: s.output ?? undefined,
+    error: s.error ?? undefined,
+    usage: s.usage ?? undefined,
+    createdBy: s.created_by,
+    createdAt: s.created_at,
+    finishedAt: s.finished_at,
+    events,
+    asks,
+  };
+}
+export type PublicStep = NonNullable<Awaited<ReturnType<typeof loadStep>>>;
+
+export async function audit(
+  c: Client,
+  orgId: string,
+  action: string,
+  opts: { userId?: string | null; machineId?: string | null; target?: string; detail?: Record<string, unknown> } = {},
+) {
+  await c.query(
+    "INSERT INTO audit_log(org_id, actor_user_id, actor_machine_id, action, target, detail) VALUES ($1,$2,$3,$4,$5,$6)",
+    [orgId, opts.userId ?? null, opts.machineId ?? null, action, opts.target ?? null, JSON.stringify(opts.detail ?? {})],
+  );
+}
