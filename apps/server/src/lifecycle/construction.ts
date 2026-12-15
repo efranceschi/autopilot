@@ -24,8 +24,19 @@ export interface ConstructionProject {
   presence: "supervised" | "unattended";
   quality_preset: Preset;
   language: string;
-  settings: { parallel?: number; commands?: { build?: string; test?: string }; deploy?: { enabled?: boolean } };
+  settings: ProjectSettings;
 }
+
+export interface ProjectSettings {
+  parallel?: number;
+  commands?: { build?: string; test?: string };
+  deploy?: { enabled?: boolean };
+  /** The branch releases come from and merge into; learned from the repository on the first task. */
+  baseBranch?: string;
+}
+
+/** The base branch for step inputs, when the project knows it (the agent detects it otherwise). */
+const baseOf = (p: ConstructionProject) => (p.settings.baseBranch ? { baseBranch: p.settings.baseBranch } : {});
 
 /** What the engine gives this module. */
 export interface Host {
@@ -89,7 +100,7 @@ export class Construction {
           stage === "release_review"
             ? await this.releaseReviewInput(c, p, release, branch)
             : stage === "finalize_release"
-              ? { releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" }
+              ? { ...baseOf(p), releaseBranch: branch, version: release.version, notes: release.review_markdown ?? "" }
               : { version: release.version, tag: release.tag, ...(previousTag ? { previousTag } : {}) };
         return this.started(await this.host.createStep(c, p.id, stage, stage, input, { releaseId: release.id }));
       }
@@ -119,6 +130,7 @@ export class Construction {
       const input = {
         language: p.language,
         autoAnswer: true,
+        ...baseOf(p),
         releaseBranch: branch,
         ...(ms.base_commit ? { baseCommit: ms.base_commit } : {}),
         milestone: { ...milestone, exit_check: ms.exit_check },
@@ -146,6 +158,7 @@ export class Construction {
       const input = {
         language: p.language,
         autoAnswer: p.presence === "unattended",
+        ...baseOf(p),
         releaseBranch: branch,
         milestone,
         task: { key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind, findings: t.origin?.findings ?? [] },
@@ -188,7 +201,13 @@ export class Construction {
           return true;
         }
         const o = parse(ImplementOutput, s.output);
-        await c.query("UPDATE tasks SET status = 'done', commit = $2, summary = $3, done_at = now() WHERE id = $1", [s.stage_meta.taskId, o.commit ?? null, o.summary]);
+        await c.query("UPDATE tasks SET status = 'done', commit = $2, summary = $3, files = $4, diff = $5, done_at = now() WHERE id = $1", [
+          s.stage_meta.taskId, o.commit ?? null, o.summary, JSON.stringify(o.files ?? []), o.diff ?? null,
+        ]);
+        if (o.baseBranch && !p.settings.baseBranch) {
+          await c.query("UPDATE projects SET settings = settings || jsonb_build_object('baseBranch', $2::text) WHERE id = $1", [p.id, o.baseBranch]);
+          p.settings.baseBranch = o.baseBranch;
+        }
         await audit(c, p.id, "task.done", { target: s.stage_meta.taskId, detail: { key: s.stage_meta.key, commit: o.commit } });
         return true;
       }
@@ -385,6 +404,55 @@ export class Construction {
     await audit(c, projectId, "release.released", { target: releaseId, detail: { tag } });
   }
 
+  /**
+   * A person asks for a change to a built task (from its diff): a fix task in
+   * the milestone being built of the same release, or in a new "Ajustes"
+   * milestone when the release already left construction for its review.
+   * Returns the new task's key, or a reason it cannot be done.
+   */
+  async adjust(c: Client, projectId: string, key: string, note: string, userId: string): Promise<{ key: string } | { error: string }> {
+    const t = (
+      await c.query(
+        `SELECT t.id, t.key, t.title, t.status, t.milestone_id, m.release_id, r.status AS release_status, r.seq AS release_seq
+           FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+          WHERE t.project_id = $1 AND t.key = $2`,
+        [projectId, key],
+      )
+    ).rows[0];
+    if (!t) return { error: "tarefa não encontrada" };
+    if (t.release_status === "released") return { error: "Essa release já foi publicada: abra uma issue." };
+    if (!["building", "reviewing"].includes(t.release_status)) return { error: "A release espera aprovação: peça as mudanças ao rejeitá-la." };
+    let ms = (
+      await c.query(
+        `SELECT id FROM milestones WHERE release_id = $1 AND status IN ('active', 'planned')
+          ORDER BY (id = $2) DESC, (status = 'active') DESC, seq LIMIT 1`,
+        [t.release_id, t.milestone_id],
+      )
+    ).rows[0]?.id as string | undefined;
+    if (!ms) {
+      const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM milestones WHERE release_id = $1", [t.release_id])).rows[0].n as number;
+      ms = (
+        await c.query(
+          `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check, kind)
+           VALUES ($1,$2,$3,$4,$5,$6,'fixes') RETURNING id`,
+          [projectId, t.release_id, seq, `Ajustes da release R${t.release_seq}`, "Atender aos ajustes pedidos na revisão do código", "Os ajustes pedidos estão feitos e testados"],
+        )
+      ).rows[0].id as string;
+      // A release review under way is for code that is about to change: it is dropped (its result will be stale).
+      await c.query("UPDATE releases SET status = 'building' WHERE id = $1", [t.release_id]);
+    }
+    const first = note.trim().split("\n")[0]!.slice(0, 120);
+    const id = await insertTask(c, projectId, ms, {
+      title: `Ajuste em ${t.key}: ${first}`,
+      description: `Ajuste pedido na revisão das mudanças da tarefa ${t.key} (${t.title}):\n\n${note.trim()}`,
+      kind: "fix",
+      origin: { adjust: t.key },
+    });
+    const newKey = (await c.query("SELECT key FROM tasks WHERE id = $1", [id])).rows[0].key as string;
+    await audit(c, projectId, "task.adjust_requested", { userId, target: id, detail: { of: t.key, key: newKey } });
+    return { key: newKey };
+  }
+
   /** Blocked tasks of the open milestone get another try. */
   async resume(c: Client, projectId: string) {
     await c.query("UPDATE tasks SET status = 'todo' WHERE project_id = $1 AND status = 'blocked'", [projectId]);
@@ -483,6 +551,7 @@ export class Construction {
     return {
       language: p.language,
       autoAnswer: true,
+      ...baseOf(p),
       releaseBranch: branch,
       release: { seq: release.seq, title: release.title, goal: release.goal, kind: release.kind },
       milestones: ms.map((m) => ({ label: m.label ?? "", title: m.title, gate: m.gate ?? "" })),

@@ -1,7 +1,7 @@
 /**
  * Executors for construction: implement a task in its own worktree and merge
  * it into the release branch; run a milestone's QA gate; write the release
- * review; publish an approved release (merge into main and tag).
+ * review; publish an approved release (merge into the base branch and tag).
  *
  * Claude does the creative part (code, tests, review); everything git is decided
  * here, on the server, and runs on the machine as plain git commands, so a run
@@ -19,7 +19,24 @@ import {
 } from "@auto-pilot/protocol";
 import type { z } from "zod";
 import type { Executor, StepContext } from "./executor.js";
-import { addWorktree, changedFiles, commitPending, ensureBranch, ensureRepo, git, head, mergeInto, removeWorktree, withLock, worktreeDir } from "./git.js";
+import {
+  addWorktree,
+  changedFiles,
+  commitDocs,
+  commitWorktree,
+  currentBranch,
+  diff,
+  dirtyFiles,
+  ensureBranch,
+  ensureRepo,
+  git,
+  head,
+  mergeInto,
+  removeWorktree,
+  withLock,
+  worktreeDir,
+} from "./git.js";
+import { MAX_DIFF } from "@auto-pilot/protocol";
 import { LANGUAGE, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 
 type Runner = typeof runClaude;
@@ -41,11 +58,12 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     const ws = ctx.cwd;
     const { task } = input;
     const branch = `task/${task.key}`;
-    const dir = await withLock(ctx, ws, async () => {
-      await ensureRepo(ctx, ws);
-      await commitPending(ctx, ws, "Documentos do projeto (Auto Pilot)");
-      await ensureBranch(ctx, ws, input.releaseBranch);
-      return addWorktree(ctx, ws, task.key, input.releaseBranch, branch);
+    const { dir, base, start } = await withLock(ctx, ws, async () => {
+      const base = await ensureRepo(ctx, ws, input.baseBranch);
+      await commitDocs(ctx, ws, base, "Documentos do projeto (Auto Pilot)");
+      await ensureBranch(ctx, ws, input.releaseBranch, base);
+      const start = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
+      return { dir: await addWorktree(ctx, ws, task.key, input.releaseBranch, branch), base, start };
     });
     try {
       const prompt = [
@@ -73,14 +91,15 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       });
       const out = r.output as z.infer<typeof ImplementClaudeOutput>;
       const commit = await withLock(ctx, ws, async () => {
-        await commitPending(ctx, dir, `${task.key}: ${task.title}`);
-        const base = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
-        const files = await changedFiles(ctx, dir, base, "HEAD");
+        await commitWorktree(ctx, dir, `${task.key}: ${task.title}`);
+        // The task's own changes, from where it started: what a person reviews.
+        const files = await changedFiles(ctx, dir, start, "HEAD");
+        const patch = await diff(ctx, dir, `${start}..HEAD`, MAX_DIFF);
         const merged = await mergeInto(ctx, ws, input.releaseBranch, branch, `Integra ${task.key}: ${task.title}`);
-        return { merged, files };
+        return { merged, files, patch };
       });
       ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${commit.merged.slice(0, 10)} (${commit.files.length} file(s))`);
-      return { output: { ...out, commit: commit.merged, files: commit.files }, usage: r.usage };
+      return { output: { ...out, commit: commit.merged, files: commit.files, diff: commit.patch, baseBranch: base }, usage: r.usage };
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, dir));
     }
@@ -91,13 +110,13 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
   return async (ctx) => {
     const input = parseInput(GateInput, ctx);
     const ws = ctx.cwd;
-    const dir = await withLock(ctx, ws, async () => {
-      await ensureRepo(ctx, ws);
-      await ensureBranch(ctx, ws, input.releaseBranch);
-      return addWorktree(ctx, ws, `gate-${input.milestone.label}`, input.releaseBranch);
+    const { dir, baseBranch } = await withLock(ctx, ws, async () => {
+      const baseBranch = await ensureRepo(ctx, ws, input.baseBranch);
+      await ensureBranch(ctx, ws, input.releaseBranch, baseBranch);
+      return { dir: await addWorktree(ctx, ws, `gate-${input.milestone.label}`, input.releaseBranch), baseBranch };
     });
     try {
-      const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", "main", input.releaseBranch));
+      const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
       const prompt = [
         `You are the QA gate of Auto Pilot for milestone ${input.milestone.label} (${input.milestone.title}), round ${input.round}.`,
         "The current folder is the release branch as it is now (a detached worktree). Do not edit files; you only judge.",
@@ -130,15 +149,15 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
     const input = parseInput(ReleaseReviewInput, ctx);
     const ws = ctx.cwd;
     const name = `release-R${input.release.seq}`;
-    const dir = await withLock(ctx, ws, async () => {
-      await ensureRepo(ctx, ws);
-      await ensureBranch(ctx, ws, input.releaseBranch);
-      return addWorktree(ctx, ws, name, input.releaseBranch);
+    const { dir, baseBranch } = await withLock(ctx, ws, async () => {
+      const baseBranch = await ensureRepo(ctx, ws, input.baseBranch);
+      await ensureBranch(ctx, ws, input.releaseBranch, baseBranch);
+      return { dir: await addWorktree(ctx, ws, name, input.releaseBranch), baseBranch };
     });
     try {
       const prompt = [
         `You write the release review of release R${input.release.seq} (${input.release.title}) for the person who approves it.`,
-        "The current folder is the release branch. Read the code, the history (`git log main..HEAD`) and the tests; do not edit files.",
+        `The current folder is the release branch. Read the code, the history (\`git log ${baseBranch}..HEAD\`) and the tests; do not edit files.`,
         "Sections: what the release delivers against the PRD (story by story: delivered, partial, missing); quality (the gates below);",
         "risks and known issues; how to try it (commands); how to roll back.",
         input.previousVersion
@@ -158,25 +177,43 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
   };
 }
 
-/** Merges the approved release into main and tags it. No Claude involved. */
+/**
+ * Merges the approved release into the base branch and tags it. No Claude
+ * involved. The person's checkout is touched only when it is on the base
+ * branch, and then only if it has no uncommitted changes to tracked files;
+ * otherwise the merge is made without a checkout.
+ */
 export const finalizeExecutor: Executor = async (ctx) => {
   const input = parseInput(FinalizeInput, ctx);
   const ws = ctx.cwd;
   return withLock(ctx, ws, async () => {
-    await ensureRepo(ctx, ws);
-    const branch = (await git(ctx, ws, "rev-parse", "--abbrev-ref", "HEAD")).trim();
-    if (branch !== "main") throw new Error(`the workspace must be on main to publish a release (it is on ${branch})`);
-    await commitPending(ctx, ws, "Documentos do projeto (Auto Pilot)");
+    const base = await ensureRepo(ctx, ws, input.baseBranch);
     const tag = `v${input.version}`;
-    await git(ctx, ws, "merge", "--no-ff", "-q", "-m", `Release ${tag}`, input.releaseBranch);
-    if (input.notes) {
-      // The release review goes into the tag message, so `git show v1.2.0` explains the release.
-      await git(ctx, ws, "tag", "-a", tag, "-m", `Release ${tag}\n\n${input.notes.slice(0, 50_000)}`);
+    const message = `Release ${tag}`;
+    if ((await currentBranch(ctx, ws)) === base) {
+      await commitDocs(ctx, ws, base, "Documentos do projeto (Auto Pilot)");
+      const dirty = await dirtyFiles(ctx, ws);
+      if (dirty.length) {
+        throw new Error(
+          `A pasta do projeto tem alterações não salvas em ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? "…" : ""}. Faça commit ou guarde-as (git stash) e continue.`,
+        );
+      }
+      await git(ctx, ws, "merge", "--no-ff", "-q", "-m", message, input.releaseBranch);
     } else {
-      await git(ctx, ws, "tag", "-a", tag, "-m", `Release ${tag}`);
+      // The person is working on another branch: merge into the base branch without a checkout.
+      const t = await head(ctx, ws, `refs/heads/${base}`);
+      const tree = (
+        await git(ctx, ws, "merge-tree", "--write-tree", t, input.releaseBranch).catch(() => {
+          throw new Error(`A release conflita com mudanças feitas em ${base} depois que ela começou. Integre ${base} em ${input.releaseBranch} e continue.`);
+        })
+      ).split("\n")[0]!;
+      const commit = await git(ctx, ws, "commit-tree", tree, "-p", t, "-p", await head(ctx, ws, `refs/heads/${input.releaseBranch}`), "-m", message);
+      await git(ctx, ws, "update-ref", `refs/heads/${base}`, commit, t);
     }
-    const mainCommit = await head(ctx, ws);
-    ctx.emit("log", `released ${tag} at ${mainCommit.slice(0, 10)}`);
+    const mainCommit = await head(ctx, ws, `refs/heads/${base}`);
+    // The release review goes into the tag message, so `git show v1.2.0` explains the release.
+    await git(ctx, ws, "tag", "-a", tag, "-m", input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, mainCommit);
+    ctx.emit("log", `released ${tag} at ${mainCommit.slice(0, 10)} on ${base}`);
     return { output: { tag, mainCommit } };
   });
 };

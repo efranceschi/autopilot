@@ -1,6 +1,7 @@
 /**
  * Git in the project workspace, on the machine. Layout: the workspace folder is
- * a repository checked out on main; each release has a branch release/R<n>;
+ * the person's repository; each release has a branch release/R<n> made from
+ * the base branch (the project's default: main, master, develop...);
  * each task is built in its own worktree (.autopilot/worktrees/<key>) on
  * task/<key> and merged into the release branch without checking it out
  * (merge-tree), so tasks can run side by side. Needs git 2.38 or newer there.
@@ -51,28 +52,92 @@ export async function withLock<T>(r: Remote, ws: string, fn: () => Promise<T>): 
   }
 }
 
-/** Makes the workspace a repository on main with at least one commit. */
-export async function ensureRepo(r: Remote, ws: string) {
-  if (!(await exists(r, r.path.join(ws, ".git")))) await git(r, ws, "init", "-q", "-b", "main");
+/**
+ * Makes the workspace a repository with at least one commit, without touching
+ * the person's files: only a brand-new repository gets a first commit and a
+ * .gitignore; an existing one only learns to ignore .autopilot/ (in
+ * .git/info/exclude, which is never committed). Returns the base branch.
+ */
+export async function ensureRepo(r: Remote, ws: string, base?: string) {
+  const fresh = !(await exists(r, r.path.join(ws, ".git")));
+  if (fresh) await git(r, ws, "init", "-q", "-b", base ?? "main");
   if (!(await tryGit(r, ws, "config", "user.email"))) {
     await git(r, ws, "config", "user.email", "autopilot@localhost");
     await git(r, ws, "config", "user.name", "Auto Pilot");
   }
-  const ignore = r.path.join(ws, ".gitignore");
-  if (!(await exists(r, ignore))) await r.machine.call("write_file", { path: ignore, content: ".autopilot/\nnode_modules/\n" });
   if (!(await tryGit(r, ws, "rev-parse", "--verify", "-q", "HEAD"))) {
+    const ignore = r.path.join(ws, ".gitignore");
+    if (!(await exists(r, ignore))) await r.machine.call("write_file", { path: ignore, content: ".autopilot/\nnode_modules/\n" });
     await git(r, ws, "add", "-A");
     await git(r, ws, "commit", "-q", "--allow-empty", "-m", "Início do projeto (Auto Pilot)");
   }
+  await ignoreOwnFolder(r, ws);
+  return resolveBase(r, ws, base);
 }
 
-/** Commits what the lifecycle exported to the workspace (docs/) so main is clean. */
-export async function commitPending(r: Remote, cwd: string, message: string) {
-  await git(r, cwd, "add", "-A");
-  if (await git(r, cwd, "status", "--porcelain")) await git(r, cwd, "commit", "-q", "-m", message);
+/** .autopilot/ (worktrees) never shows in `git status`: a line in .git/info/exclude. */
+async function ignoreOwnFolder(r: Remote, ws: string) {
+  if ((await tryGit(r, ws, "check-ignore", "-q", ".autopilot/x")) !== null) return;
+  const rel = await tryGit(r, ws, "rev-parse", "--git-path", "info/exclude");
+  if (!rel) return;
+  const file = r.path.isAbsolute(rel) ? rel : r.path.join(ws, rel);
+  await r.machine.call("mkdir", { path: r.path.dirname(file) });
+  const cur = (await exists(r, file)) ? (await r.machine.call("read_file", { path: file })).content : "";
+  await r.machine.call("write_file", { path: file, content: `${cur}${cur && !cur.endsWith("\n") ? "\n" : ""}.autopilot/\n` });
 }
 
-export async function ensureBranch(r: Remote, ws: string, branch: string, from = "main") {
+/** The branch releases come from: the remote's default, else the branch checked out, else main. */
+export async function detectBase(r: Remote, ws: string) {
+  const remote = await tryGit(r, ws, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD");
+  if (remote?.startsWith("origin/")) return remote.slice("origin/".length);
+  return (await tryGit(r, ws, "symbolic-ref", "--short", "-q", "HEAD")) || "main";
+}
+
+/** The base branch, checked to exist (created from origin when only the remote has it). */
+export async function resolveBase(r: Remote, ws: string, base?: string) {
+  const b = base || (await detectBase(r, ws));
+  if ((await tryGit(r, ws, "rev-parse", "--verify", "-q", `refs/heads/${b}`)) !== null) return b;
+  if ((await tryGit(r, ws, "rev-parse", "--verify", "-q", `refs/remotes/origin/${b}`)) !== null) {
+    await git(r, ws, "branch", b, `origin/${b}`);
+    return b;
+  }
+  throw new GitError(`a branch ${b} não existe no repositório do projeto`);
+}
+
+/** The branch checked out in the workspace, or null (detached). */
+export const currentBranch = (r: Remote, ws: string) => tryGit(r, ws, "symbolic-ref", "--short", "-q", "HEAD");
+
+/** Files the lifecycle exports to the workspace. Nothing else in the person's checkout is ever committed. */
+export const OWN_DOCS = ["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`);
+
+/**
+ * Commits the exported documents, and only them, when the workspace is on the
+ * base branch: the person's other changes (staged or not) stay as they are.
+ */
+export async function commitDocs(r: Remote, ws: string, base: string, message: string) {
+  if ((await currentBranch(r, ws)) !== base) return false;
+  const paths: string[] = [];
+  for (const p of OWN_DOCS) if (await exists(r, r.path.join(ws, p))) paths.push(p);
+  if (!paths.length) return false;
+  await git(r, ws, "add", "--", ...paths);
+  if ((await tryGit(r, ws, "diff", "--cached", "--quiet", "--", ...paths)) !== null) return false;
+  await git(r, ws, "commit", "-q", "-m", message, "--", ...paths);
+  return true;
+}
+
+/** Commits everything in one of Auto Pilot's own worktrees (never the person's checkout). */
+export async function commitWorktree(r: Remote, dir: string, message: string) {
+  await git(r, dir, "add", "-A");
+  if (await git(r, dir, "status", "--porcelain")) await git(r, dir, "commit", "-q", "-m", message);
+}
+
+/** Tracked files changed in the checkout (untracked ones do not count). */
+export async function dirtyFiles(r: Remote, ws: string) {
+  const out = await git(r, ws, "diff", "--name-only", "HEAD");
+  return out ? out.split("\n") : [];
+}
+
+export async function ensureBranch(r: Remote, ws: string, branch: string, from: string) {
   if (!(await tryGit(r, ws, "rev-parse", "--verify", "-q", `refs/heads/${branch}`))) await git(r, ws, "branch", branch, from);
 }
 
@@ -123,4 +188,10 @@ export async function mergeInto(r: Remote, ws: string, target: string, source: s
 export async function changedFiles(r: Remote, cwd: string, from: string, to = "HEAD") {
   const out = await git(r, cwd, "diff", "--name-only", `${from}..${to}`);
   return out ? out.split("\n") : [];
+}
+
+/** A unified diff, cut at `max` characters with a note. */
+export async function diff(r: Remote, cwd: string, range: string, max: number) {
+  const out = await git(r, cwd, "diff", "--no-color", "--no-ext-diff", "-M", range);
+  return out.length > max ? `${out.slice(0, max)}\n\n[… diff cortado: ${out.length - max} caracteres a mais]` : out;
 }

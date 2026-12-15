@@ -18,7 +18,15 @@ import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
-import { CONSTRUCTION_STAGES, Construction, ConstructionOutputError, type IssueClass, type IssueRow, type StepRow } from "./construction.js";
+import {
+  CONSTRUCTION_STAGES,
+  Construction,
+  ConstructionOutputError,
+  type IssueClass,
+  type IssueRow,
+  type ProjectSettings,
+  type StepRow,
+} from "./construction.js";
 
 export interface EngineDeps {
   db: Db;
@@ -38,7 +46,7 @@ interface ProjectRow {
   idea: string | null;
   start_mode: "idea" | "existing" | null;
   engine: string;
-  settings: { parallel?: number; commands?: { build?: string; test?: string }; deploy?: { enabled?: boolean } };
+  settings: ProjectSettings;
 }
 
 interface StageRow {
@@ -214,6 +222,19 @@ export class Engine {
       await this.afterRouting(c, p, updated);
     });
     await this.advance(projectId);
+  }
+
+  /** A person asks for a change to a built task, from its diff. */
+  async adjustTask(projectId: string, key: string, userId: string, note: string) {
+    const r = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const r = await this.construction.adjust(c, projectId, key, note, userId);
+      if ("error" in r) throw new EngineError(r.error);
+      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+      return r;
+    });
+    await this.advance(projectId);
+    return r;
   }
 
   async openMaintenance(projectId: string, userId: string) {

@@ -231,7 +231,7 @@ function humanError(e) {
   if (status === 403 && (!raw || raw === "forbidden")) return ["Você não tem permissão para fazer isso neste projeto.", null];
   if (status === 404 && (!raw || raw === "not found")) return ["Não encontramos o que você procurava. Talvez tenha sido removido.", null];
   if (status >= 500) return ["O servidor teve um problema. Tente de novo em instantes.", raw || String(status)];
-  if (raw && /[áéíóúãõçê]| não | de |sem /i.test(raw)) return [raw.charAt(0).toUpperCase() + raw.slice(1) + ".", null];
+  if (raw && /[áéíóúãõçê]| não | de |sem /i.test(raw)) return [raw.charAt(0).toUpperCase() + raw.slice(1) + (/[.!?:]$/.test(raw) ? "" : "."), null];
   return ["Algo deu errado.", raw || (status ? `HTTP ${status}` : null)];
 }
 function fail(e) { const [msg, detail] = humanError(e); toast(msg, "error", detail); if (e && e.status === 401) setTimeout(() => location.reload(), 1500); }
@@ -1013,6 +1013,8 @@ function renderCheckpoint(pid, cp) {
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title }), h("span", { class: "grow" }), h("span", { class: "badge badge-muted", text: `Decide: ${ROLES[who]}` })),
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
+  const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
+  if (rel) c.append(h("div", {}, btn("Ver mudanças da release", () => releaseChanges(rel), { ic: "branch" })));
   if (!allowed) { c.append(h("p", { class: "small muted", text: `Aguardando ${ROLES[who]} ou um administrador. Você será avisado aqui quando houver novidade.` })); return c; }
   const note = h("textarea", { class: "textarea", rows: 3 });
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? "O que precisa mudar" : "Mudanças pedidas", note, "Obrigatório para rejeitar ou pedir mudanças. Volta ao autor e passa por nova revisão.") : null;
@@ -1149,8 +1151,75 @@ function taskDialog(t, l) {
   d.replaceChildren(h("div", { class: "dialog-body" },
     h("div", {}, h("span", { class: "xs muted mono", text: t.key }), h("h2", { id: "taskDialogTitle", text: t.title })),
     h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc),
-    h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"), close));
+    h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
+      t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null, close));
   d.showModal(); close.focus();
+}
+// ── Changes: what a task or a release changed in the code ──
+function parseDiff(text) {
+  const files = []; let f = null, o = 0, n = 0, cut = "";
+  for (const line of (text || "").split("\n")) {
+    if (line.startsWith("[… diff cortado")) { cut = line.slice(1, -1); continue; }
+    if (line.startsWith("diff --git ")) { const m = line.match(/ b\/(.*)$/); f = { name: m ? m[1] : line.slice(11), lines: [], add: 0, del: 0 }; files.push(f); continue; }
+    if (!f) continue;
+    if (/^(index |new file|deleted file|similarity|rename from|old mode|new mode|--- |\+\+\+ )/.test(line)) continue;
+    if (line.startsWith("rename to ")) { f.name = line.slice(10); continue; }
+    if (line.startsWith("Binary files")) { f.binary = true; continue; }
+    if (line.startsWith("@@")) { const m = line.match(/-(\d+)(?:,\d+)? \+(\d+)/); o = m ? +m[1] : 0; n = m ? +m[2] : 0; f.lines.push({ t: "hunk", text: line.replace(/^@@[^@]*@@\s?/, "") }); continue; }
+    if (line.startsWith("\\")) continue;
+    if (line.startsWith("+")) { f.lines.push({ t: "add", n: n++, text: line.slice(1) }); f.add++; }
+    else if (line.startsWith("-")) { f.lines.push({ t: "del", n: o++, text: line.slice(1) }); f.del++; }
+    else if (f.lines.length) { f.lines.push({ t: "ctx", n: n++, text: line.slice(1) }); o++; }
+  }
+  return { files, cut };
+}
+function diffView(text, onPick) {
+  const { files, cut } = parseDiff(text);
+  if (!files.length) return h("p", { class: "small muted", text: "Nenhuma mudança de código." });
+  const fileBox = (f) => {
+    const rows = f.lines.map((x) => x.t === "hunk"
+      ? h("tr", { class: "diff-hunk" }, h("td", { class: "diff-n", text: "⋯" }), h("td", { class: "diff-code", text: x.text }))
+      : h("tr", { class: `diff-${x.t}` },
+        h("td", { class: "diff-n" }, onPick && x.t !== "del"
+          ? h("button", { type: "button", "aria-label": `Citar a linha ${x.n} de ${f.name}`, onclick: () => onPick(f.name, x.n), text: String(x.n) })
+          : h("span", { text: String(x.n) })),
+        h("td", { class: "diff-code", text: `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} ${x.text}` })));
+    return h("details", { class: "diff-file", open: f.lines.length <= 400 },
+      h("summary", {}, h("span", { class: "mono grow", text: f.name }),
+        f.binary ? h("span", { class: "xs muted", text: "binário" }) : h("span", { class: "xs num" }, h("span", { class: "diff-count-add", text: `+${f.add}` }), " ", h("span", { class: "diff-count-del", text: `−${f.del}` }))),
+      rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : null);
+  };
+  return h("div", {}, h("p", { class: "xs muted", text: `${files.length} arquivo(s) · +${files.reduce((a, f) => a + f.add, 0)} −${files.reduce((a, f) => a + f.del, 0)}` }),
+    ...files.map(fileBox), cut ? h("p", { class: "xs muted", text: "As mudanças são grandes demais para mostrar inteiras." }) : null);
+}
+/** A dialog with a task's or a release's diff. With `adjust`, the reader can ask for a change (it becomes a fix task). */
+function changesDialog({ eyebrow, title, load, adjust }) {
+  let d = $("changesDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "changesDialog", "aria-labelledby": "changesTitle" }); document.body.append(d); }
+  const body = h("div", {}, skeleton(6));
+  const close = btn("Fechar", () => d.close(), { variant: "secondary" });
+  const note = adjust ? h("textarea", { class: "textarea", rows: 3, id: "adjustNote" }) : null;
+  const pick = note ? (file, line) => { note.value = `${note.value}${note.value && !note.value.endsWith("\n") ? "\n" : ""}${file}:${line} `; note.focus(); } : null;
+  const send = adjust ? btn("Pedir ajuste", () => act(send, async () => {
+    if (note.value.trim().length < 3) throw new Error("Descreva o ajuste.");
+    const r = await api("POST", adjust, { note: note.value });
+    d.close(); await refreshLifecycle(); return r;
+  }, "Ajuste enviado: vira uma tarefa de correção."), { variant: "primary" }) : null;
+  d.replaceChildren(h("div", { class: "dialog-body" },
+    h("div", {}, h("span", { class: "xs muted mono", text: eyebrow }), h("h2", { id: "changesTitle", text: title })), body,
+    note ? field("O que precisa mudar", note, "Clique no número de uma linha para citá-la.") : null),
+    h("div", { class: "dialog-actions" }, close, send));
+  d.showModal(); close.focus();
+  load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick)].filter(Boolean)))
+    .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
+}
+const canAdjust = (t) => canRunSteps() && t.commit && ["building", "reviewing"].includes(t.releaseStatus);
+function taskChanges(t) {
+  changesDialog({ eyebrow: t.key, title: `Mudanças: ${t.title}`, load: () => api("GET", `/api/projects/${state.project.id}/tasks/${t.key}/changes`),
+    adjust: canAdjust(t) ? `/api/projects/${state.project.id}/tasks/${t.key}/adjust` : null });
+}
+function releaseChanges(rel) {
+  changesDialog({ eyebrow: `Release ${rel.seq}`, title: `Mudanças da release: ${rel.title}`, load: () => api("GET", `/api/projects/${state.project.id}/releases/${rel.id}/changes`) });
 }
 function boardCard(t, l) {
   const blocked = t.status === "blocked";
@@ -1379,7 +1448,8 @@ function tabBacklog(l) {
       lastRelease = t.releaseSeq;
       const rel = l.releases.find((r) => r.seq === t.releaseSeq);
       const relHead = h("div", { class: "row-between" }, h("div", {}, h("span", { class: "eyebrow", text: `Release ${t.releaseSeq}` }), h("h2", { text: t.release })),
-        h("div", { class: "row" }, badge(t.releaseStatus, REL[t.releaseStatus] || t.releaseStatus), t.version ? h("span", { class: "badge badge-muted mono", text: "v" + t.version }) : null));
+        h("div", { class: "row" }, badge(t.releaseStatus, REL[t.releaseStatus] || t.releaseStatus), t.version ? h("span", { class: "badge badge-muted mono", text: "v" + t.version }) : null,
+          rel && t.releaseStatus !== "planned" ? btn("Ver mudanças", () => releaseChanges(rel), { size: "sm", ic: "branch" }) : null));
       const relBits = [relHead];
       if (t.releaseGoal) relBits.push(h("p", { class: "muted prose small", text: t.releaseGoal }));
       if (rel && rel.deploy) relBits.push(h("p", { class: "small", text: rel.deploy.skipped ? "Sem deploy neste agente." : rel.deploy.deployed ? "Deploy no ar." : rel.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
@@ -1390,7 +1460,7 @@ function tabBacklog(l) {
     const pct = g.tasks.length ? Math.round((done / g.tasks.length) * 100) : 0;
     const ms = t.milestoneStatus;
     const rows = g.tasks.map((x) => h("tr", {},
-      td("Tarefa", h("span", { class: "mono", text: x.key })),
+      td("Tarefa", h("button", { type: "button", class: "link-btn mono", onclick: () => taskDialog(x, l), "aria-label": `${x.key}: ver detalhes`, text: x.key })),
       td("Título", h("span", {}, x.kind === "fix" ? h("span", { class: "badge badge-warning", style: "margin-right:var(--space-2)" }, icon("refresh"), "correção") : null, x.title)),
       td("Estado", badge(x.status, TASK[x.status] || x.status, { title: x.blockedReason || undefined })),
       td("Estimativa", h("span", { class: "muted", text: `${x.class} · ${x.estimate || "–"}` })),
