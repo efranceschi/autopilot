@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { buildServer, type ServerOptions } from "../src/app.js";
 import { Db, migrate } from "../src/db/db.js";
+import { startMockIdp } from "./oidc-mock.js";
 
 const SUPER = process.env.AUTOPILOT_TEST_PG_URL ?? "postgres://postgres:postgres@127.0.0.1:5432/postgres";
 const OWNER_PW = "owner-test";
@@ -55,29 +56,53 @@ export async function freshDatabase() {
   };
 }
 
-/** A running server on a random port, plus a tiny cookie-aware HTTP client per user. */
+/** A running server on a random port, with its own mock OIDC provider, plus a tiny cookie-aware HTTP client per user. */
 export async function startServer(db: Db, extra: Partial<ServerOptions> = {}) {
-  const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", ...extra };
+  const idp = await startMockIdp();
+  const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", oidc: idp.options, ...extra };
   const server = await buildServer(opts);
+  server.app.addHook("onClose", () => idp.close());
   await server.app.listen({ port: 0, host: "127.0.0.1" });
   const addr = server.app.server.address();
   const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
   opts.publicUrl = base;
-  return { ...server, base, client: () => new Client(base) };
+  return { ...server, base, idp, client: () => new Client(base) };
 }
 
 export class Client {
-  cookie = "";
+  readonly cookies = new Map<string, string>();
   constructor(readonly base: string) {}
 
-  async req(method: string, path: string, body?: unknown) {
-    const res = await fetch(this.base + path, {
+  get cookie() {
+    return [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+  }
+
+  /** Sends a request to the server (or, with an absolute URL, elsewhere without cookies). Never follows redirects. */
+  async raw(method: string, path: string, body?: unknown) {
+    const ours = !/^https?:/.test(path) || path.startsWith(this.base);
+    const res = await fetch(ours && !path.startsWith("http") ? this.base + path : path, {
       method,
-      headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(this.cookie ? { cookie: this.cookie } : {}) },
+      redirect: "manual",
+      headers: {
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(ours && this.cookies.size ? { cookie: this.cookie } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const set = res.headers.get("set-cookie");
-    if (set) this.cookie = set.split(";")[0]!;
+    if (ours) {
+      for (const set of res.headers.getSetCookie()) {
+        const [pair, ...attrs] = set.split(";");
+        const [k, v] = [pair!.slice(0, pair!.indexOf("=")), pair!.slice(pair!.indexOf("=") + 1)];
+        const expired = !v || attrs.some((a) => /^\s*(max-age=0|expires=thu, 01 jan 1970)/i.test(a));
+        if (expired) this.cookies.delete(k.trim());
+        else this.cookies.set(k.trim(), v);
+      }
+    }
+    return res;
+  }
+
+  async req(method: string, path: string, body?: unknown) {
+    const res = await this.raw(method, path, body);
     const text = await res.text();
     return { status: res.status, body: text ? JSON.parse(text) : undefined };
   }
@@ -87,10 +112,32 @@ export class Client {
   patch = (p: string, b: unknown) => this.req("PATCH", p, b);
   del = (p: string) => this.req("DELETE", p);
 
-  async signup(email: string, extra: Record<string, unknown> = {}) {
-    const r = await this.post("/api/auth/signup", { email, password: "correct horse battery", name: email.split("@")[0], ...extra });
-    if (r.status !== 201) throw new Error(`signup ${r.status} ${JSON.stringify(r.body)}`);
-    return r.body as { userId: string; orgId: string };
+  /**
+   * Logs in through the OIDC provider as `email`, following every redirect.
+   * Returns where the browser ends up on our server (e.g. "/" or "/?login_error=...").
+   */
+  async oidcLogin(email: string, extra: { orgName?: string; inviteToken?: string } = {}) {
+    const q = new URLSearchParams({ login_hint: email });
+    if (extra.orgName) q.set("org", extra.orgName);
+    if (extra.inviteToken) q.set("invite", extra.inviteToken);
+    let next = `/api/auth/oidc/start?${q}`;
+    for (let i = 0; i < 5; i++) {
+      const res = await this.raw("GET", next);
+      await res.arrayBuffer();
+      const loc = res.headers.get("location");
+      if (res.status !== 302 || !loc) throw new Error(`oidc login: ${res.status} at ${next}`);
+      if (loc.startsWith("/")) return loc;
+      next = loc;
+    }
+    throw new Error("oidc login: too many redirects");
+  }
+
+  /** A new account through OIDC; fails unless it ends logged in. */
+  async signup(email: string, extra: { orgName?: string; inviteToken?: string } = {}) {
+    const end = await this.oidcLogin(email, extra);
+    if (end !== "/") throw new Error(`signup refused: ${decodeURIComponent(end)}`);
+    const me = await this.get("/api/me");
+    return { userId: me.body.user.id as string, orgId: me.body.orgs[0]?.id as string };
   }
 }
 

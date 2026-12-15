@@ -16,7 +16,7 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 
 O que já funciona:
 
-- **Login**: cadastro com e-mail e senha (scrypt, 12+ caracteres), sessão em cookie httpOnly, limite de 10 tentativas por 15 minutos, recusa de requisições de outra origem. Por padrão só a primeira conta se cadastra sem convite (`AUTOPILOT_SIGNUP=first-user|open|closed`).
+- **Login**: contas novas só nascem pelo login OpenID Connect (fluxo de código com PKCE, `state` e `nonce`, preso ao navegador que começou). Não há cadastro com senha. A conta é encontrada pelo par emissor + `sub`; o e-mail precisa vir confirmado pelo provedor (`email_verified`). Contas criadas antes do OIDC continuam entrando com senha (scrypt, 10 tentativas por 15 minutos) e passam a usar o OIDC quando o provedor confirma o mesmo e-mail. Sessão em cookie httpOnly e recusa de requisições de outra origem. Quem pode ganhar conta sem convite: por padrão só a primeira pessoa (`AUTOPILOT_SIGNUP=first-user|open|closed`), e só de domínios permitidos quando `AUTOPILOT_OIDC_ALLOWED_DOMAINS` está definido. Convites valem só para o e-mail convidado.
 - **Organizações**: papéis `owner`, `admin` e `member`; convites por link de uso único válidos por 7 dias e presos ao e-mail convidado; a organização sempre mantém um dono.
 - **Segregação**: toda tabela da organização tem `org_id` e política RLS sobre `app.org_id`. O servidor conecta como `autopilot_app`, que não enxerga outras organizações nem sem filtro; buscas entre organizações (login, pareamento, identidade da máquina) passam por funções `SECURITY DEFINER` estreitas.
 - **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403.
@@ -44,7 +44,7 @@ O que já funciona:
 - **Deploy** (opcional, por projeto): depois da aprovação e da tag, a máquina roda o comando de deploy num checkout da tag, verifica a saúde e, se falhar, reverte para a tag anterior. Uma falha vira uma issue *expedite*. **O comando fica só na máquina** (`autopilot-agent deploy <projeto> --command "..." --health <url> --rollback "..."`): o servidor pede o deploy, mas nunca diz o que roda.
 - **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam.
 
-Ainda não: MFA, SSO, envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+Ainda não: MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
 
 ## Como rodar
 
@@ -57,8 +57,17 @@ pnpm test                                     # os testes de banco usam AUTOPILO
 
 export DATABASE_URL=postgres://autopilot_app:app@127.0.0.1/autopilot
 export DATABASE_OWNER_URL=postgres://autopilot_owner:owner@127.0.0.1/autopilot   # aplica as migrações ao subir
+# provedor OIDC (Google, Entra ID, Keycloak, Authentik...): registre o redirect
+# <AUTOPILOT_PUBLIC_URL>/api/auth/oidc/callback
+export AUTOPILOT_OIDC_ISSUER=https://accounts.google.com
+export AUTOPILOT_OIDC_CLIENT_ID=...
+export AUTOPILOT_OIDC_CLIENT_SECRET=...
+export AUTOPILOT_OIDC_LABEL=Google                     # texto do botão (opcional)
+# opcionais: AUTOPILOT_OIDC_SCOPES (padrão "openid email profile"),
+# AUTOPILOT_OIDC_ALLOWED_DOMAINS=empresa.com,outra.com,
+# AUTOPILOT_OIDC_TRUST_EMAIL=true só para provedores que não enviam email_verified mas são donos dos e-mails
 pnpm dev:server
-# abra http://127.0.0.1:8787, crie a conta, um projeto e gere um código de pareamento
+# abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa cria a organização), crie um projeto e gere um código de pareamento
 
 # na máquina que roda o Claude Code
 pnpm agent pair http://<servidor>:8787 <CÓDIGO>
