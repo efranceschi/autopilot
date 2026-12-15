@@ -13,7 +13,7 @@ import {
   type ToolOp,
 } from "@auto-pilot/protocol";
 import { STEP_LIMITS } from "./lifecycle/flow.js";
-import type { Db } from "./db/db.js";
+import type { Client, Db } from "./db/db.js";
 import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from "./steps-repo.js";
 import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
@@ -567,6 +567,8 @@ export class Relay {
       r.abort.abort();
     };
     this.running.set(s.stepId, r);
+    // Asks of an earlier run of this step (a restart, a retry) can no longer be answered.
+    await this.db.tx(projectId, (c) => closeOpenAsks(c, s.stepId)).catch(() => undefined);
     let seq = 0;
     let writes = Promise.resolve();
     const record = (fn: () => Promise<unknown>) => {
@@ -747,6 +749,7 @@ export class Relay {
     r: { status: FinalState; output?: unknown; error?: string; usage?: unknown; traffic?: unknown },
   ) {
     const step = await this.write(projectId, stepId, async (c) => {
+      await closeOpenAsks(c, stepId);
       await c.query("UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, traffic = $6, finished_at = now() WHERE id = $1", [
         stepId,
         r.status,
@@ -764,6 +767,11 @@ export class Relay {
   async answer(projectId: string, stepId: string, askId: string, answers: Record<string, string>, allow: boolean | undefined, userId: string) {
     const running = this.running.get(stepId);
     if (!running || running.projectId !== projectId) return false;
+    if (!running.asks.has(askId)) {
+      // Asked by an earlier run of this step: nobody waits for it anymore.
+      await this.db.tx(projectId, (c) => c.query(`UPDATE step_asks SET answer = '{"expired":true}', answered_at = now() WHERE step_id = $1 AND ask_id = $2 AND answered_at IS NULL`, [stepId, askId]));
+      return false;
+    }
     const step = await this.db.tx(projectId, async (c) => {
       const s = await loadStep(c, stepId);
       if (!s || FINAL_STATES.includes(s.state)) return null;
@@ -881,4 +889,9 @@ export function fmtDuration(ms: number) {
   if (sec < 120) return `${sec} s`;
   if (sec < 7200) return `${Math.round(sec / 60)} min`;
   return `${Math.round(sec / 3600)} h`;
+}
+
+/** Closes the asks no one can answer anymore, so the pages stop showing them. */
+async function closeOpenAsks(c: Client, stepId: string) {
+  await c.query(`UPDATE step_asks SET answer = '{"expired":true}', answered_at = now() WHERE step_id = $1 AND answered_at IS NULL`, [stepId]);
 }

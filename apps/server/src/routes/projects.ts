@@ -324,7 +324,13 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const needed: ProjectAction = ask.kind === "permission" ? "authorize_sensitive" : "answer_questions";
     if (!(await access(req, reply, req.params.projectId, needed))) return;
     const ok = await relay.answer(s.projectId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id);
-    if (!ok) return reply.code(409).send({ error: "pergunta já respondida ou máquina offline" });
+    if (!ok) {
+      // The page gets the step as it is now, so a request no one waits for anymore disappears.
+      const now = await stepOf(req, reply, req.params.projectId, req.params.stepId, "view");
+      if (!now) return;
+      const gone = now.asks.find((a) => a.askId === body.data.askId)?.answered;
+      return reply.code(409).send({ error: gone ? "Este pedido não está mais pendente." : "O agente está offline. Tente de novo quando ele voltar.", step: now });
+    }
     return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
   });
 

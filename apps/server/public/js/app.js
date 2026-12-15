@@ -260,7 +260,7 @@ async function api(method, path, body) {
       headers: body !== undefined ? { "content-type": "application/json" } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
   } catch { throw Object.assign(new Error("network"), { network: true }); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || ""), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(j.error || ""), { status: r.status, body: j });
   return j;
 }
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
@@ -1068,8 +1068,14 @@ function roundReview(cp) {
 
 function renderAsk(step, ask) {
   const send = (b, answers, allow) => act(b, async () => {
-    const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow });
-    state.steps.set(s.stepId, s); scheduleRender();
+    try {
+      const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow });
+      state.steps.set(s.stepId, s); scheduleRender();
+    } catch (e) {
+      // A request that is no longer pending leaves the screen with the step as it is now.
+      if (e.body && e.body.step) { state.steps.set(e.body.step.stepId, e.body.step); scheduleRender(); }
+      throw e;
+    }
   }, "Resposta enviada.");
   if (ask.kind === "permission") {
     const title = ask.tool === "bash" ? "Rodar este comando?" : ask.tool === "write" || ask.tool === "edit" ? "Alterar um arquivo fora do projeto?" : "Permitir esta ação?";
