@@ -52,6 +52,11 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .brand-mark { width: 28px; height: 28px; flex: none; display: block; }
 .topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-4); background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
 .sidenav { grid-area: nav; background: var(--nav-bg); color: var(--nav-text); padding: var(--space-3) var(--space-2); display: flex; flex-direction: column; gap: var(--space-1); }
+/* The brand and the side menu stay in place while the page scrolls (the menu scrolls on its own if it is taller than the window). */
+@media (min-width: 768px) {
+  .brand { position: sticky; top: 0; z-index: 11; height: var(--topbar-h); }
+  .sidenav { position: sticky; top: var(--topbar-h); height: calc(100vh - var(--topbar-h)); height: calc(100dvh - var(--topbar-h)); overflow-y: auto; overscroll-behavior: contain; align-self: start; }
+}
 .sidenav a { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); padding: 0 var(--space-3); border-radius: var(--radius-control); color: var(--nav-muted); text-decoration: none; font-size: var(--text-sm); font-weight: var(--weight-medium); position: relative; transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
 .sidenav a:hover { background: var(--nav-hover); color: var(--nav-text); }
 .sidenav a[aria-current="page"] { background: var(--nav-active); color: var(--nav-text); font-weight: var(--weight-semibold); }
