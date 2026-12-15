@@ -201,7 +201,10 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 			return nil, err
 		}
 		what = a.ProjectKey
-		return o.workspace(a.ProjectKey)
+		if a.Path != "" {
+			what += " " + a.Path
+		}
+		return o.workspaceAt(a.ProjectKey, a.Path)
 	case "deploy":
 		var a DeployArgs
 		if err = parse(&a); err != nil {
@@ -545,11 +548,27 @@ func (o *Ops) remove(a *PathArgs) (struct{}, error) {
 }
 
 func (o *Ops) workspace(projectKey string) (*WorkspaceResult, error) {
+	return o.workspaceAt(projectKey, "")
+}
+
+// workspaceAt is the project's folder: path (relative to the first allowed
+// folder, or absolute inside an allowed one) or <first allowed>/<projectKey>.
+// It is created when missing.
+func (o *Ops) workspaceAt(projectKey, path string) (*WorkspaceResult, error) {
 	if len(o.roots()) == 0 {
 		return nil, deny("no allowed folder configured on this machine (run: autopilot-agent allow <dir>)")
 	}
 	root := o.roots()[0]
 	dir := filepath.Join(root, projectKey)
+	if path != "" {
+		dir = filepath.FromSlash(path)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(root, dir)
+		}
+		if _, err := o.checkPath(dir); err != nil {
+			return nil, deny("the project's folder %s is outside the folders allowed on this agent (%s)", path, strings.Join(o.roots(), ", "))
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -557,7 +576,13 @@ func (o *Ops) workspace(projectKey string) (*WorkspaceResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !isInside(root, real) {
+	inside := false
+	for _, r := range o.roots() {
+		if isInside(r, real) {
+			inside = true
+		}
+	}
+	if !inside || (path == "" && !isInside(root, real)) {
 		return nil, deny("workspace escapes the allowed folder")
 	}
 	return &WorkspaceResult{Path: real, Platform: Platform(), Shell: o.shell, Sandbox: o.sandboxMode()}, nil

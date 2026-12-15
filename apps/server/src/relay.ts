@@ -623,7 +623,11 @@ export class Relay {
       const executor = this.opts.executors[s.type as StepType];
       if (!executor) throw new Error(`step type ${s.type} is not enabled on this server`);
       const machine = this.machine(s.machineId, s.stepId, r.jobs);
-      const ws = await machine.call("workspace", { projectKey: s.projectKey }, { signal: r.abort.signal });
+      // The project's folder chosen for this agent, if any; the agent checks it against its allowed folders.
+      const chosen = await this.db.tx(s.projectId, async (c) =>
+        (await c.query<{ path: string | null }>("SELECT path FROM machine_projects WHERE machine_id = $1 AND project_id = $2", [s.machineId, s.projectId])).rows[0]?.path,
+      );
+      const ws = await machine.call("workspace", { projectKey: s.projectKey, ...(chosen ? { path: chosen } : {}) }, { signal: r.abort.signal });
       const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string }) =>
         new Promise<AskAnswer>((resolveAsk, rejectAsk) => {
           const askId = `ask_${randomUUID()}`;

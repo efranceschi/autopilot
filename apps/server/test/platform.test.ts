@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -250,10 +250,20 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect(decodeURIComponent(await srv.client().oidcLogin("leaving@example.com"))).toContain("conta desativada");
     });
 
-    it("runs a step on the project's machine; questions follow project roles", async () => {
+    it("runs a step on the project's agent, in the project's folder; questions follow project roles", async () => {
       const code = (await owner.post(`/api/pairing-codes`)).body.code;
-      const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
-      expect((await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] })).status).toBe(200);
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "ap-ws-")));
+      const cfg = await pairAgent(srv.base, code, root);
+      // The project chooses its agent and its folder there; only administrators do it.
+      const agentPath = `/api/projects/${projectId}/agent`;
+      expect((await users.dev!.c.put(agentPath, { machineId: cfg.agentId, path: "clientes/loja" })).status).toBe(403);
+      expect((await owner.put(agentPath, { machineId: cfg.agentId, path: "../fora" })).status).toBe(400);
+      expect((await owner.put(agentPath, { machineId: cfg.agentId, path: " clientes/loja " })).status).toBe(200);
+      expect((await users.viewer!.c.get(agentPath)).body.agent).toMatchObject({ id: cfg.agentId, path: "clientes/loja" });
+      const listed = (await owner.get(`/api/machines`)).body.find((m: { id: string }) => m.id === cfg.agentId);
+      expect(listed.project_ids).toEqual([projectId]);
+      expect(listed.projects).toEqual([{ id: projectId, key: "todo", name: "Todo", path: "clientes/loja" }]);
+      expect(listed.project_paths).toEqual({ [projectId]: "clientes/loja" });
 
       const tunnel = cfg;
       tunnels.push(tunnel);
@@ -280,6 +290,8 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
         return s.state === "succeeded" && s;
       });
       expect(done.output).toEqual({ description: "tarefas", answer: "Sim" });
+      expect(existsSync(join(root, "clientes", "loja"))).toBe(true);
+      expect(existsSync(join(root, "todo"))).toBe(false);
 
       const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
       expect(audit).toEqual(expect.arrayContaining(["machine.paired", "step.created", "step.question_answered", "step.succeeded"]));

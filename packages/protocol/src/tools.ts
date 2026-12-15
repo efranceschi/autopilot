@@ -143,7 +143,14 @@ export const MkdirArgs = z.object({ path: Path });
 export const RemoveArgs = z.object({ path: Path, recursive: z.boolean().default(false) });
 
 /** The project's folder on this machine (created inside the first allowed folder). */
-export const WorkspaceArgs = z.object({ projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/) });
+export const WorkspaceArgs = z.object({
+  projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+  /**
+   * The project's folder chosen for this agent: relative to the first allowed
+   * folder, or absolute inside an allowed folder. Absent: <first allowed>/<projectKey>.
+   */
+  path: z.string().min(1).max(4096).optional(),
+});
 export const WorkspaceResult = z.object({
   path: z.string(),
   platform: z.string(),

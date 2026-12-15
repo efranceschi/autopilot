@@ -314,12 +314,18 @@ func (a *PathArgs) validate() error { return checkPathArg("path", a.Path) }
 
 type WorkspaceArgs struct {
 	ProjectKey string `json:"projectKey"`
+	// The project's folder on this agent: relative to the first allowed folder,
+	// or absolute inside an allowed folder. Empty: <first allowed>/<projectKey>.
+	Path string `json:"path"`
 }
 
 func (a *WorkspaceArgs) defaults() {}
 func (a *WorkspaceArgs) validate() error {
 	if !projectKeyRe.MatchString(a.ProjectKey) {
 		return argError("invalid projectKey")
+	}
+	if len(a.Path) > maxPath {
+		return argError("path too long")
 	}
 	return nil
 }

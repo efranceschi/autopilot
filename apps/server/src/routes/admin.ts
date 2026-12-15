@@ -76,10 +76,15 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
     const rows = (
       await db.pool.query(
         `SELECT m.id, m.hostname, m.paired_at, m.revoked_at, m.last_seen, m.info,
-                coalesce(array_agg(mp.project_id) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_ids
+                coalesce(array_agg(mp.project_id) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_ids,
+                coalesce(jsonb_object_agg(mp.project_id, mp.path) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_paths,
+                coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'key', p.key, 'name', p.name, 'path', mp.path) ORDER BY p.key)
+                         FILTER (WHERE p.id IS NOT NULL), '[]') AS projects
            FROM machines m LEFT JOIN machine_projects mp ON mp.machine_id = m.id
+           LEFT JOIN user_projects($1) p ON p.id = mp.project_id
           WHERE m.removed_at IS NULL
           GROUP BY m.id ORDER BY m.hostname`,
+        [req.user.id],
       )
     ).rows;
     return rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
