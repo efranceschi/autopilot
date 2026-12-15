@@ -30,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { me: null, claude: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map() };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, claude: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), stepsTotal: 0, activity: { page: 1, ids: null, loading: false, error: null }, ws: null, route: null, pendingRefresh: false, openSteps: new Map() };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -102,6 +102,108 @@ function table(headers, rows, { stack = true, cls = "" } = {}) {
     h("tbody", {}, ...rows)));
 }
 function td(label, content, cls) { return h("td", { "data-label": label || undefined, class: cls }, content); }
+
+// ── Markdown ──
+// Documents, summaries and Claude's notes are Markdown. It is turned into DOM nodes directly (never innerHTML),
+// so nothing in a document can inject markup or script; links only open http(s) and mailto addresses.
+function mdInline(text) {
+  const frag = document.createDocumentFragment();
+  const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|~~([^~]+)~~|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) frag.append(text.slice(last, m.index));
+    if (m[2] !== undefined) frag.append(h("code", { text: m[2] }));
+    else if (m[3] !== undefined || m[4] !== undefined) frag.append(h("strong", {}, mdInline(m[3] ?? m[4])));
+    else if (m[5] !== undefined || m[6] !== undefined) frag.append(h("em", {}, mdInline(m[5] ?? m[6])));
+    else if (m[7] !== undefined) frag.append(h("del", {}, mdInline(m[7])));
+    else if (m[8] !== undefined) frag.append(safeLink(m[9], mdInline(m[8])));
+    else if (m[10] !== undefined) frag.append(safeLink(m[10], m[10]));
+    last = re.lastIndex;
+  }
+  if (last < text.length) frag.append(text.slice(last));
+  return frag;
+}
+function safeLink(href, label) {
+  if (!/^(https?:|mailto:)/i.test(href)) return h("span", {}, label);
+  return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
+}
+function mdBlocks(src) {
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+  const isBlank = (l) => !l || !l.trim();
+  const listRe = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  // The document's top heading level becomes our h3 (the card already has an h2), so levels never skip.
+  let fence = false, top = 6;
+  for (const l of lines) {
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    const hm = !fence && /^(#{1,6})\s/.exec(l);
+    if (hm) top = Math.min(top, hm[1].length);
+  }
+  while (i < lines.length) {
+    const l = lines[i];
+    if (isBlank(l)) { i++; continue; }
+    let m;
+    if ((m = /^\s*(```|~~~)\s*(\S*)/.exec(l))) {                // fenced code
+      const fence = m[1], body = []; i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fence)) body.push(lines[i++]);
+      i++; out.push(h("pre", { class: "md-code" }, h("code", { text: body.join("\n") }))); continue;
+    }
+    if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l))) {           // heading (shifted: a doc's # is our h3)
+      out.push(h(`h${Math.min(6, m[1].length - top + 3)}`, { class: `md-h md-h${Math.min(6, m[1].length - top + 1)}` }, mdInline(m[2]))); i++; continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push(h("hr")); i++; continue; }
+    if (/^\s*>/.test(l)) {                                          // blockquote
+      const body = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
+      out.push(h("blockquote", {}, mdBlocks(body.join("\n")))); continue;
+    }
+    if (/\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {   // table
+      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = cells(l); i += 2;
+      const rows = [];
+      while (i < lines.length && /\|/.test(lines[i]) && !isBlank(lines[i])) rows.push(cells(lines[i++]));
+      out.push(h("div", { class: "table-wrap" }, h("table", { class: "table md-table" },
+        h("thead", {}, h("tr", {}, ...head.map((c) => h("th", { scope: "col" }, mdInline(c))))),
+        h("tbody", {}, ...rows.map((r) => h("tr", {}, ...head.map((_, k) => h("td", {}, mdInline(r[k] || "")))))))));
+      continue;
+    }
+    if (listRe.test(l)) {                                           // list (nesting by indentation)
+      const items = [];
+      while (i < lines.length && (listRe.test(lines[i]) || (!isBlank(lines[i]) && /^\s{2,}/.test(lines[i]) && items.length))) {
+        const lm = listRe.exec(lines[i]);
+        if (lm) items.push({ indent: lm[1].length, ordered: /\d/.test(lm[2]), text: lm[3] });
+        else items[items.length - 1].text += " " + lines[i].trim();
+        i++;
+      }
+      out.push(buildList(items, 0, items.length ? items[0].indent : 0).el); continue;
+    }
+    const para = [];                                                // paragraph
+    while (i < lines.length && !isBlank(lines[i]) && !/^\s*(#{1,6}\s|```|~~~|>)/.test(lines[i]) && !listRe.test(lines[i])) para.push(lines[i++].trim());
+    if (para.length) out.push(h("p", {}, mdInline(para.join(" "))));
+    else i++;
+  }
+  return out;
+}
+function buildList(items, start, indent) {
+  const ordered = items[start] && items[start].ordered;
+  const el = h(ordered ? "ol" : "ul");
+  let i = start;
+  while (i < items.length && items[i].indent >= indent) {
+    const it = items[i];
+    if (it.indent > indent) { const sub = buildList(items, i, it.indent); (el.lastElementChild || el).append(sub.el); i = sub.next; continue; }
+    const task = /^\[([ xX])\]\s+(.*)$/.exec(it.text);
+    el.append(task ? h("li", { class: "md-task" }, h("input", { type: "checkbox", checked: task[1] !== " ", disabled: true, "aria-label": task[1] !== " " ? "feito" : "a fazer" }), " ", mdInline(task[2]))
+      : h("li", {}, mdInline(it.text)));
+    i++;
+  }
+  return { el, next: i };
+}
+/** Markdown as a formatted document; in the detailed mode, the source text. */
+function mdView(text, { maxHeight } = {}) {
+  if (state.verbose) return h("pre", { class: "code log", style: maxHeight ? `max-height:${maxHeight}px` : null, text });
+  return h("div", { class: "md", style: maxHeight ? `max-height:${maxHeight}px;overflow:auto` : null }, mdBlocks(text || ""));
+}
 
 // ── Feedback ──
 function toast(text, kind = "success", detail) {
@@ -237,28 +339,72 @@ function setView(...nodes) { $("view").replaceChildren(...nodes.filter(Boolean))
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 
 // ── Projects ──
+// The projects page can show a list, small cards or medium cards; the choice is kept in this browser.
+const PROJECT_VIEWS = [
+  { id: "list", label: "Lista", ic: "list" },
+  { id: "small", label: "Cards pequenos", ic: "grid-small" },
+  { id: "medium", label: "Cards médios", ic: "grid" },
+];
+function projectsView() {
+  const v = localStorage.getItem("autopilot.projectsView");
+  return PROJECT_VIEWS.some((x) => x.id === v) ? v : "medium";
+}
+function viewPicker(current, onpick) {
+  return h("div", { class: "segmented", role: "group", "aria-label": "Visualização" },
+    ...PROJECT_VIEWS.map((v) => h("button", { type: "button", class: "seg-btn", "data-view": v.id, "aria-pressed": String(v.id === current), title: v.label, "aria-label": v.label,
+      onclick: () => onpick(v.id) }, icon(v.ic), h("span", { class: "seg-label", text: v.label }))));
+}
+// Lifecycle state per project, fetched once per visit to the page and shared by every view.
+const projectStatusCache = new Map();
+function projectStatus(p) {
+  const el = h("div", { class: "row" }, h("span", { class: "skeleton sk-line", style: "width:120px" }));
+  let pending = projectStatusCache.get(p.id);
+  if (!pending) { pending = api("GET", `/api/projects/${p.id}/lifecycle`); projectStatusCache.set(p.id, pending); }
+  pending.then((l) => {
+    const pr = l.project;
+    el.replaceChildren(...(pr.engine === "idle" ? [badge("idle", "Ciclo não iniciado")]
+      : [badge("pending", PHASES[pr.phase] || pr.phase), engineBadge(pr.engine), l.openCheckpoint ? badge("waiting", "Precisa de decisão") : null].filter(Boolean)));
+  }).catch(() => el.replaceChildren(h("span", { class: "xs muted", text: "Estado indisponível" })));
+  return el;
+}
+const rolesText = (p) => p.my_roles.length ? p.my_roles.map((r) => ROLES[r]).join(", ") : "Administrador";
+function projectsBody(view) {
+  if (view === "list") {
+    return h("ul", { class: "card card-flush project-list", "aria-label": "Projetos" }, ...state.projects.map((p) => h("li", {},
+      h("a", { class: "project-row", href: `#/p/${p.id}` },
+        h("span", { class: "project-row-name" }, h("strong", { text: p.name }), p.description ? h("span", { class: "xs muted", text: p.description }) : null),
+        h("span", { class: "badge badge-muted mono", text: p.key }),
+        projectStatus(p),
+        h("span", { class: "xs muted project-row-roles", text: rolesText(p) })))));
+  }
+  if (view === "small") {
+    return h("div", { class: "grid-cards-sm" }, ...state.projects.map((p) => h("a", { class: "card card-interactive card-sm", href: `#/p/${p.id}`, title: p.description || p.name },
+      h("div", { class: "card-sm-title" }, h("h2", { class: "h-card-sm", text: p.name }), h("span", { class: "xs muted mono", text: p.key })),
+      projectStatus(p))));
+  }
+  return h("div", { class: "grid-2" }, ...state.projects.map((p) => h("a", { class: "card card-interactive", href: `#/p/${p.id}` },
+    h("div", { class: "row-between" }, h("h2", { text: p.name }), h("span", { class: "badge badge-muted mono", text: p.key })),
+    p.description ? h("p", { class: "muted small", text: p.description }) : null,
+    projectStatus(p),
+    h("p", { class: "xs muted", text: p.my_roles.length ? `Seus papéis: ${rolesText(p)}` : "Você vê como administrador" }))));
+}
 function renderProjects() {
+  projectStatusCache.clear();
   const formCard = isAdmin() ? newProjectForm() : null;
   if (formCard) formCard.hidden = true;
+  let view = projectsView();
+  const slot = h("div");
+  const picker = state.projects.length ? viewPicker(view, (v) => {
+    view = v; localStorage.setItem("autopilot.projectsView", v);
+    for (const b of picker.children) b.setAttribute("aria-pressed", String(b.dataset.view === v));
+    slot.replaceChildren(projectsBody(v));
+  }) : null;
   const head = h("div", { class: "page-head" },
     h("div", {}, h("h1", { text: "Projetos" }), h("p", { class: "muted small", text: `${state.projects.length} ${state.projects.length === 1 ? "projeto" : "projetos"}` })),
-    isAdmin() ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null);
-  const grid = h("div", { class: "grid-2" });
-  for (const p of state.projects) {
-    const status = h("div", { class: "row" }, h("span", { class: "skeleton sk-line", style: "width:120px" }));
-    const c = h("a", { class: "card card-interactive", href: `#/p/${p.id}` },
-      h("div", { class: "row-between" }, h("h2", { text: p.name }), h("span", { class: "badge badge-muted mono", text: p.key })),
-      p.description ? h("p", { class: "muted small", text: p.description }) : null,
-      status,
-      h("p", { class: "xs muted", text: p.my_roles.length ? `Seus papéis: ${p.my_roles.map((r) => ROLES[r]).join(", ")}` : "Você vê como administrador" }));
-    grid.append(c);
-    api("GET", `/api/projects/${p.id}/lifecycle`).then((l) => {
-      const pr = l.project;
-      status.replaceChildren(...(pr.engine === "idle" ? [badge("idle", "Ciclo não iniciado")]
-        : [badge("pending", PHASES[pr.phase] || pr.phase), engineBadge(pr.engine), l.openCheckpoint ? badge("waiting", "Precisa de decisão") : null].filter(Boolean)));
-    }).catch(() => status.replaceChildren(h("span", { class: "xs muted", text: "Estado indisponível" })));
-  }
-  const body = state.projects.length ? grid : card({}, empty("folder", "Nenhum projeto ainda",
+    h("div", { class: "row" }, picker,
+      isAdmin() ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
+  if (state.projects.length) slot.append(projectsBody(view));
+  const body = state.projects.length ? slot : card({}, empty("folder", "Nenhum projeto ainda",
     isAdmin() ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
     isAdmin() ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, isAdmin() ? credentialBanner() : null, formCard, body);
@@ -441,12 +587,31 @@ async function renderUpdates(check) {
   setView(head, ...notes, installed, latest);
   if (check) doCheck();
 }
+/** The update as four stages, from what its log says so far. */
+function updateStepper(s) {
+  const log = (s.job.log || []).join("\n");
+  const failed = /falhou:/.test(log);
+  const stages = [
+    ["Baixar a versão nova", /avançando de/.test(log)],
+    ["Instalar dependências", /instalando dependências|dependências sem mudança/.test(log) && /reiniciando|dependências sem mudança/.test(log)],
+    ["Reiniciar o servidor", s.job.phase === "restarting" && false],
+    ["Conferir se a versão nova subiu", false],
+  ];
+  let current = stages.findIndex(([, done]) => !done);
+  if (s.job.phase === "restarting") current = 2;
+  return h("ol", { class: "timeline" }, ...stages.map(([label], i) => {
+    const st = i < current ? "ok" : i === current ? (failed ? "fail" : "running") : "todo";
+    return h("li", { class: `tl-item tl-${st}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, st === "running" ? h("span", { class: "spinner" }) : icon(st === "ok" ? "check" : st === "fail" ? "x" : "circle", "icon-sm")),
+      h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: label }), st === "fail" ? h("p", { class: "tl-meta", text: "A atualização falhou. Ative o modo detalhado para ver o log." }) : null));
+  }));
+}
 function renderUpdateProgress(head, s) {
   const phase = s.job.phase === "restarting" ? "Reiniciando o servidor" : "Atualizando";
   const target = s.pending ? s.pending.to : s.lastCheck && s.lastCheck.target;
   setView(head, card({ class: "card-attention" }, cardHead(phase, badge("running", s.job.phase === "restarting" ? "reiniciando" : "em andamento")),
     h("p", { class: "small" }, "Indo para ", h("span", { class: "mono", text: shortSha(target) }), ". Esta página recarrega sozinha quando o servidor voltar."),
-    s.job.log && s.job.log.length ? codeBlock(s.job.log.join("\n"), { copy: false, log: true }) : null));
+    h("div", { class: "row-between" }, h("span", { class: "eyebrow", text: state.verbose ? "Log" : "Etapas" }), verboseSwitch()),
+    state.verbose ? (s.job.log && s.job.log.length ? codeBlock(s.job.log.join("\n"), { copy: false, log: true }) : h("p", { class: "small muted", text: "Sem registro ainda." })) : updateStepper(s)));
   const startedAt = Date.now();
   const poll = async () => {
     if (state.route.page !== "updates") return;
@@ -552,9 +717,13 @@ function errorCard(e, retry) {
 async function openProject(id) {
   setView(skeleton(1), card({}, skeleton(5)));
   try {
-    const [p, steps, l] = await Promise.all([api("GET", `/api/projects/${id}`), api("GET", `/api/projects/${id}/steps`), api("GET", `/api/projects/${id}/lifecycle`)]);
+    const [p, page, l] = await Promise.all([api("GET", `/api/projects/${id}`), api("GET", `/api/projects/${id}/steps?limit=50`), api("GET", `/api/projects/${id}/lifecycle`)]);
     if (!state.route || state.route.id !== id) return;
-    state.project = p; state.lifecycle = l; state.steps = new Map(steps.map((s) => [s.stepId, s]));
+    const sameProject = state.project && state.project.id === id;
+    state.project = p; state.lifecycle = l;
+    state.steps = new Map([...page.items, ...page.active].map((s) => [s.stepId, s]));
+    state.stepsTotal = page.total;
+    if (!sameProject) state.activity = { page: 1, ids: null, loading: false, error: null };
   } catch (e) { fail(e); return setView(errorCard(e, () => openProject(id))); }
   renderProject(false);
   focusMain();
@@ -614,7 +783,7 @@ function renderProject(keepScroll) {
   });
   const panel = h("div", { id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}`, class: "stack-lg" });
   const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, activity: tabActivity, settings: tabSettings }[tab];
-  panel.append(...[].concat(render(l)));
+  panel.append(...[].concat(render(l)).filter(Boolean));
   setView(head, attention, tabs, panel);
   if (keepScroll) window.scrollTo(0, y);
 }
@@ -674,7 +843,7 @@ function renderCheckpoint(pid, cp) {
   const allowed = isAdmin() || myRoles().includes(who);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title }), h("span", { class: "grow" }), h("span", { class: "badge badge-muted", text: `Decide: ${ROLES[who]}` })),
-    h("div", { class: "summary", text: cp.summary }));
+    cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
   if (!allowed) { c.append(h("p", { class: "small muted", text: `Aguardando ${ROLES[who]} ou um administrador. Você será avisado aqui quando houver novidade.` })); return c; }
   const note = h("textarea", { class: "textarea", rows: 3 });
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? "O que precisa mudar" : "Mudanças pedidas", note, "Obrigatório para rejeitar ou pedir mudanças. Volta ao autor e passa por nova revisão.") : null;
@@ -686,8 +855,46 @@ function renderCheckpoint(pid, cp) {
     }, "Decisão registrada."), { variant: i === 0 ? "primary" : "secondary" });
     return b;
   });
-  c.append(noteField, h("div", { class: "btn-group" }, ...buttons));
+  // A missing note field must not reach append(): the DOM turns null into the text "null".
+  c.append(...[noteField, h("div", { class: "btn-group" }, ...buttons)].filter(Boolean));
   return c;
+}
+
+const SEV_BADGE = { critical: "danger", high: "danger", medium: "warning", low: "muted" };
+const DIMENSIONS = { spec: "Especificação", sequencing: "Sequência", security: "Segurança", tests: "Testes", testability: "Testabilidade", a11y: "Acessibilidade",
+  clarity: "Clareza", completeness: "Completude", consistency: "Consistência", feasibility: "Viabilidade", scope: "Escopo", ux: "UX", ui: "UI", architecture: "Arquitetura", performance: "Desempenho", quality: "Qualidade" };
+const dimLabel = (d) => DIMENSIONS[d] || d;
+
+/** The last round of a review or QA gate, visually: the overall score against the cut-off, each dimension against its minimum, then the findings that block. */
+function roundReview(cp) {
+  const r = cp.review;
+  const pct = (v) => `${Math.max(0, Math.min(100, Number(v) || 0))}%`;
+  const meter = (label, score, min, ok) => h("div", { class: "meter" + (ok ? "" : " meter-bad") },
+    h("div", { class: "meter-head" }, h("span", { class: "meter-label", text: label }),
+      h("span", { class: "meter-value num" }, h("strong", { text: String(score) }), h("span", { class: "muted", text: ` / mín. ${min}` }))),
+    h("div", { class: "meter-track", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(score), "aria-valuetext": `${score} de mínimo ${min}` },
+      h("span", { class: "meter-fill", style: `width:${pct(score)}` }), h("span", { class: "meter-min", style: `left:${pct(min)}`, title: `mínimo ${min}` })));
+  const blocking = r.findings.filter((f) => f.severity === "critical" || f.severity === "high");
+  const rest = r.findings.filter((f) => !(f.severity === "critical" || f.severity === "high"));
+  const findingItem = (f) => h("li", { class: "finding" },
+    h("div", { class: "row" }, h("span", { class: `badge badge-${SEV_BADGE[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
+      h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), h("strong", { class: "small", text: f.title })),
+    f.detail ? h("div", { class: "small prose md" }, mdBlocks(f.detail)) : null,
+    f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: "Sugestão: " }), f.suggestion) : null,
+    (f.file || f.section) ? h("span", { class: "xs muted mono", text: [f.file, f.section].filter(Boolean).join(" · ") }) : null);
+  const failing = r.scores.filter((d) => !d.ok);
+  const passing = r.scores.filter((d) => d.ok);
+  return h("div", { class: "round-review stack" },
+    h("p", { class: "small muted", text: `${r.round} rodada(s) sem passar. Escolha aceitar como está, tentar mais uma rodada ou parar.` }),
+    h("div", { class: "meters" },
+      meter("Nota geral", r.overall, r.cutoff, r.overall >= r.cutoff),
+      ...failing.map((d) => meter(dimLabel(d.dimension), d.score, d.min, false))),
+    passing.length ? h("div", { class: "row" }, h("span", { class: "xs muted", text: "No mínimo:" }),
+      ...passing.map((d) => h("span", { class: "stat-chip stat-good" }, icon("check", "icon-sm"), `${dimLabel(d.dimension)} ${d.score}`))) : null,
+    blocking.length ? h("div", { class: "stack-sm" }, h("h3", { text: `${blocking.length} ${blocking.length === 1 ? "achado crítico ou alto" : "achados críticos ou altos"} em aberto` }),
+      h("ul", { class: "findings" }, ...blocking.map(findingItem))) : null,
+    rest.length ? disclosure(`Outros ${rest.length} achado(s)`, h("ul", { class: "findings" }, ...rest.map(findingItem))) : null,
+    state.verbose ? h("div", { class: "summary md-box" }, mdView(cp.summary)) : null);
 }
 
 function renderAsk(step, ask) {
@@ -778,7 +985,7 @@ function tabOverview(l) {
       list.append(h("li", { style: "display:block" }, disclosure(h("span", { class: "row grow" }, icon("file"), h("strong", { text: DOCS[a.kind] || a.kind }), h("span", { class: "badge badge-muted", text: `v${a.version}` }), a.title ? h("span", { class: "small muted", text: a.title }) : null),
         body, { onopen: async (box) => {
           if (box.dataset.loaded) return; box.replaceChildren(skeleton(4));
-          try { const d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); box.dataset.loaded = "1"; box.replaceChildren(h("div", { class: "summary", style: "max-height:560px", text: d.content })); }
+          try { const d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); box.dataset.loaded = "1"; box.replaceChildren(mdView(d.content)); }
           catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
         } })));
     }
@@ -832,7 +1039,7 @@ function tabBacklog(l) {
       const relBits = [relHead];
       if (t.releaseGoal) relBits.push(h("p", { class: "muted prose small", text: t.releaseGoal }));
       if (rel && rel.deploy) relBits.push(h("p", { class: "small", text: rel.deploy.skipped ? "Sem deploy nesta máquina." : rel.deploy.deployed ? "Deploy no ar." : rel.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
-      if (rel && rel.review) relBits.push(disclosure("Revisão da release", h("div", { class: "summary", text: rel.review })));
+      if (rel && rel.review) relBits.push(disclosure("Revisão da release", h("div", { class: "summary md-box" }, mdView(rel.review))));
       out.push(h("div", { class: "stack-sm" }, ...relBits));
     }
     const done = g.tasks.filter((x) => x.status === "done").length;
@@ -878,7 +1085,7 @@ function tabQuality(l) {
           box.replaceChildren(...(fs.length ? fs.map((f) => h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
             h("div", { class: "row" }, h("span", { class: `badge badge-${{ critical: "danger", high: "danger", medium: "warning", low: "muted" }[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
               h("span", { class: "badge badge-muted", text: f.dimension }), h("strong", { class: "small", text: f.title })),
-            h("p", { class: "small prose", text: f.detail }), f.suggestion ? h("p", { class: "small muted prose", text: `Sugestão: ${f.suggestion}` }) : null,
+            h("div", { class: "small prose md" }, mdBlocks(f.detail || "")), f.suggestion ? h("p", { class: "small muted prose", text: `Sugestão: ${f.suggestion}` }) : null,
             h("span", { class: "xs muted mono", text: `${f.id} · ${f.artifact} ${f.section || ""}` }))) : [h("p", { class: "small muted", text: "Nenhum achado." })]));
         } catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
       } }) : h("span", { class: "small muted", text: "Sem achados" });
@@ -1010,15 +1217,16 @@ function onStepEvent(stepId, e) {
     appendToConsole(box, e);
     if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight;
   }
+  for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) fillTimeline(box, s);
   for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
 }
 /** What the step is doing now, in one line. */
 function lastAction(s) {
   for (let i = s.events.length - 1; i >= 0; i--) {
     const e = s.events[i];
-    if (e.kind === "tool_use") return e.text;
+    if (e.kind === "tool_use") { if (state.verbose) return e.text; const d = describeTool(e.text); return `${d.doing}${d.command ? ": " + d.arg : ""}`; }
     if (e.kind === "assistant_text") return e.text.split("\n")[0].slice(0, 160);
-    if (e.kind === "status") return e.text;
+    if (e.kind === "status" && state.verbose) return e.text;
   }
   return "Começando…";
 }
@@ -1065,6 +1273,189 @@ function stopButton(s) {
   }, { size: "sm", variant: "secondary", ic: "x" });
   return b;
 }
+// ── Visual mode ──
+// By default a step reads as a short list of what it did ("Leu 3 arquivos", "Rodou os testes: falharam"),
+// with no raw output. The "Detalhado" switch shows the full live console instead; the choice is remembered.
+function verboseSwitch() {
+  const b = h("button", { type: "button", class: "switch", role: "switch", "aria-checked": String(state.verbose), title: "Alternar entre o resumo visual e o log completo" },
+    h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })), h("span", { class: "switch-label", text: "Detalhado" }));
+  b.addEventListener("click", () => {
+    state.verbose = !state.verbose;
+    localStorage.setItem("autopilot.verbose", state.verbose ? "1" : "0");
+    for (const x of document.querySelectorAll(".switch[role=switch]")) x.setAttribute("aria-checked", String(state.verbose));
+    announce(state.verbose ? "Modo detalhado: log completo." : "Modo visual: resumo das ações.");
+    if (state.route && state.route.page === "updates") renderUpdates(); else scheduleRender();
+  });
+  return b;
+}
+/** The step's activity in the current mode: timeline (visual) or console (verbose). */
+function stepActivity(s, opts = {}) { return state.verbose ? liveConsole(s, opts) : visualTimeline(s, opts); }
+
+const base = (p) => (p || "").replace(/\/+$/, "").split("/").pop() || p;
+/** A shell command, in words. */
+function describeCommand(cmd) {
+  const c = cmd.trim();
+  const rules = [
+    [/\b(vitest|jest|pytest|mocha|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|\btest\b)/, "Rodou os testes", "Rodando os testes", "gauge"],
+    [/\b(tsc|build|compile|make|cargo build|go build|webpack|vite build)\b/, "Compilou o projeto", "Compilando o projeto", "layers"],
+    [/\b(npm|pnpm|yarn|pip|bundle|go mod|cargo) (install|i|add|ci|get|download)\b|\bpnpm install\b/, "Instalou dependências", "Instalando dependências", "plus"],
+    [/\b(eslint|prettier|lint|ruff|black|gofmt)\b/, "Conferiu o estilo do código", "Conferindo o estilo do código", "check"],
+    [/^git push\b/, "Enviou ao repositório remoto", "Enviando ao repositório remoto", "branch"],
+    [/^git (commit|add)\b/, "Registrou mudanças no git", "Registrando mudanças no git", "branch"],
+    [/^git\b/, "Consultou o git", "Consultando o git", "branch"],
+    [/^(ls|find|tree)\b/, "Listou arquivos", "Listando arquivos", "folder"],
+    [/^(cat|head|tail|less|sed -n|wc)\b/, "Leu um arquivo", "Lendo um arquivo", "file"],
+    [/^(mkdir|cp|mv|touch)\b/, "Organizou arquivos", "Organizando arquivos", "folder"],
+    [/^(rm|rmdir)\b/, "Removeu arquivos", "Removendo arquivos", "x"],
+    [/^(curl|wget)\b/, "Acessou a rede", "Acessando a rede", "activity"],
+    [/^(docker|kubectl|systemctl)\b/, "Operou o ambiente", "Operando o ambiente", "server"],
+  ];
+  for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
+  return { done: "Rodou um comando", doing: "Rodando um comando", icon: "play" };
+}
+/** One tool call, in words. `group` merges neighbours of the same kind. */
+function describeTool(text) {
+  const i = text.indexOf(": ");
+  const name = (i > 0 ? text.slice(0, i) : text).toLowerCase(), arg = i > 0 ? text.slice(i + 2) : "";
+  switch (name) {
+    case "read": return { group: "read", icon: "file", done: `Leu ${base(arg)}`, doing: `Lendo ${base(arg)}`, target: base(arg), arg };
+    case "write": return { group: "change", icon: "file", done: `Criou ${base(arg)}`, doing: `Criando ${base(arg)}`, target: base(arg), arg };
+    case "edit": return { group: "change", icon: "file", done: `Editou ${base(arg)}`, doing: `Editando ${base(arg)}`, target: base(arg), arg };
+    case "grep": return { group: "search", icon: "list", done: `Buscou “${arg}”`, doing: `Buscando “${arg}”`, target: `“${arg}”`, arg };
+    case "glob": return { group: "search", icon: "list", done: `Procurou ${arg}`, doing: `Procurando ${arg}`, target: arg, arg };
+    case "bash": { const d = describeCommand(arg); return { group: null, icon: d.icon, done: d.done, doing: d.doing, arg, command: true }; }
+    case "bash_output": return { group: "follow", icon: "clock", done: "Acompanhou um comando em segundo plano", doing: "Acompanhando um comando em segundo plano", arg };
+    case "kill_shell": return { group: null, icon: "x", done: "Parou um comando em segundo plano", doing: "Parando um comando em segundo plano", arg };
+    case "askuserquestion": return { group: null, icon: "hand", done: "Perguntou a você", doing: "Perguntando a você", arg };
+    default: return { group: null, icon: "sparkle", done: `Usou ${name}`, doing: `Usando ${name}`, arg };
+  }
+}
+const GROUP_DONE = { read: (n) => `Leu ${n} arquivos`, change: (n) => `Alterou ${n} arquivos`, search: (n) => `Fez ${n} buscas`, follow: (n) => `Acompanhou um comando ${n} vezes` };
+
+/** Turns raw events into a short story: actions (grouped), Claude's notes, problems and the totals. */
+function summarizeEvents(events) {
+  const items = [], open = [];
+  const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0 };
+  let finished = null;
+  for (const e of events) {
+    if (e.kind === "tool_use") {
+      const d = describeTool(e.text);
+      const a = { type: "action", ...d, status: "running", at: e.at };
+      if (d.command) stats.commands++; if (d.group === "read") stats.read++; if (d.group === "change") stats.changed.add(d.arg); if (d.group === "search") stats.searches++;
+      const last = items[items.length - 1];
+      if (d.group && last && last.type === "group" && last.group === d.group) { last.actions.push(a); }
+      else if (d.group && last && last.type === "action" && last.group === d.group) { items[items.length - 1] = { type: "group", group: d.group, icon: d.icon, actions: [last, a] }; }
+      else items.push(a);
+      open.push(a);
+    } else if (e.kind === "tool_result") {
+      const a = open.shift();
+      if (!a) continue;
+      if (/^falhou/.test(e.text)) { a.status = "fail"; a.detail = e.text.replace(/^falhou:?\s*/, "") || null; stats.failures++; }
+      else a.status = "ok";
+    } else if (e.kind === "stderr") {
+      const a = open[0] || items.filter((x) => x.type === "action" && x.command).pop();
+      if (a) a.stderr = ((a.stderr || "") + e.text).split("\n").filter((l) => l.trim()).slice(-3).join("\n");
+    } else if (e.kind === "assistant_text") {
+      const last = items[items.length - 1];
+      if (last && last.type === "note") last.text = e.text; else items.push({ type: "note", text: e.text });
+    } else if (e.kind === "log") {
+      const t = e.text;
+      let m;
+      if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: "Uma pessoa precisava autorizar este comando, e ele não rodou", detail: m[1].replace(/^bash: /, "") });
+      else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: "A API do Claude falhou e foi tentada de novo", detail: t });
+      else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", tone: "warning", text: "Ferramentas remotas indisponíveis", detail: t });
+      else if (/^assistant error/.test(t)) items.push({ type: "problem", text: "O Claude relatou um erro", detail: t });
+    } else if (e.kind === "status") {
+      const m = /^Claude finished: (\w+) after (\d+) turn\(s\), (\d+) s, US\$ ([\d.]+)/.exec(e.text);
+      if (m) finished = { ok: m[1] === "success", turns: Number(m[2]), seconds: Number(m[3]), cost: Number(m[4]) };
+    }
+  }
+  for (const it of items) if (it.type === "group") it.status = it.actions.some((a) => a.status === "fail") ? "fail" : it.actions.some((a) => a.status === "running") ? "running" : "ok";
+  return { items, stats, finished };
+}
+function itemTitle(it) {
+  if (it.type === "group") {
+    const n = it.actions.length;
+    return it.status === "running" ? it.actions[n - 1].doing : GROUP_DONE[it.group](n);
+  }
+  if (it.status === "running") return it.doing;
+  return it.status === "fail" ? `${it.done}: falhou` : it.done;
+}
+const STATUS_ICON = { ok: "check-circle", fail: "x-circle", running: "pulse" };
+function timelineItem(it, live) {
+  if (it.type === "note") return h("li", { class: "tl-item tl-note" }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("sparkle", "icon-sm")),
+    h("div", { class: "tl-body" }, h("div", { class: "tl-say md" }, mdBlocks(it.text))));
+  if (it.type === "problem") return h("li", { class: `tl-item tl-problem tl-${it.tone || "danger"}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("alert", "icon-sm")),
+    h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: it.text }), it.detail ? h("p", { class: "tl-meta mono", text: it.detail }) : null));
+  const status = it.status === "running" && !live ? "stopped" : it.status;
+  const meta = [];
+  if (it.type === "group") meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
+    it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
+  else if (it.command) meta.push(h("p", { class: "tl-meta mono", title: it.arg, text: it.arg }));
+  if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
+  return h("li", { class: `tl-item tl-${status}` },
+    h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),
+    h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, itemTitle(it),
+      status === "ok" ? h("span", { class: "visually-hidden", text: " (concluído)" }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: "interrompido" }) : null), ...meta),
+    status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
+}
+/** Totals in one line of chips: what the step did, at a glance. */
+function statChips(sum, s) {
+  const st = sum.stats, chips = [];
+  if (st.commands) chips.push([`${st.commands} ${st.commands === 1 ? "comando" : "comandos"}`, "play"]);
+  if (st.read) chips.push([`${st.read} ${st.read === 1 ? "arquivo lido" : "arquivos lidos"}`, "file"]);
+  if (st.changed.size) chips.push([`${st.changed.size} ${st.changed.size === 1 ? "arquivo alterado" : "arquivos alterados"}`, "file"]);
+  if (st.searches) chips.push([`${st.searches} ${st.searches === 1 ? "busca" : "buscas"}`, "list"]);
+  if (st.failures) chips.push([`${st.failures} ${st.failures === 1 ? "falha" : "falhas"} no caminho`, "alert"]);
+  if (sum.finished) chips.push([`US$ ${sum.finished.cost.toFixed(2).replace(".", ",")}`, "tag"]);
+  if (!chips.length) return null;
+  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic]) => h("span", { class: `stat-chip${ic === "alert" ? " stat-warn" : ""}` }, icon(ic, "icon-sm"), t)));
+}
+/** The visual view of a step. `tail`: how many story items to show (the newest). */
+function visualTimeline(s, { tail } = {}) {
+  const box = h("div", { class: "visual", "data-visual": s.stepId, "data-tail": tail || "" });
+  fillTimeline(box, s);
+  return box;
+}
+function fillTimeline(box, s) {
+  const sum = summarizeEvents(s.events);
+  const live = isActive(s);
+  const limit = Number(box.dataset.tail) || 0;
+  const items = limit ? sum.items.slice(-limit) : sum.items;
+  const hidden = sum.items.length - items.length;
+  const kids = [statChips(sum, s)];
+  if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? "Esperando a máquina começar…" : "Nenhuma ação registrada." }));
+  else kids.push(h("ol", { class: "timeline", "aria-label": `O que ${stepLabel(s)} fez` },
+    hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? "etapa anterior" : "etapas anteriores"}` }))) : null,
+    ...items.map((it) => timelineItem(it, live))));
+  box.replaceChildren(...kids.filter(Boolean));
+}
+/** A step's result as a readable summary; the raw JSON only in the detailed mode. */
+const OUTPUT_KEYS = { title: "Título", summary: "Resumo", sections: "Seções", open_questions: "Perguntas em aberto", questions: "Perguntas", confidence: "Confiança", ready: "Pronto", findings: "Achados", score: "Nota", overall: "Nota", passed: "Passou", version: "Versão", tasks: "Tarefas", releases: "Releases", milestones: "Marcos", notes: "Notas", files: "Arquivos", commit: "Commit", tag: "Tag", risks: "Riscos", decision: "Decisão", reason: "Motivo" };
+function humanKey(k) { if (OUTPUT_KEYS[k]) return OUTPUT_KEYS[k];
+  const t = k.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); }
+function humanValue(v) {
+  if (v === null || v === undefined) return h("span", { class: "muted", text: "–" });
+  if (typeof v === "boolean") return v ? badge("done", "sim") : badge("pending", "não");
+  if (typeof v === "number") return h("span", { class: "num", text: v > 0 && v < 1 ? `${Math.round(v * 100)}%` : String(v).replace(".", ",") });
+  if (typeof v === "string") return h("span", { text: v.length > 240 ? v.slice(0, 240) + "…" : v });
+  if (Array.isArray(v)) {
+    if (!v.length) return h("span", { class: "muted", text: "nenhum" });
+    const names = v.map((x) => typeof x === "string" ? x : x && (x.title || x.key || x.name || x.label)).filter(Boolean);
+    return h("span", {}, h("strong", { class: "num", text: String(v.length) }), " ", v.length === 1 ? "item" : "itens",
+      names.length ? h("div", { class: "tl-chips", style: "margin-top:var(--space-1)" }, ...names.slice(0, 6).map((n) => h("span", { class: "chip", text: String(n).slice(0, 60) })), names.length > 6 ? h("span", { class: "chip chip-more", text: `+${names.length - 6}` }) : null) : null);
+  }
+  return h("span", { class: "muted", text: `${Object.keys(v).length} campos` });
+}
+function outputView(out) {
+  if (out === undefined) return null;
+  if (state.verbose) return codeBlock(JSON.stringify(out, null, 2));
+  if (out && typeof out.prd_markdown === "string") return h("div", { class: "summary md-box" }, mdView(out.prd_markdown, { maxHeight: 360 }));
+  if (!out || typeof out !== "object") return h("p", { class: "small", text: String(out) });
+  const entries = Object.entries(out).filter(([, v]) => !(typeof v === "string" && v.length > 2000));
+  return h("dl", { class: "kv" }, ...entries.flatMap(([k, v]) => [h("dt", { text: humanKey(k) }), h("dd", {}, humanValue(v))]));
+}
+
 // ── Queue ──
 // Why a step has not started, in words, and whether the person needs to look at the agent at all.
 function waitReason(s) {
@@ -1112,7 +1503,8 @@ function queueActions(s) {
     });
     row.append(sel);
   }
-  row.append(stopButton(s) || "");
+  const stop = stopButton(s);
+  if (stop) row.append(stop);
   return row;
 }
 // The overview card: steps that have not started yet, why, for how long, and what can be done from here.
@@ -1142,14 +1534,15 @@ function nowRunning() {
   if (!active.length) return null;
   const pid = state.project.id;
   const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), "Executando agora"),
-    h("a", { class: "btn btn-secondary btn-sm", href: `#/p/${pid}/activity` }, "Ver tudo em Atividade")));
+    verboseSwitch(), h("a", { class: "btn btn-secondary btn-sm", href: `#/p/${pid}/activity` }, "Ver tudo em Atividade")));
   for (const s of active.slice(0, 3)) {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
         h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }), h("span", { class: "grow" }), stopButton(s)),
-      h("p", { class: "small muted now-last", "data-last": s.stepId, text: s.state === "waiting" ? "Esperando sua resposta em Precisa de você. O tempo do passo está parado." : lastAction(s) }),
+      // The timeline already shows the current action; the one-liner stays for the raw console and for a paused step.
+      s.state === "waiting" || state.verbose ? h("p", { class: "small muted now-last", "data-last": s.stepId, text: s.state === "waiting" ? "Esperando sua resposta em Precisa de você. O tempo do passo está parado." : lastAction(s) }) : null,
       idleWarning(s),
-      liveConsole(s, { tail: 200 })));
+      stepActivity(s, { tail: state.verbose ? 200 : 6 })));
   }
   return c;
 }
@@ -1159,19 +1552,69 @@ setInterval(() => {
 }, 1000);
 
 // ── Tab: activity ──
+// The activity tab shows one page of steps at a time. Page 1 is live (new steps appear on top as they start);
+// the others are fetched from the server when opened, and their steps still update live once loaded.
+const ACTIVITY_PAGE = 25;
+const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
+async function loadActivityPage(page) {
+  const pid = state.project.id;
+  const toTop = () => { const top = $("activityTop"); if (top) top.scrollIntoView({ block: "start" }); };
+  state.activity = { page, ids: null, loading: page > 1, error: null };
+  scheduleRender();
+  if (page === 1) return toTop();
+  try {
+    const r = await api("GET", `/api/projects/${pid}/steps?limit=${ACTIVITY_PAGE}&offset=${(page - 1) * ACTIVITY_PAGE}`);
+    if (!state.project || state.project.id !== pid || state.activity.page !== page) return;
+    for (const s of r.items) state.steps.set(s.stepId, s);
+    state.stepsTotal = r.total;
+    state.activity = { page, ids: r.items.map((s) => s.stepId), loading: false, error: null };
+  } catch (e) {
+    if (state.activity.page === page) state.activity = { page, ids: null, loading: false, error: e };
+  }
+  scheduleRender();
+  toTop();
+}
+function activityPager(total) {
+  const pages = Math.max(1, Math.ceil(total / ACTIVITY_PAGE));
+  const page = Math.min(state.activity.page, pages);
+  if (pages <= 1) return null;
+  const go = (n) => () => loadActivityPage(n);
+  const from = (page - 1) * ACTIVITY_PAGE + 1, to = Math.min(total, page * ACTIVITY_PAGE);
+  const fmt = (n) => n.toLocaleString("pt-BR");
+  pagers += 1;
+  return h("nav", { class: "pager", "aria-label": pagers === 1 ? "Páginas de passos" : "Páginas de passos (fim da lista)" },
+    h("span", { class: "small muted num", "aria-live": "polite", text: `${fmt(from)}–${fmt(to)} de ${fmt(total)}` }),
+    h("div", { class: "btn-group" },
+      btn("Mais recentes", go(1), { variant: "ghost", size: "sm", disabled: page === 1 }),
+      btn("Anterior", go(page - 1), { variant: "secondary", size: "sm", ic: "chevron-left", disabled: page === 1 }),
+      h("span", { class: "small num pager-page", text: `Página ${fmt(page)} de ${fmt(pages)}` }),
+      btn("Próxima", go(page + 1), { variant: "secondary", size: "sm", ic: "chevron-right", disabled: page >= pages }),
+      btn("Mais antigos", go(pages), { variant: "ghost", size: "sm", disabled: page >= pages })));
+}
+let pagers = 0;
 function tabActivity() {
-  const steps = [...state.steps.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  if (!steps.length) return card({}, empty("activity", "Nenhum passo executado", "Cada passo que uma máquina executa (entrevista, documento, tarefa, gate) aparece aqui com o log."));
+  pagers = 0;
+  const total = Math.max(state.stepsTotal, state.steps.size);
+  if (!total) return card({}, empty("activity", "Nenhum passo executado", "Cada passo que uma máquina executa (entrevista, documento, tarefa, gate) aparece aqui com o log."));
+  const a = state.activity;
+  const pager = activityPager(total);
+  const head = cardHead("Passos", h("span", { class: "xs muted", text: `${total.toLocaleString("pt-BR")} no total` }), verboseSwitch());
+  head.id = "activityTop";
+  if (a.page > 1 && (a.loading || a.error || !a.ids)) {
+    const body = a.error ? h("div", { style: "padding:var(--space-4)" }, errorCard(a.error, () => loadActivityPage(a.page))) : h("div", { style: "padding:var(--space-4)" }, skeleton(5));
+    return card({ class: "card-flush" }, head, pager, body, pager && activityPager(total));
+  }
+  const steps = a.page === 1 ? [...state.steps.values()].sort(byNewest).slice(0, ACTIVITY_PAGE) : a.ids.map((id) => state.steps.get(id)).filter(Boolean);
   const list = h("ul", { class: "list" });
-  for (const s of steps.slice(0, 100)) {
-    const out = s.output !== undefined ? (s.output && s.output.prd_markdown ? s.output.prd_markdown : JSON.stringify(s.output, null, 2)) : "";
+  for (const s of steps) {
+    const out = outputView(s.output);
     const details = [];
     const errTitle = { timed_out: "O passo esgotou o tempo", cancelled: "O passo foi cancelado" }[s.state] || "O passo falhou";
-    if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: "small mono", style: "white-space:pre-wrap;word-break:break-word", text: s.error }), credentialFix(s.error))));
+    if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
     if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
     details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
-      idleWarning(s), liveConsole(s, { tall: true })));
-    if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Saída" }), codeBlock(out)));
+      idleWarning(s), stepActivity(s, { tall: true })));
+    if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Resultado" }), out));
     const tr = trafficBlock(s.traffic || (s.live && s.live.traffic));
     if (tr) details.push(tr);
     const took = isActive(s) || s.state === "queued" ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
@@ -1183,7 +1626,7 @@ function tabActivity() {
     d.addEventListener("toggle", () => state.openSteps.set(s.stepId, d.open));
     list.append(h("li", { style: "display:block" }, d));
   }
-  return card({ class: "card-flush" }, cardHead("Passos recentes", h("span", { class: "xs muted", text: `${steps.length} no total` })), list);
+  return card({ class: "card-flush" }, head, pager, list, pager ? activityPager(total) : null);
 }
 
 // What the step's calls to its machine cost on the tunnel: total, and per operation in a table.
@@ -1200,6 +1643,11 @@ function trafficBlock(t) {
     (t.saved ? ` · ${fmtBytes(t.saved)} poupados` : "") + (t.compressed ? " · túnel comprimido (valores antes da compressão)" : "");
   const rows = Object.entries(t.ops || {}).map(([op, o]) => h("tr", {}, td("Operação", OP_LABEL[op] || op), td("Chamadas", String(o.calls), "num"),
     td("Enviados", fmtBytes(o.sent), "num"), td("Recebidos", fmtBytes(o.received), "num"), td("Poupados", o.saved ? fmtBytes(o.saved) : "–", "num"), td("Espera", fmtMs(o.ms), "num")));
+  if (!state.verbose) return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com a máquina" }),
+    h("div", { class: "stat-chips" }, h("span", { class: "stat-chip" }, icon("activity", "icon-sm"), `${t.calls} chamada${t.calls === 1 ? "" : "s"}`),
+      h("span", { class: "stat-chip" }, icon("server", "icon-sm"), `${fmtBytes(t.sent + t.received)} trafegados`),
+      t.saved ? h("span", { class: "stat-chip stat-good" }, icon("check", "icon-sm"), `${fmtBytes(t.saved)} poupados`) : null,
+      h("span", { class: "stat-chip" }, icon("clock", "icon-sm"), `${fmtMs(t.ms)} de espera`)));
   return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Tráfego com a máquina" }), h("p", { class: "small muted", text: line }),
     disclosure(h("span", { class: "small", text: "Por operação" }), table(["Operação", { label: "Chamadas", num: true }, { label: "Enviados", num: true }, { label: "Recebidos", num: true }, { label: "Poupados", num: true }, { label: "Espera", num: true }], rows)));
 }
@@ -1286,6 +1734,7 @@ function connectWs() {
     const m = JSON.parse(ev.data);
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
+      if (!before) state.stepsTotal += 1;
       state.steps.set(m.data.stepId, m.data);
       if (m.data.asks.some((a) => !a.answered) && !(before && before.asks.some((a) => !a.answered))) announce("Nova pergunta aguardando você.");
       scheduleRender();

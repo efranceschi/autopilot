@@ -11,7 +11,7 @@ import type { Finding, Severity } from "@auto-pilot/protocol";
 
 export const PENALTY: Record<Severity, number> = { critical: 40, high: 20, medium: 8, low: 2 };
 export const LOW_CAP = 10;
-const DEFAULT_MIN = 70;
+export const DEFAULT_MIN = 70;
 export const DIMENSION_MIN: Record<string, number> = { security: 90, spec: 85, tests: 80, testability: 80, a11y: 80 };
 
 export type Preset = "prototype" | "standard" | "premium";

@@ -153,6 +153,13 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       return steps.find((s: any) => s.type === "interview" && s.asks.some((a: any) => !a.answered));
     });
     const ask = step.asks.find((a: any) => !a.answered);
+    // Paged listing: one page and the total; an invalid page is refused.
+    const page = (await owner.get(`${base}/steps?limit=1&offset=0`)).body;
+    expect(page).toMatchObject({ limit: 1, offset: 0 });
+    expect(page.items).toHaveLength(1);
+    expect(page.total).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(page.active)).toBe(true);
+    expect((await owner.get(`${base}/steps?limit=0`)).status).toBe(400);
     expect((await owner.post(`${base}/steps/${step.stepId}/answers`, { askId: ask.askId, answers: { "Qual plataforma?": "Mobile" } })).status).toBe(200);
 
     // Brief -> PRD -> review (fails, revision, passes) -> Confirm PRD.

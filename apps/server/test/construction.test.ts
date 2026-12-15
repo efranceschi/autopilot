@@ -183,6 +183,11 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     }, 15000);
     expect(l.gates.map((g: any) => g.round)).toEqual([1, 2, 3]);
     expect(l.project.engine).toBe("waiting");
+    // The decision card gets the last round's scores and findings, not only the text summary.
+    expect(l.openCheckpoint.review).toMatchObject({ round: 3 });
+    expect(l.openCheckpoint.review.overall).toBe(l.gates[2].overall);
+    expect(l.openCheckpoint.review.findings.length).toBe(l.gates[2].findingCount);
+    expect(l.openCheckpoint.review.scores.every((d: any) => typeof d.min === "number" && d.ok === d.score >= d.min)).toBe(true);
     expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "accept" })).status).toBe(200);
     const after = await until(async () => {
       const v = await life();
