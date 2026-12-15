@@ -1977,6 +1977,73 @@ function trafficBlock(t) {
 }
 
 // ── Tab: settings ──
+/**
+ * "Add a person to the project": a combobox over the server's people (WAI-ARIA 1.2 pattern: type to filter,
+ * arrows to move, Enter to pick, Esc to close), then a role. Only people who already signed in are listed;
+ * who is already in the project is changed in the roles table above.
+ */
+function peoplePicker(pid) {
+  const listId = "peopleList", inputId = "peopleInput";
+  let people = null, chosen = null, active = -1, matches = [];
+  const input = h("input", { class: "input", id: inputId, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId, "aria-autocomplete": "list", autocomplete: "off", placeholder: "Buscar por nome ou e-mail", disabled: true });
+  const list = h("ul", { class: "combo-list", id: listId, role: "listbox", "aria-label": "Pessoas", hidden: true });
+  const role = h("select", { class: "select" }, ...Object.entries(ROLES).map(([value, text]) => h("option", { value, text, selected: value === "developer" })));
+  const add = btn("Dar acesso", null, { variant: "primary", type: "submit", ic: "plus", disabled: true });
+  const hint = h("span", { class: "hint", id: "peopleHint", text: "Carregando a lista de pessoas…" });
+  input.setAttribute("aria-describedby", "peopleHint");
+  const norm = (t) => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const optionId = (i) => `peopleOpt${i}`;
+  function open(show) { list.hidden = !show; input.setAttribute("aria-expanded", String(show)); if (!show) { active = -1; input.removeAttribute("aria-activedescendant"); } }
+  function highlight(i) {
+    active = i;
+    for (const [j, li] of [...list.children].entries()) li.setAttribute("aria-selected", String(j === i));
+    if (i >= 0 && list.children[i]) { input.setAttribute("aria-activedescendant", optionId(i)); list.children[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  }
+  function pick(p) {
+    chosen = p; input.value = p.name; add.disabled = false; open(false);
+    hint.textContent = `${p.name} · ${p.email}`;
+  }
+  function draw() {
+    const q = norm(input.value.trim());
+    matches = people.filter((p) => !p.member && (!q || norm(p.name).includes(q) || norm(p.email).includes(q))).slice(0, 50);
+    list.replaceChildren(...(matches.length ? matches.map((p, i) => h("li", { id: optionId(i), role: "option", class: "combo-opt", "aria-selected": "false",
+      onmousedown: (e) => { e.preventDefault(); pick(p); } },
+      h("span", { class: "avatar", "aria-hidden": "true", text: initials(p.name) }), h("span", { class: "combo-text" }, h("span", { text: p.name }), h("span", { class: "xs muted", text: p.email }))))
+      : [h("li", { class: "combo-empty xs muted", role: "presentation", text: people.some((p) => !p.member) ? "Ninguém com esse nome ou e-mail." : "Todas as pessoas do servidor já estão no projeto." })]));
+    open(true); highlight(matches.length && q ? 0 : -1);
+  }
+  input.addEventListener("input", () => { chosen = null; add.disabled = true; hint.textContent = "Só aparecem pessoas que já entraram no Auto Pilot."; draw(); });
+  input.addEventListener("focus", () => { if (people && !chosen) draw(); });
+  input.addEventListener("blur", () => setTimeout(() => open(false), 100));
+  input.addEventListener("keydown", (e) => {
+    if (!people) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); if (list.hidden) draw(); highlight(Math.min(matches.length - 1, active + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); highlight(Math.max(0, active - 1)); }
+    else if (e.key === "Enter" && !list.hidden && active >= 0) { e.preventDefault(); pick(matches[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); open(false); }
+  });
+  const form = h("form", { class: "card stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!chosen) { input.focus(); return; }
+    const p = chosen;
+    await act(add, async () => {
+      await api("PUT", `/api/projects/${pid}/members/${p.id}`, { roles: [role.value] });
+      toast(`${p.name} entrou no projeto como ${ROLES[role.value]}.`);
+      renderProject(true);
+    });
+  } }, cardHead("Adicionar pessoa ao projeto"),
+    h("div", { class: "form-grid" },
+      h("div", { class: "field" }, h("label", { class: "label", for: inputId, text: "Pessoa" }), h("div", { class: "combo" }, input, list), hint),
+      field("Papel", role)),
+    h("div", {}, add));
+  api("GET", `/api/projects/${pid}/people`).then((r) => {
+    people = r; input.disabled = false;
+    hint.textContent = r.some((p) => !p.member) ? "Só aparecem pessoas que já entraram no Auto Pilot." : "Todas as pessoas do servidor já estão no projeto.";
+  }).catch((e) => { hint.textContent = "Não foi possível carregar a lista de pessoas."; fail(e); });
+  return form;
+}
+
 /** The agent that runs this project and the project's folder there. Only administrators choose it. */
 function agentCard(pid) {
   const box = card({ class: "stack" }, cardHead("Agente"), skeleton(2));
@@ -2034,20 +2101,8 @@ function tabSettings(l) {
     } catch (e) { rolesCard.lastChild.replaceWith(h("div", { style: "padding:var(--space-4)" }, errorCard(e, () => renderProject(true)))); }
   })();
 
-  // Add a person by e-mail: roles at once if they have an account, otherwise an invite link.
-  const email = h("input", { class: "input", type: "email", required: true, autocomplete: "off" });
-  const role = h("select", { class: "select" }, ...Object.entries(ROLES).map(([value, text]) => h("option", { value, text, selected: value === "developer" })));
-  const inviteOut = h("div");
-  const add = btn("Adicionar", null, { variant: "primary", type: "submit", ic: "mail" });
-  const addForm = h("form", { class: "card stack", onsubmit: async (e) => {
-    e.preventDefault();
-    await act(add, async () => {
-      const r = await api("POST", `/api/projects/${pid}/invites`, { email: email.value, roles: [role.value] });
-      if (r.added) { toast(`${email.value} entrou no projeto.`); renderProject(true); return; }
-      inviteOut.replaceChildren(h("p", { class: "small", text: `${email.value} ainda não tem conta. Envie este link: vale 7 dias, uma vez, e só para esse e-mail.` }), codeBlock(r.inviteUrl));
-      addForm.reset();
-    });
-  } }, cardHead("Adicionar pessoa ao projeto"), h("div", { class: "form-grid" }, field("E-mail", email), field("Papel", role)), h("div", {}, add), inviteOut);
+  // Add a person from the server's list of people (a searchable combobox), with a role.
+  const addForm = peoplePicker(pid);
   out.push(addForm);
 
   // Construction

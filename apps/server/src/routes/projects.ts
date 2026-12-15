@@ -114,6 +114,24 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     );
   });
 
+  /**
+   * The server's people that can be given access to this project (accounts that are not disabled), for the
+   * "add a person" picker. Only who manages the project sees it; the e-mail helps tell namesakes apart.
+   */
+  app.get<{ Params: { projectId: string } }>(`${P}/:projectId/people`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!(await access(req, reply, req.params.projectId, "manage_project"))) return;
+    return db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query(
+          `SELECT u.id, u.name, u.email, EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id = $1 AND pm.user_id = u.id) AS member
+             FROM users u WHERE u.disabled_at IS NULL ORDER BY u.name, u.email`,
+          [req.params.projectId],
+        )
+      ).rows,
+    );
+  });
+
   /** Sets all of a user's roles in the project (empty list removes them). */
   app.put<{ Params: { projectId: string; userId: string } }>(`${P}/:projectId/members/:userId`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
