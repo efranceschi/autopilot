@@ -1056,12 +1056,22 @@ function renderAsk(step, ask) {
   }
   const answers = {};
   const qs = ask.questions.map((q) => {
-    const opts = q.options.map((o) => h("button", { type: "button", class: "option", "aria-pressed": "false", onclick: (e) => {
-      answers[q.question] = o.label; free.value = "";
-      for (const x of e.currentTarget.parentElement.children) x.setAttribute("aria-pressed", String(x === e.currentTarget));
-    } }, icon("circle"), h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: o.label }), o.description ? h("span", { class: "opt-desc", text: o.description }) : null)));
-    const free = h("input", { class: "input", oninput: (e) => { answers[q.question] = e.target.value; for (const x of opts) x.setAttribute("aria-pressed", "false"); } });
-    return h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: "group", "aria-label": q.question }, ...opts), field("Ou responda com suas palavras", free));
+    // One choice shows a radio dot; several choices (multiSelect) show checkboxes. The mark fills when chosen, so the state is never only a tint.
+    const multi = Boolean(q.multiSelect);
+    const picked = new Set();
+    const sync = () => {
+      for (const x of opts) x.setAttribute("aria-checked", String(picked.has(x.dataset.label)));
+      if (picked.size) answers[q.question] = q.options.map((o) => o.label).filter((l) => picked.has(l)).join(", ");
+      else if (!free.value) delete answers[q.question];
+    };
+    const opts = q.options.map((o) => h("button", { type: "button", class: "option", role: multi ? "checkbox" : "radio", "aria-checked": "false", "data-label": o.label, onclick: () => {
+      if (multi) { if (picked.has(o.label)) picked.delete(o.label); else picked.add(o.label); }
+      else { picked.clear(); picked.add(o.label); }
+      free.value = ""; sync();
+    } }, h("span", { class: `opt-mark ${multi ? "opt-mark-check" : "opt-mark-radio"}`, "aria-hidden": "true" }, multi ? icon("check", "icon-sm") : null),
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: o.label }), o.description ? h("span", { class: "opt-desc", text: o.description }) : null)));
+    const free = h("input", { class: "input", oninput: (e) => { picked.clear(); sync(); if (e.target.value) answers[q.question] = e.target.value; } });
+    return h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field("Ou responda com suas palavras", free));
   });
   const submit = btn("Enviar respostas", () => send(submit, answers), { variant: "primary" });
   return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
