@@ -11,7 +11,7 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 | Pacote | O que faz |
 | --- | --- |
 | `packages/protocol` | Mensagens entre servidor e agente, validadas com zod nos dois lados |
-| `apps/server` | API, relay WebSocket das máquinas, Postgres com Row-Level Security e uma página web mínima |
+| `apps/server` | API, relay WebSocket das máquinas, Postgres com Row-Level Security e a interface web (sem etapa de build) |
 | `apps/agent` | `autopilot-agent`: pareamento, túnel só de saída e execução de passos com o Claude Agent SDK |
 
 O que já funciona:
@@ -45,6 +45,10 @@ O que já funciona:
 - **Custos**: custo e tempo por etapa, a partir do que as máquinas relatam.
 
 Ainda não: MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+
+## Interface web
+
+A interface (`apps/server/public`) segue o design system do projeto: tokens em `css/tokens.css` (grid de 8 pt, cores 60-30-10 com contraste WCAG AA medido, escala tipográfica, raios e elevação, tema claro e escuro), componentes em `css/ui.css`, ícones de traço único em `icons.svg` e a aplicação em `js/app.js`, sem dependências nem build. A tela de projeto põe primeiro o que precisa de você (checkpoint, perguntas e permissões) e organiza o resto em abas: Visão geral, Backlog, Qualidade, Issues, Atividade e Configurações. O guia de estilo vivo, com todos os componentes e estados, fica em `/styleguide.html`.
 
 ## Como rodar
 
