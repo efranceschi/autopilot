@@ -506,8 +506,7 @@ export class Engine {
       )
     ).rows[0];
     const text = [
-      `${stage.label}: versão ${doc?.version ?? "?"} do documento`,
-      review ? `Nota da revisão: ${review.overall} (corte ${review.cutoff})` : "",
+      [`**${stage.label}** · versão ${doc?.version ?? "?"}`, review ? `nota da revisão ${review.overall} (corte ${review.cutoff})` : ""].filter(Boolean).join(" · "),
       summary,
     ]
       .filter(Boolean)

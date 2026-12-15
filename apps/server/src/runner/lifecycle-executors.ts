@@ -35,6 +35,19 @@ export function findingsBlock(findings: readonly Finding[]) {
 
 export const LANGUAGE = (lang: string) => `Write every human-readable text in the language "${lang}".`;
 
+/** How every document for people is formatted: the UI and docs/*.md render it as Markdown. */
+export const MARKDOWN_DOC = [
+  "Format it as clean GitHub-flavored Markdown that is easy to read:",
+  "one `#` title, then `##` sections and `###` subsections in a logical order; short paragraphs (2-4 sentences);",
+  "bulleted or numbered lists for enumerations and steps; tables for structured items (stories, criteria, fields, comparisons);",
+  "**bold** for ids and key terms; `inline code` for paths, commands and identifiers; fenced code blocks with a language for code and configuration.",
+  "Put a blank line between blocks. No HTML and no long walls of text.",
+].join(" ");
+
+/** How a short summary shown on a card is formatted. */
+export const MARKDOWN_SUMMARY =
+  "summary is Markdown for the person who will approve it: 3-6 short bullet points (`- `), each one idea with its key term in **bold**; no headings.";
+
 const WRITE_GUIDE: Record<string, string> = {
   prd: [
     "Write the Product Requirements Document from the brief.",
@@ -91,6 +104,7 @@ function greenfieldInterview(input: any) {
     "Cover: the problem and who has it; the MVP scope; platforms and whether there is a user interface; data, integrations and accounts;",
     "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
     "Then write the brief: the idea restated, the answers, the decisions taken, and open points. Leave codebase_markdown empty.",
+    `brief_markdown: ${MARKDOWN_DOC}`,
     "Do not create or edit files.",
     LANGUAGE(input.language),
     "",
@@ -130,6 +144,7 @@ function brownfieldInterview(input: any) {
     "conventions, debt and risks), citing file paths. It is the reference for the next documents, so be concrete.",
     "brief_markdown: the request restated as a change to the existing product, a short summary of the current state, the answers, the decisions taken,",
     "what must be preserved, and open points. has_ui: whether the product (as it is or as it will be) has a user interface.",
+    `Both documents: ${MARKDOWN_DOC}`,
     "Do not create or edit files.",
     LANGUAGE(input.language),
     "",
@@ -151,7 +166,8 @@ function prompt(type: LifecycleStepType, input: any): string {
               "Write the implementation plan: releases, each with milestones, each with tasks. The first release is the smallest useful product.",
               "Every milestone has a goal and an exit_check (a verifiable condition). Every task is small (S or M; L only when unavoidable), has a description,",
               "testable acceptance criteria and depends_on listing titles of earlier tasks it needs. Use class 'current' for tasks of the first milestone,",
-              "'standard' for later ones and 'intangible' for polish. plan_markdown presents the same plan for people.",
+              "'standard' for later ones and 'intangible' for polish. plan_markdown presents the same plan for people:",
+              "a `##` section per release, a `###` per milestone with its goal and exit check, and its tasks as a table (task, size, depends on).",
             ].join(" ")
           : WRITE_GUIDE[kind];
       const revising = input.previous
@@ -167,7 +183,8 @@ function prompt(type: LifecycleStepType, input: any): string {
         guide,
         "You may read files of the workspace (existing code or docs) with Read, Glob and Grep. Do not create or edit files: return the document in the structured output.",
         EXISTING_CODE,
-        "summary is 3-6 lines for the person who will approve it.",
+        `The document: ${MARKDOWN_DOC}`,
+        MARKDOWN_SUMMARY,
         LANGUAGE(input.language),
         ...revising,
         docsBlock("Sources", input.sources ?? []),
@@ -184,6 +201,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         "Severity: critical = blocks building or is unsafe; high = will cause wrong or missing behaviour; medium = should be fixed; low = polish.",
         "Each finding names its dimension, the artifact kind that must change, the section, what is wrong (detail) and a concrete suggestion. Ids are F-1, F-2...",
         "Do not invent problems: a document that is good gets few or no findings. Check that previous findings were fixed; repeat them only if they were not.",
+        "detail and suggestion are short Markdown (a sentence or a short list; `inline code` for paths and ids). summary, if any, is 2-4 Markdown bullet points.",
         LANGUAGE(input.language),
         docsBlock("Documents under review", input.artifacts),
         docsBlock("Sources", input.sources ?? []),
@@ -264,6 +282,7 @@ function prdPrompt(description: string) {
     "Antes de escrever, faça UMA rodada de até 3 perguntas ao usuário com a ferramenta AskUserQuestion,",
     "só sobre o que mudaria o PRD (público, escopo do MVP, restrições). Cada pergunta deve ter uma opção recomendada.",
     "O PRD deve conter: visão, personas, histórias de usuário com prioridade, critérios de aceite testáveis e o que está fora do escopo.",
+    `prd_markdown: ${MARKDOWN_DOC}`,
     "Não crie nem altere arquivos. Devolva o resultado no formato estruturado pedido.",
     "",
     "Descrição da aplicação:",

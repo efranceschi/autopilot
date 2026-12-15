@@ -221,7 +221,7 @@ export class Construction {
         await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3, pr = coalesce($4::jsonb, pr) WHERE id = $1", [
           s.stage_meta.releaseId, o.version, o.review_markdown, o.pr ? JSON.stringify(o.pr) : null,
         ]);
-        await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", `Release R${r.seq} (versão ${o.version})\n\n${o.summary}`);
+        await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", `**Release R${r.seq}** · versão ${o.version}\n\n${o.summary}`);
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${r.seq}`);
         return true;
       }

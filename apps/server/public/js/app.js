@@ -2086,10 +2086,13 @@ function humanValue(v) {
 function outputView(out) {
   if (out === undefined) return null;
   if (state.verbose) return codeBlock(JSON.stringify(out, null, 2));
-  if (out && typeof out.prd_markdown === "string") return h("div", { class: "summary md-box" }, mdView(out.prd_markdown, { maxHeight: 360 }));
   if (!out || typeof out !== "object") return h("p", { class: "small", text: String(out) });
-  const entries = Object.entries(out).filter(([, v]) => !(typeof v === "string" && v.length > 2000));
-  return h("dl", { class: "kv" }, ...entries.flatMap(([k, v]) => [h("dt", { text: humanKey(k) }), h("dd", {}, humanValue(v))]));
+  // A document Claude wrote (prd_markdown, plan_markdown...) is shown formatted; the summary too.
+  const doc = Object.entries(out).find(([k, v]) => /_markdown$/.test(k) && typeof v === "string" && v.trim());
+  const isMd = (k, v) => typeof v === "string" && (k === "summary" || /_markdown$/.test(k));
+  const entries = Object.entries(out).filter(([k, v]) => !(typeof v === "string" && (v.length > 2000 || /_markdown$/.test(k))));
+  const kv = h("dl", { class: "kv" }, ...entries.flatMap(([k, v]) => [h("dt", { text: humanKey(k) }), h("dd", {}, isMd(k, v) ? mdView(v) : humanValue(v))]));
+  return doc ? h("div", { class: "stack" }, h("div", { class: "summary md-box" }, mdView(doc[1], { maxHeight: 360 })), kv) : kv;
 }
 
 // ── Queue ──
