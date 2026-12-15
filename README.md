@@ -49,7 +49,7 @@ O que já funciona:
 
 - **Reinício do servidor**: passos em andamento quando o servidor para não continuam; ao subir, ele os marca como falhos e o projeto espera *Continuar*. Uma máquina que cai no meio de uma operação tem 60 s para voltar.
 
-Ainda não: credencial da Anthropic por projeto (Workload Identity Federation), long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+Ainda não: long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
 
 ## Interface web
 
@@ -57,7 +57,7 @@ A interface (`apps/server/public`) segue o design system do projeto: tokens em `
 
 ## Como rodar
 
-Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor. A credencial da Anthropic, uma só para todo o servidor, é configurada por um administrador na página **Credencial do Claude** (veja abaixo). O servidor não precisa do Go: os binários do agente vêm de `AUTOPILOT_AGENT_DIST` (gerados com `pnpm build:agent`), ou são gerados com o Go 1.24+ se ele estiver instalado (dependências no `vendor/`, sem rede), ou são baixados da release `agent-<hash>` que o GitHub Actions publica a cada mudança do agente no main, conferidos pelo `SHA256SUMS` (`AUTOPILOT_AGENT_RELEASES_URL` muda a origem; `off` desliga). O servidor prepara o binário de Linux amd64 ao subir e registra no log se não conseguir. Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
+Requisitos: Node 22+, pnpm 10 e Postgres 16 no servidor. O Claude usa a sua assinatura do Claude: um administrador cola um token de `claude setup-token` na página **Credencial do Claude** (veja abaixo). O servidor não precisa do Go: os binários do agente vêm de `AUTOPILOT_AGENT_DIST` (gerados com `pnpm build:agent`), ou são gerados com o Go 1.24+ se ele estiver instalado (dependências no `vendor/`, sem rede), ou são baixados da release `agent-<hash>` que o GitHub Actions publica a cada mudança do agente no main, conferidos pelo `SHA256SUMS` (`AUTOPILOT_AGENT_RELEASES_URL` muda a origem; `off` desliga). O servidor prepara o binário de Linux amd64 ao subir e registra no log se não conseguir. Na máquina: só git 2.38+; ripgrep e bubblewrap são opcionais.
 
 ```bash
 pnpm install
@@ -75,9 +75,9 @@ export AUTOPILOT_OIDC_LABEL=Google                     # texto do botão (opcion
 # opcionais: AUTOPILOT_OIDC_SCOPES (padrão "openid email profile"),
 # AUTOPILOT_OIDC_ALLOWED_DOMAINS=empresa.com,outra.com,
 # AUTOPILOT_OIDC_TRUST_EMAIL=true só para provedores que não enviam email_verified mas são donos dos e-mails
-# a credencial da Anthropic se configura na interface (Credencial do Claude);
-# ANTHROPIC_API_KEY no ambiente ainda vale quando a página não tem nenhuma
-# AUTOPILOT_SECRET_KEY_FILE (padrão data/secret.key): criada no primeiro start; cifra a credencial guardada no banco, guarde-a junto do backup
+# o token da assinatura (claude setup-token) se configura na interface (Credencial do Claude);
+# CLAUDE_CODE_OAUTH_TOKEN no ambiente ainda vale quando a página não tem nenhum
+# AUTOPILOT_SECRET_KEY_FILE (padrão data/secret.key): criada no primeiro start; cifra o token guardado no banco, guarde-a junto do backup
 # AUTOPILOT_SIGNING_KEY_FILE (padrão data/signing-key.pem): criada no primeiro start; guarde-a, as máquinas só confiam nela
 pnpm dev:server
 # abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
@@ -101,12 +101,12 @@ Para expor o servidor fora da rede local, coloque-o atrás de um proxy com TLS e
 
 ## Credencial do Claude
 
-O Claude roda no servidor, então é o servidor que precisa de credencial da Anthropic; o login do Claude Code na máquina de quem usa não entra nessa conta. Um administrador a configura na página **Credencial do Claude**, de um destes dois jeitos:
+O Claude roda no servidor com a sua assinatura do Claude (Pro ou Max), por meio de um token de longa duração. As máquinas só executam as ferramentas e não precisam de login. Para configurar, um administrador abre a página **Credencial do Claude** e segue os passos:
 
-- **Chave de API** (`sk-ant-...`, criada no Claude Console). Fica cifrada no banco (AES-256-GCM) com a chave de `AUTOPILOT_SECRET_KEY_FILE`, que fica fora do banco; a página só mostra o começo e o fim dela.
-- **Workload Identity Federation**, sem segredo guardado. O Auto Pilot é o emissor OIDC: publica `/.well-known/openid-configuration` e `/.well-known/jwks.json` e assina, a cada execução, um token curto (ES256, `sub` `autopilot-server`, `aud` `https://api.anthropic.com`, uso único). O Claude Code troca esse token por um token de acesso da Anthropic sozinho. No Claude Console, registre o emissor com a URL pública do servidor (por descoberta, se ela for HTTPS na porta 443 e acessível da internet; senão, com as chaves coladas, modo *inline*, que a página mostra prontas), crie uma regra para o `sub` acima, ligada a uma conta de serviço, e informe na página o ID da organização, o da regra e, se a regra valer para mais de um workspace, o do workspace.
+1. Num computador com o Claude Code, rode `claude setup-token` e entre com a conta da assinatura no navegador.
+2. Copie o token que o comando mostra (`sk-ant-oat01-...`, vale um ano) e cole na página.
 
-*Testar* confere a credencial com uma chamada que não gasta tokens (lista um modelo). Sem credencial, os passos com Claude falham na hora com um aviso que leva à página, e a Visão geral dos projetos mostra o mesmo aviso. Se a página estiver vazia, vale o que estiver no ambiente do servidor (`ANTHROPIC_API_KEY` e afins), como antes.
+O token fica cifrado no banco (AES-256-GCM) com a chave de `AUTOPILOT_SECRET_KEY_FILE`, que fica fora do banco, e cada passo o recebe como `CLAUDE_CODE_OAUTH_TOKEN`. *Testar* roda o Claude Code uma vez com ele, o que gasta alguns tokens da assinatura. O uso dos passos conta nos limites do plano. Sem token, os passos com Claude falham na hora, com um aviso que leva à página, e um token vencido ou revogado faz o mesmo. Se a página estiver vazia, vale o que estiver no ambiente do servidor (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`).
 
 ## Atualizar o servidor
 

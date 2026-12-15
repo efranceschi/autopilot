@@ -107,20 +107,9 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
-  // Credential files stay out of Claude's folder, in one only this process can read.
-  const credDir = await mkdtemp(join(tmpdir(), "autopilot-cred-"));
-  let credential: Awaited<ReturnType<NonNullable<StepContext["claudeCredential"]>>> | undefined;
-  try {
-    credential = ctx.claudeCredential ? await ctx.claudeCredential(credDir) : undefined;
-  } catch (e) {
-    await rm(credDir, { recursive: true, force: true });
-    throw e;
-  }
-  if (credential === null) {
-    await rm(credDir, { recursive: true, force: true });
-    throw new MissingCredentialError();
-  }
-  if (credential) ctx.emit("status", `Anthropic credential: ${{ api_key: "API key (server settings)", wif: "Workload Identity Federation", env: "server environment" }[credential.source]}`);
+  const credential = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
+  if (credential === null) throw new MissingCredentialError();
+  if (credential) ctx.emit("status", `Anthropic credential: ${credential.source === "oauth_token" ? "subscription token (server settings)" : "server environment"}`);
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
@@ -201,7 +190,6 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   } finally {
     await credential?.dispose();
     await rm(scratch, { recursive: true, force: true });
-    await rm(credDir, { recursive: true, force: true });
   }
 }
 

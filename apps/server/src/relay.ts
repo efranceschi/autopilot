@@ -55,8 +55,8 @@ export interface RelayOptions {
   reconnectGraceMs?: number;
   /** How long a question or permission waits for a person before the step times out (default 24 h). */
   askTimeoutMs?: number;
-  /** The Anthropic credential for one Claude run (`dir`: the run's private folder); null when the server has none. */
-  claudeCredential?: (dir: string) => Promise<RunCredential | null>;
+  /** The Anthropic credential for one Claude run; null when the server has none. */
+  claudeCredential?: () => Promise<RunCredential | null>;
 }
 
 /**
