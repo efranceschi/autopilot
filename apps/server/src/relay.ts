@@ -19,6 +19,7 @@ import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type StepContext
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 import type { RunCredential } from "./anthropic-credential.js";
+import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
 
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -102,6 +103,8 @@ export class StepClock {
 interface Live {
   ws: WebSocket;
   lastSeen: number;
+  /** The connection negotiated permessage-deflate. */
+  compressed: boolean;
 }
 
 interface PendingCall {
@@ -111,6 +114,7 @@ interface PendingCall {
   reject: (e: Error) => void;
   onOutput?: CallOptions["onOutput"];
   timer: NodeJS.Timeout;
+  meter?: CallMeter;
 }
 
 interface RunningStep {
@@ -125,6 +129,8 @@ interface RunningStep {
   /** Waiting for a place on this server (more steps than it runs at once). */
   inLine?: boolean;
   asks: Map<string, (a: AskAnswer) => void>;
+  /** Bytes and time of this step's calls to its machine. */
+  traffic: TrafficMeter;
 }
 
 /** Places for steps running at once on this server; the rest wait in line, by priority then arrival. */
@@ -195,6 +201,8 @@ export class Relay {
   private readonly running = new Map<string, RunningStep>();
   /** Background commands being stopped now. */
   private readonly killing = new Set<string>();
+  /** What machines sent back for reads, to answer a re-read of an unchanged file from here. */
+  readonly reads = new ReadCache();
   private readonly sweeper: NodeJS.Timeout;
   private readonly heartbeatSec: number;
   private readonly graceMs: number;
@@ -257,7 +265,7 @@ export class Relay {
       if (!machineId) ws.close(4001, "auth timeout");
     }, 10_000);
 
-    const onFrame = async (raw: string) => {
+    const onFrame = async (raw: string, bytes: number) => {
       const msg = parseFrame(AgentMessage, raw);
       if (!msg) {
         let loose: { type?: unknown; protocol?: unknown } | null = null;
@@ -286,7 +294,7 @@ export class Relay {
             machineId = claimed;
             clearTimeout(authTimer);
             this.live.get(machineId)?.ws.close(4009, "replaced by a newer connection");
-            this.live.set(machineId, { ws, lastSeen: Date.now() });
+            this.live.set(machineId, { ws, lastSeen: Date.now(), compressed: /permessage-deflate/.test(ws.extensions ?? "") });
             this.offlineSince.delete(machineId);
             await this.db.one("UPDATE machines SET last_seen = now() WHERE id = $1", [machineId]);
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
@@ -297,11 +305,13 @@ export class Relay {
         ws.close(4003, "authentication failed");
         return;
       }
-      this.onAgentMessage(machineId, msg);
+      this.onAgentMessage(machineId, msg, bytes);
     };
     ws.on("message", (raw) => {
       // Frames from one machine are handled in order.
-      queue = queue.then(() => onFrame(raw.toString())).catch(() => ws.close(1011, "internal error"));
+      const text = raw.toString();
+      const bytes = Buffer.byteLength(text);
+      queue = queue.then(() => onFrame(text, bytes)).catch(() => ws.close(1011, "internal error"));
     });
     ws.on("close", () => {
       clearTimeout(authTimer);
@@ -313,19 +323,23 @@ export class Relay {
     });
   }
 
-  private onAgentMessage(machineId: string, msg: AgentMessage) {
+  private onAgentMessage(machineId: string, msg: AgentMessage, bytes: number) {
     const l = this.live.get(machineId);
     if (!l) return;
     l.lastSeen = Date.now();
     if (msg.type === "heartbeat") return this.reconcile(machineId, msg);
     if (msg.type === "tool.output") {
       const p = this.pending.get(msg.callId);
-      if (p && p.machineId === machineId) p.onOutput?.(msg.stream, msg.chunk);
+      if (p && p.machineId === machineId) {
+        p.meter?.add(bytes);
+        p.onOutput?.(msg.stream, msg.chunk);
+      }
       return;
     }
     if (msg.type !== "tool.result") return;
     const p = this.pending.get(msg.callId);
     if (!p || p.machineId !== machineId) return; // a machine answers only its own calls
+    p.meter?.add(bytes);
     this.pending.delete(msg.callId);
     clearTimeout(p.timer);
     if (!msg.ok) return p.reject(new MachineError(msg.error ?? "operation failed", msg.denied === true));
@@ -343,7 +357,7 @@ export class Relay {
     for (const callId of hb.calls ?? []) {
       const p = this.pending.get(callId);
       if (p && p.machineId === machineId) continue;
-      this.send(machineId, { type: "tool.cancel", callId });
+      this.sendTo(machineId, { type: "tool.cancel", callId });
     }
     for (const j of hb.jobs ?? []) {
       if (!j.stepId || this.running.has(j.stepId) || this.killing.has(j.jobId)) continue;
@@ -376,7 +390,7 @@ export class Relay {
     }
   }
 
-  private send(machineId: string, m: ServerMessage) {
+  private sendTo(machineId: string, m: ServerMessage) {
     this.live.get(machineId)?.ws.send(JSON.stringify(m));
   }
 
@@ -389,16 +403,87 @@ export class Relay {
     }
   }
 
-  /** Runs one operation on a machine. */
+  /**
+   * Runs one operation on a machine. Counts its bytes and time for the step,
+   * and spares the tunnel what the server already has: a file read again that
+   * did not change, and command output that already came live.
+   */
   async call<O extends ToolOp>(machineId: string, stepId: string | null, op: O, args: OpArgs<O>, opts: CallOptions = {}): Promise<OpResult<O>> {
+    const meterOf = (sent: number) => {
+      const t = stepId ? this.running.get(stepId)?.traffic : undefined;
+      return t?.start(op, sent, this.live.get(machineId)?.compressed === true);
+    };
+    if (op === "read_file") {
+      const a = args as OpArgs<"read_file">;
+      const key = ReadCache.key(machineId, a);
+      const held = this.reads.get(key);
+      const { result: r, meter } = await this.send(machineId, stepId, "read_file", held ? { ...a, ifSha256: held.sha256 } : a, opts, meterOf);
+      if (r.unchanged && held && held.sha256 === r.sha256) {
+        meter?.save(held.content.length);
+        meter?.end();
+        return held as OpResult<O>;
+      }
+      meter?.end();
+      if (r.unchanged) {
+        // Answered unchanged for a hash this server no longer holds: read it whole.
+        this.reads.delete(key);
+        return this.call(machineId, stepId, op, args, opts);
+      }
+      this.reads.set(key, r);
+      return r as OpResult<O>;
+    }
+    if (op === "exec" && !(args as OpArgs<"exec">).background) {
+      const a = args as OpArgs<"exec">;
+      const got = { stdout: [] as string[], stderr: [] as string[] };
+      const { result: r, meter } = await this.send(
+        machineId,
+        stepId,
+        "exec",
+        { ...a, omitStreamed: true },
+        {
+          ...opts,
+          onOutput: (stream, chunk) => {
+            got[stream].push(chunk);
+            opts.onOutput?.(stream, chunk);
+          },
+        },
+        meterOf,
+      );
+      if (!r.streamed) {
+        meter?.end();
+        return r as OpResult<O>;
+      }
+      // Every byte came live: the result is rebuilt from it, as the machine would have cut it.
+      const max = a.maxOutput ?? 30_000;
+      const so = clipOutput(got.stdout.join(""), max);
+      const se = clipOutput(got.stderr.join(""), max);
+      meter?.save(so.text.length + se.text.length);
+      meter?.end();
+      return { ...r, stdout: so.text, stderr: se.text, truncated: r.truncated || so.cut || se.cut } as OpResult<O>;
+    }
+    const { result, meter } = await this.send(machineId, stepId, op, args, opts, meterOf);
+    meter?.end();
+    return result;
+  }
+
+  private async send<O extends ToolOp>(
+    machineId: string,
+    stepId: string | null,
+    op: O,
+    args: OpArgs<O>,
+    opts: CallOptions,
+    meterOf: (sent: number) => CallMeter | undefined,
+  ): Promise<{ result: OpResult<O>; meter?: CallMeter }> {
     await this.waitOnline(machineId, opts.signal);
     if (opts.signal?.aborted) throw new Error("cancelled");
     const callId = `call_${randomUUID()}`;
     const payload = JSON.stringify({ callId, stepId, op, args, ts: Date.now() });
     const sig = sign(null, Buffer.from(payload), this.opts.signingKey).toString("base64");
+    const frame = JSON.stringify({ type: "tool.call", payload, sig } satisfies ServerMessage);
+    const meter = meterOf(Buffer.byteLength(frame));
     const a = args as { timeoutMs?: number };
     const limit = (op === "exec" ? (a.timeoutMs ?? 120_000) : op === "deploy" ? 2 * 3600_000 : 300_000) + this.graceMs;
-    return new Promise<OpResult<O>>((resolve, reject) => {
+    const result = await new Promise<OpResult<O>>((resolve, reject) => {
       const done = () => {
         this.pending.delete(callId);
         clearTimeout(timer);
@@ -406,12 +491,12 @@ export class Relay {
       };
       const onAbort = () => {
         done();
-        this.send(machineId, { type: "tool.cancel", callId });
+        this.sendTo(machineId, { type: "tool.cancel", callId });
         reject(new Error("cancelled"));
       };
       const timer = setTimeout(() => {
         done();
-        this.send(machineId, { type: "tool.cancel", callId }); // gave up on it: it must not keep running there
+        this.sendTo(machineId, { type: "tool.cancel", callId }); // gave up on it: it must not keep running there
         reject(new MachineError(`no answer from the machine for ${op}`));
       }, limit);
       this.pending.set(callId, {
@@ -421,10 +506,15 @@ export class Relay {
         reject: (e) => (done(), reject(e)),
         onOutput: opts.onOutput,
         timer,
+        meter,
       });
       opts.signal?.addEventListener("abort", onAbort, { once: true });
-      this.send(machineId, { type: "tool.call", payload, sig });
+      this.live.get(machineId)?.ws.send(frame);
+    }).catch((e) => {
+      meter?.end();
+      throw e;
     });
+    return { result, meter };
   }
 
   /** A machine as one step sees it; background commands it starts are noted in `jobs`. */
@@ -465,7 +555,7 @@ export class Relay {
   }
 
   private async runStep(projectId: string, s: PublicStep) {
-    const r: RunningStep = { projectId, machineId: s.machineId, attempt: s.attempt, abort: new AbortController(), asks: new Map(), jobs: new Set() };
+    const r: RunningStep = { projectId, machineId: s.machineId, attempt: s.attempt, abort: new AbortController(), asks: new Map(), jobs: new Set(), traffic: new TrafficMeter() };
     const stop = (status: "cancelled" | "timed_out", reason: string) => {
       if (r.abort.signal.aborted) return;
       r.stopped = { status, reason };
@@ -597,7 +687,7 @@ export class Relay {
     await writes;
     this.running.delete(s.stepId);
     if (this.closed) return; // shutting down: the step is failed at the next start
-    await this.recordResult(projectId, s.machineId, s.stepId, result);
+    await this.recordResult(projectId, s.machineId, s.stepId, { ...result, traffic: r.traffic.empty ? undefined : r.traffic.summary() });
   }
 
   /** Writes inside the step's project, only while the step is unfinished; then tells the pages. */
@@ -644,15 +734,16 @@ export class Relay {
     projectId: string,
     machineId: string,
     stepId: string,
-    r: { status: FinalState; output?: unknown; error?: string; usage?: unknown },
+    r: { status: FinalState; output?: unknown; error?: string; usage?: unknown; traffic?: unknown },
   ) {
     const step = await this.write(projectId, stepId, async (c) => {
-      await c.query("UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, finished_at = now() WHERE id = $1", [
+      await c.query("UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, traffic = $6, finished_at = now() WHERE id = $1", [
         stepId,
         r.status,
         r.output === undefined ? null : JSON.stringify(r.output),
         r.error ?? null,
         r.usage ? JSON.stringify(r.usage) : null,
+        r.traffic ? JSON.stringify(r.traffic) : null,
       ]);
       await audit(c, projectId, `step.${r.status}`, { machineId, target: stepId });
     });
@@ -697,6 +788,8 @@ export class Relay {
       /** Since when this server has not heard from the machine (null: online, or not seen since it started). */
       machineOfflineSince: this.live.has(machineId) ? null : (this.offlineSince.get(machineId) ?? null),
       line: position === null ? null : { position, running: this.slots.busy, capacity: this.slots.capacity },
+      /** The tunnel traffic of a running step so far (a finished step has it in `traffic`). */
+      traffic: this.running.get(stepId)?.traffic.summary() ?? null,
     };
   }
 

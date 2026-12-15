@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -191,5 +192,64 @@ func TestDeploy(t *testing.T) {
 	r, _ = run(t, NewOps(&Config{AllowedRoots: []string{root}}, ""), "deploy", args)
 	if d := r.(*DeployResult); !d.Skipped || d.Deployed {
 		t.Fatalf("skip: %+v", d)
+	}
+}
+
+func TestTrafficCuts(t *testing.T) {
+	root := tempRoot(t)
+	o := NewOps(&Config{AllowedRoots: []string{root}}, "")
+	f := filepath.Join(root, "min.js")
+	os.WriteFile(f, []byte(strings.Repeat("ação", 1000)+"\nfim\n"), 0o644)
+
+	// Long lines are cut here, not after the trip.
+	r, err := run(t, o, "read_file", map[string]any{"path": f, "maxLineChars": 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf := r.(*ReadFileResult)
+	if rf.Content != "açãoaçãoaç…\nfim\n" {
+		t.Fatalf("cut: %q", rf.Content)
+	}
+	// A file the server already holds comes back as just its hash.
+	r, _ = run(t, o, "read_file", map[string]any{"path": f, "ifSha256": rf.Sha256})
+	if u := r.(*ReadFileResult); !u.Unchanged || u.Content != "" || u.Sha256 != rf.Sha256 {
+		t.Fatalf("unchanged: %+v", u)
+	}
+	os.WriteFile(f, []byte("mudou\n"), 0o644)
+	r, _ = run(t, o, "read_file", map[string]any{"path": f, "ifSha256": rf.Sha256})
+	if u := r.(*ReadFileResult); u.Unchanged || u.Content != "mudou\n" {
+		t.Fatalf("changed: %+v", u)
+	}
+	// Policy still comes first.
+	os.WriteFile(filepath.Join(root, ".env"), []byte("X=1"), 0o600)
+	if _, err := run(t, o, "read_file", map[string]any{"path": filepath.Join(root, ".env"), "ifSha256": "x"}); !IsDenied(err) {
+		t.Fatalf(".env: %v", err)
+	}
+
+	// Searches stop at maxBytes.
+	for i := range 200 {
+		os.WriteFile(filepath.Join(root, fmt.Sprintf("arquivo-com-nome-comprido-%03d.txt", i)), []byte("agulha\n"), 0o644)
+	}
+	g, _ := run(t, o, "glob", map[string]any{"pattern": "*.txt", "path": root, "maxBytes": 2000})
+	if gr := g.(*GlobResult); !gr.Truncated || len(strings.Join(gr.Files, "\n")) > 2000 || len(gr.Files) == 0 {
+		t.Fatalf("glob: %d files, truncated %v", len(gr.Files), gr.Truncated)
+	}
+	s, _ := run(t, o, "grep", map[string]any{"pattern": "agulha", "path": root, "mode": "content", "maxBytes": 2000})
+	if gr := s.(*GrepResult); !gr.Truncated || len(gr.Output) > 2000 || gr.Output == "" {
+		t.Fatalf("grep: %d bytes, truncated %v", len(gr.Output), gr.Truncated)
+	}
+
+	// Live output stops at maxStream; the result keeps head and tail.
+	var live strings.Builder
+	b, _ := json.Marshal(map[string]any{"command": "seq 1 20000", "cwd": root, "maxStream": 5000})
+	res, err := o.Run(context.Background(), "exec", b, nil, func(_, c string) { live.WriteString(c) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(live.String(), "saída ao vivo cortada") || live.Len() > 5200 {
+		t.Fatalf("live: %d bytes", live.Len())
+	}
+	if er := res.(*ExecResult); !er.liveCut || !strings.HasSuffix(strings.TrimSpace(er.Stdout), "20000") {
+		t.Fatalf("result: cut=%v", er.liveCut)
 	}
 }

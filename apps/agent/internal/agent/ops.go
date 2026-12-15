@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Denied is a refusal by this machine's policy (as opposed to an operation failing).
@@ -335,6 +336,10 @@ func (o *Ops) readFile(a *ReadFileArgs) (*ReadFileResult, error) {
 		return nil, err
 	}
 	r := &ReadFileResult{Sha256: sha(buf), Size: int64(len(buf))}
+	if a.IfSha256 != "" && a.IfSha256 == r.Sha256 {
+		r.Unchanged = true // the server has this content already
+		return r, nil
+	}
 	if a.Encoding == "base64" {
 		r.Content = b64(buf)
 		return r, nil
@@ -352,7 +357,15 @@ func (o *Ops) readFile(a *ReadFileArgs) (*ReadFileResult, error) {
 	if a.Limit > 0 {
 		to = min(from+a.Limit, total)
 	}
-	r.Content = strings.Join(lines[from:to], "\n")
+	shown := lines[from:to]
+	if a.MaxLineChars > 0 {
+		for i, l := range shown {
+			if len(l) > a.MaxLineChars && utf8.RuneCountInString(l) > a.MaxLineChars {
+				shown[i] = string([]rune(l)[:a.MaxLineChars]) + "…"
+			}
+		}
+	}
+	r.Content = strings.Join(shown, "\n")
 	r.TotalLines = &total
 	return r, nil
 }

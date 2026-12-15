@@ -153,12 +153,28 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	cmd.Env = commandEnv(a.Env)
 	setProcessGroup(cmd)
 	keep := a.MaxOutput * 4
+	liveCut := false
 	if onOutput != nil {
 		var omu sync.Mutex
 		inner := onOutput
+		sent := 0
 		onOutput = func(stream, chunk string) {
 			omu.Lock()
 			defer omu.Unlock()
+			if liveCut {
+				return
+			}
+			if sent+len(chunk) > a.MaxStream {
+				// The live view stops here; the result still has the head and the tail.
+				n := max(0, a.MaxStream-sent)
+				for n > 0 && n < len(chunk) && !utf8.RuneStart(chunk[n]) {
+					n--
+				}
+				liveCut = true
+				inner(stream, chunk[:n]+fmt.Sprintf("\n[saída ao vivo cortada: mais de %d KB neste comando; o resultado traz o começo e o fim]\n", a.MaxStream/1024))
+				return
+			}
+			sent += len(chunk)
 			inner(stream, chunk)
 		}
 	}
@@ -235,7 +251,7 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	code, signal := exitCode(werr, cmd)
 	so, cut1 := clip(stdout.take(), a.MaxOutput)
 	se, cut2 := clip(stderr.take(), a.MaxOutput)
-	r := &ExecResult{Code: code, Signal: signal, Stdout: so, Stderr: se, Truncated: cut1 || cut2, DurationMs: time.Since(started).Milliseconds(), TimedOut: timedOut}
+	r := &ExecResult{Code: code, Signal: signal, Stdout: so, Stderr: se, Truncated: cut1 || cut2, DurationMs: time.Since(started).Milliseconds(), TimedOut: timedOut, liveCut: liveCut || onOutput == nil}
 	if finalCwd.Len() > 0 {
 		if real, err := o.checkPath(finalCwd.String()); err == nil {
 			r.Cwd = real // outside the allowed folders: the next command starts where it was

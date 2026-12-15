@@ -131,7 +131,11 @@ export async function buildServer(opts: ServerOptions) {
   if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
 
   await app.register(fastifyCookie);
-  await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 * 1024 } });
+  // permessage-deflate for the machines' tunnels (JSON, files and command output
+  // shrink several times) and the pages; a peer that does not offer it connects as before.
+  await app.register(fastifyWebsocket, {
+    options: { maxPayload: 64 * 1024 * 1024, perMessageDeflate: { threshold: 256, zlibDeflateOptions: { level: 6 }, concurrencyLimit: 8 } },
+  });
   await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)) });
 
   // Session from cookie.

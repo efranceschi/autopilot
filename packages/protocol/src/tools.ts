@@ -31,6 +31,13 @@ export const ExecArgs = z
     approved: z.boolean().default(false),
     /** Characters kept of each stream (head and tail). */
     maxOutput: z.number().int().min(1000).max(10_000_000).default(30_000),
+    /** Bytes of output sent live while it runs (both streams); past it only the result carries head and tail. Agents before it: unlimited. */
+    maxStream: z.number().int().min(0).max(100_000_000).optional(),
+    /**
+     * The caller rebuilds stdout and stderr from the live output: when all of it
+     * arrived, the result leaves them out and says `streamed`. Older agents ignore it.
+     */
+    omitStreamed: z.boolean().optional(),
   })
   .refine((a) => Boolean(a.command) !== Boolean(a.argv), "give either command or argv");
 export const ExecResult = z.object({
@@ -45,6 +52,8 @@ export const ExecResult = z.object({
   cwd: z.string().optional(),
   /** Set for background commands. */
   jobId: z.string().optional(),
+  /** stdout and stderr were sent live in full and are left out here (omitStreamed). */
+  streamed: z.boolean().optional(),
 });
 
 export const JobOutputArgs = z.object({ jobId: z.string().min(1).max(128) });
@@ -58,12 +67,18 @@ export const ReadFileArgs = z.object({
   limit: z.number().int().min(1).max(100_000).optional(),
   encoding: z.enum(["utf8", "base64"]).default("utf8"),
   maxBytes: z.number().int().min(1).max(50 * 1024 * 1024).default(10 * 1024 * 1024),
+  /** The hash of the content the caller already holds: if the file still has it, only `unchanged` comes back. */
+  ifSha256: z.string().max(128).optional(),
+  /** Lines longer than this are cut on the machine (minified files). */
+  maxLineChars: z.number().int().min(0).max(10_000_000).optional(),
 });
 export const ReadFileResult = z.object({
   content: z.string(),
   sha256: z.string(),
   size: z.number(),
   totalLines: z.number().optional(),
+  /** The file still has the hash given in ifSha256: content is empty. */
+  unchanged: z.boolean().optional(),
 });
 
 export const WriteFileArgs = z.object({
@@ -87,7 +102,9 @@ export const EditFileArgs = z.object({
 });
 export const EditFileResult = z.object({ sha256: z.string(), replacements: z.number().int() });
 
-export const GlobArgs = z.object({ pattern: z.string().min(1).max(1000), path: Path, limit: z.number().int().min(1).max(10_000).default(1000) });
+/** Bytes a glob or grep answer may have (the machine stops there; default 100 KB). */
+const SearchBytes = z.number().int().min(1000).max(50_000_000).optional();
+export const GlobArgs = z.object({ pattern: z.string().min(1).max(1000), path: Path, limit: z.number().int().min(1).max(10_000).default(1000), maxBytes: SearchBytes });
 export const GlobResult = z.object({ files: z.array(z.string()), truncated: z.boolean() });
 
 export const GrepArgs = z.object({
@@ -98,6 +115,7 @@ export const GrepArgs = z.object({
   mode: z.enum(["files", "content", "count"]).default("files"),
   context: z.number().int().min(0).max(20).default(0),
   limit: z.number().int().min(1).max(10_000).default(500),
+  maxBytes: SearchBytes,
 });
 export const GrepResult = z.object({ output: z.string(), truncated: z.boolean() });
 

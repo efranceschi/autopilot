@@ -118,9 +118,20 @@ type ExecArgs struct {
 	Background bool              `json:"background"`
 	Approved   bool              `json:"approved"`
 	MaxOutput  int               `json:"maxOutput"`
+	// Bytes of output sent live while the command runs (both streams); past it
+	// the live view says so and only the result carries the head and the tail.
+	MaxStream int `json:"maxStream"`
+	// The server rebuilds the output from what it received live: when nothing
+	// was lost or cut, the result does not carry it a second time.
+	OmitStreamed bool `json:"omitStreamed"`
 }
 
-func (a *ExecArgs) defaults() { a.TimeoutMs, a.MaxOutput = 120_000, 30_000 }
+// DefaultMaxStream is the live output of one command (the server keeps at most 2 MB per step).
+const DefaultMaxStream = 1 << 20
+
+func (a *ExecArgs) defaults() {
+	a.TimeoutMs, a.MaxOutput, a.MaxStream = 120_000, 30_000, DefaultMaxStream
+}
 func (a *ExecArgs) validate() error {
 	if (a.Command != nil && *a.Command != "") == (len(a.Argv) > 0) {
 		return argError("give either command or argv")
@@ -129,6 +140,9 @@ func (a *ExecArgs) validate() error {
 		return err
 	}
 	if err := between("timeoutMs", a.TimeoutMs, 100, 2*3600*1000); err != nil {
+		return err
+	}
+	if err := between("maxStream", a.MaxStream, 0, 100_000_000); err != nil {
 		return err
 	}
 	return between("maxOutput", a.MaxOutput, 1000, 10_000_000)
@@ -152,6 +166,11 @@ type ReadFileArgs struct {
 	Limit    int    `json:"limit"`
 	Encoding string `json:"encoding"`
 	MaxBytes int64  `json:"maxBytes"`
+	// The hash the server already holds the content for: if the file still has
+	// it, only the hash comes back (unchanged), not the content again.
+	IfSha256 string `json:"ifSha256"`
+	// Lines longer than this are cut here (minified files), not after the trip.
+	MaxLineChars int `json:"maxLineChars"`
 }
 
 func (a *ReadFileArgs) defaults() { a.Encoding, a.MaxBytes = "utf8", 10*1024*1024 }
@@ -168,7 +187,10 @@ func (a *ReadFileArgs) validate() error {
 	if a.MaxBytes < 1 || a.MaxBytes > 50*1024*1024 {
 		return argError("maxBytes out of range")
 	}
-	return nil
+	if len(a.IfSha256) > 128 {
+		return argError("ifSha256 is too long")
+	}
+	return between("maxLineChars", a.MaxLineChars, 0, 10_000_000)
 }
 
 type WriteFileArgs struct {
@@ -213,14 +235,22 @@ type GlobArgs struct {
 	Pattern string `json:"pattern"`
 	Path    string `json:"path"`
 	Limit   int    `json:"limit"`
+	// Bytes of result at most (the model gets no more than this anyway).
+	MaxBytes int `json:"maxBytes"`
 }
 
-func (a *GlobArgs) defaults() { a.Limit = 1000 }
+// DefaultSearchBytes caps a glob or grep answer: past it the model would not see more.
+const DefaultSearchBytes = 100_000
+
+func (a *GlobArgs) defaults() { a.Limit, a.MaxBytes = 1000, DefaultSearchBytes }
 func (a *GlobArgs) validate() error {
 	if a.Pattern == "" || len(a.Pattern) > 1000 {
 		return argError("pattern is required")
 	}
 	if err := checkPathArg("path", a.Path); err != nil {
+		return err
+	}
+	if err := between("maxBytes", a.MaxBytes, 1000, 50_000_000); err != nil {
 		return err
 	}
 	return between("limit", a.Limit, 1, 10_000)
@@ -234,9 +264,10 @@ type GrepArgs struct {
 	Mode       string `json:"mode"`
 	Context    int    `json:"context"`
 	Limit      int    `json:"limit"`
+	MaxBytes   int    `json:"maxBytes"`
 }
 
-func (a *GrepArgs) defaults() { a.Mode, a.Limit = "files", 500 }
+func (a *GrepArgs) defaults() { a.Mode, a.Limit, a.MaxBytes = "files", 500, DefaultSearchBytes }
 func (a *GrepArgs) validate() error {
 	if a.Pattern == "" || len(a.Pattern) > 10_000 {
 		return argError("pattern is required")
@@ -248,6 +279,9 @@ func (a *GrepArgs) validate() error {
 		return argError("mode must be files, content or count")
 	}
 	if err := between("context", a.Context, 0, 20); err != nil {
+		return err
+	}
+	if err := between("maxBytes", a.MaxBytes, 1000, 50_000_000); err != nil {
 		return err
 	}
 	return between("limit", a.Limit, 1, 10_000)
@@ -319,6 +353,10 @@ type ExecResult struct {
 	TimedOut   bool    `json:"timedOut"`
 	Cwd        string  `json:"cwd,omitempty"`
 	JobID      string  `json:"jobId,omitempty"`
+	// The output was sent live in full and is left out here (omitStreamed).
+	Streamed bool `json:"streamed,omitempty"`
+	// Some live output was not sent (past maxStream): the result must carry it.
+	liveCut bool
 }
 
 type JobOutputResult struct {
@@ -333,6 +371,8 @@ type ReadFileResult struct {
 	Sha256     string `json:"sha256"`
 	Size       int64  `json:"size"`
 	TotalLines *int   `json:"totalLines,omitempty"`
+	// The file still has the hash given in ifSha256: content is left out.
+	Unchanged bool `json:"unchanged,omitempty"`
 }
 
 type WriteFileResult struct {
