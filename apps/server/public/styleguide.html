@@ -168,8 +168,9 @@
       <div class="attention-head"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-hand"/></svg><h2>Sua confirmação</h2><span class="grow"></span><span class="badge badge-muted">Decide: Product Owner</span></div>
       <div class="summary">PRD v2 passou na revisão com nota 86 (corte 80). Confirme para seguir para a arquitetura.</div>
       <div class="options">
-        <button type="button" class="option" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-check-circle"/></svg><span><span class="opt-label">Opção escolhida</span><br><span class="opt-desc">Borda e fundo de acento, mais o ícone de visto.</span></span></button>
-        <button type="button" class="option" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-circle"/></svg><span><span class="opt-label">Outra opção</span><br><span class="opt-desc">Alvo inteiro clicável, 44 px no mínimo.</span></span></button>
+        <button type="button" class="option" role="radio" aria-checked="true"><span class="opt-mark opt-mark-radio" aria-hidden="true"></span><span><span class="opt-label">Opção escolhida</span><br><span class="opt-desc">Borda e fundo de acento, e o círculo preenchido.</span></span></button>
+        <button type="button" class="option" role="radio" aria-checked="false"><span class="opt-mark opt-mark-radio" aria-hidden="true"></span><span><span class="opt-label">Outra opção</span><br><span class="opt-desc">Alvo inteiro clicável, 44 px no mínimo.</span></span></button>
+        <button type="button" class="option" role="checkbox" aria-checked="true"><span class="opt-mark opt-mark-check" aria-hidden="true"><svg class="icon icon-sm"><use href="/icons.svg#i-check"/></svg></span><span><span class="opt-label">Várias escolhas</span><br><span class="opt-desc">Quando a pergunta aceita mais de uma, a marca vira caixa de seleção.</span></span></button>
       </div>
       <div class="btn-group"><button class="btn btn-primary">Confirmar PRD</button><button class="btn btn-secondary">Pedir mudanças</button></div>
     </div>

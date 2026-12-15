@@ -176,7 +176,17 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .options { display: grid; gap: var(--space-2); }
 .option { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); cursor: pointer; text-align: left; font: inherit; color: inherit; min-height: var(--touch-min); transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease); }
 .option:hover { background: var(--bg-hover); }
-.option[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.option[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* The selection mark: a radio dot for one choice, a checkbox for several. Empty until chosen, then filled with the accent. */
+.opt-mark { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; margin-top: 2px; border: 2px solid var(--border-strong); background: var(--surface); color: var(--on-accent); transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease); }
+.opt-mark-radio { border-radius: 50%; }
+.opt-mark-check { border-radius: 4px; }
+.opt-mark-check .icon { width: 14px; height: 14px; stroke-width: 3; opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.option:hover .opt-mark { border-color: var(--accent); }
+.option[aria-checked="true"] .opt-mark-radio { border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 9px var(--accent); }
+.option[aria-checked="true"] .opt-mark-check { border-color: var(--accent); background: var(--accent); }
+.option[aria-checked="true"] .opt-mark-check .icon { opacity: 1; }
 .option .opt-label { font-weight: var(--weight-semibold); }
 .option .opt-desc { font-size: var(--text-sm); color: var(--text-muted); }
 
