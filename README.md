@@ -17,10 +17,10 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 O que já funciona:
 
 - **Login**: o acesso é só pelo login OpenID Connect (fluxo de código com PKCE, `state` e `nonce`, preso ao navegador que começou). Não há cadastro nem login com senha, nem para contas antigas: elas passam a entrar pelo OIDC quando o provedor confirma o mesmo e-mail. A conta é encontrada pelo par emissor + `sub`; o e-mail precisa vir confirmado pelo provedor (`email_verified`). Sessão em cookie httpOnly e recusa de requisições de outra origem. Quem pode ganhar conta sem convite: por padrão só a primeira pessoa (`AUTOPILOT_SIGNUP=first-user|open|closed`), e só de domínios permitidos quando `AUTOPILOT_OIDC_ALLOWED_DOMAINS` está definido. Convites valem só para o e-mail convidado.
-- **Organizações**: papéis `owner`, `admin` e `member`; convites por link de uso único válidos por 7 dias e presos ao e-mail convidado; a organização sempre mantém um dono.
-- **Segregação**: toda tabela da organização tem `org_id` e política RLS sobre `app.org_id`. O servidor conecta como `autopilot_app`, que não enxerga outras organizações nem sem filtro; buscas entre organizações (login, pareamento, identidade da máquina) passam por funções `SECURITY DEFINER` estreitas.
-- **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403.
-- **Máquinas**: pareadas por organização com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519.
+- **Administração**: não há organizações; o servidor é um só espaço, e o projeto é a unidade de isolamento e de permissões. A primeira conta vira **administradora do servidor**; administradores criam projetos, pareiam máquinas, promovem ou desativam pessoas e leem a auditoria, e podem tudo em qualquer projeto. O servidor nunca fica sem um administrador ativo.
+- **Segregação**: toda tabela de projeto tem `project_id` e política RLS sobre `app.project_id`. O servidor conecta como `autopilot_app`, que não enxerga outro projeto nem sem filtro; buscas entre projetos (a lista de projetos de uma pessoa, convites, os passos de uma máquina) passam por funções `SECURITY DEFINER` estreitas.
+- **Projetos e papéis**: Product Owner, Aprovador, Desenvolvedor e Leitor, conforme a matriz da especificação. Quem não pode ver um projeto recebe 404, não 403. O Product Owner adiciona pessoas pelo e-mail: quem já tem conta recebe o papel na hora; quem não tem recebe um convite de uso único, válido por 7 dias e preso ao e-mail.
+- **Máquinas**: recurso do servidor, pareadas por um administrador com código de uso único, atribuídas a projetos, revogáveis (a conexão cai na hora e não volta). O agente prova a identidade assinando um desafio Ed25519.
 - **Passos**: gravados no banco com eventos, perguntas e resultado. Perguntas exigem `answer_questions`; pedidos de permissão de ferramenta exigem `authorize_sensitive`.
 - **Auditoria**: pareamentos, convites, papéis, passos, respostas, revogações, revisões e decisões.
 - **Ciclo de vida (concepção e planejamento)**: o motor no servidor (`apps/server/src/lifecycle`) segue as etapas do dev-kit 3.x: entrevista → PRD → revisão do PRD → *Confirmar PRD* → arquitetura → UX → UI (só com interface) → revisão de design → plano → revisão do plano → *Confirmar plano*. Decide o próximo passo só a partir do banco, com o projeto travado em transação, então reinícios não perdem nada.
@@ -71,7 +71,7 @@ export AUTOPILOT_OIDC_LABEL=Google                     # texto do botão (opcion
 # AUTOPILOT_OIDC_ALLOWED_DOMAINS=empresa.com,outra.com,
 # AUTOPILOT_OIDC_TRUST_EMAIL=true só para provedores que não enviam email_verified mas são donos dos e-mails
 pnpm dev:server
-# abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa cria a organização), crie um projeto e gere um código de pareamento
+# abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
 
 # na máquina que roda o Claude Code
 pnpm agent pair http://<servidor>:8787 <CÓDIGO>

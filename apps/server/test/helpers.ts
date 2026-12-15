@@ -116,9 +116,8 @@ export class Client {
    * Logs in through the OIDC provider as `email`, following every redirect.
    * Returns where the browser ends up on our server (e.g. "/" or "/?login_error=...").
    */
-  async oidcLogin(email: string, extra: { orgName?: string; inviteToken?: string } = {}) {
+  async oidcLogin(email: string, extra: { inviteToken?: string } = {}) {
     const q = new URLSearchParams({ login_hint: email });
-    if (extra.orgName) q.set("org", extra.orgName);
     if (extra.inviteToken) q.set("invite", extra.inviteToken);
     let next = `/api/auth/oidc/start?${q}`;
     for (let i = 0; i < 5; i++) {
@@ -133,11 +132,11 @@ export class Client {
   }
 
   /** A new account through OIDC; fails unless it ends logged in. */
-  async signup(email: string, extra: { orgName?: string; inviteToken?: string } = {}) {
+  async signup(email: string, extra: { inviteToken?: string } = {}) {
     const end = await this.oidcLogin(email, extra);
     if (end !== "/") throw new Error(`signup refused: ${decodeURIComponent(end)}`);
     const me = await this.get("/api/me");
-    return { userId: me.body.user.id as string, orgId: me.body.orgs[0]?.id as string };
+    return { userId: me.body.user.id as string, isAdmin: me.body.user.isAdmin as boolean };
   }
 }
 
@@ -149,4 +148,9 @@ export async function until<T>(fn: () => Promise<T | undefined | false> | T | un
     if (Date.now() > end) throw new Error("timed out");
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/** Makes a user a server administrator straight in the database (as the first account would be). */
+export async function makeAdmin(db: Db, userId: string) {
+  await db.one("UPDATE users SET is_admin = true WHERE id = $1", [userId]);
 }

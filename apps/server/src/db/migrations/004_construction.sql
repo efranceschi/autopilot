@@ -38,7 +38,6 @@ ALTER TABLE tasks
 
 CREATE TABLE gates (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   milestone_id uuid NOT NULL,
   round int NOT NULL,
@@ -54,12 +53,12 @@ CREATE TABLE gates (
   step_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (milestone_id, round),
-  FOREIGN KEY (org_id, milestone_id) REFERENCES milestones(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id, milestone_id) REFERENCES milestones(project_id, id) ON DELETE CASCADE
 );
 
 ALTER TABLE checkpoints DROP CONSTRAINT checkpoints_kind_check;
 ALTER TABLE checkpoints ADD CONSTRAINT checkpoints_kind_check CHECK (kind IN ('confirm', 'rounds_exhausted', 'release'));
 
 ALTER TABLE gates ENABLE ROW LEVEL SECURITY;
-CREATE POLICY org_isolation ON gates USING (org_id = app_org()) WITH CHECK (org_id = app_org());
+CREATE POLICY project_isolation ON gates USING (project_id = app_project()) WITH CHECK (project_id = app_project());
 GRANT SELECT, INSERT, UPDATE, DELETE ON gates TO autopilot_app;

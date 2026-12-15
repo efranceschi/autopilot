@@ -8,20 +8,19 @@ import { FINAL_STATES, audit, loadStep, type PublicStep } from "./steps-repo.js"
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type StepNotifier = (orgId: string, step: PublicStep) => void;
+export type StepNotifier = (step: PublicStep) => void;
 /** Called once a step reached a final state (after it was stored). */
-export type StepFinalHook = (orgId: string, stepId: string) => void;
+export type StepFinalHook = (projectId: string, stepId: string) => void;
 
 interface Live {
   ws: WebSocket;
-  orgId: string;
   lastSeen: number;
 }
 
 /**
  * Terminates machine tunnels. A machine proves it holds the key it registered
  * at pairing by signing a fresh nonce. Everything it reports is written under
- * its own organization (RLS) and only for steps assigned to it.
+ * the step's project (RLS) and only for steps assigned to it.
  */
 export class Relay {
   private readonly live = new Map<string, Live>();
@@ -71,18 +70,16 @@ export class Relay {
           return;
         }
         if (msg.type === "auth" && claimed) {
-          const id = await this.db.one<{ org_id: string; public_key: string; revoked: boolean }>(
-            "SELECT * FROM machine_identity($1)",
+          const id = await this.db.one<{ public_key: string; revoked: boolean }>(
+            "SELECT public_key, revoked_at IS NOT NULL AS revoked FROM machines WHERE id = $1",
             [claimed],
           );
           if (id && !id.revoked && verifySignature(id.public_key, nonce, msg.signature)) {
             machineId = claimed;
             clearTimeout(authTimer);
             this.live.get(machineId)?.ws.close(4009, "replaced by a newer connection");
-            this.live.set(machineId, { ws, orgId: id.org_id, lastSeen: Date.now() });
-            await this.db.tx(id.org_id, (c) =>
-              c.query("UPDATE machines SET last_seen = now() WHERE id = $1", [machineId]),
-            );
+            this.live.set(machineId, { ws, lastSeen: Date.now() });
+            await this.db.one("UPDATE machines SET last_seen = now() WHERE id = $1", [machineId]);
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec });
             await this.flushQueue(machineId);
             return;
@@ -105,8 +102,8 @@ export class Relay {
   }
 
   /** Sends a queued step to its machine if it is online. */
-  async dispatch(orgId: string, stepId: string) {
-    const step = await this.db.tx(orgId, async (c) => {
+  async dispatch(projectId: string, stepId: string) {
+    const step = await this.db.tx(projectId, async (c) => {
       const s = await loadStep(c, stepId);
       if (!s || s.state !== "queued" || !this.live.has(s.machineId)) return null;
       await c.query("UPDATE steps SET state = 'dispatched' WHERE id = $1", [stepId]);
@@ -124,13 +121,13 @@ export class Relay {
         limits: STEP_LIMITS[step.type] ?? { maxTurns: 30, timeoutSec: 1800 },
       },
     });
-    this.notify(orgId, step);
+    this.notify(step);
     return true;
   }
 
   /** Records an answer and forwards it. Returns false if already answered, unknown, or the machine is offline. */
-  async answer(orgId: string, stepId: string, askId: string, answers: Record<string, string>, allow: boolean | undefined, userId: string) {
-    const step = await this.db.tx(orgId, async (c) => {
+  async answer(projectId: string, stepId: string, askId: string, answers: Record<string, string>, allow: boolean | undefined, userId: string) {
+    const step = await this.db.tx(projectId, async (c) => {
       const s = await loadStep(c, stepId);
       if (!s || !this.live.has(s.machineId) || FINAL_STATES.includes(s.state)) return null;
       const r = await c.query(
@@ -141,7 +138,7 @@ export class Relay {
       if (!r.rowCount) return null;
       const open = await c.query("SELECT 1 FROM step_asks WHERE step_id = $1 AND answered_at IS NULL", [stepId]);
       if (!open.rowCount) await c.query("UPDATE steps SET state = 'dispatched' WHERE id = $1 AND state = 'waiting'", [stepId]);
-      await audit(c, orgId, r.rows[0].kind === "permission" ? "step.permission_answered" : "step.question_answered", {
+      await audit(c, projectId, r.rows[0].kind === "permission" ? "step.permission_answered" : "step.question_answered", {
         userId,
         target: stepId,
         detail: { askId, allow },
@@ -150,12 +147,12 @@ export class Relay {
     });
     if (!step) return false;
     this.send(step.machineId, { type: "step.answer", stepId, askId, answers, ...(allow === undefined ? {} : { allow }) });
-    this.notify(orgId, step);
+    this.notify(step);
     return true;
   }
 
-  async cancel(orgId: string, stepId: string) {
-    const s = await this.db.tx(orgId, (c) => loadStep(c, stepId));
+  async cancel(projectId: string, stepId: string) {
+    const s = await this.db.tx(projectId, (c) => loadStep(c, stepId));
     if (!s) return false;
     this.send(s.machineId, { type: "step.cancel", stepId, attempt: s.attempt });
     return true;
@@ -166,14 +163,9 @@ export class Relay {
   }
 
   private async flushQueue(machineId: string) {
-    const l = this.live.get(machineId);
-    if (!l) return;
-    const ids = await this.db.tx(l.orgId, async (c) =>
-      (await c.query("SELECT id FROM steps WHERE machine_id = $1 AND state = 'queued' ORDER BY created_at", [machineId])).rows.map(
-        (r) => r.id as string,
-      ),
-    );
-    for (const id of ids) await this.dispatch(l.orgId, id);
+    if (!this.live.has(machineId)) return;
+    const rows = (await this.db.pool.query("SELECT id, project_id FROM machine_queued_steps($1)", [machineId])).rows;
+    for (const r of rows) await this.dispatch(r.project_id as string, r.id as string);
   }
 
   private sweep() {
@@ -192,8 +184,10 @@ export class Relay {
     l.lastSeen = Date.now();
     if (msg.type === "heartbeat" || msg.type === "hello" || msg.type === "auth") return;
     if (!UUID.test(msg.stepId)) return;
+    const projectId = (await this.db.one<{ p: string | null }>("SELECT machine_step_project($1, $2) AS p", [msg.stepId, machineId]))?.p;
+    if (!projectId) return;
 
-    const step = await this.db.tx(l.orgId, async (c) => {
+    const step = await this.db.tx(projectId, async (c) => {
       // A machine may only report on its own, unfinished steps, for the current attempt.
       const own = await c.query(
         "SELECT state FROM steps WHERE id = $1 AND machine_id = $2 AND attempt = $3",
@@ -205,14 +199,14 @@ export class Relay {
       switch (msg.type) {
         case "step.event":
           await c.query(
-            "INSERT INTO step_events(org_id, step_id, seq, kind, text) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-            [l.orgId, msg.stepId, msg.seq, msg.kind, msg.text],
+            "INSERT INTO step_events(project_id, step_id, seq, kind, text) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+            [projectId, msg.stepId, msg.seq, msg.kind, msg.text],
           );
           break;
         case "step.ask":
           await c.query(
-            "INSERT INTO step_asks(org_id, step_id, ask_id, kind, payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-            [l.orgId, msg.stepId, msg.askId, msg.kind, JSON.stringify({ questions: msg.questions, tool: msg.tool, detail: msg.detail })],
+            "INSERT INTO step_asks(project_id, step_id, ask_id, kind, payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+            [projectId, msg.stepId, msg.askId, msg.kind, JSON.stringify({ questions: msg.questions, tool: msg.tool, detail: msg.detail })],
           );
           await c.query("UPDATE steps SET state = 'waiting' WHERE id = $1", [msg.stepId]);
           break;
@@ -221,14 +215,14 @@ export class Relay {
             "UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, finished_at = now() WHERE id = $1",
             [msg.stepId, msg.status, msg.output === undefined ? null : JSON.stringify(msg.output), msg.error ?? null, msg.usage ? JSON.stringify(msg.usage) : null],
           );
-          await audit(c, l.orgId, `step.${msg.status}`, { machineId, target: msg.stepId });
+          await audit(c, projectId, `step.${msg.status}`, { machineId, target: msg.stepId });
           break;
       }
       return loadStep(c, msg.stepId);
     });
     if (!step) return;
-    this.notify(l.orgId, step);
-    if (msg.type === "step.result") this.onFinal(l.orgId, msg.stepId);
+    this.notify(step);
+    if (msg.type === "step.result") this.onFinal(projectId, msg.stepId);
   }
 }
 

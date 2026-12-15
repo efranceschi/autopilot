@@ -1,6 +1,6 @@
 -- Auto Pilot phase 2: the project lifecycle (conception and planning).
 -- The engine (src/lifecycle/engine.ts) is the only writer of stages; people act
--- on it through checkpoints. Everything here is org-scoped and under RLS.
+-- on it through checkpoints. Everything here is project-scoped and under RLS.
 
 CREATE TYPE project_phase AS ENUM ('conception', 'planning', 'construction', 'stable');
 CREATE TYPE engine_state AS ENUM ('idle', 'running', 'waiting', 'blocked', 'done');
@@ -23,7 +23,6 @@ ALTER TABLE steps
 CREATE INDEX steps_project_stage ON steps(project_id, stage) WHERE stage IS NOT NULL;
 
 CREATE TABLE project_stages (
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   stage text NOT NULL,
   seq int NOT NULL,
@@ -32,13 +31,12 @@ CREATE TABLE project_stages (
   data jsonb NOT NULL DEFAULT '{}',
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, stage),
-  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 -- Every version of every document the lifecycle produces (brief, PRD, architecture, UX, UI, plan).
 CREATE TABLE artifacts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   kind text NOT NULL CHECK (kind IN ('brief', 'prd', 'architecture', 'ux', 'ui', 'plan')),
   version int NOT NULL,
@@ -49,12 +47,11 @@ CREATE TABLE artifacts (
   step_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (project_id, kind, version),
-  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 CREATE TABLE reviews (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   target text NOT NULL CHECK (target IN ('prd', 'design', 'plan')),
   round int NOT NULL,
@@ -69,13 +66,12 @@ CREATE TABLE reviews (
   step_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (project_id, target, round),
-  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 -- Points where the engine waits for a person (Confirm PRD, Confirm plan, review rounds exhausted).
 CREATE TABLE checkpoints (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   stage text NOT NULL,
   kind text NOT NULL CHECK (kind IN ('confirm', 'rounds_exhausted')),
@@ -88,27 +84,25 @@ CREATE TABLE checkpoints (
   decided_by_policy boolean NOT NULL DEFAULT false,
   decided_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX checkpoints_one_open ON checkpoints(project_id) WHERE status = 'open';
 
 -- The plan: releases -> milestones -> tasks. Rewritten as a whole on each plan version.
 CREATE TABLE releases (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   seq int NOT NULL,
   title text NOT NULL,
   goal text NOT NULL DEFAULT '',
   plan_version int NOT NULL,
-  UNIQUE (org_id, id),
+  UNIQUE (project_id, id),
   UNIQUE (project_id, seq),
-  FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 CREATE TABLE milestones (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   release_id uuid NOT NULL,
   seq int NOT NULL,
@@ -116,14 +110,13 @@ CREATE TABLE milestones (
   goal text NOT NULL DEFAULT '',
   exit_check text NOT NULL DEFAULT '',
   status text NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'active', 'closed')),
-  UNIQUE (org_id, id),
+  UNIQUE (project_id, id),
   UNIQUE (release_id, seq),
-  FOREIGN KEY (org_id, release_id) REFERENCES releases(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id, release_id) REFERENCES releases(project_id, id) ON DELETE CASCADE
 );
 
 CREATE TABLE tasks (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  org_id uuid NOT NULL,
   project_id uuid NOT NULL,
   milestone_id uuid NOT NULL,
   key text NOT NULL CHECK (key ~ '^T-[0-9]{3,5}$'),
@@ -136,7 +129,7 @@ CREATE TABLE tasks (
   depends_on jsonb NOT NULL DEFAULT '[]',
   status text NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'doing', 'review', 'done', 'blocked')),
   UNIQUE (project_id, key),
-  FOREIGN KEY (org_id, milestone_id) REFERENCES milestones(org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (project_id, milestone_id) REFERENCES milestones(project_id, id) ON DELETE CASCADE
 );
 
 DO $$
@@ -145,7 +138,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['project_stages','artifacts','reviews','checkpoints','releases','milestones','tasks']
   LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
-    EXECUTE format('CREATE POLICY org_isolation ON %I USING (org_id = app_org()) WITH CHECK (org_id = app_org())', t);
+    EXECUTE format('CREATE POLICY project_isolation ON %I USING (project_id = app_project()) WITH CHECK (project_id = app_project())', t);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO autopilot_app', t);
   END LOOP;
 END $$;

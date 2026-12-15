@@ -1,14 +1,16 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { requireOrg, type AppContext, type OrgContext, type SessionUser } from "../app.js";
+import { requireUser, type AppContext, type SessionUser } from "../app.js";
 import type { Client, Db } from "../db/db.js";
-import { canOrg, canProject, type ProjectAction, type ProjectRole } from "../permissions.js";
+import { hashToken, newToken } from "../auth.js";
+import { canAdmin, canProject, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { audit, loadStep } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["product_owner", "approver", "developer", "viewer"]);
 
-export type Req = FastifyRequest & { user: SessionUser; org: OrgContext };
+export type Req = FastifyRequest & { user: SessionUser };
 
 async function rolesIn(c: Client, projectId: string, userId: string) {
   return (await c.query("SELECT role FROM project_memberships WHERE project_id = $1 AND user_id = $2", [projectId, userId])).rows.map(
@@ -26,48 +28,36 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
     void reply.code(404).send({ error: "projeto não encontrado" });
     return null;
   }
-  const r = await db.tx(req.org.orgId, async (c) => {
+  const r = await db.tx(projectId, async (c) => {
     const p = (await c.query("SELECT id, key, name, description, created_at, archived_at FROM projects WHERE id = $1", [projectId])).rows[0];
     return p ? { project: p, roles: await rolesIn(c, projectId, req.user.id) } : null;
   });
-  if (!r || !canProject(req.org.role, r.roles, "view")) {
+  if (!r || !canProject(req.user.isAdmin, r.roles, "view")) {
     void reply.code(404).send({ error: "projeto não encontrado" });
     return null;
   }
-  if (!canProject(req.org.role, r.roles, action)) {
+  if (!canProject(req.user.isAdmin, r.roles, action)) {
     void reply.code(403).send({ error: "sem permissão" });
     return null;
   }
   return r;
 }
 
-export function registerProjectRoutes({ app, db, relay }: AppContext) {
-  const P = "/api/orgs/:orgId/projects";
+export function registerProjectRoutes({ app, db, relay, opts }: AppContext) {
+  const P = "/api/projects";
 
   const access = (req: Req, reply: FastifyReply, projectId: string, action: ProjectAction) =>
     projectAccess(db, req, reply, projectId, action);
 
   app.get(P, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
-    return db.tx(req.org.orgId, async (c) => {
-      const all = canOrg(req.org.role, "create_projects");
-      const rows = (
-        await c.query(
-          `SELECT p.id, p.key, p.name, p.description, p.created_at,
-                  coalesce(array_agg(pm.role::text) FILTER (WHERE pm.user_id = $1), '{}'::text[]) AS my_roles
-             FROM projects p LEFT JOIN project_memberships pm ON pm.project_id = p.id
-            WHERE p.archived_at IS NULL
-            GROUP BY p.id ORDER BY p.name`,
-          [req.user.id],
-        )
-      ).rows;
-      return all ? rows : rows.filter((p) => p.my_roles.length > 0);
-    });
+    if (!requireUser(req, reply)) return;
+    // Every project for an administrator; otherwise only those where the user has a role.
+    return (await db.pool.query("SELECT * FROM user_projects($1)", [req.user.id])).rows;
   });
 
   app.post(P, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
-    if (!canOrg(req.org.role, "create_projects")) return reply.code(403).send({ error: "sem permissão" });
+    if (!requireUser(req, reply)) return;
+    if (!canAdmin(req.user.isAdmin, "create_projects")) return reply.code(403).send({ error: "sem permissão" });
     const body = z
       .object({
         key: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "use letras minúsculas, números e hífen"),
@@ -77,19 +67,16 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
     try {
-      const p = await db.tx(req.org.orgId, async (c) => {
+      const id = randomUUID();
+      const p = await db.tx(id, async (c) => {
         const row = (
           await c.query(
-            "INSERT INTO projects(org_id, key, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, key, name, description, created_at",
-            [req.org.orgId, body.data.key, body.data.name, body.data.description, req.user.id],
+            "INSERT INTO projects(id, key, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, key, name, description, created_at",
+            [id, body.data.key, body.data.name, body.data.description, req.user.id],
           )
         ).rows[0];
-        await c.query("INSERT INTO project_memberships(org_id, project_id, user_id, role) VALUES ($1,$2,$3,'product_owner')", [
-          req.org.orgId,
-          row.id,
-          req.user.id,
-        ]);
-        await audit(c, req.org.orgId, "project.created", { userId: req.user.id, target: row.id, detail: { key: row.key } });
+        await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'product_owner')", [id, req.user.id]);
+        await audit(c, id, "project.created", { userId: req.user.id, target: row.id, detail: { key: row.key } });
         return row;
       });
       return reply.code(201).send(p);
@@ -99,17 +86,17 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
     }
   });
 
-  app.get<{ Params: { orgId: string; projectId: string } }>(`${P}/:projectId`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+  app.get<{ Params: { projectId: string } }>(`${P}/:projectId`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
     const r = await access(req, reply, req.params.projectId, "view");
     if (!r) return;
     return { ...r.project, myRoles: r.roles };
   });
 
-  app.get<{ Params: { orgId: string; projectId: string } }>(`${P}/:projectId/members`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+  app.get<{ Params: { projectId: string } }>(`${P}/:projectId/members`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "view"))) return;
-    return db.tx(req.org.orgId, async (c) =>
+    return db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
           `SELECT u.id, u.name, u.email, array_agg(pm.role::text ORDER BY pm.role) AS roles
@@ -122,43 +109,82 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
   });
 
   /** Sets all of a user's roles in the project (empty list removes them). */
-  app.put<{ Params: { orgId: string; projectId: string; userId: string } }>(`${P}/:projectId/members/:userId`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+  app.put<{ Params: { projectId: string; userId: string } }>(`${P}/:projectId/members/:userId`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "manage_project"))) return;
     const body = z.object({ roles: z.array(ProjectRoleZ).max(4) }).safeParse(req.body);
     if (!body.success || !Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
-    const ok = await db.tx(req.org.orgId, async (c) => {
-      const member = await c.query("SELECT 1 FROM org_memberships WHERE user_id = $1", [req.params.userId]);
-      if (!member.rowCount) return false; // only members of this organization
+    const ok = await db.tx(req.params.projectId, async (c) => {
+      const user = await c.query("SELECT 1 FROM users WHERE id = $1", [req.params.userId]);
+      if (!user.rowCount) return false;
       await c.query("DELETE FROM project_memberships WHERE project_id = $1 AND user_id = $2", [req.params.projectId, req.params.userId]);
       for (const role of new Set(body.data.roles)) {
-        await c.query("INSERT INTO project_memberships(org_id, project_id, user_id, role) VALUES ($1,$2,$3,$4)", [
-          req.org.orgId,
+        await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,$3)", [
           req.params.projectId,
           req.params.userId,
           role,
         ]);
       }
-      await audit(c, req.org.orgId, "project.member_roles_set", {
+      await audit(c, req.params.projectId, "project.member_roles_set", {
         userId: req.user.id,
         target: req.params.projectId,
         detail: { member: req.params.userId, roles: body.data.roles },
       });
       return true;
     });
-    if (!ok) return reply.code(404).send({ error: "usuário não é membro da organização" });
+    if (!ok) return reply.code(404).send({ error: "pessoa não encontrada" });
     return { ok: true };
   });
 
+  /**
+   * Brings a person into the project by e-mail. Someone who already has an
+   * account gets the roles at once; anyone else gets a one-time invite link,
+   * valid for 7 days and only for that e-mail.
+   */
+  app.post<{ Params: { projectId: string } }>(`${P}/:projectId/invites`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!(await access(req, reply, req.params.projectId, "manage_project"))) return;
+    const body = z
+      .object({ email: z.string().trim().toLowerCase().email(), roles: z.array(ProjectRoleZ).min(1).max(4).default(["viewer"]) })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const roles = [...new Set(body.data.roles)];
+    const projectId = req.params.projectId;
+    const existing = await db.one<{ id: string }>("SELECT id FROM users WHERE email = $1", [body.data.email]);
+    if (existing) {
+      await db.tx(projectId, async (c) => {
+        for (const role of roles) {
+          await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [
+            projectId,
+            existing.id,
+            role,
+          ]);
+        }
+        await audit(c, projectId, "project.member_added", { userId: req.user.id, target: projectId, detail: { member: existing.id, roles } });
+      });
+      return reply.code(201).send({ added: true, userId: existing.id });
+    }
+    const token = newToken();
+    await db.tx(projectId, async (c) => {
+      await c.query(
+        "INSERT INTO invites(project_id, email, roles, token_hash, invited_by, expires_at) VALUES ($1,$2,$3,$4,$5, now() + interval '7 days')",
+        [projectId, body.data.email, roles, hashToken(token), req.user.id],
+      );
+      await audit(c, projectId, "invite.created", { userId: req.user.id, target: body.data.email, detail: { roles } });
+    });
+    // Sending e-mail comes later; the product owner shares the link for now.
+    return reply.code(201).send({ added: false, inviteUrl: `${opts.publicUrl}/?invite=${token}`, token });
+  });
+
   // ---- steps ----
-  app.post<{ Params: { orgId: string; projectId: string } }>(`${P}/:projectId/steps`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+  app.post<{ Params: { projectId: string } }>(`${P}/:projectId/steps`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "run_steps"))) return;
     const body = z
       .object({ type: z.enum(["echo", "write_prd"]), input: z.record(z.string(), z.string().max(20_000)).default({}), machineId: Uuid.optional() })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const step = await db.tx(req.org.orgId, async (c) => {
+    const step = await db.tx(req.params.projectId, async (c) => {
       const machines = (
         await c.query(
           `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
@@ -170,22 +196,22 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
       if (!machineId || !machines.includes(machineId)) return null;
       const id = (
         await c.query(
-          "INSERT INTO steps(org_id, project_id, machine_id, type, input, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
-          [req.org.orgId, req.params.projectId, machineId, body.data.type, JSON.stringify(body.data.input), req.user.id],
+          "INSERT INTO steps(project_id, machine_id, type, input, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+          [req.params.projectId, machineId, body.data.type, JSON.stringify(body.data.input), req.user.id],
         )
       ).rows[0].id as string;
-      await audit(c, req.org.orgId, "step.created", { userId: req.user.id, target: id, detail: { type: body.data.type, machineId } });
+      await audit(c, req.params.projectId, "step.created", { userId: req.user.id, target: id, detail: { type: body.data.type, machineId } });
       return id;
     });
     if (!step) return reply.code(409).send({ error: "nenhuma máquina atribuída a este projeto" });
-    await relay.dispatch(req.org.orgId, step);
-    return reply.code(201).send(await db.tx(req.org.orgId, (c) => loadStep(c, step)));
+    await relay.dispatch(req.params.projectId, step);
+    return reply.code(201).send(await db.tx(req.params.projectId, (c) => loadStep(c, step)));
   });
 
-  app.get<{ Params: { orgId: string; projectId: string } }>(`${P}/:projectId/steps`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+  app.get<{ Params: { projectId: string } }>(`${P}/:projectId/steps`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "view"))) return;
-    return db.tx(req.org.orgId, async (c) => {
+    return db.tx(req.params.projectId, async (c) => {
       const ids = (await c.query("SELECT id FROM steps WHERE project_id = $1 ORDER BY created_at DESC LIMIT 50", [req.params.projectId])).rows;
       // One client runs one query at a time: load the steps in sequence.
       const out = [];
@@ -196,7 +222,7 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
 
   const stepOf = async (req: Req, reply: FastifyReply, projectId: string, stepId: string, action: ProjectAction) => {
     if (!(await access(req, reply, projectId, action))) return null;
-    const s = Uuid.safeParse(stepId).success ? await db.tx(req.org.orgId, (c) => loadStep(c, stepId)) : null;
+    const s = Uuid.safeParse(stepId).success ? await db.tx(projectId, (c) => loadStep(c, stepId)) : null;
     if (!s || s.projectId !== projectId) {
       void reply.code(404).send({ error: "passo não encontrado" });
       return null;
@@ -204,15 +230,15 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
     return s;
   };
 
-  type StepParams = { Params: { orgId: string; projectId: string; stepId: string } };
+  type StepParams = { Params: { projectId: string; stepId: string } };
 
   app.get<StepParams>(`${P}/:projectId/steps/:stepId`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+    if (!requireUser(req, reply)) return;
     return (await stepOf(req, reply, req.params.projectId, req.params.stepId, "view")) ?? undefined;
   });
 
   app.post<StepParams>(`${P}/:projectId/steps/:stepId/answers`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+    if (!requireUser(req, reply)) return;
     const body = z
       .object({ askId: z.string().min(1).max(128), answers: z.record(z.string(), z.string().max(5000)).default({}), allow: z.boolean().optional() })
       .safeParse(req.body);
@@ -224,17 +250,17 @@ export function registerProjectRoutes({ app, db, relay }: AppContext) {
     // Questions: anyone who may answer questions. Tool permissions: only who may authorize sensitive actions.
     const needed: ProjectAction = ask.kind === "permission" ? "authorize_sensitive" : "answer_questions";
     if (!(await access(req, reply, req.params.projectId, needed))) return;
-    const ok = await relay.answer(req.org.orgId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id);
+    const ok = await relay.answer(s.projectId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id);
     if (!ok) return reply.code(409).send({ error: "pergunta já respondida ou máquina offline" });
-    return db.tx(req.org.orgId, (c) => loadStep(c, s.stepId));
+    return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
   });
 
   app.post<StepParams>(`${P}/:projectId/steps/:stepId/cancel`, async (req, reply) => {
-    if (!requireOrg(req, reply)) return;
+    if (!requireUser(req, reply)) return;
     const s = await stepOf(req, reply, req.params.projectId, req.params.stepId, "run_steps");
     if (!s) return;
-    await relay.cancel(req.org.orgId, s.stepId);
-    await db.tx(req.org.orgId, (c) => audit(c, req.org.orgId, "step.cancel_requested", { userId: req.user.id, target: s.stepId }));
+    await relay.cancel(s.projectId, s.stepId);
+    await db.tx(s.projectId, (c) => audit(c, s.projectId, "step.cancel_requested", { userId: req.user.id, target: s.stepId }));
     return { ok: true };
   });
 }

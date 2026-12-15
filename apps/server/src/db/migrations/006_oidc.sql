@@ -11,7 +11,6 @@ CREATE TABLE oidc_logins (
   nonce text NOT NULL,
   code_verifier text NOT NULL,
   invite_token text,
-  org_name text,
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL
 );

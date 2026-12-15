@@ -12,7 +12,6 @@ const CLASS = { expedite: "expedite (hotfix)", current: "current (marco atual)",
 const ISSUE = { open: "na fila", scheduled: "agendada", done: "resolvida", rejected: "rejeitada" };
 const DOCS = { brief: "Brief", prd: "PRD", architecture: "Arquitetura", ux: "UX", ui: "UI", plan: "Plano" };
 const ROLES = { product_owner: "Product Owner", approver: "Aprovador", developer: "Desenvolvedor", viewer: "Leitor" };
-const ORG_ROLES = { owner: "dono", admin: "administrador", member: "membro" };
 const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "baixa" };
 const STEP_STATE = { queued: "na fila", dispatched: "enviado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
@@ -31,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { me: null, org: null, projects: [], members: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false };
+const state = { me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -161,8 +160,7 @@ async function api(method, path, body) {
   if (!r.ok) throw Object.assign(new Error(j.error || ""), { status: r.status });
   return j;
 }
-const O = (p = "") => `/api/orgs/${state.org.id}${p}`;
-const isAdmin = () => !!state.org && (state.org.role === "owner" || state.org.role === "admin");
+const isAdmin = () => !!(state.me && state.me.user.isAdmin);
 const myRoles = () => (state.project && state.project.myRoles) || [];
 const canManage = () => isAdmin() || myRoles().includes("product_owner");
 const canReport = () => isAdmin() || myRoles().some((r) => r !== "viewer");
@@ -179,20 +177,17 @@ async function boot() {
   $("bootView").hidden = true;
   if (!state.me) return showAuth();
   if (invite) {
-    try { await api("POST", "/api/invites/accept", { token: invite }); state.me = await api("GET", "/api/me"); toast("Convite aceito. Bem-vindo à organização."); }
+    try { await api("POST", "/api/invites/accept", { token: invite }); toast("Convite aceito. O projeto já aparece na sua lista."); }
     catch (e) { fail(e); }
     history.replaceState(null, "", "/" + location.hash);
   }
   $("authView").hidden = true; $("appView").hidden = false;
   $("userName").textContent = state.me.user.name; $("avatar").textContent = initials(state.me.user.name);
-  const sel = $("orgSel");
-  sel.replaceChildren(...state.me.orgs.map((o) => h("option", { value: o.id, text: o.name })));
-  sel.onchange = () => selectOrg(sel.value);
-  const saved = localStorage.getItem("autopilot.org");
-  const first = state.me.orgs.find((o) => o.id === saved) || state.me.orgs[0];
-  if (!first) { $("view").replaceChildren(empty("users", "Você ainda não está em nenhuma organização", "Peça um convite a um administrador da sua organização.")); return; }
-  sel.value = first.id;
-  await selectOrg(first.id);
+  $("adminBadge").hidden = !isAdmin();
+  for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
+  try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
+  connectWs();
+  route();
 }
 
 async function showAuth() {
@@ -202,19 +197,9 @@ async function showAuth() {
   if (cfg.oidc) b.textContent = `Entrar com ${cfg.oidc.label}`;
   else { b.disabled = true; b.textContent = "SSO não configurado"; b.title = "Peça ao administrador do servidor para configurar o login OIDC."; }
   if (invite) {
-    $("ssoTitle").textContent = "Aceitar convite"; $("ssoLead").textContent = "Entre com a conta do e-mail convidado para entrar na organização.";
-    $("orgNameRow").hidden = true; $("ssoInvite").value = invite; $("ssoInvite").disabled = false;
+    $("ssoTitle").textContent = "Aceitar convite"; $("ssoLead").textContent = "Entre com a conta do e-mail convidado para participar do projeto.";
+    $("ssoInvite").value = invite; $("ssoInvite").disabled = false;
   }
-}
-
-async function selectOrg(id) {
-  state.org = state.me.orgs.find((o) => o.id === id); state.project = null; state.members = null;
-  localStorage.setItem("autopilot.org", id);
-  $("orgRole").textContent = ORG_ROLES[state.org.role] || state.org.role;
-  for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
-  try { state.projects = await api("GET", O("/projects")); } catch (e) { state.projects = []; fail(e); }
-  connectWs();
-  route();
 }
 
 // ── Router ──
@@ -222,12 +207,12 @@ window.addEventListener("hashchange", () => route());
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview" };
-  if (parts[0] === "machines") return { page: "machines" };
-  if (parts[0] === "members" && isAdmin()) return { page: "members" };
+  if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
+  if (parts[0] === "people" && isAdmin()) return { page: "people" };
   return { page: "projects" };
 }
 async function route() {
-  if (!state.org) return;
+  if (!state.me) return;
   const r = parseRoute();
   const prev = state.route; state.route = r;
   for (const a of document.querySelectorAll("[data-nav]")) {
@@ -238,7 +223,7 @@ async function route() {
   const sameProject = prev && prev.page === "project" && r.page === "project" && prev.id === r.id && state.project;
   if (r.page === "projects") return renderProjects();
   if (r.page === "machines") return renderMachines();
-  if (r.page === "members") return renderMembers();
+  if (r.page === "people") return renderPeople();
   if (sameProject) return renderProject(true);
   return openProject(r.id);
 }
@@ -250,7 +235,7 @@ function renderProjects() {
   const formCard = isAdmin() ? newProjectForm() : null;
   if (formCard) formCard.hidden = true;
   const head = h("div", { class: "page-head" },
-    h("div", {}, h("h1", { text: "Projetos" }), h("p", { class: "muted small", text: `${state.projects.length} ${state.projects.length === 1 ? "projeto" : "projetos"} em ${state.org.name}` })),
+    h("div", {}, h("h1", { text: "Projetos" }), h("p", { class: "muted small", text: `${state.projects.length} ${state.projects.length === 1 ? "projeto" : "projetos"}` })),
     isAdmin() ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null);
   const grid = h("div", { class: "grid-2" });
   for (const p of state.projects) {
@@ -261,14 +246,14 @@ function renderProjects() {
       status,
       h("p", { class: "xs muted", text: p.my_roles.length ? `Seus papéis: ${p.my_roles.map((r) => ROLES[r]).join(", ")}` : "Você vê como administrador" }));
     grid.append(c);
-    api("GET", O(`/projects/${p.id}/lifecycle`)).then((l) => {
+    api("GET", `/api/projects/${p.id}/lifecycle`).then((l) => {
       const pr = l.project;
       status.replaceChildren(...(pr.engine === "idle" ? [badge("idle", "Ciclo não iniciado")]
         : [badge("pending", PHASES[pr.phase] || pr.phase), engineBadge(pr.engine), l.openCheckpoint ? badge("waiting", "Precisa de decisão") : null].filter(Boolean)));
     }).catch(() => status.replaceChildren(h("span", { class: "xs muted", text: "Estado indisponível" })));
   }
   const body = state.projects.length ? grid : card({}, empty("folder", "Nenhum projeto ainda",
-    isAdmin() ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção." : "Quando um administrador adicionar você a um projeto, ele aparece aqui.",
+    isAdmin() ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
     isAdmin() ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, formCard, body);
 }
@@ -280,7 +265,7 @@ function newProjectForm() {
   const submit = btn("Criar projeto", null, { variant: "primary", type: "submit" });
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    const ok = await act(submit, async () => { await api("POST", O("/projects"), { key: key.value, name: name.value }); state.projects = await api("GET", O("/projects")); }, "Projeto criado.");
+    const ok = await act(submit, async () => { await api("POST", "/api/projects", { key: key.value, name: name.value }); state.projects = await api("GET", "/api/projects"); }, "Projeto criado.");
     if (ok) renderProjects();
   } }, cardHead("Novo projeto"),
     h("div", { class: "form-grid" }, field("Nome", name), field("Chave", key, "Letras minúsculas, números e hífen. Vira o nome das branches e pastas.")),
@@ -292,12 +277,12 @@ function newProjectForm() {
 async function renderMachines() {
   setView(h("div", { class: "page-head" }, h("h1", { text: "Máquinas" })), card({}, skeleton(4)));
   let ms;
-  try { ms = await api("GET", O("/machines")); } catch (e) { fail(e); return setView(errorCard(e, renderMachines)); }
+  try { ms = await api("GET", "/api/machines"); } catch (e) { fail(e); return setView(errorCard(e, renderMachines)); }
   if (state.route.page !== "machines") return;
   const pairOut = h("div", { hidden: true });
   const pairBtn = isAdmin() ? btn("Parear máquina", async () => {
     await act(pairBtn, async () => {
-      const c = await api("POST", O("/pairing-codes"), {});
+      const c = await api("POST", "/api/pairing-codes", {});
       pairOut.hidden = false;
       pairOut.replaceChildren(card({ class: "card-attention" }, cardHead("Rode na máquina que vai executar os passos"),
         codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`),
@@ -319,11 +304,11 @@ async function renderMachines() {
       const boxes = state.projects.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p.id, checked: m.project_ids.includes(p.id) }), h("span", { class: "mono", text: p.key })));
       const save = btn("Salvar projetos", async () => {
         const ids = boxes.map((b) => b.querySelector("input")).filter((c) => c.checked).map((c) => c.value);
-        if (await act(save, () => api("PUT", O(`/machines/${m.id}/projects`), { projectIds: ids }), "Projetos da máquina salvos.")) renderMachines();
+        if (await act(save, () => api("PUT", `/api/machines/${m.id}/projects`, { projectIds: ids }), "Projetos da máquina salvos.")) renderMachines();
       }, { variant: "secondary", size: "sm" });
       const revoke = btn("Revogar", async () => {
         if (!(await confirmDialog({ title: `Revogar ${m.hostname}?`, text: "A máquina é desconectada na hora e não volta sozinha. Para usá-la de novo, será preciso pareá-la outra vez.", ok: "Revogar máquina" }))) return;
-        if (await act(revoke, () => api("POST", O(`/machines/${m.id}/revoke`), {}), "Máquina revogada.")) renderMachines();
+        if (await act(revoke, () => api("POST", `/api/machines/${m.id}/revoke`, {}), "Máquina revogada.")) renderMachines();
       }, { variant: "danger", size: "sm" });
       li.append(h("div", { style: "flex-basis:100%" }, disclosure("Projetos atribuídos e revogação", [
         state.projects.length ? h("div", { class: "row" }, ...boxes) : h("p", { class: "small muted", text: "Crie um projeto para atribuí-lo à máquina." }),
@@ -334,28 +319,30 @@ async function renderMachines() {
   setView(head, pairOut, card({ class: "card-flush" }, list));
 }
 
-// ── Members ──
-async function renderMembers() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: "Membros" })), card({}, skeleton(4)));
-  try { state.members = await api("GET", O("/members")); } catch (e) { fail(e); return setView(errorCard(e, renderMembers)); }
-  if (state.route.page !== "members") return;
-  const email = h("input", { class: "input", type: "email", required: true, autocomplete: "off" });
-  const role = h("select", { class: "select" }, h("option", { value: "member", text: "Membro" }), h("option", { value: "admin", text: "Administrador" }));
-  const out = h("div");
-  const submit = btn("Gerar convite", null, { variant: "primary", type: "submit", ic: "mail" });
-  const form = h("form", { class: "card stack", onsubmit: async (e) => {
-    e.preventDefault();
-    await act(submit, async () => {
-      const r = await api("POST", O("/invites"), { email: email.value, role: role.value });
-      out.replaceChildren(h("p", { class: "small", text: `Envie este link para ${email.value}. Ele vale 7 dias, uma vez, e só para esse e-mail.` }), codeBlock(r.inviteUrl));
-      form.reset();
+// ── People (server administrators) ──
+async function renderPeople() {
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Pessoas" })), card({}, skeleton(4)));
+  try { state.people = await api("GET", "/api/users"); } catch (e) { fail(e); return setView(errorCard(e, renderPeople)); }
+  if (state.route.page !== "people") return;
+  const me = state.me.user.id;
+  const rows = state.people.map((u) => {
+    const admin = h("input", { type: "checkbox", checked: u.isAdmin, disabled: u.id === me });
+    admin.addEventListener("change", async () => {
+      if (!(await act(null, () => api("PATCH", `/api/users/${u.id}`, { isAdmin: admin.checked }), admin.checked ? `${u.name} agora administra o servidor.` : `${u.name} deixou de administrar o servidor.`))) admin.checked = !admin.checked;
     });
-  } }, cardHead("Convidar pessoa"), h("div", { class: "form-grid" }, field("E-mail", email), field("Papel na organização", role)), h("div", {}, submit), out);
-  const rows = state.members.map((m) => h("tr", {},
-    td("Nome", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(m.name) }), h("span", { text: m.name }))),
-    td("E-mail", m.email), td("Papel", h("span", { class: "badge badge-muted", text: ORG_ROLES[m.role] || m.role }))));
-  setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Membros" }), h("p", { class: "muted small", text: "Pessoas da organização. Os papéis em cada projeto ficam nas configurações do projeto." }))),
-    card({ class: "card-flush" }, table(["Nome", "E-mail", "Papel"], rows)), form);
+    const access = u.id === me ? null : btn(u.disabled ? "Reativar" : "Desativar", async () => {
+      if (!u.disabled && !(await confirmDialog({ title: `Desativar ${u.name}?`, text: "A pessoa sai na hora de todas as sessões e não consegue entrar de novo até ser reativada. Os papéis nos projetos ficam guardados.", ok: "Desativar" }))) return;
+      if (await act(access, () => api("PATCH", `/api/users/${u.id}`, { disabled: !u.disabled }), u.disabled ? "Acesso reativado." : "Acesso desativado.")) renderPeople();
+    }, { variant: u.disabled ? "secondary" : "danger", size: "sm" });
+    return h("tr", {},
+      td("Nome", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }), h("span", { text: u.name }))),
+      td("E-mail", u.email),
+      td("Administrador", h("label", { class: "check" }, admin, h("span", { class: "visually-hidden", text: `${u.name} administra o servidor` }))),
+      td("Acesso", h("div", { class: "row" }, u.disabled ? badge("rejected", "Desativado") : badge("done", "Ativo"), access)));
+  });
+  setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
+    h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam projetos, pareiam máquinas e veem a auditoria; os papéis em cada projeto ficam nas configurações do projeto." }))),
+    card({ class: "card-flush" }, table(["Nome", "E-mail", "Administrador", "Acesso"], rows)));
 }
 
 function errorCard(e, retry) {
@@ -369,7 +356,7 @@ function errorCard(e, retry) {
 async function openProject(id) {
   setView(skeleton(1), card({}, skeleton(5)));
   try {
-    const [p, steps, l] = await Promise.all([api("GET", O(`/projects/${id}`)), api("GET", O(`/projects/${id}/steps`)), api("GET", O(`/projects/${id}/lifecycle`))]);
+    const [p, steps, l] = await Promise.all([api("GET", `/api/projects/${id}`), api("GET", `/api/projects/${id}/steps`), api("GET", `/api/projects/${id}/lifecycle`)]);
     if (!state.route || state.route.id !== id) return;
     state.project = p; state.lifecycle = l; state.steps = new Map(steps.map((s) => [s.stepId, s]));
   } catch (e) { fail(e); return setView(errorCard(e, () => openProject(id))); }
@@ -380,7 +367,7 @@ async function openProject(id) {
 async function refreshLifecycle() {
   if (!state.project) return;
   const pid = state.project.id;
-  try { const l = await api("GET", O(`/projects/${pid}/lifecycle`)); if (state.project && state.project.id === pid) { state.lifecycle = l; scheduleRender(); } }
+  try { const l = await api("GET", `/api/projects/${pid}/lifecycle`); if (state.project && state.project.id === pid) { state.lifecycle = l; scheduleRender(); } }
   catch (e) { fail(e); }
 }
 // Live updates must not wipe what someone is typing: wait until they leave the field.
@@ -440,7 +427,7 @@ function renderProject(keepScroll) {
 function primaryAction(l) {
   const pid = state.project.id, pr = l.project;
   if (pr.engine === "blocked" && canManage()) {
-    const b = btn("Continuar", () => act(b, async () => { await api("POST", O(`/projects/${pid}/lifecycle/resume`)); await refreshLifecycle(); }, "Projeto retomado."), { variant: "primary", ic: "play" });
+    const b = btn("Continuar", () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }, "Projeto retomado."), { variant: "primary", ic: "play" });
     b.classList.add("sticky-mobile"); return b;
   }
   if (l.openCheckpoint) {
@@ -496,7 +483,7 @@ function renderCheckpoint(pid, cp) {
   // The first option is the forward path (primary); the others are secondary.
   const buttons = cp.options.map((o, i) => {
     const b = btn(o.label, () => act(b, async () => {
-      await api("POST", O(`/projects/${pid}/checkpoints/${cp.id}/decide`), { decision: o.id, note: note.value || undefined });
+      await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision: o.id, note: note.value || undefined });
       await refreshLifecycle();
     }, "Decisão registrada."), { variant: i === 0 ? "primary" : "secondary" });
     return b;
@@ -507,7 +494,7 @@ function renderCheckpoint(pid, cp) {
 
 function renderAsk(step, ask) {
   const send = (b, answers, allow) => act(b, async () => {
-    const s = await api("POST", O(`/projects/${step.projectId}/steps/${step.stepId}/answers`), { askId: ask.askId, answers, allow });
+    const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow });
     state.steps.set(s.stepId, s); scheduleRender();
   }, "Resposta enviada.");
   if (ask.kind === "permission") {
@@ -544,7 +531,7 @@ function tabOverview(l) {
     const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
     return h("form", { class: "card stack", onsubmit: async (e) => {
       e.preventDefault();
-      await act(submit, async () => { await api("POST", O(`/projects/${pid}/lifecycle/start`), { idea: idea.value, presence: presence.value, preset: preset.value }); await refreshLifecycle(); }, "Concepção iniciada.");
+      await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: idea.value, presence: presence.value, preset: preset.value }); await refreshLifecycle(); }, "Concepção iniciada.");
     } }, cardHead("Comece pela ideia"),
       h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
       field("Ideia da aplicação", idea, "O problema, quem usa e o que a aplicação precisa fazer."),
@@ -584,7 +571,7 @@ function tabOverview(l) {
       list.append(h("li", { style: "display:block" }, disclosure(h("span", { class: "row grow" }, icon("file"), h("strong", { text: DOCS[a.kind] || a.kind }), h("span", { class: "badge badge-muted", text: `v${a.version}` }), a.title ? h("span", { class: "small muted", text: a.title }) : null),
         body, { onopen: async (box) => {
           if (box.dataset.loaded) return; box.replaceChildren(skeleton(4));
-          try { const d = await api("GET", O(`/projects/${pid}/artifacts/${a.kind}/${a.version}`)); box.dataset.loaded = "1"; box.replaceChildren(h("div", { class: "summary", style: "max-height:560px", text: d.content })); }
+          try { const d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); box.dataset.loaded = "1"; box.replaceChildren(h("div", { class: "summary", style: "max-height:560px", text: d.content })); }
           catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
         } })));
     }
@@ -678,7 +665,7 @@ function tabQuality(l) {
       const more = r.findingCount ? disclosure(`${r.findingCount} achado(s)`, body, { onopen: async (box) => {
         if (box.dataset.loaded) return; box.replaceChildren(skeleton(3));
         try {
-          const d = await api("GET", O(`/projects/${pid}/reviews/${r.target}/${r.round}`)); box.dataset.loaded = "1";
+          const d = await api("GET", `/api/projects/${pid}/reviews/${r.target}/${r.round}`); box.dataset.loaded = "1";
           const sevOrder = ["critical", "high", "medium", "low"];
           const fs = d.findings.slice().sort((a, b) => sevOrder.indexOf(a.severity) - sevOrder.indexOf(b.severity));
           box.replaceChildren(...(fs.length ? fs.map((f) => h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
@@ -708,7 +695,7 @@ function tabIssues(l) {
   const out = [];
   const head = h("div", { class: "row-between" }, h("p", { class: "muted small prose", text: "Bugs, melhorias e mudanças de escopo. O servidor propõe a classe de serviço; o Product Owner pode mudar ou rejeitar." }),
     canManage() && l.issues.some((i) => i.status === "open" && i.class !== "change")
-      ? (() => { const b = btn("Abrir release de manutenção", () => act(b, async () => { await api("POST", O(`/projects/${pid}/maintenance`)); await refreshLifecycle(); }, "Release de manutenção aberta."), { variant: "secondary", ic: "tag" }); return b; })() : null);
+      ? (() => { const b = btn("Abrir release de manutenção", () => act(b, async () => { await api("POST", `/api/projects/${pid}/maintenance`); await refreshLifecycle(); }, "Release de manutenção aberta."), { variant: "secondary", ic: "tag" }); return b; })() : null);
   out.push(head);
   if (l.project.engine !== "idle" && canReport()) {
     const title = h("input", { class: "input", required: true });
@@ -719,7 +706,7 @@ function tabIssues(l) {
     const form = h("form", { class: "stack", onsubmit: async (e) => {
       e.preventDefault();
       await act(submit, async () => {
-        const i = await api("POST", O(`/projects/${pid}/issues`), { title: title.value, description: desc.value, kind: kind.value, ...(sev.value ? { severity: sev.value } : {}) });
+        const i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(sev.value ? { severity: sev.value } : {}) });
         toast(`${i.key} aberta como ${CLASS[i.class]}.`); await refreshLifecycle();
       });
     } }, field("Título", title), h("div", { class: "form-grid" }, field("Tipo", kind), field("Gravidade", sev, "Crítica ou alta vira hotfix.")),
@@ -731,10 +718,10 @@ function tabIssues(l) {
     const actions = h("div", { class: "row" });
     if (canManage() && i.status === "open") {
       const sel = h("select", { class: "select", "aria-label": `Classe de ${i.key}`, style: "min-width:200px" }, ...Object.entries(CLASS).map(([v, t]) => h("option", { value: v, text: t, selected: v === i.class })));
-      sel.addEventListener("change", () => act(null, async () => { await api("PATCH", O(`/projects/${pid}/issues/${i.id}`), { class: sel.value }); await refreshLifecycle(); }, `${i.key} reclassificada.`));
+      sel.addEventListener("change", () => act(null, async () => { await api("PATCH", `/api/projects/${pid}/issues/${i.id}`, { class: sel.value }); await refreshLifecycle(); }, `${i.key} reclassificada.`));
       const rej = btn("Rejeitar", async () => {
         if (!(await confirmDialog({ title: `Rejeitar ${i.key}?`, text: "A issue sai da fila e não entra em nenhuma release. Quem abriu continua vendo o registro.", ok: "Rejeitar issue" }))) return;
-        await act(rej, async () => { await api("PATCH", O(`/projects/${pid}/issues/${i.id}`), { reject: true }); await refreshLifecycle(); }, `${i.key} rejeitada.`);
+        await act(rej, async () => { await api("PATCH", `/api/projects/${pid}/issues/${i.id}`, { reject: true }); await refreshLifecycle(); }, `${i.key} rejeitada.`);
       }, { variant: "ghost", size: "sm" });
       actions.append(sel, rej);
     }
@@ -778,19 +765,34 @@ function tabSettings(l) {
   out.push(rolesCard);
   (async () => {
     try {
-      const current = new Map((await api("GET", O(`/projects/${pid}/members`))).map((m) => [m.id, m.roles]));
-      const people = state.members || (state.members = await api("GET", O("/members")));
+      const people = await api("GET", `/api/projects/${pid}/members`);
       const rows = people.map((u) => {
-        const boxes = Object.entries(ROLES).map(([role, label]) => h("label", { class: "check" }, h("input", { type: "checkbox", value: role, checked: (current.get(u.id) || []).includes(role) }), label));
+        const boxes = Object.entries(ROLES).map(([role, label]) => h("label", { class: "check" }, h("input", { type: "checkbox", value: role, checked: u.roles.includes(role) }), label));
         for (const b of boxes) b.querySelector("input").addEventListener("change", () => act(null, async () => {
           const roles = boxes.map((x) => x.querySelector("input")).filter((c) => c.checked).map((c) => c.value);
-          await api("PUT", O(`/projects/${pid}/members/${u.id}`), { roles });
+          await api("PUT", `/api/projects/${pid}/members/${u.id}`, { roles });
         }, `Papéis de ${u.name} salvos.`));
         return h("tr", {}, td("Pessoa", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }), u.name)), td("Papéis", h("div", { class: "row" }, ...boxes)));
       });
-      rolesCard.lastChild.replaceWith(table(["Pessoa", "Papéis"], rows));
+      rolesCard.lastChild.replaceWith(rows.length ? table(["Pessoa", "Papéis"], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: "Ninguém tem papel neste projeto ainda." }));
     } catch (e) { rolesCard.lastChild.replaceWith(h("div", { style: "padding:var(--space-4)" }, errorCard(e, () => renderProject(true)))); }
   })();
+
+  // Add a person by e-mail: roles at once if they have an account, otherwise an invite link.
+  const email = h("input", { class: "input", type: "email", required: true, autocomplete: "off" });
+  const role = h("select", { class: "select" }, ...Object.entries(ROLES).map(([value, text]) => h("option", { value, text, selected: value === "developer" })));
+  const inviteOut = h("div");
+  const add = btn("Adicionar", null, { variant: "primary", type: "submit", ic: "mail" });
+  const addForm = h("form", { class: "card stack", onsubmit: async (e) => {
+    e.preventDefault();
+    await act(add, async () => {
+      const r = await api("POST", `/api/projects/${pid}/invites`, { email: email.value, roles: [role.value] });
+      if (r.added) { toast(`${email.value} entrou no projeto.`); renderProject(true); return; }
+      inviteOut.replaceChildren(h("p", { class: "small", text: `${email.value} ainda não tem conta. Envie este link: vale 7 dias, uma vez, e só para esse e-mail.` }), codeBlock(r.inviteUrl));
+      addForm.reset();
+    });
+  } }, cardHead("Adicionar pessoa ao projeto"), h("div", { class: "form-grid" }, field("E-mail", email), field("Papel", role)), h("div", {}, add), inviteOut);
+  out.push(addForm);
 
   // Construction
   const st = pr.settings || {};
@@ -801,7 +803,7 @@ function tabSettings(l) {
   const save = btn("Salvar construção", null, { variant: "primary", type: "submit" });
   out.push(h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(save, async () => { await api("PATCH", O(`/projects/${pid}/settings`), { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked } }); await refreshLifecycle(); }, "Configuração salva.");
+    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked } }); await refreshLifecycle(); }, "Configuração salva.");
   } }, cardHead("Construção"),
     h("div", { class: "form-grid" }, field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
@@ -815,7 +817,7 @@ function tabSettings(l) {
   const send = btn("Enviar passo", null, { variant: "secondary", type: "submit" });
   out.push(disclosure("Diagnóstico: enviar um passo avulso", h("form", { class: "stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(send, async () => { const s = await api("POST", O(`/projects/${pid}/steps`), { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); }, "Passo enviado. Acompanhe em Atividade.");
+    await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); }, "Passo enviado. Acompanhe em Atividade.");
   } }, h("p", { class: "small muted", text: "Útil para testar se a máquina atribuída responde. Não altera o ciclo de vida." }),
     h("div", { class: "form-grid" }, field("Tipo", type)), field("Entrada", desc), h("div", {}, send))));
   return out;
@@ -829,7 +831,7 @@ function setLive(on) {
 }
 function connectWs() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); }
-  const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui?org=${state.org.id}`);
+  const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui`);
   ws.onopen = () => setLive(true);
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
@@ -841,7 +843,7 @@ function connectWs() {
     }
     if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) refreshLifecycle();
   };
-  ws.onclose = () => { setLive(false); setTimeout(() => state.org && connectWs(), 2000); };
+  ws.onclose = () => { setLive(false); setTimeout(() => state.me && connectWs(), 2000); };
   state.ws = ws;
 }
 
@@ -854,7 +856,7 @@ $("menuBtn").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("sidenav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
-$("ssoForm").addEventListener("submit", (e) => { const o = e.target.elements.org; if (!o.value) o.disabled = true; $("ssoButton").setAttribute("aria-busy", "true"); });
+$("ssoForm").addEventListener("submit", () => { $("ssoButton").setAttribute("aria-busy", "true"); });
 
 if (loginError) {
   $("loginErrorText").textContent = loginError; $("loginError").hidden = false;
