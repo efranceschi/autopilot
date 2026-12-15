@@ -7,6 +7,7 @@ import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
 import { canProject, type OrgRole, type ProjectRole } from "./permissions.js";
+import type { OidcOptions } from "./oidc.js";
 import { Relay } from "./relay.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerOrgRoutes } from "./routes/orgs.js";
@@ -19,8 +20,13 @@ export interface ServerOptions {
   db: Db;
   /** Base URL users and machines reach, e.g. https://autopilot.example.com */
   publicUrl: string;
-  /** "first-user" (default): only the very first account may sign up without an invite. */
+  /**
+   * Who may get a new account through OIDC without an invite. "first-user"
+   * (default): only the very first account. Password sign-up no longer exists.
+   */
   signup?: "open" | "first-user" | "closed";
+  /** OpenID Connect provider: the only way to create accounts. */
+  oidc?: OidcOptions;
   heartbeatSec?: number;
   logger?: boolean;
 }
