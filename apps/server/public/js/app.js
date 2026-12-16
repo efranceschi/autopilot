@@ -2254,13 +2254,29 @@ function verboseSwitch() {
 function stepActivity(s, opts = {}) { return state.verbose ? liveConsole(s, opts) : visualTimeline(s, opts); }
 
 const base = (p) => (p || "").replace(/\/+$/, "").split("/").pop() || p;
+/**
+ * The part of a shell line that says what it does: without the leading "cd <pasta> &&",
+ * environment assignments and "sudo", and only its first command when several are chained.
+ */
+function mainCommand(cmd) {
+  let c = cmd.trim();
+  for (let prev = null; prev !== c; ) {
+    prev = c;
+    c = c.replace(/^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/, "").replace(/^\(\s*/, "").replace(/^(?:[A-Z_][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "").replace(/^(?:sudo|time|nice|env)\s+/, "");
+  }
+  return c;
+}
 /** A shell command, in words. */
 function describeCommand(cmd) {
-  const c = cmd.trim();
+  const c = mainCommand(cmd);
   const rules = [
+    // A script fed inline: its body is code, not a command, so it is matched before anything it might mention.
+    [/^(python3?|node|bash|sh|ruby|perl)\s+-\s*<</, "Rodou um script", "Rodando um script", "play"],
+    [/^(cat|tee)\s+>/, "Escreveu um arquivo", "Escrevendo um arquivo", "file"],
+    [/^(rm|rmdir)\b/, "Removeu arquivos", "Removendo arquivos", "x"],
     [/\b(vitest|jest|pytest|mocha|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|\btest\b)/, "Rodou os testes", "Rodando os testes", "gauge"],
     [/\b(tsc|build|compile|make|cargo build|go build|webpack|vite build)\b/, "Compilou o projeto", "Compilando o projeto", "layers"],
-    [/\b(npm|pnpm|yarn|pip|bundle|go mod|cargo) (install|i|add|ci|get|download)\b|\bpnpm install\b/, "Instalou dependências", "Instalando dependências", "plus"],
+    [/\b(npm|pnpm|yarn|pip|bundle|go mod|cargo) (install|i|add|ci|get|download)\b|\bpnpm install\b|\buv (sync|add|pip install)\b/, "Instalou dependências", "Instalando dependências", "plus"],
     [/\b(npm|pnpm|yarn|bun) (run )?(dev|start|serve|preview)\b|\b(vite|next dev|uvicorn|flask run|rails s|python -m http\.server)\b/, "Subiu o servidor de desenvolvimento", "Servidor de desenvolvimento", "server"],
     [/\b(watch|--watch|nodemon)\b/, "Acompanhou mudanças nos arquivos", "Acompanhando mudanças nos arquivos", "refresh"],
     [/\b(eslint|prettier|lint|ruff|black|gofmt)\b/, "Conferiu o estilo do código", "Conferindo o estilo do código", "check"],
@@ -2270,9 +2286,9 @@ function describeCommand(cmd) {
     [/^(ls|find|tree)\b/, "Listou arquivos", "Listando arquivos", "folder"],
     [/^(cat|head|tail|less|sed -n|wc)\b/, "Leu um arquivo", "Lendo um arquivo", "file"],
     [/^(mkdir|cp|mv|touch)\b/, "Organizou arquivos", "Organizando arquivos", "folder"],
-    [/^(rm|rmdir)\b/, "Removeu arquivos", "Removendo arquivos", "x"],
     [/^(curl|wget)\b/, "Acessou a rede", "Acessando a rede", "activity"],
     [/^(docker|kubectl|systemctl)\b/, "Operou o ambiente", "Operando o ambiente", "server"],
+    [/^(grep|rg|ag)\b/, "Buscou no código", "Buscando no código", "list"],
   ];
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: "Rodou um comando", doing: "Rodando um comando", icon: "play" };
@@ -2280,14 +2296,17 @@ function describeCommand(cmd) {
 /** One tool call, in words. `group` merges neighbours of the same kind. */
 function describeTool(text) {
   const i = text.indexOf(": ");
-  const name = (i > 0 ? text.slice(0, i) : text).toLowerCase(), arg = i > 0 ? text.slice(i + 2) : "";
+  const head = i > 0 ? text.slice(0, i) : text, arg = i > 0 ? text.slice(i + 2) : "";
+  // "bash[Roda os testes]: npm test": the command's own description, written by Claude as it calls it.
+  const t = /^([^[\s]+)\[([^\]]*)\]$/.exec(head);
+  const name = (t ? t[1] : head).toLowerCase(), title = t ? t[2] : null;
   switch (name) {
     case "read": return { group: "read", icon: "file", done: `Leu ${base(arg)}`, doing: `Lendo ${base(arg)}`, target: base(arg), arg };
     case "write": return { group: "change", icon: "file", done: `Criou ${base(arg)}`, doing: `Criando ${base(arg)}`, target: base(arg), arg };
     case "edit": return { group: "change", icon: "file", done: `Editou ${base(arg)}`, doing: `Editando ${base(arg)}`, target: base(arg), arg };
     case "grep": return { group: "search", icon: "list", done: `Buscou “${arg}”`, doing: `Buscando “${arg}”`, target: `“${arg}”`, arg };
     case "glob": return { group: "search", icon: "list", done: `Procurou ${arg}`, doing: `Procurando ${arg}`, target: arg, arg };
-    case "bash": { const d = describeCommand(arg); return { group: null, icon: d.icon, done: d.done, doing: d.doing, arg, command: true }; }
+    case "bash": { const d = describeCommand(arg); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "bash_output": return { group: "follow", icon: "clock", done: "Acompanhou um comando em segundo plano", doing: "Acompanhando um comando em segundo plano", arg };
     case "kill_shell": return { group: null, icon: "x", done: "Parou um comando em segundo plano", doing: "Parando um comando em segundo plano", arg };
     case "askuserquestion": return { group: null, icon: "hand", done: "Perguntou a você", doing: "Perguntando a você", arg };
@@ -2314,7 +2333,7 @@ function summarizeEvents(events) {
     let m;
     if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text))) {
       a.status = "bg"; a.job = m[1].replace(/\.$/, "");
-      jobs.set(a.job, { id: a.job, cmd: a.arg, desc: describeCommand(a.arg), status: "running", code: null, owner: a.owner || null });
+      jobs.set(a.job, { id: a.job, cmd: a.arg, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null });
     } else if (a.followJob && jobs.has(a.followJob)) {
       const j = jobs.get(a.followJob);
       if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; }
@@ -2360,7 +2379,7 @@ function summarizeEvents(events) {
       if (last && last.type === "note") last.text = text; else items.push({ type: "note", text });
     } else if (e.kind === "log") {
       const t = text;
-      if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: "Uma pessoa precisava autorizar este comando, e ele não rodou", detail: m[1].replace(/^bash: /, "") });
+      if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: "Uma pessoa precisava autorizar este comando, e ele não rodou", detail: m[1].replace(/^bash(\[[^\]]*\])?: /, "") });
       else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: "A API do Claude falhou e foi tentada de novo", detail: t });
       else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", tone: "warning", text: "Ferramentas remotas indisponíveis", detail: t });
       else if (/^assistant error/.test(t)) items.push({ type: "problem", text: "O Claude relatou um erro", detail: t });

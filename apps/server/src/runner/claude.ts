@@ -66,7 +66,18 @@ export function toolSummary(name: string, input: unknown) {
   const main = o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
   if (typeof main !== "string") return name;
   const line = main.replace(/\s+/g, " ").trim();
-  return `${name}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
+  return `${name}${commandTitle(name, o)}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
+}
+
+/**
+ * A command's own description, in brackets after the tool's name ("bash[Roda os testes]: npm test"),
+ * so every screen can say what it does without a model call of its own. Empty when there is none.
+ */
+function commandTitle(name: string, o: Record<string, unknown>) {
+  if (name !== "bash" && name !== "Bash") return "";
+  const d = typeof o.description === "string" ? o.description.replace(/[\[\]\s]+/g, " ").trim() : "";
+  if (!d || d === o.command) return "";
+  return `[${d.length > 60 ? `${d.slice(0, 60)}…` : d}]`;
 }
 
 /** Claude Code's tools that start a subagent. */
