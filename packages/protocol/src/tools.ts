@@ -235,24 +235,7 @@ export const ToolCallPayload = z.object({
 });
 export type ToolCallPayload = z.infer<typeof ToolCallPayload>;
 
-/** Commands never run without a person, on the server's side and on the machine's. */
-const RISKY_COMMANDS = [
-  /\bsudo\b/,
-  /\bgit\s+push\b/,
-  /\bgit\s+remote\b/,
-  /\brm\s+-[a-z]*r[a-z]*f?\s+(\/|~|\$HOME)(\s|$)/i,
-  /\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/,
-  /\b(ssh|scp|rsync)\b/,
-  /\bchmod\s+-R\s+777\b/,
-  /\bdocker\s+(push|login)\b/,
-  /\bnpm\s+publish\b/,
-  /\bmkfs\b/,
-  /\bdd\s+if=/,
-];
-export function isRiskyCommand(cmd: string) {
-  const code = withoutWrittenText(cmd);
-  return RISKY_COMMANDS.some((r) => r.test(code));
-}
+export { commandRisk, isRiskyCommand, type CommandRisk } from "./risk.js";
 
 /** `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file. */
 const WRITE_HEREDOC = /\b(?:cat|tee)\b[^<|]*<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))([^\n]*)$/;

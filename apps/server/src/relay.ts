@@ -15,7 +15,7 @@ import {
 import { STEP_LIMITS } from "./lifecycle/flow.js";
 import type { Client, Db } from "./db/db.js";
 import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from "./steps-repo.js";
-import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type StepContext } from "./runner/executor.js";
+import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type PermissionRisk, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 import type { RunCredential } from "./anthropic-credential.js";
@@ -641,7 +641,7 @@ export class Relay {
       const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen || "." }, { signal: r.abort.signal });
       // While a person is asked, the step gives its place to other steps and takes one again when answered.
       let asking = 0;
-      const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string }) =>
+      const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) =>
         new Promise<AskAnswer>((resolveAsk, rejectAsk) => {
           const askId = `ask_${randomUUID()}`;
           // While a person is asked, the step's clock stops; the question has its own deadline.
@@ -690,7 +690,7 @@ export class Relay {
           put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
-        askPermission: async (tool, detail) => (await ask("permission", { tool, detail })).allow === true,
+        askPermission: async (tool, detail, risk) => (await ask("permission", { tool, detail, risk })).allow === true,
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
@@ -744,14 +744,14 @@ export class Relay {
     if (at) this.opts.onEvent?.(projectId, stepId, { seq, kind, text, at: new Date(at).toISOString() });
   }
 
-  private recordAsk(projectId: string, stepId: string, askId: string, kind: string, extra: { questions?: Question[]; tool?: string; detail?: string }) {
+  private recordAsk(projectId: string, stepId: string, askId: string, kind: string, extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) {
     return this.write(projectId, stepId, async (c) => {
       await c.query("INSERT INTO step_asks(project_id, step_id, ask_id, kind, payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [
         projectId,
         stepId,
         askId,
         kind,
-        JSON.stringify({ questions: extra.questions ?? [], tool: extra.tool, detail: extra.detail }),
+        JSON.stringify({ questions: extra.questions ?? [], tool: extra.tool, detail: extra.detail, risk: extra.risk }),
       ]);
       await c.query("UPDATE steps SET state = 'waiting' WHERE id = $1", [stepId]);
     });

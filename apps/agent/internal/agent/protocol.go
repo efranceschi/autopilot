@@ -485,34 +485,6 @@ type DeployResult struct {
 	Log        string `json:"log"`
 }
 
-// ---- risky commands -------------------------------------------------------------
-
-// Commands never run without a person (same list as the server's isRiskyCommand).
-var riskyCommands = []*regexp.Regexp{
-	regexp.MustCompile(`\bsudo\b`),
-	regexp.MustCompile(`\bgit\s+push\b`),
-	regexp.MustCompile(`\bgit\s+remote\b`),
-	regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)`),
-	regexp.MustCompile(`\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b`),
-	regexp.MustCompile(`\b(ssh|scp|rsync)\b`),
-	regexp.MustCompile(`\bchmod\s+-R\s+777\b`),
-	regexp.MustCompile(`\bdocker\s+(push|login)\b`),
-	regexp.MustCompile(`\bnpm\s+publish\b`),
-	regexp.MustCompile(`\bmkfs\b`),
-	regexp.MustCompile(`\bdd\s+if=`),
-}
-
-// IsRiskyCommand reports whether a command needs a person's approval.
-func IsRiskyCommand(cmd string) bool {
-	code := withoutWrittenText(cmd)
-	for _, r := range riskyCommands {
-		if r.MatchString(code) {
-			return true
-		}
-	}
-	return false
-}
-
 // `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file.
 var writeHeredoc = regexp.MustCompile(`\b(?:cat|tee)\b[^<|]*<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))([^\n]*)$`)
 

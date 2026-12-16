@@ -1,22 +1,35 @@
 package agent
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
 
-func TestRiskyIgnoresWrittenText(t *testing.T) {
-	doc := "cd /w && cat > docs/x.md <<'EOF'\n# Lista\n- Publicar com `git push` e `sudo systemctl restart`\nEOF"
-	cases := map[string]bool{
-		doc:                                      false,
-		"tee a.md <<EOF\nuse ssh to deploy\nEOF": false,
-		doc + "\ngit push":                       true,
-		"cat > a.md <<EOF\n$(sudo id)\nEOF":      true,
-		"cat <<'EOF' | sh\ngit push\nEOF":        true,
-		"bash <<'EOF'\ngit push\nEOF":            true,
-		"sudo tee /etc/x <<'EOF'\nok\nEOF":       true,
-		"npm test":                               false,
+// The server runs the same cases (packages/protocol/test/protocol.test.ts).
+func TestRiskCasesSharedWithServer(t *testing.T) {
+	raw, err := os.ReadFile("../../../../packages/protocol/test/risk-cases.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for cmd, want := range cases {
-		if got := IsRiskyCommand(cmd); got != want {
-			t.Errorf("IsRiskyCommand(%q) = %v, want %v", cmd, got, want)
+	var cases [][2]*string
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		got := ""
+		if r := RiskOf(*c[0]); r != nil {
+			got = r.ID
 		}
+		want := ""
+		if c[1] != nil {
+			want = *c[1]
+		}
+		if got != want {
+			t.Errorf("RiskOf(%q) = %q, want %q", *c[0], got, want)
+		}
+	}
+	if r := RiskOf("grep x a | sudo tee /etc/y"); r == nil || r.Command != "sudo tee /etc/y" {
+		t.Errorf("command = %+v", r)
 	}
 }

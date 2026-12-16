@@ -21,6 +21,13 @@ export interface AskAnswer {
  * What a step runs with. Steps run on the server; everything that touches the
  * project (files, git, commands) goes to the machine through `machine`.
  */
+/** Why a tool call needs a person: shown first on the card. */
+export interface PermissionRisk {
+  title: string;
+  /** The part of the command that triggered it, when there is one. */
+  command?: string;
+}
+
 export interface StepContext {
   step: StepEnvelope;
   machine: Machine;
@@ -31,7 +38,8 @@ export interface StepContext {
   signal: AbortSignal;
   emit(kind: EventKind, text: string): void;
   askQuestions(questions: Question[]): Promise<AskAnswer>;
-  askPermission(tool: string, detail: string): Promise<boolean>;
+  /** Asks a person to allow a tool call; risk says, in plain words, what could happen. */
+  askPermission(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
   /** The Anthropic credential for a Claude run; null when the server has none. Absent: the server's own environment. */
   claudeCredential?: () => Promise<RunCredential | null>;
 }

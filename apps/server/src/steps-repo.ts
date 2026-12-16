@@ -29,6 +29,7 @@ export async function loadStep(c: Client, stepId: string) {
     questions: a.payload.questions ?? [],
     tool: a.payload.tool,
     detail: a.payload.detail,
+    risk: a.payload.risk ?? null,
   }));
   return {
     stepId: s.id as string,

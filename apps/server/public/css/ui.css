@@ -719,3 +719,8 @@ td.num, .num { white-space: nowrap; }
 .range::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); border: 3px solid var(--surface); box-shadow: var(--shadow-1); }
 .range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--accent-soft); }
 .range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(--accent-soft); }
+
+/* A permission with a risk: the card and the trigger in the command stand out. */
+.card-risk { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft), var(--shadow-1); }
+.card-risk .attention-head .icon, .card-risk .attention-head h2 { color: var(--danger); }
+.risk-mark { background: var(--danger-soft); color: var(--danger); border-radius: 3px; padding: 0 2px; outline: 1px solid var(--danger); }
