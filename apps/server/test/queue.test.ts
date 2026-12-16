@@ -108,6 +108,10 @@ describe.skipIf(!pgUp || !agentBuilt())("queued steps", () => {
     const t = await final(third.stepId);
     const s2 = await final(second.stepId);
     expect([t.state, s2.state]).toEqual(["succeeded", "succeeded"]);
-    expect(new Date(t.finishedAt).getTime()).toBeLessThan(new Date(s2.finishedAt).getTime());
+    // Compared in the database: both can finish within the same millisecond, which the API's dates cannot tell apart.
+    const order = await env.db.tx(projectId, async (c) =>
+      (await c.query<{ id: string }>("SELECT id FROM steps WHERE id = ANY($1) ORDER BY finished_at", [[third.stepId, second.stepId]])).rows.map((r) => r.id),
+    );
+    expect(order).toEqual([third.stepId, second.stepId]);
   });
 });
