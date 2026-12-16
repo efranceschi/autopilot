@@ -1176,8 +1176,10 @@ function renderAttention(l) {
       humanFailure(l.project.engine_note || "") !== (l.project.engine_note || "") ? disclosure("Detalhes", codeBlock(l.project.engine_note, { copy: true })) : null,
       credentialFix(l.project.engine_note),
       conflictFix(l),
+      checkoutFix(l),
       h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (can("resume") ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
         : conflicted(l).length ? (can("run_steps") ? null : "Quem gerencia o projeto precisa resolver o conflito.")
+        : isDirtyCheckout(l) ? (can("resume") ? null : "Quem gerencia o projeto precisa resolver as alterações.")
         : can("resume") ? "Corrija a causa (agente offline, conflito, comando) e clique em Continuar." : "Quem gerencia o projeto precisa clicar em Continuar." }))));
   }
   if (l.openCheckpoint) items.push(renderCheckpoint(pid, l.openCheckpoint));
@@ -1686,9 +1688,65 @@ function taskChanges(t) {
 function releaseChanges(rel) {
   changesDialog({ eyebrow: `Release ${rel.seq}`, title: `Mudanças da release: ${rel.title}`, load: () => api("GET", `/api/projects/${state.project.id}/releases/${rel.id}/changes`) });
 }
+// ── Uncommitted changes in the project's folder: they stop a release from being published ──
+const DIRTY_CHECKOUT = /alterações não salvas/i;
+const isDirtyCheckout = (l) => DIRTY_CHECKOUT.test(l.project.engine_note || "");
+function checkoutFix(l) {
+  if (!isDirtyCheckout(l) || !can("resume")) return null;
+  return h("div", {}, btn("Resolver alterações", () => checkoutDialog(), { variant: "primary", ic: "branch" }));
+}
+async function checkoutDialog() {
+  const pid = state.project.id;
+  let d = $("checkoutDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "checkoutDialog", "aria-labelledby": "checkoutTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: "Alterações na pasta do projeto", id: "checkoutTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(5));
+  const footer = h("div", { class: "dialog-actions" });
+  d.replaceChildren(head, body, footer);
+  d.showModal(); x.focus();
+  let c;
+  try { c = await api("GET", `/api/projects/${pid}/checkout`); }
+  catch (e) { body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })); return; }
+  const files = c.files.map((f) => f.path);
+  const send = (b, action) => act(b, async () => {
+    if (action === "discard" && !(await confirmDialog({ title: "Descartar as alterações?", text: "Os arquivos voltam a ser como no último commit. Não dá para desfazer.", ok: "Descartar" }))) return;
+    await api("POST", `/api/projects/${pid}/checkout`, { action, files });
+    d.close(); toast(action === "discard" ? "Alterações descartadas." : action === "commit" ? "Alterações salvas num commit." : "Alterações guardadas.");
+    await refreshLifecycle();
+  });
+  if (!files.length) {
+    const go = btn("Continuar", () => act(go, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); d.close(); await refreshLifecycle(); }), { variant: "primary", ic: "play" });
+    body.replaceChildren(h("p", { text: "A pasta não tem mais alterações." }));
+    footer.replaceChildren(go);
+    return;
+  }
+  const plans = [
+    { id: "stash", label: "Guardar e continuar", desc: "Ficam guardadas no git (stash) e podem voltar depois." },
+    { id: "commit", label: "Salvar num commit e continuar", desc: "Entram na release junto com o resto." },
+    { id: "discard", label: "Descartar e continuar", desc: "Voltam a ser como no último commit." },
+  ];
+  let plan = "stash";
+  const opts = h("div", { class: "options", role: "radiogroup", "aria-label": "O que fazer" });
+  const render = () => {
+    opts.replaceChildren(...plans.map((p) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(p.id === plan), onclick: () => { plan = p.id; render(); } },
+      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("span", { class: "stack-sm grow", style: "gap:0" },
+        h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: p.label }), p.id === "stash" ? h("span", { class: "badge badge-accent", text: "Recomendado" }) : null),
+        h("span", { class: "opt-desc", text: p.desc })))));
+    const chosen = plans.find((p) => p.id === plan);
+    const go = btn(chosen.label, () => send(go, plan), { variant: plan === "discard" ? "danger" : "primary", ic: plan === "discard" ? "trash" : "check" });
+    footer.replaceChildren(go);
+  };
+  render();
+  body.replaceChildren(
+    h("p", { text: "Estes arquivos mudaram fora de um commit e impedem publicar a release. O que fazer?" }),
+    opts,
+    diffView(c.diff));
+}
 /** A failure in one sentence a person can act on; the raw text stays for the details. */
 function humanFailure(raw) {
   const r = String(raw || "");
+  if (DIRTY_CHECKOUT.test(r)) return "A pasta do projeto tem arquivos alterados fora de um commit, e a release não pode ser publicada assim.";
   if (/conflito|CONFLICT/i.test(r)) return "As mudanças desta tarefa conflitam com o que outra tarefa já integrou.";
   if (/tempo esgotado|timed? ?out/i.test(r)) return "O passo passou do tempo limite.";
   if (/permiss[aã]o negada|denied/i.test(r)) return "Uma pessoa negou uma permissão que a tarefa pedia.";
