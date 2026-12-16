@@ -729,6 +729,16 @@ td.num, .num { white-space: nowrap; }
 .ask-explain > p { margin: 0; }
 .ask-explain > .skeleton { flex: 1; margin-top: 6px; }
 
+/* ── Diagrams (draw.io viewer) ── */
+/* The diagram keeps draw.io's white page in both themes, framed like the rest of the card. */
+.drawio-card { padding: var(--space-3) var(--space-4) var(--space-4); }
+.drawio-host { position: relative; overflow: hidden; background: #ffffff; border: 1px solid var(--border); border-radius: var(--radius-control); color-scheme: light; }
+.drawio-frame { display: block; width: 100%; height: 100%; border: 0; }
+.dialog-tall { height: calc(100vh - 2 * var(--space-4)); }
+.dialog-tall .dialog-body { padding: 0 var(--space-4) var(--space-4); }
+.drawio-fill { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.drawio-fill .drawio-host { flex: 1 1 auto; }
+
 /* ── Files: tree on the left, the file on the right (one column on phones) ── */
 .files-source { max-width: 480px; }
 .files-source:empty { display: none; }

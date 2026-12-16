@@ -142,7 +142,10 @@ export async function resolveBase(r: Remote, ws: string, base?: string) {
 export const currentBranch = (r: Remote, ws: string) => tryGit(r, ws, "symbolic-ref", "--short", "-q", "HEAD");
 
 /** Files the lifecycle exports to the workspace. Nothing else in the person's checkout is ever committed. */
-export const OWN_DOCS = ["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`);
+export const OWN_DOCS = [
+  ...["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`),
+  ...["architecture", "data-model", "deployment"].map((d) => `docs/diagrams/${d}.drawio`),
+];
 
 /**
  * Commits the exported documents, and only them, when the workspace is on the

@@ -2262,6 +2262,8 @@ function tabOverview(l) {
     docsCard.append(list);
   }
   out.push(docsCard);
+  const diagrams = diagramsCard(l);
+  if (diagrams) out.push(diagrams);
 
   // Releases summary + costs side by side
   const grid = h("div", { class: "grid-2" });
@@ -2288,6 +2290,44 @@ function tabOverview(l) {
     out.push(disclosure(`Histórico de decisões (${history.length})`, table(["Quando", "Etapa", "Decisão", "Por", "Nota"], rows)));
   }
   return out;
+}
+
+// ── Diagrams of the system (draw.io) ──
+const DIAGRAM_KINDS = { architecture: "Sistema", data: "Dados", deploy: "Implantação" };
+const diagramUrl = (pid, d, download) => `/api/projects/${pid}/diagrams/${d.kind}?v=${d.version}${download ? "&download=1" : ""}`;
+/** A diagram in draw.io's own viewer (zoom, pan, fit; never editable here), in a frame so its code stays apart from the page's. */
+function drawioView(pid, d, { height } = {}) {
+  return h("div", { class: "drawio-host", style: height ? `height:${height}` : null },
+    h("iframe", { class: "drawio-frame", title: d.title, src: `/vendor/drawio/viewer.html#${encodeURIComponent(diagramUrl(pid, d))}` }));
+}
+function diagramDialog(pid, d) {
+  let dlg = $("diagramDialog");
+  if (!dlg) { dlg = h("dialog", { class: "dialog dialog-xl dialog-tall", id: "diagramDialog", "aria-labelledby": "diagramTitle" }); document.body.append(dlg); }
+  const { x, head } = dialogHead(dlg, { title: d.title, id: "diagramTitle" });
+  head.replaceChildren(head.firstChild, h("div", { class: "row" }, iconLink(diagramUrl(pid, d, true), "download", "Baixar arquivo .drawio"), x));
+  dlg.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "drawio-fill" }, drawioView(pid, d, { height: "100%" }))));
+  dlg.showModal(); x.focus();
+}
+function diagramsCard(l) {
+  const pid = state.project.id, list = l.diagrams || [];
+  if (!list.length) return null;
+  if (!list.some((d) => d.kind === state.diagramKind)) state.diagramKind = list[0].kind;
+  const d = list.find((x) => x.kind === state.diagramKind);
+  const picker = list.length > 1 ? h("div", { class: "segmented", role: "group", "aria-label": "Diagrama" },
+    ...list.map((x) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(x.kind === d.kind), onclick: () => { state.diagramKind = x.kind; renderProject(true); } }, DIAGRAM_KINDS[x.kind] || x.kind))) : null;
+  const c = card({ class: "card-flush" }, cardHead("Diagramas",
+    ...[picker,
+      btn("", () => diagramDialog(pid, d), { variant: "ghost", size: "sm", ic: "maximize", title: "Ampliar", ariaLabel: "Ampliar o diagrama" }),
+      iconLink(diagramUrl(pid, d, true), "download", "Baixar arquivo .drawio")].filter(Boolean)));
+  // The viewer is kept between renders of the page while the diagram is the same.
+  const key = `${pid}:${d.kind}:${d.version}`;
+  let box = state.diagramBox;
+  if (!box || box.dataset.key !== key) {
+    box = h("div", { class: "drawio-card", "data-key": key }, drawioView(pid, d, { height: "560px" }));
+    state.diagramBox = box;
+  }
+  c.append(box);
+  return c;
 }
 
 // ── Tab: backlog ──

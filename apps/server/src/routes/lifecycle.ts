@@ -1,7 +1,8 @@
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { z } from "zod";
-import { DocKind, ReviewTarget } from "@auto-pilot/protocol";
+import { DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
+import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { SUMMARY_ASK, type SummaryKind } from "../summaries.js";
@@ -142,8 +143,39 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
       // A "rounds exhausted" decision shows the scores and the open findings of the last round, not only the text summary.
       const openCheckpoint = checkpoints.find((x) => x.status === "open") ?? null;
       if (openCheckpoint?.kind === "rounds_exhausted") openCheckpoint.review = await lastRound(c, projectId, openCheckpoint.stage);
-      return { project: p, issues, costs, releases, gates, stages, openCheckpoint, checkpoints, artifacts, reviews, plan };
+      // The system's diagrams (the draw.io files come from GET diagrams/:kind).
+      const diagrams = (
+        await c.query(
+          `SELECT kind, version, title, basis, updated_at AS "updatedAt" FROM diagrams WHERE project_id = $1
+            ORDER BY array_position(ARRAY['architecture','data','deploy'], kind)`,
+          [projectId],
+        )
+      ).rows;
+      return { project: p, issues, costs, releases, gates, stages, openCheckpoint, checkpoints, artifacts, reviews, plan, diagrams };
     });
+  });
+
+  /** A diagram as a draw.io file: shown by the page's viewer, or downloaded (?download=1). */
+  app.get<{ Params: { projectId: string; kind: string }; Querystring: { download?: string; v?: string } }>(`${P}/diagrams/:kind`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const kind = DiagramKind.safeParse(req.params.kind);
+    if (!kind.success) return reply.code(404).send({ error: "diagrama não encontrado" });
+    const d = await db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query(
+          "SELECT d.drawio, d.version, p.key FROM diagrams d JOIN projects p ON p.id = d.project_id WHERE d.project_id = $1 AND d.kind = $2",
+          [req.params.projectId, kind.data],
+        )
+      ).rows[0],
+    );
+    if (!d) return reply.code(404).send({ error: "diagrama não encontrado" });
+    // A versioned address (?v=) never changes: the viewer opens it again from the cache.
+    reply.header("cache-control", req.query.v ? "private, max-age=31536000, immutable" : "no-store");
+    if (req.query.download) {
+      const name = `${String(d.key).replace(/[^A-Za-z0-9._-]+/g, "-")}-${DIAGRAM_STEMS[kind.data]}.drawio`;
+      reply.header("content-disposition", `attachment; filename="${name}"`);
+    }
+    return reply.type("application/vnd.jgraph.mxfile; charset=utf-8").send(d.drawio);
   });
 
   app.get<{ Params: { projectId: string; kind: string; version: string } }>(`${P}/artifacts/:kind/:version`, async (req, reply) => {
