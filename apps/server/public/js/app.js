@@ -1313,8 +1313,8 @@ async function conflictDialog(t) {
   let d = $("conflictDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "conflictDialog", "aria-labelledby": "conflictTitle" }); document.body.append(d); }
   const { head } = dialogHead(d, { eyebrow: t.key, title: "Resolver conflito", id: "conflictTitle" });
-  const body = h("div", { class: "dialog-body conflict-scroll" }, skeleton(5));
-  d.replaceChildren(h("div", { class: "dialog-body conflict-top" }, head), body);
+  const body = h("div", { class: "dialog-body" }, skeleton(5));
+  d.replaceChildren(head, body);
   d.showModal();
   const done = async (msg) => { d.close(); toast(msg); await refreshLifecycle(); };
   const taskAct = (b, action, msg) => act(b, async () => {

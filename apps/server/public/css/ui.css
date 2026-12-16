@@ -700,7 +700,3 @@ td.num, .num { white-space: nowrap; }
 .conflict-picks .seg-btn[aria-checked="true"] .conflict-sug { color: inherit; opacity: .85; }
 .conflict-edit { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; }
 @media (max-width: 720px) { .conflict-sides { grid-template-columns: 1fr; } }
-#conflictDialog[open] { display: flex; flex-direction: column; }
-#conflictDialog .conflict-top { flex: none; padding-bottom: 0; overflow: visible; max-height: none; }
-#conflictDialog .conflict-scroll { flex: 1 1 auto; min-height: 0; max-height: none; }
-#conflictDialog .dialog-actions { flex: none; }
