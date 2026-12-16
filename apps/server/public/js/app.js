@@ -1243,6 +1243,12 @@ function constructionMoment(rel, ms, tasks, l) {
   if (doing.length) return { tone: "info", ic: "activity", text: `Construindo ${doing.length === 1 ? doing[0].title : `${doing.length} tarefas`}` };
   return { tone: "muted", ic: "clock", text: "Esperando a próxima tarefa" };
 }
+/** Dialog header: eyebrow, title and an X that closes the dialog. */
+function dialogHead(d, { eyebrow, title, id }) {
+  const x = btn("", () => d.close(), { variant: "ghost", ic: "x", ariaLabel: "Fechar", title: "Fechar" });
+  x.classList.add("dialog-x");
+  return { x, head: h("div", { class: "dialog-head" }, h("div", {}, eyebrow ? h("span", { class: "xs muted mono", text: eyebrow }) : null, h("h2", { id, text: title })), x) };
+}
 function taskDialog(t, l) {
   let d = $("taskDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "taskDialog", "aria-labelledby": "taskDialogTitle" }); document.body.append(d); }
@@ -1257,13 +1263,12 @@ function taskDialog(t, l) {
   ].filter(Boolean);
   const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: "Critérios de aceite" }),
     h("ul", { class: "md" }, ...t.acceptance.map((a) => h("li", {}, mdInline(typeof a === "string" ? a : a.text || a.criterion || JSON.stringify(a)))))) : null;
-  const close = btn("Fechar", () => d.close(), { variant: "secondary" });
-  d.replaceChildren(h("div", { class: "dialog-body" },
-    h("div", {}, h("span", { class: "xs muted mono", text: t.key }), h("h2", { id: "taskDialogTitle", text: t.title })),
+  const { x, head } = dialogHead(d, { eyebrow: t.key, title: t.title, id: "taskDialogTitle" });
+  d.replaceChildren(head, h("div", { class: "dialog-body" },
     h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc, taskControls(t, d)),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
-      t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null, close));
-  d.showModal(); close.focus();
+      t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
+  d.showModal(); x.focus();
 }
 // ── Changes: what a task or a release changed in the code ──
 function parseDiff(text) {
@@ -1307,7 +1312,7 @@ function changesDialog({ eyebrow, title, load, adjust }) {
   let d = $("changesDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "changesDialog", "aria-labelledby": "changesTitle" }); document.body.append(d); }
   const body = h("div", {}, skeleton(6));
-  const close = btn("Fechar", () => d.close(), { variant: "secondary" });
+  const { x, head } = dialogHead(d, { eyebrow, title, id: "changesTitle" });
   const note = adjust ? h("textarea", { class: "textarea", rows: 3, id: "adjustNote" }) : null;
   const pick = note ? (file, line) => { note.value = `${note.value}${note.value && !note.value.endsWith("\n") ? "\n" : ""}${file}:${line} `; note.focus(); } : null;
   const send = adjust ? btn("Pedir ajuste", () => act(send, async () => {
@@ -1315,11 +1320,11 @@ function changesDialog({ eyebrow, title, load, adjust }) {
     const r = await api("POST", adjust, { note: note.value });
     d.close(); await refreshLifecycle(); return r;
   }, "Ajuste enviado: vira uma tarefa de correção."), { variant: "primary" }) : null;
-  d.replaceChildren(h("div", { class: "dialog-body" },
-    h("div", {}, h("span", { class: "xs muted mono", text: eyebrow }), h("h2", { id: "changesTitle", text: title })), body,
+  d.replaceChildren(head, h("div", { class: "dialog-body" },
+    body,
     note ? field("O que precisa mudar", note, "Clique no número de uma linha para citá-la.") : null),
-    h("div", { class: "dialog-actions" }, close, send));
-  d.showModal(); close.focus();
+    ...(send ? [h("div", { class: "dialog-actions" }, send)] : []));
+  d.showModal(); x.focus();
   load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick)].filter(Boolean)))
     .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
 }

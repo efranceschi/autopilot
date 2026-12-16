@@ -247,10 +247,16 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 /* ── Dialog ── */
-.dialog { border: 0; padding: 0; border-radius: var(--radius-card); background: var(--surface); color: var(--text); box-shadow: var(--shadow-3); width: min(480px, calc(100vw - 2 * var(--space-3))); }
+.dialog { border: 0; padding: 0; border-radius: var(--radius-card); background: var(--surface); color: var(--text); box-shadow: var(--shadow-3); width: min(640px, calc(100vw - 2 * var(--space-3))); max-height: calc(100dvh - 2 * var(--space-3)); overflow: hidden; }
+/* Title and actions stay put; only the middle scrolls. */
+.dialog[open], .dialog[open] > form { display: flex; flex-direction: column; min-height: 0; }
+.dialog > form { flex: 1 1 auto; overflow: hidden; }
+.dialog-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) var(--space-4) 0; }
+.dialog-head h2 { margin: 0; }
+.dialog-x { flex: none; margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0 0; }
 .dialog::backdrop { background: var(--scrim); backdrop-filter: blur(4px); }
-.dialog-body { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
-.dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--surface-sunken); border-radius: 0 0 var(--radius-card) var(--radius-card); }
+.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-4) var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.dialog-actions { flex: none; display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--surface-sunken); border-radius: 0 0 var(--radius-card) var(--radius-card); }
 
 /* ── Lists ── */
 .list { list-style: none; margin: 0; padding: 0; }
@@ -625,7 +631,7 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .bcard-gate { border-style: dashed; }
 .bcol-done .bcard { box-shadow: none; }
 .bcol-done .bcard-title { color: var(--text-muted); }
-.dialog-wide { width: min(560px, calc(100vw - 2 * var(--space-3))); }
+.dialog-wide { width: min(1120px, calc(100vw - 2 * var(--space-3))); }
 @media (max-width: 899px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .board { grid-template-columns: 1fr; } .bcol { min-height: 0; } }
 .bcard-meta { flex-wrap: wrap; }
@@ -642,8 +648,7 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .combo-empty { padding: var(--space-2); }
 
 /* ── Changes (diff viewer) ── */
-.dialog-xl { width: min(1100px, calc(100vw - 2 * var(--space-3))); max-height: calc(100vh - 2 * var(--space-4)); }
-.dialog-xl .dialog-body { overflow-y: auto; max-height: calc(100vh - 10rem); }
+.dialog-xl { width: min(1280px, calc(100vw - 2 * var(--space-3))); }
 .diff-file { border: 1px solid var(--border); border-radius: var(--radius-control); overflow: hidden; }
 .diff-file + .diff-file { margin-top: var(--space-2); }
 .diff-file > summary { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-sunken); cursor: pointer; font-size: var(--text-sm); min-height: 44px; }
@@ -662,3 +667,12 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .text-danger { color: var(--danger); }
 td.num, .num { white-space: nowrap; }
 @media (max-width: 767px) { .page-head .btn-primary.sticky-mobile.sticky-hidden { display: none; } }
+
+/* ── Dialogs on narrow screens: one column, code keeps its width ── */
+.kv dd { min-width: 0; }
+@media (max-width: 600px) {
+  .dialog .kv { grid-template-columns: 1fr; row-gap: 0; }
+  .dialog .kv dt { margin-top: var(--space-2); }
+  .dialog .kv dt:first-child { margin-top: 0; }
+  .code { padding-right: var(--space-3); padding-top: calc(var(--space-2) + var(--control-sm, 32px) + var(--space-1)); }
+}

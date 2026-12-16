@@ -122,8 +122,11 @@
 
 <dialog class="dialog" id="confirmDialog" aria-labelledby="confirmTitle">
   <form method="dialog">
-    <div class="dialog-body">
+    <div class="dialog-head">
       <h2 id="confirmTitle"></h2>
+      <button class="btn btn-ghost btn-icon dialog-x" value="cancel" aria-label="Fechar" title="Fechar"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></button>
+    </div>
+    <div class="dialog-body">
       <p id="confirmText" class="muted"></p>
     </div>
     <div class="dialog-actions">
