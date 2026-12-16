@@ -95,6 +95,7 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates }: AppC
       ...m,
       online: relay.isOnline(m.id),
       agentVersion: m.info?.agentVersion ?? null,
+      latestVersion: latest,
       // Not on the version this server hands out (unknown until the agent connects once).
       outdated: Boolean(m.info?.agentVersion) && m.info.agentVersion !== latest,
       update: update_requested_at ? { state: "pending", since: update_requested_at } : update_error ? { state: "failed", error: update_error } : null,
