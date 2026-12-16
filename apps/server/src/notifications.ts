@@ -63,11 +63,13 @@ const iso = (d: Date | string) => new Date(d).toISOString();
 async function collect({ db, relay, updater, credentials }: Sources, user: SessionUser): Promise<Omit<Notification, "read">[]> {
   const out: Omit<Notification, "read">[] = [];
   const mine = (await db.pool.query("SELECT * FROM user_projects($1)", [user.id])).rows as {
-    id: string; key: string; name: string; my_roles: ProjectRole[];
+    id: string; key: string; name: string; my_roles: ProjectRole[]; org_admin: boolean;
   }[];
   let queuedSteps = 0;
   for (const p of mine) {
-    if (!canProject(user.isAdmin, p.my_roles, "view")) continue;
+    // Server and organization administrators may do everything in the project.
+    const admin = user.isAdmin || p.org_admin;
+    if (!canProject(admin, p.my_roles, "view")) continue;
     const ref = { projectId: p.id, projectKey: p.key, projectName: p.name };
     const r = await db.tx(p.id, async (c) => {
       const head = (await c.query("SELECT engine, engine_note AS note, settings FROM projects WHERE id = $1", [p.id])).rows[0];
@@ -103,16 +105,15 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     });
     queuedSteps += r.queued;
 
-    // A decision goes to whoever may take it: releases to approvers, the rest to product owners.
+    // A decision goes to whoever may take it: releases need approve_release, the rest confirm_checkpoints.
     if (r.cp) {
-      const decider: ProjectRole = r.cp.kind === "release" ? "approver" : "product_owner";
-      if (user.isAdmin || p.my_roles.includes(decider)) {
+      if (canProject(admin, p.my_roles, r.cp.kind === "release" ? "approve_release" : "confirm_checkpoints")) {
         out.push({ key: `decision:${r.cp.id}`, type: "decision", severity: "important", pending: true, at: iso(r.cp.created_at), ...ref, data: { checkpointKind: r.cp.kind, stage: r.cp.stage } });
       }
     }
     // Only what this person may act on: questions, tool permissions (authorize_sensitive) and unblocking (resume).
     const policy = policyOf(r.head.settings);
-    const may = (action: "answer_questions" | "authorize_sensitive" | "resume") => canProject(user.isAdmin, p.my_roles, action, policy);
+    const may = (action: "answer_questions" | "authorize_sensitive" | "resume") => canProject(admin, p.my_roles, action, policy);
     {
       for (const a of r.asks) {
         if (!may(a.kind === "permission" ? "authorize_sensitive" : "answer_questions")) continue;
@@ -150,9 +151,20 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     }
   }
 
+  // Each organization the user administers that has no Claude credential.
+  const orgs = (
+    await db.pool.query<{ id: string; name: string }>(
+      `SELECT o.id, o.name::text AS name FROM organizations o
+        WHERE NOT EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.organization_id = o.id)
+          AND ($2 OR EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = o.id AND oa.user_id = $1))
+        ORDER BY o.name`,
+      [user.id, user.isAdmin],
+    )
+  ).rows;
+  for (const o of orgs) {
+    out.push({ key: `credential:missing:${o.id}`, type: "credential_missing", severity: "important", pending: true, at: iso(new Date()), data: { organizationId: o.id, organizationName: o.name } });
+  }
   if (user.isAdmin) {
-    const cred = await credentials.status();
-    if (!cred.configured) out.push({ key: "credential:missing", type: "credential_missing", severity: "important", pending: true, at: iso(new Date()), data: {} });
     if (queuedSteps > 0) {
       const machines = (await db.pool.query("SELECT id FROM machines WHERE removed_at IS NULL AND revoked_at IS NULL")).rows as { id: string }[];
       if (!machines.some((m) => relay.isOnline(m.id))) {

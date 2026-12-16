@@ -31,7 +31,7 @@ function notifText(n) {
     case "permission": return { ic: "shield", title: "Autorizar um comando", body: stepName(d.stepType), href: p("overview") };
     case "blocked": return { ic: "alert", title: "Projeto bloqueado", body: d.note || "Veja o motivo e continue o ciclo.", href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: `Falhou: ${stepName(d.stepType)}`, body: d.error, mono: true, href: p("activity") };
-    case "credential_missing": return { ic: "key", title: "Sem credencial do Claude", body: "Os passos não rodam até um administrador salvar o token da assinatura.", href: "#/settings/claude" };
+    case "credential_missing": return { ic: "key", title: `${d.organizationName || "A organização"} está sem credencial do Claude`, body: "Os passos não rodam até o token da assinatura ser salvo.", href: d.organizationId ? `#/orgs/${d.organizationId}` : "#/orgs" };
     case "machines_offline": return { ic: "server", title: "Nenhum agente online", body: `${plural(d.queued, "passo esperando", "passos esperando")} na fila${d.machines ? "" : " · nenhum agente pareado"}`, href: "#/machines" };
     case "server_update": return { ic: "refresh", title: "Nova versão do Auto Pilot", body: `${plural(d.behind, "commit novo", "commits novos")}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
     case "update_failed": return { ic: "alert", title: "A atualização do servidor falhou", body: d.rolledBack ? `Voltou para a versão anterior. ${d.error || ""}`.trim() : d.error, href: "#/settings/updates" };
