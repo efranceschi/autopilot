@@ -660,24 +660,42 @@ function openRouteStep(r) {
 }
 function setView(...nodes) {
   nodes = nodes.filter(Boolean);
-  if (state.route && state.route.settings) nodes = settingsFrame(nodes);
+  const r = state.route;
+  if (r && r.settings) nodes = settingsFrame(nodes);
+  else if (!r || r.page !== "project") setLocalNav(null);
   $("view").replaceChildren(...nodes);
+}
+/**
+ * The side menu holds the sections of the open page (project, settings); pages without sections have none.
+ * spec: { head: Node|null, items: [{ key, href, label, ic, current, count }] }. Rebuilt only when something changed,
+ * so live updates keep the focus where it is.
+ */
+function setLocalNav(spec) {
+  const nav = $("localnav"), shell = $("appView");
+  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.href, x.label, !!x.current, x.count || 0])]) : "";
+  if (nav.dataset.sig === sig) return;
+  nav.dataset.sig = sig;
+  shell.dataset.local = String(!!spec);
+  $("localnavHead").replaceChildren(...(spec && spec.head ? [spec.head] : []));
+  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => h("a", { href: x.href, title: x.label, "data-section": x.key, "aria-current": x.current ? "page" : null },
+    icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)) : []));
+  // Phones: the current section stays visible in the strip.
+  const cur = spec && nav.querySelector('[aria-current="page"]');
+  if (cur && matchMedia("(max-width: 767px)").matches) cur.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 // Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
 const SETTINGS = [
-  { id: "people", label: "Pessoas", ic: "users", hint: "Quem entra e quem administra" },
-  { id: "updates", label: "Atualizações", ic: "refresh", hint: "Versão do servidor" },
+  { id: "people", label: "Pessoas", ic: "users" },
+  { id: "updates", label: "Atualizações", ic: "refresh" },
 ];
 function settingsFrame(nodes) {
   for (const n of nodes) for (const h1 of n.querySelectorAll ? [...(n.matches("h1") ? [n] : []), ...n.querySelectorAll("h1")] : []) {
     const h2 = h("h2", { class: "h-section", text: h1.textContent }); h1.replaceWith(h2);
   }
   const cur = state.route.page;
-  const menu = h("nav", { class: "settings-nav", "aria-label": "Seções de configurações" },
-    ...SETTINGS.map((x) => h("a", { href: `#/settings/${x.id}`, "aria-current": x.id === cur ? "page" : null },
-      icon(x.ic), h("span", { class: "settings-nav-text" }, h("span", { text: x.label }), h("span", { class: "xs muted", text: x.hint })))));
+  setLocalNav({ sig: "settings", items: SETTINGS.map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur })) });
   return [h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Configurações" }), h("p", { class: "muted small", text: "Do servidor inteiro. Só administradores veem." }))),
-    h("div", { class: "settings" }, menu, h("div", { class: "settings-body stack-lg" }, ...nodes))];
+    h("div", { class: "stack-lg" }, ...nodes)];
 }
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 
@@ -1271,6 +1289,9 @@ function errorCard(e, retry) {
 
 // ── Project ──
 async function openProject(id) {
+  const known = state.projects && state.projects.find((x) => x.id === id);
+  if (known) projectNav({ id, name: known.name, organization: known.organization || { name: "" } }, null, state.route.tab);
+  else setLocalNav(null);
   setView(skeleton(1), card({}, skeleton(5)));
   try {
     const [p, page, l] = await Promise.all([api("GET", `/api/projects/${id}`), api("GET", `/api/projects/${id}/steps?limit=50`), api("GET", `/api/projects/${id}/lifecycle`)]);
@@ -1339,23 +1360,11 @@ function renderProject(keepScroll) {
 
   // Full decision cards on the overview; elsewhere a one-line reminder that links to them.
   const attention = tab === "overview" ? renderAttention(l) : attentionSummary(l);
-  const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Seções do projeto" },
-    ...TABS.map(([key, label, ic]) => {
-      const count = key === "issues" ? l.issues.filter((i) => i.status === "open").length : 0;
-      return h("a", { class: "tab", role: "tab", id: `tab-${key}`, href: `#/p/${p.id}/${key}`, "aria-selected": String(key === tab), "aria-controls": "tabpanel", tabindex: key === tab ? "0" : "-1" },
-        icon(ic, "icon-sm"), label, count ? h("span", { class: "badge badge-muted", text: String(count) }) : null);
-    }));
-  tabs.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-    const i = TABS.findIndex((t) => t[0] === tab) + (e.key === "ArrowRight" ? 1 : -1);
-    const next = TABS[(i + TABS.length) % TABS.length][0];
-    location.hash = `#/p/${p.id}/${next}`;
-    setTimeout(() => { const el = $(`tab-${next}`); if (el) el.focus(); }, 0);
-  });
-  const panel = h("div", { id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}`, class: "stack-lg" });
+  projectNav(p, l, tab);
+  const panel = h("div", { id: "tabpanel", class: "stack-lg" });
   const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, files: tabFiles, settings: tabSettings }[tab];
   panel.append(...[].concat(render(l)).filter(Boolean));
-  setView(head, attention, tabs, panel);
+  setView(head, attention, panel);
   if (keepScroll) window.scrollTo(0, y);
   refreshStepsDialog();
   // Phones: the sticky "decision" button would cover the decision card's own buttons; it hides while the card is on screen.
@@ -1365,6 +1374,17 @@ function renderProject(keepScroll) {
     state.decisionObserver = new IntersectionObserver(([e]) => sticky.classList.toggle("sticky-hidden", e.isIntersecting));
     state.decisionObserver.observe(target);
   }
+}
+
+/** The project's sections in the side menu, with its name on top. */
+function projectNav(p, l, tab) {
+  const listed = state.projects && state.projects.find((x) => x.id === p.id);
+  setLocalNav({
+    sig: `${p.id}:${p.name}:${p.organization.name}`,
+    head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name })), h("span", { class: "xs muted", text: p.organization.name })),
+    items: TABS.map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab,
+      count: key === "issues" && l ? l.issues.filter((i) => i.status === "open").length : 0 })),
+  });
 }
 
 // The one primary action of the project page, top right (sticky at the bottom on phones).
@@ -3482,16 +3502,17 @@ function connectWs() {
 }
 
 // ── Shell events ──
-function closeMenu() { $("sidenav").dataset.open = "false"; $("menuBtn").setAttribute("aria-expanded", "false"); }
+function closeMenu() { $("globalnav").dataset.open = "false"; $("menuBtn").setAttribute("aria-expanded", "false"); }
 $("menuBtn").addEventListener("click", () => {
-  const open = $("sidenav").dataset.open !== "true";
-  $("sidenav").dataset.open = String(open); $("menuBtn").setAttribute("aria-expanded", String(open));
-  if (open) $("sidenav").querySelector("a").focus();
+  const open = $("globalnav").dataset.open !== "true";
+  $("globalnav").dataset.open = String(open); $("menuBtn").setAttribute("aria-expanded", String(open));
+  if (open) $("globalnav").querySelector("a:not([hidden])").focus();
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("sidenav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("globalnav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
+document.addEventListener("click", (e) => { if ($("globalnav").dataset.open === "true" && !e.target.closest("#globalnav, #menuBtn")) closeMenu(); });
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
 
-// Side menu: collapse or expand (from 768px). Without a choice, large screens show it open and medium screens compact.
+// Section menu: collapse or expand (from 768px). Without a choice, large screens show it open and medium screens compact.
 const wideNav = matchMedia("(min-width: 1200px)");
 function navCollapsed() {
   const v = document.documentElement.dataset.nav;
