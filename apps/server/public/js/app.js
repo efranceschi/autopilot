@@ -63,6 +63,10 @@ function btn(label, onclick, { variant = "secondary", size, ic, type = "button",
   return h("button", { type, class: `btn btn-${variant}${size ? " btn-" + size : ""}${!label ? " btn-icon" : ""}`, onclick, disabled, title, "aria-label": ariaLabel },
     ic ? icon(ic) : null, label || null);
 }
+// Ações de navegação são botões de ícone com dica, nunca links de texto ("Gerenciar", "Ver todos").
+function iconLink(href, ic, label, { onclick } = {}) {
+  return h("a", { class: "btn btn-ghost btn-sm btn-icon", href, onclick, title: label, "aria-label": label }, icon(ic));
+}
 function card(attrs, ...kids) { return h("section", { ...attrs, class: `card ${attrs && attrs.class || ""}`.trim() }, ...kids); }
 function cardHead(title, ...right) { return h("div", { class: "card-head" }, typeof title === "string" ? h("h2", { text: title }) : title, right.length ? h("div", { class: "row" }, ...right) : null); }
 function field(label, control, hint) {
@@ -457,7 +461,7 @@ function drawDashboard() {
     td("Agora", h("span", { class: "small num", text: p.running || p.queued ? `${p.running} rodando · ${p.queued} na fila` : "parado" })),
     td("Custo 7 dias", h("span", { class: "small num", text: money(p.cost7d) }), "num"),
     td("Última atividade", h("span", { class: "xs muted", text: ago(p.lastActivity) }))));
-  const projects = card({ class: "card-flush" }, cardHead("Projetos", h("a", { class: "small", href: "#/projects", text: "Ver todos" })),
+  const projects = card({ class: "card-flush" }, cardHead("Projetos", iconLink("#/projects", "chevron-right", "Ver todos os projetos")),
     table(["Projeto", "Fase", "Atenção", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows));
 
   const fails = d.failures.length ? card({ class: "card-flush" }, cardHead("Falhas recentes", h("span", { class: "xs muted", text: "últimos 7 dias" })),
@@ -465,7 +469,7 @@ function drawDashboard() {
       h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: `${STEP_TYPE[f.type] || f.type} · ${f.projectName}` }),
         f.error ? h("span", { class: "xs muted dash-err", text: f.error }) : null, h("span", { class: "xs muted", text: ago(f.finishedAt) })),
       icon("chevron-right", "icon-sm")))))) : null;
-  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Agentes", h("a", { class: "small", href: "#/machines", text: "Gerenciar" })),
+  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Agentes", iconLink("#/machines", "settings", "Gerenciar agentes")),
     h("ul", { class: "dash-list" }, ...d.machines.map((m) => h("li", {}, h("div", { class: "dash-row" },
       h("span", { class: `dot ${m.online ? "dot-on" : "dot-off"}`, "aria-hidden": "true" }),
       h("span", { class: "dash-row-main" }, h("strong", { class: "small mono", text: m.hostname }), h("span", { class: "xs muted", text: m.online ? "online" : `offline · visto ${ago(m.lastSeen)}` }))))))) : null;
@@ -1774,7 +1778,7 @@ function tabOverview(l) {
   if (l.releases.length) {
     const rows = l.releases.map((r) => h("tr", {}, td("Release", h("strong", { text: `R${r.seq} ${r.title}` })), td("Estado", badge(r.status, REL[r.status] || r.status)),
       td("Versão", r.version ? h("span", { class: "mono", text: r.tag || "v" + r.version }) : "–")));
-    grid.append(card({ class: "card-flush" }, cardHead("Releases", h("a", { href: `#/p/${pid}/backlog`, class: "small", text: "Ver backlog" })), table(["Release", "Estado", "Versão"], rows)));
+    grid.append(card({ class: "card-flush" }, cardHead("Releases", iconLink(`#/p/${pid}/backlog`, "list", "Ver backlog")), table(["Release", "Estado", "Versão"], rows)));
   }
   if (l.costs.length) {
     const total = l.costs.reduce((s, c) => s + Number(c.costUsd), 0);
@@ -2732,7 +2736,7 @@ function agentCard(pid) {
       });
     } },
       h("p", { class: "small muted", text: "O projeto roda em um agente; um agente pode rodar vários projetos. Os passos só mexem na pasta do projeto, que o próprio agente confere: ela precisa estar dentro da pasta liberada na instalação." }),
-      agents.length ? null : h("p", { class: "small", }, "Nenhum agente pareado ainda. ", h("a", { href: "#/machines", text: "Adicionar agente" })),
+      agents.length ? null : h("p", { class: "small row" }, "Nenhum agente pareado ainda.", iconLink("#/machines", "plus", "Adicionar agente")),
       h("div", { class: "form-grid" }, field("Agente", sel), picker.field),
       h("div", {}, save));
     box.lastChild.replaceWith(form);
