@@ -84,7 +84,14 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
       )
     ).rows;
     const byProject = new Map(agents.map(({ project_id, ...a }) => [project_id, { ...a, online: relay.isOnline(a.id) }]));
-    return projects.map((p) => ({ ...p, agent: byProject.get(p.id) ?? null }));
+    // Phase, engine state and the open decision, so the list never loads each project's lifecycle.
+    const heads = new Map(
+      (await db.pool.query("SELECT * FROM user_project_heads($1)", [req.user.id])).rows.map((h) => [
+        h.id as string,
+        { phase: h.phase as string, engine: h.engine as string, engineNote: h.engine_note as string | null, decision: h.decision as string | null },
+      ]),
+    );
+    return projects.map((p) => ({ ...p, ...(heads.get(p.id) ?? {}), agent: byProject.get(p.id) ?? null }));
   });
 
   /**
