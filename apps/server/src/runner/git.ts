@@ -258,6 +258,37 @@ export async function mergeInto(r: Remote, ws: string, target: string, source: s
   return commit;
 }
 
+/**
+ * Brings `source` (the release branch, which moved since the task started) into
+ * one of Auto Pilot's own worktrees with a real merge. Returns the files left in
+ * conflict, with the markers written in them; none: the merge is committed.
+ */
+export async function mergeIntoWorktree(r: Remote, dir: string, source: string, message: string) {
+  const res = await gitRaw(r, dir, "-c", "merge.conflictStyle=diff3", "merge", "--no-ff", "--no-edit", "-q", "-m", message, source);
+  const listed = await git(r, dir, "diff", "--name-only", "-z", "--diff-filter=U");
+  const files = listed ? listed.split("\0").filter(Boolean) : [];
+  if (res.code !== 0 && !files.length) throw new GitError(`git merge: ${(res.stderr || res.stdout).trim().slice(0, 500)}`);
+  return files;
+}
+
+/** The files among `files` that still hold conflict markers. */
+export async function filesWithMarkers(r: Remote, dir: string, files: string[]) {
+  if (!files.length) return [];
+  const res = await gitRaw(r, dir, "grep", "-l", "--no-index", "-E", "-e", "^(<<<<<<<|>>>>>>>) ", "--", ...files);
+  return res.stdout.split("\n").filter(Boolean);
+}
+
+/** Commits a merge whose conflicts were resolved in the worktree. */
+export async function finishWorktreeMerge(r: Remote, dir: string) {
+  await git(r, dir, "add", "-A");
+  await git(r, dir, "commit", "-q", "--no-verify", "--no-edit");
+}
+
+/** Gives up a merge in progress: the worktree goes back to the task's own commit. */
+export async function abortWorktreeMerge(r: Remote, dir: string) {
+  await tryGit(r, dir, "merge", "--abort");
+}
+
 export async function changedFiles(r: Remote, cwd: string, from: string, to = "HEAD") {
   const out = await git(r, cwd, "diff", "--name-only", `${from}..${to}`);
   return out ? out.split("\n") : [];
