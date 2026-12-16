@@ -676,3 +676,5 @@ td.num, .num { white-space: nowrap; }
   .dialog .kv dt:first-child { margin-top: 0; }
   .code { padding-right: var(--space-3); padding-top: calc(var(--space-2) + var(--control-sm, 32px) + var(--space-1)); }
 }
+/* Ícone de ação no cabeçalho de um card: não aumenta a altura do cabeçalho. */
+.card-head .btn-icon { margin-block: calc(var(--space-1) * -1); }
