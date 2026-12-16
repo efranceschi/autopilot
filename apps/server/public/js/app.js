@@ -696,7 +696,7 @@ function settingsFrame(nodes) {
   }
   const cur = state.route.page;
   setLocalNav({ sig: "settings", items: SETTINGS.map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur })) });
-  return [h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Configurações" }), h("p", { class: "muted small", text: "Do servidor inteiro. Só administradores veem." }))),
+  return [h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Administração" }), h("p", { class: "muted small", text: "Do servidor inteiro. Só administradores veem." }))),
     h("div", { class: "stack-lg" }, ...nodes)];
 }
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
