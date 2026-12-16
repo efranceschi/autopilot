@@ -31,8 +31,13 @@ import {
   ensureBranch,
   ensureRepo,
   git,
+  GitError,
+  abortWorktreeMerge,
+  filesWithMarkers,
+  finishWorktreeMerge,
   head,
   mergeInto,
+  mergeIntoWorktree,
   removeWorktree,
   withLock,
   worktreeDir,
@@ -51,6 +56,33 @@ function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T
   const r = schema.safeParse(ctx.step.input);
   if (!r.success) throw new Error(`invalid input: ${r.error.issues[0]?.path.join(".")} ${r.error.issues[0]?.message ?? ""}`);
   return r.data;
+}
+
+/** How many times a task catches up with a release that keeps moving before a person is asked. */
+const MAX_CONFLICT_ROUNDS = 3;
+
+type Usage = { costUsd?: number; durationMs?: number; turns?: number } | undefined;
+function addUsage(a: Usage, b: Usage): Usage {
+  if (!a || !b) return a ?? b;
+  return { costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0), durationMs: (a.durationMs ?? 0) + (b.durationMs ?? 0), turns: (a.turns ?? 0) + (b.turns ?? 0) };
+}
+
+function resolvePrompt(input: z.infer<typeof ImplementInput>, files: string[]) {
+  const { task } = input;
+  return [
+    `You are the implementer of Auto Pilot. You built task ${task.key} (${task.title}) in this folder, a git worktree of the project.`,
+    `Meanwhile other tasks were integrated into ${input.releaseBranch}, and bringing that branch in left merge conflicts in:`,
+    files.map((f) => `- \`${f}\``).join("\n"),
+    "Each file has diff3 markers (<<<<<<< ours = this task, ||||||| base, ======= , >>>>>>> theirs = the release). Resolve every one by keeping both sides' intent: the other tasks' work must survive alongside this task's. Remove every marker.",
+    "Then run the build and the tests and fix what the merge broke, in any file.",
+    "Do not commit, abort the merge, change branches or touch git config: the agent finishes the merge.",
+    "Return a short summary of how you resolved each file and which tests you ran with their result, as 2-5 Markdown bullet points.",
+    task.description ? `## Task ${task.key}\n${task.description}` : "",
+    commandsBlock(input.commands),
+    LANGUAGE(input.language),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function implementExecutor(claude: Runner = runClaude): Executor {
@@ -95,16 +127,48 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       // The task works in its worktree; a change that still reached the person's checkout would block the release later.
       const escaped = (await dirtyFiles(ctx, ws).catch(() => [])).filter((f) => !dirtyBefore.has(f));
       if (escaped.length) ctx.emit("log", `aviso: a pasta do projeto ganhou alterações fora de commit durante ${task.key}: ${escaped.slice(0, 10).join(", ")}`);
-      const commit = await withLock(ctx, ws, async () => {
-        await commitWorktree(ctx, dir, `${task.key}: ${task.title}`);
-        // The task's own changes, from where it started: what a person reviews.
-        const files = await changedFiles(ctx, dir, start, "HEAD");
-        const patch = await diff(ctx, dir, `${start}..HEAD`, MAX_DIFF);
-        const merged = await mergeInto(ctx, ws, input.releaseBranch, branch, `Integra ${task.key}: ${task.title}`);
-        return { merged, files, patch };
-      });
-      ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${commit.merged.slice(0, 10)} (${commit.files.length} file(s))`);
-      return { output: { ...out, commit: commit.merged, files: commit.files, diff: commit.patch, baseBranch: base }, usage: r.usage };
+      await withLock(ctx, ws, () => commitWorktree(ctx, dir, `${task.key}: ${task.title}`));
+      let usage = r.usage;
+      // Tasks run side by side: when the release moved on and touched the same
+      // lines, the task brings the release into its own worktree and Claude, who
+      // knows what the task is for, resolves the conflict there. Only what it
+      // cannot settle reaches a person.
+      let from = start;
+      for (let round = 1; ; round++) {
+        const step = await withLock(ctx, ws, async () => {
+          try {
+            const merged = await mergeInto(ctx, ws, input.releaseBranch, branch, `Integra ${task.key}: ${task.title}`);
+            // The task's own changes, from the release it last caught up with: what a person reviews.
+            return { merged, files: await changedFiles(ctx, dir, from, "HEAD"), patch: await diff(ctx, dir, `${from}..HEAD`, MAX_DIFF) };
+          } catch (e) {
+            if (!(e instanceof GitError) || round > MAX_CONFLICT_ROUNDS) throw e;
+            const release = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
+            const conflicted = await mergeIntoWorktree(ctx, dir, release, `${task.key}: traz ${input.releaseBranch}`);
+            return { release, conflicted, error: e };
+          }
+        });
+        if ("merged" in step) {
+          ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${step.merged.slice(0, 10)} (${step.files.length} file(s))`);
+          return { output: { ...out, commit: step.merged, files: step.files, diff: step.patch, baseBranch: base }, usage };
+        }
+        from = step.release;
+        if (!step.conflicted.length) continue; // merged cleanly in the worktree: try again
+        ctx.emit("log", `${task.key}: conflito com ${input.releaseBranch} em ${step.conflicted.slice(0, 10).join(", ")}; o Claude vai resolver`);
+        const fix = await claude(ctx, resolvePrompt(input, step.conflicted), ImplementClaudeOutput, {
+          tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],
+          autoAnswer: input.autoAnswer,
+          cwd: dir,
+          allowBash: true,
+        });
+        usage = addUsage(usage, fix.usage);
+        const left = await filesWithMarkers(ctx, dir, step.conflicted);
+        if (left.length) {
+          await abortWorktreeMerge(ctx, dir);
+          ctx.emit("log", `${task.key}: o conflito continua em ${left.slice(0, 10).join(", ")}`);
+          throw step.error;
+        }
+        await withLock(ctx, ws, () => finishWorktreeMerge(ctx, dir));
+      }
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, dir));
     }

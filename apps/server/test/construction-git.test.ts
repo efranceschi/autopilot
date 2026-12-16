@@ -97,6 +97,7 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     await ex.implement_task(ctx(ws, "implement_task", implInput("T-001", "x.txt")));
     // Simulate a concurrent integration: release/R1 moves on after T-002's worktree was cut.
     const slow = (async (c: StepContext, p: string, s: unknown, o: { cwd?: string }) => {
+      if (p.includes("merge conflicts")) return { output: { summary: "não consegui", tests: "" } }; // leaves the markers
       const r = await fakeClaude(c, p, s, o);
       const tmp = mkdtempSync(join(tmpdir(), "ap-wt-"));
       sh(ws, "worktree", "add", "-q", "--detach", tmp, "release/R1");
@@ -130,6 +131,44 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "rev-parse", "HEAD")).toBe(before); // the person's checkout is untouched
     expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
     expect((await readConflict(r, ws, "release/R1", "task/T-002")).files).toEqual([]);
+  });
+
+  it("lets Claude resolve a conflict with work integrated meanwhile, in the task's own worktree", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    await constructionExecutors(fakeClaude).implement_task(ctx(ws, "implement_task", implInput("T-001", "x.txt")));
+    const prompts: string[] = [];
+    let concurrent = "";
+    const racing = (async (c: StepContext, p: string, s: unknown, o: { cwd?: string }) => {
+      prompts.push(p);
+      if (p.includes("merge conflicts")) {
+        expect(readFileSync(join(o.cwd!, "x.txt"), "utf8")).toContain("<<<<<<< ");
+        writeFileSync(join(o.cwd!, "x.txt"), "outra coisa\nT-002\n");
+        return { output: { summary: "juntei os dois", tests: "ok" }, usage: { costUsd: 0.5, turns: 2 } };
+      }
+      const r = await fakeClaude(c, p, s, o);
+      const tmp = mkdtempSync(join(tmpdir(), "ap-wt-"));
+      sh(ws, "worktree", "add", "-q", "--detach", tmp, "release/R1");
+      writeFileSync(join(tmp, "x.txt"), "outra coisa\n");
+      writeFileSync(join(tmp, "y.txt"), "outra tarefa\n");
+      sh(tmp, "add", "-A");
+      sh(tmp, "commit", "-qm", "concorrente");
+      concurrent = sh(tmp, "rev-parse", "HEAD");
+      sh(ws, "update-ref", "refs/heads/release/R1", concurrent);
+      sh(ws, "worktree", "remove", "--force", tmp);
+      return { ...r, usage: { costUsd: 1, turns: 5 } };
+    }) as any;
+    const res = await constructionExecutors(racing).implement_task(ctx(ws, "implement_task", implInput("T-002", "x.txt")));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("`x.txt`");
+    expect(sh(ws, "show", "release/R1:x.txt")).toBe("outra coisa\nT-002");
+    expect(sh(ws, "show", "release/R1:y.txt")).toBe("outra tarefa"); // the other task's work survives
+    expect(sh(ws, "merge-base", "--is-ancestor", concurrent, "release/R1")).toBe("");
+    // What the task itself changed on top of the release it caught up with.
+    expect((res.output as any).files).toEqual(["x.txt"]);
+    expect((res.output as any).diff).toContain("+T-002");
+    expect((res.output as any).diff).not.toContain("y.txt");
+    expect(res.usage).toMatchObject({ costUsd: 1.5, turns: 7 });
+    expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
   });
 
   it("parses conflict markers, and resolves a deleted file by taking one side", async () => {
