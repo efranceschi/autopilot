@@ -1172,6 +1172,7 @@ function renderAttention(l) {
       h("span", { class: "alert-title", text: "O projeto está bloqueado" }),
       h("span", { class: "small", text: humanFailure(l.project.engine_note || "Um passo falhou.") }),
       haikuSummary("blocked", "", l.project.engine_note || ""),
+      h("div", {}, explainButton("blocked")),
       humanFailure(l.project.engine_note || "") !== (l.project.engine_note || "") ? disclosure("Detalhes", codeBlock(l.project.engine_note, { copy: true })) : null,
       credentialFix(l.project.engine_note),
       conflictFix(l),
@@ -1212,6 +1213,29 @@ function haikuSummary(kind, ref = "", version = "") {
 }
 const summaryCache = new Map();
 
+/** "Me explique": a longer explanation of what is going on, for when the person is unsure how to answer. */
+function explainButton(kind, ref = "") {
+  return btn("Me explique", () => explainDialog(kind, ref), { variant: "ghost", ic: "sparkle" });
+}
+async function explainDialog(kind, ref) {
+  const pid = state.project.id;
+  let d = $("explainDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "explainDialog", "aria-labelledby": "explainTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: "Entenda antes de decidir", id: "explainTitle" });
+  const body = h("div", { class: "dialog-body" }, h("p", { class: "small muted", text: "O Claude está escrevendo a explicação…" }), skeleton(4));
+  d.replaceChildren(head, body);
+  d.showModal();
+  const key = `${pid}:${kind}:${ref}:detail`;
+  let text = summaryCache.get(key);
+  if (typeof text !== "string") {
+    text = await api("GET", `/api/projects/${pid}/summary/${kind}?detail=1${ref ? `&ref=${encodeURIComponent(ref)}` : ""}`).then((r) => r.text || null, () => null);
+    if (text) summaryCache.set(key, text);
+  }
+  body.replaceChildren(text ? h("div", { class: "md-box" }, mdView(text))
+    : h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "Não foi possível explicar agora." }),
+      h("span", { class: "small", text: "Confira se a organização tem um token Claude e tente de novo." }))));
+}
+
 function renderCheckpoint(pid, cp) {
   const title = { confirm: "Sua confirmação", rounds_exhausted: "As rodadas de revisão acabaram: decida", release: "Aprovação da release" }[cp.kind] || "Decisão pendente";
   const allowed = canDecide(cp);
@@ -1221,7 +1245,7 @@ function renderCheckpoint(pid, cp) {
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
   const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
   if (rel) c.append(h("div", { class: "stack-sm" }, prLine(rel), h("div", {}, btn("Ver mudanças da release", () => releaseChanges(rel), { ic: "branch" }))));
-  if (!allowed) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode decidir. Você será avisado aqui quando houver novidade." })); return c; }
+  if (!allowed) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode decidir. Você será avisado aqui quando houver novidade." }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
   const note = h("textarea", { class: "textarea", rows: 3 });
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? "O que precisa mudar" : "Mudanças pedidas", note, "Obrigatório para rejeitar ou pedir mudanças. Volta ao autor e passa por nova revisão.") : null;
   // The first option is the forward path (primary); the others are secondary.
@@ -1233,7 +1257,7 @@ function renderCheckpoint(pid, cp) {
     return b;
   });
   // A missing note field must not reach append(): the DOM turns null into the text "null".
-  c.append(...[noteField, h("div", { class: "btn-group" }, ...buttons)].filter(Boolean));
+  c.append(...[noteField, h("div", { class: "btn-group" }, ...buttons, explainButton("checkpoint", cp.id))].filter(Boolean));
   return c;
 }
 
@@ -1302,10 +1326,11 @@ function renderAsk(step, ask) {
         : ask.explain === null ? h("div", { class: "ask-explain", role: "status", "aria-busy": "true" }, icon("sparkle"), h("span", { class: "skeleton sk-line", style: "width:70%" })) : null,
       h("p", { class: "small muted", text: `Pedido por ${stepLabel(step)}.` }),
       code);
-    if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." })); return c; }
+    const explain = explainButton("ask", `${step.stepId}/${ask.askId}`);
+    if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." }), h("div", {}, explain)); return c; }
     const allow = btn("Permitir", () => send(allow, {}, true), { variant: risk ? "danger" : "primary", ic: "check" });
     const deny = btn("Negar", () => send(deny, {}, false), { variant: "secondary", ic: "x" });
-    c.append(h("div", { class: "btn-group" }, allow, deny));
+    c.append(h("div", { class: "btn-group" }, allow, deny, explain));
     return c;
   }
   if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
@@ -1331,7 +1356,8 @@ function renderAsk(step, ask) {
   });
   const submit = btn("Enviar respostas", () => send(submit, answers), { variant: "primary" });
   return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
-    h("p", { class: "small muted", text: `${stepLabel(step)}. Escolha uma opção ou escreva a resposta.` }), ...qs, h("div", {}, submit));
+    h("p", { class: "small muted", text: `${stepLabel(step)}. Escolha uma opção ou escreva a resposta.` }), ...qs,
+    h("div", { class: "btn-group" }, submit, explainButton("ask", `${step.stepId}/${ask.askId}`)));
 }
 
 // ── Construction board ──
@@ -1513,6 +1539,7 @@ async function conflictDialog(t) {
     body.replaceChildren(
       h("p", { text: `Esta tarefa e outra já integrada mudaram as mesmas linhas${hunks.length > 1 ? ` em ${hunks.length} trechos` : ""}. O que fazer?` }),
       haikuSummary("conflict", t.key, c.source),
+      h("div", {}, explainButton("conflict", t.key)),
       h("div", { class: "options", role: "radiogroup", "aria-label": "O que fazer" }, ...opts));
     const go = plan === "pick" ? h("button", { type: "button", class: "btn btn-primary", onclick: () => { step = 0; render(); } }, "Começar", icon("chevron-right"))
       : plan === "redo" ? btn("Refazer a tarefa", () => taskAct(go, "retry", `${t.key} volta para a fila e será refeita.`), { variant: "primary", ic: "refresh" })
