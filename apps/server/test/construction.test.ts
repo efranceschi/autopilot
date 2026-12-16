@@ -13,6 +13,9 @@ import { Client, freshDatabase, postgresAvailable, startServer, until } from "./
 const pgUp = await postgresAvailable();
 
 const events: string[] = [];
+/** Task key whose implementation asks a person to authorize a risky command. */
+let askOn: string | null = null;
+const asked = new Map<string, string>();
 let gateScript: (label: string, round: number) => { findings?: object[]; tests_ok?: boolean; exit?: boolean } = () => ({});
 
 const ok = (o: object) => ({ output: o });
@@ -36,6 +39,11 @@ const fakes: Record<string, Executor> = {
   implement_task: async (c) => {
     const t = (c.step.input as any).task;
     events.push(`start ${t.key}`);
+    if (askOn === t.key) {
+      asked.set(t.key, c.step.stepId);
+      const allowed = await c.askPermission("bash", "git push origin main");
+      events.push(`${allowed ? "allowed" : "denied"} ${t.key}`);
+    }
     await new Promise((r) => setTimeout(r, 30));
     events.push(`done ${t.key}`);
     return ok({ summary: `fez ${t.title}`, commit: `c-${t.key}`, files: [] });
@@ -194,5 +202,40 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
       return v.gates.some((g: any) => g.label === "M1.2") && v;
     }, 15000);
     expect(after.plan.find((t: any) => t.label === "M1.1").forced).toBe(true);
+  });
+
+  it("at the highest autonomy a clean release is approved by policy, and a task waiting for a person lets the others go on", async () => {
+    const id = (await owner.post(`/api/projects`, { key: "solto", name: "Solto" })).body.id as string;
+    const base = `/api/projects/${id}`;
+    const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids;
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    // One task at a time: only a paused task can let another one start.
+    expect((await owner.patch(`${base}/settings`, { parallel: 1 })).status).toBe(200);
+    gateScript = () => ({});
+    askOn = "T-001";
+    events.length = 0;
+    expect((await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que decide quase tudo sozinho", autonomy: 4 })).status).toBe(201);
+    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+    expect((await life()).project.autonomy).toBe(4);
+
+    // T-001 waits for a person; T-003 (independent) goes on; T-002 (depends on T-001) does not.
+    await until(() => events.includes("done T-003"), 15000);
+    expect(events).not.toContain("done T-001");
+    expect(events).not.toContain("start T-002");
+    const stepPath = `${base}/steps/${asked.get("T-001")}`;
+    const ask = (await owner.get(stepPath)).body.asks.find((a: any) => !a.answered);
+    expect(ask).toMatchObject({ kind: "permission" });
+    expect((await owner.post(stepPath + "/answers", { askId: ask.askId, allow: true })).status).toBe(200);
+
+    // No release approval by a person: every milestone passed its gate.
+    const l = await until(async () => {
+      const v = await life();
+      return v.project.engine === "done" && v;
+    }, 15000);
+    expect(events.indexOf("start T-002")).toBeGreaterThan(events.indexOf("allowed T-001"));
+    expect(l.releases[0]).toMatchObject({ status: "released" });
+    const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
+    expect(audit).toEqual(expect.arrayContaining(["checkpoint.decided_by_policy", "release.approved"]));
+    askOn = null;
   });
 });

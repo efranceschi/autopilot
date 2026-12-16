@@ -75,6 +75,38 @@ function field(label, control, hint) {
   if (hint) control.setAttribute("aria-describedby", id + "-hint");
   return h("div", { class: "field" }, h("label", { for: id, text: label }), control, hintEl);
 }
+// How much a project decides by itself (server: lifecycle/autonomy.ts).
+const AUTONOMY = [
+  null,
+  { name: "Passo a passo", desc: "Você confirma cada documento e responde a cada pergunta." },
+  { name: "Técnica", desc: "Decide sozinho o que é técnico; o produto fica com você." },
+  { name: "Entregas", desc: "Decide tudo pela recomendação; você aprova cada release." },
+  { name: "Máxima", desc: "Também aprova as releases que passaram em todos os gates." },
+];
+const autonomyOf = (pr) => pr.autonomy || (pr.presence === "unattended" ? 3 : 1);
+/** The autonomy slider: four stops, the chosen one named and explained below. */
+function autonomySlider(level) {
+  const input = h("input", { type: "range", class: "range", min: 1, max: 4, step: 1, value: level, "aria-label": "Nível de autonomia" });
+  const name = h("strong");
+  const desc = h("span", { class: "muted" });
+  const sync = () => {
+    const a = AUTONOMY[Number(input.value)];
+    name.textContent = a.name;
+    desc.textContent = a.desc;
+    input.setAttribute("aria-valuetext", a.name);
+    input.style.setProperty("--fill", `${((Number(input.value) - 1) / 3) * 100}%`);
+  };
+  input.addEventListener("input", sync);
+  sync();
+  const el = h("div", { class: "autonomy stack-sm" },
+    h("div", { class: "autonomy-head" }, h("span", { class: "label", text: "Autonomia" }), name),
+    input,
+    h("div", { class: "autonomy-ticks", "aria-hidden": "true" }, h("span", { text: "Menos" }), h("span", { text: "Mais" })),
+    desc,
+    h("span", { class: "xs muted", text: "Comandos arriscados sempre param só a tarefa e pedem sua aprovação." }));
+  return { el, value: () => Number(input.value) };
+}
+
 function empty(ic, title, text, action) {
   return h("div", { class: "empty" }, icon(ic, "icon-lg"), h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
 }
@@ -1023,7 +1055,7 @@ function renderProject(keepScroll) {
       h("div", { class: "meta" },
         pr.engine === "idle" ? null : badge("pending", PHASES[pr.phase] || pr.phase),
         engineBadge(pr.engine),
-        pr.engine === "idle" ? null : h("span", { class: "badge badge-muted", text: pr.presence === "unattended" ? "Autônomo" : "Supervisionado" }),
+        pr.engine === "idle" ? null : h("span", { class: "badge badge-muted", text: `Autonomia: ${AUTONOMY[autonomyOf(pr)].name}` }),
         pr.engine === "idle" ? null : h("span", { class: "badge badge-muted", text: `Qualidade ${pr.quality_preset}` }),
         h("span", { class: "xs muted", text: p.myRoles.length ? `Você: ${p.myRoles.map((r) => ROLES[r]).join(", ")}` : "Você vê como administrador" }))),
     primary);
@@ -1687,7 +1719,7 @@ function startFormFor(pid, ws, ask = false) {
   const choose = existing || ws.state === "unknown" || ask;
   let mode = existing || ask ? "existing" : "idea";
   const idea = h("textarea", { class: "textarea", rows: 6 });
-  const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado" }), h("option", { value: "unattended", text: "Autônomo" }));
+  const autonomy = autonomySlider(1);
   const preset = h("select", { class: "select" }, h("option", { value: "standard", text: "Padrão (corte 80)" }), h("option", { value: "prototype", text: "Protótipo (corte 70)" }), h("option", { value: "premium", text: "Premium (corte 88)" }));
   const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
@@ -1715,13 +1747,14 @@ function startFormFor(pid, ws, ask = false) {
   const takeOverLink = choose ? null : btn("A pasta já tem código?", () => form.replaceWith(startFormFor(pid, ws, true)), { variant: "ghost", size: "sm" });
   form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    const body = { idea: idea.value, presence: presence.value, preset: preset.value, mode };
+    const body = { idea: idea.value, autonomy: autonomy.value(), preset: preset.value, mode };
     await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? "Pronto: o Claude estuda o código e você já pode abrir issues." : mode === "existing" ? "Projeto assumido: o Claude vai estudar o código." : "Concepção iniciada.");
   } }, cardHead(existing ? "Esta pasta já tem um projeto" : choose ? "Como você quer começar?" : "Comece pela ideia", takeOverLink),
     choose ? null : h("p", { class: "muted prose", text: "O Auto Pilot entrevista, escreve o PRD, revisa e pede sua confirmação antes de planejar. Quanto mais claro o problema, melhores as perguntas." }),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": "Como começar" }, ...options) : null,
     ideaField,
-    h("div", { class: "form-grid" }, field("Presença", presence, "Autônomo decide sozinho pela recomendação."), field("Nível de qualidade", preset, "Nota mínima nas revisões e nos gates.")),
+    autonomy.el,
+    h("div", { class: "form-grid" }, field("Nível de qualidade", preset, "Nota mínima nas revisões e nos gates.")),
     h("div", {}, submit));
   return form;
 }
@@ -2815,14 +2848,15 @@ function tabSettings(l) {
   const test = h("input", { class: "input mono", placeholder: "pnpm test", value: (st.commands && st.commands.test) || "" });
   const deploy = h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
   const oncall = h("input", { type: "checkbox", checked: !!st.oncall });
-  const presence = h("select", { class: "select" }, h("option", { value: "supervised", text: "Supervisionado", selected: pr.presence !== "unattended" }), h("option", { value: "unattended", text: "Autônomo", selected: pr.presence === "unattended" }));
+  const autonomy = autonomySlider(autonomyOf(pr));
   const budget = h("input", { class: "input input-num", type: "number", min: 0, step: 1, value: (st.budget && st.budget.limitUsd) || "" });
   const save = btn("Salvar construção", null, { variant: "primary", type: "submit" });
   out.push(h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked }, oncall: oncall.checked, presence: presence.value, budget: { limitUsd: Number(budget.value) || 0 } }); await refreshLifecycle(); await reloadProjectHeader(); }, "Configuração salva.");
+    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked }, oncall: oncall.checked, autonomy: autonomy.value(), budget: { limitUsd: Number(budget.value) || 0 } }); await refreshLifecycle(); await reloadProjectHeader(); }, "Configuração salva.");
   } }, cardHead("Construção"),
-    h("div", { class: "form-grid" }, field("Presença", presence, "Autônomo decide sozinho pela recomendação."), field("Orçamento (US$)", budget, "Vazio: sem limite. Ao atingir, o projeto para."),
+    autonomy.el,
+    h("div", { class: "form-grid" }, field("Orçamento (US$)", budget, "Vazio: sem limite. Ao atingir, o projeto para."),
       field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
     h("label", { class: "check" }, oncall, "Plantão: desenvolvedores também autorizam comandos e clicam em Continuar"),
