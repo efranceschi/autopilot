@@ -4,6 +4,7 @@ import { z } from "zod";
 import { DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { requireUser, type AppContext } from "../app.js";
 import { STAGES } from "../lifecycle/flow.js";
+import { SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
@@ -29,7 +30,7 @@ const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 export const TAKE_OVER =
   "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
 
-export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) {
+export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -299,6 +300,95 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     });
     return settings;
   });
+
+  // ---- plain-words summaries of dense screens (a small model; best effort) ----
+  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const kind = req.params.kind as SummaryKind;
+    if (!(kind in SUMMARY_ASK)) return reply.code(404).send({ error: "resumo desconhecido" });
+    if (!summaries) return { text: null };
+    const projectId = req.params.projectId;
+    const ref = String(req.query.ref ?? "");
+    const built = await summaryMaterial(projectId, kind, ref);
+    if (!built) return { text: null };
+    return { text: await summaries.get(projectId, `${kind}:${ref}`, { ask: SUMMARY_ASK[kind], ...built }) };
+  });
+
+  /** The data each summary is written from, as text; null when there is nothing to summarize. */
+  async function summaryMaterial(projectId: string, kind: SummaryKind, ref: string): Promise<{ material: string; language: string } | null> {
+    const p = await db.tx(projectId, async (c) => (await c.query("SELECT engine, engine_note, language FROM projects WHERE id = $1", [projectId])).rows[0]);
+    if (!p) return null;
+    const language = p.language as string;
+    if (kind === "blocked") {
+      if (p.engine !== "blocked") return null;
+      return db.tx(projectId, async (c) => {
+        const tasks = (await c.query("SELECT key, title, blocked_reason FROM tasks WHERE project_id = $1 AND status = 'blocked' ORDER BY seq LIMIT 10", [projectId])).rows;
+        const failed = (
+          await c.query("SELECT id, type, error FROM steps WHERE project_id = $1 AND state IN ('failed', 'timed_out') ORDER BY created_at DESC LIMIT 1", [projectId])
+        ).rows[0];
+        const tail = failed
+          ? (await c.query("SELECT kind, text FROM step_events WHERE step_id = $1 ORDER BY seq DESC LIMIT 20", [failed.id])).rows.reverse()
+          : [];
+        return {
+          language,
+          material: [
+            `Why the engine stopped: ${p.engine_note ?? "(no note)"}`,
+            tasks.length ? `Blocked tasks:\n${tasks.map((t) => `- ${t.key} ${t.title}: ${t.blocked_reason ?? "?"}`).join("\n")}` : "",
+            failed ? `Last failed step (${failed.type}): ${failed.error ?? "?"}` : "",
+            tail.length ? `Its last log lines:\n${tail.map((e) => `[${e.kind}] ${String(e.text).slice(0, 600)}`).join("\n")}` : "",
+            `Options on the screen: "Continuar" (try again from where it stopped, after fixing the cause), per task "Tentar de novo" with a note, "Já fiz à mão", "Pular", and "Resolver conflito" when tasks conflict.`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        };
+      });
+    }
+    if (kind === "checkpoint") {
+      return db.tx(projectId, async (c) => {
+        const cp = (await c.query("SELECT stage, kind, summary, options FROM checkpoints WHERE project_id = $1 AND id = $2 AND status = 'open'", [projectId, ref])).rows[0];
+        if (!cp || cp.kind !== "rounds_exhausted") return null;
+        const r = await lastRound(c, projectId, cp.stage);
+        const findings = (r?.findings ?? []).slice(0, 30);
+        return {
+          language,
+          material: [
+            cp.summary,
+            r ? `Score ${r.overall} (minimum ${r.cutoff}) after ${r.round} round(s). Dimensions below their minimum: ${r.scores.filter((d) => !d.ok).map((d) => `${d.dimension} ${d.score}/${d.min}`).join(", ") || "none"}.` : "",
+            findings.length
+              ? `Open findings:\n${findings.map((f) => `- [${f.severity}] ${f.title}${f.detail ? `: ${f.detail.slice(0, 400)}` : ""}`).join("\n")}`
+              : "",
+            `Options on the screen: ${(cp.options as { label: string }[]).map((o) => `"${o.label}"`).join(", ")}.`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        };
+      });
+    }
+    // conflict: ref is the task key
+    if (!/^T-[0-9]{3,5}$/.test(ref)) return null;
+    const t = await conflictBranches(projectId, ref);
+    if (!t) return null;
+    const info = await db.tx(projectId, async (c) => (await c.query("SELECT title, description FROM tasks WHERE project_id = $1 AND key = $2", [projectId, ref])).rows[0]);
+    const remote = await projectRemote(db, relay, projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote || "offline" in remote) return null;
+    const conflict = await readConflict(remote, remote.cwd, `release/R${t.seq}`, `task/${ref}`).catch(() => null);
+    if (!conflict || !conflict.files.length) return null;
+    const parts = conflict.files.map((f) => {
+      if (f.kind !== "content" || !f.segments) return `File ${f.path}: ${f.ours ? "kept" : "deleted"} by what is already merged, ${f.theirs ? "kept" : "deleted"} by this task.`;
+      const hunks = f.segments
+        .filter((s) => !("same" in s))
+        .map((s: any) => `<already_merged>\n${s.ours.join("\n")}\n</already_merged>\n<this_task>\n${s.theirs.join("\n")}\n</this_task>`);
+      return `File ${f.path}:\n${hunks.join("\n")}`;
+    });
+    return {
+      language,
+      material: [
+        `This task: ${ref} ${info?.title ?? ""}${info?.description ? `\n${String(info.description).slice(0, 800)}` : ""}`,
+        parts.join("\n\n"),
+        `Options on the screen: "Escolher o que fica" (pick, stretch by stretch), "Refazer a tarefa" (Claude redoes it on top of what is merged), "Descartar esta tarefa".`,
+      ].join("\n\n"),
+    };
+  }
 
   // ---- changes: what a task or a release changed in the code ----
   app.get<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/changes`, async (req, reply) => {

@@ -1155,6 +1155,7 @@ function renderAttention(l) {
     items.push(h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"), h("div", { class: "alert-body" },
       h("span", { class: "alert-title", text: "O projeto está bloqueado" }),
       h("span", { class: "small", text: humanFailure(l.project.engine_note || "Um passo falhou.") }),
+      haikuSummary("blocked", "", l.project.engine_note || ""),
       humanFailure(l.project.engine_note || "") !== (l.project.engine_note || "") ? disclosure("Detalhes", codeBlock(l.project.engine_note, { copy: true })) : null,
       credentialFix(l.project.engine_note),
       conflictFix(l),
@@ -1167,11 +1168,40 @@ function renderAttention(l) {
   return items.length ? h("div", { class: "stack" }, ...items) : null;
 }
 
+/**
+ * A plain-words summary of a dense screen, written by a small model on the server (a few seconds; kept there).
+ * Shows a placeholder while it comes and nothing when there is none. `version` changes when the screen's data does.
+ */
+function haikuSummary(kind, ref = "", version = "") {
+  const pid = state.project.id;
+  const key = `${pid}:${kind}:${ref}:${version}`;
+  const known = summaryCache.get(key);
+  const box = h("div", { class: "ask-explain" });
+  const fill = (text) => {
+    if (!text) { box.remove(); return; }
+    box.removeAttribute("aria-busy");
+    box.replaceChildren(icon("sparkle"), h("p", { class: "prose", text }));
+  };
+  if (typeof known === "string" || known === null) { if (!known) return null; fill(known); return box; }
+  box.setAttribute("aria-busy", "true");
+  box.append(icon("sparkle"), h("span", { class: "skeleton sk-line", style: "width:70%" }));
+  let job = known;
+  if (!job) {
+    job = api("GET", `/api/projects/${pid}/summary/${kind}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`).then((r) => r.text || null, () => null);
+    summaryCache.set(key, job);
+    job.then((text) => summaryCache.set(key, text));
+  }
+  job.then(fill);
+  return box;
+}
+const summaryCache = new Map();
+
 function renderCheckpoint(pid, cp) {
   const title = { confirm: "Sua confirmação", rounds_exhausted: "As rodadas de revisão acabaram: decida", release: "Aprovação da release" }[cp.kind] || "Decisão pendente";
   const allowed = canDecide(cp);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title })),
+    cp.kind === "rounds_exhausted" ? haikuSummary("checkpoint", cp.id) : null,
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
   const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
   if (rel) c.append(h("div", { class: "stack-sm" }, prLine(rel), h("div", {}, btn("Ver mudanças da release", () => releaseChanges(rel), { ic: "branch" }))));
@@ -1466,6 +1496,7 @@ async function conflictDialog(t) {
         h("span", { class: "opt-desc", text: p.desc }))));
     body.replaceChildren(
       h("p", { text: `Esta tarefa e outra já integrada mudaram as mesmas linhas${hunks.length > 1 ? ` em ${hunks.length} trechos` : ""}. O que fazer?` }),
+      haikuSummary("conflict", t.key, c.source),
       h("div", { class: "options", role: "radiogroup", "aria-label": "O que fazer" }, ...opts));
     const go = plan === "pick" ? h("button", { type: "button", class: "btn btn-primary", onclick: () => { step = 0; render(); } }, "Começar", icon("chevron-right"))
       : plan === "redo" ? btn("Refazer a tarefa", () => taskAct(go, "retry", `${t.key} volta para a fila e será refeita.`), { variant: "primary", ic: "refresh" })
