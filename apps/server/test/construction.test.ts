@@ -16,6 +16,7 @@ const events: string[] = [];
 /** Task key whose implementation asks a person to authorize a risky command. */
 let askOn: string | null = null;
 const asked = new Map<string, string>();
+const prompts: string[] = [];
 let gateScript: (label: string, round: number) => { findings?: object[]; tests_ok?: boolean; exit?: boolean } = () => ({});
 
 const ok = (o: object) => ({ output: o });
@@ -83,7 +84,12 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     env = await freshDatabase();
     srv = await startServer(env.db, {
       executors: fakes,
-      explainPermission: async (env, i) => (env?.CLAUDE_CODE_OAUTH_TOKEN ? `Explica ${i.task}: ${i.risk?.title ?? "?"}; antes: ${i.recent.join(" ")}` : null),
+      // The small model, faked: it answers only with the organization's token, and says what it was given.
+      haiku: async (env, prompt) => {
+        if (!env?.CLAUDE_CODE_OAUTH_TOKEN) return null;
+        prompts.push(prompt);
+        return `RESUMO ${(prompt.match(/<task>([^<\n]*)/) ?? prompt.match(/<material>\n(.*)/))?.[1] ?? "?"}`;
+      },
     });
     owner = srv.client();
     expect((await owner.signup("dono@example.com")).isAdmin).toBe(true);
@@ -100,6 +106,9 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
+    // The organization has a Claude token: summaries are written with it.
+    const org = (await owner.get(`/api/organizations`)).body[0].id as string;
+    expect((await owner.put(`/api/organizations/${org}/claude-credential/token`, { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" })).status).toBe(200);
     const tunnel = cfg;
     tunnels.push(tunnel);
     tunnel.start();
@@ -214,6 +223,15 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(l.openCheckpoint.review.overall).toBe(l.gates[2].overall);
     expect(l.openCheckpoint.review.findings.length).toBe(l.gates[2].findingCount);
     expect(l.openCheckpoint.review.scores.every((d: any) => typeof d.min === "number" && d.ok === d.score >= d.min)).toBe(true);
+    // A plain-words summary of the round, written once and kept while the round is the same.
+    const before = prompts.length;
+    const sum = await owner.get(`${base}/summary/checkpoint?ref=${l.openCheckpoint.id}`);
+    expect(sum.body.text).toMatch(/^RESUMO /);
+    expect(prompts.at(-1)).toContain("sempre falha");
+    expect((await owner.get(`${base}/summary/checkpoint?ref=${l.openCheckpoint.id}`)).body.text).toBe(sum.body.text);
+    expect(prompts.length).toBe(before + 1);
+    expect((await owner.get(`${base}/summary/blocked`)).body).toEqual({ text: null }); // not blocked
+    expect((await owner.get(`${base}/summary/nada`)).status).toBe(404);
     expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "accept" })).status).toBe(200);
     const after = await until(async () => {
       const v = await life();
@@ -231,9 +249,6 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect((await owner.patch(`${base}/settings`, { parallel: 1 })).status).toBe(200);
     gateScript = () => ({});
     askOn = "T-001";
-    // The project's organization gets a Claude token: the permission request is explained with it.
-    const org = (await owner.get(`/api/organizations`)).body[0].id as string;
-    expect((await owner.put(`/api/organizations/${org}/claude-credential/token`, { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" })).status).toBe(200);
     events.length = 0;
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que decide quase tudo sozinho", autonomy: 4 })).status).toBe(201);
     const life = async () => (await owner.get(`${base}/lifecycle`)).body;
@@ -249,7 +264,10 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
       return a?.explain && a;
     }, 15000);
     expect(ask).toMatchObject({ kind: "permission", risk: { title: "Envia código para o repositório remoto" } });
-    expect(ask.explain).toBe("Explica T-001 Login: Envia código para o repositório remoto; antes: Preciso publicar o branch para o CI rodar.");
+    expect(ask.explain).toBe("RESUMO T-001 Login");
+    const asking = prompts.find((x) => x.includes("<task>T-001 Login"))!;
+    expect(asking).toContain("Preciso publicar o branch para o CI rodar.");
+    expect(asking).toContain("Envia código para o repositório remoto");
     expect((await owner.post(stepPath + "/answers", { askId: ask.askId, allow: true })).status).toBe(200);
 
     // No release approval by a person: every milestone passed its gate.

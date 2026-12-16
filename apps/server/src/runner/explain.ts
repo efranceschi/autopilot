@@ -25,8 +25,8 @@ export interface ExplainInput {
 export function explainPrompt(i: ExplainInput) {
   return [
     `A coding agent paused and is asking a person to allow a tool call. Explain the request to that person so they can decide.`,
-    `Write in ${i.language ?? "pt-BR"}, plain words, at most 3 short sentences and 60 words, no Markdown headings or lists, no preamble:`,
-    `1) what the call does, in practice; 2) why the agent most likely needs it for this task; 3) what could go wrong if allowed, and say so plainly if it looks harmless.`,
+    PLAIN(i.language),
+    `Say: 1) what the call does, in practice; 2) why the agent most likely needs it for this task; 3) what could go wrong if allowed, and say so plainly if it looks harmless.`,
     `Do not tell the person what to choose. Do not repeat the command.`,
     ``,
     `<task>${i.task}${i.description ? `\n${i.description.slice(0, 1500)}` : ""}</task>`,
@@ -38,20 +38,23 @@ export function explainPrompt(i: ExplainInput) {
     .join("\n");
 }
 
+/** Asks the small model once (no tools) and returns its text, or null when it cannot answer. */
+export type Haiku = (env: Record<string, string> | undefined, prompt: string) => Promise<string | null>;
+
 /** One turn of Claude Code with no tools. Returns null when it cannot answer. */
-export async function explainPermission(env: Record<string, string> | undefined, input: ExplainInput): Promise<string | null> {
+export const askHaiku: Haiku = async (env, prompt) => {
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), TIMEOUT_MS);
   try {
     for await (const m of query({
-      prompt: explainPrompt(input),
+      prompt,
       options: { env, model: EXPLAIN_MODEL, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
     })) {
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {
         abortController.abort();
         return null;
       }
-      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, 800) : null;
+      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, 1200) : null;
     }
     return null;
   } catch {
@@ -59,4 +62,8 @@ export async function explainPermission(env: Record<string, string> | undefined,
   } finally {
     clearTimeout(timer);
   }
-}
+};
+
+/** How every summary reads: the person's language, plain words, short. */
+export const PLAIN = (language = "pt-BR", sentences = 3) =>
+  `Write in ${language}, plain friendly words for a person who did not follow the work, at most ${sentences} short sentences and ${sentences * 22} words, no Markdown headings or lists, no preamble. Never invent facts that are not in the material.`;
