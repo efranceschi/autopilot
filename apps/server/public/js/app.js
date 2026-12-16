@@ -16,7 +16,7 @@ const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "b
 const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", timed_out: "tempo esgotado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
   ["overview", "Visão geral", "layers"], ["backlog", "Backlog", "list"], ["quality", "Qualidade", "gauge"],
-  ["issues", "Issues", "bug"], ["settings", "Configurações", "settings"],
+  ["issues", "Issues", "bug"], ["files", "Arquivos", "folder"], ["settings", "Configurações", "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -152,7 +152,7 @@ function td(label, content, cls) { return h("td", { "data-label": label || undef
 // so nothing in a document can inject markup or script; links only open http(s) and mailto addresses.
 function mdInline(text) {
   const frag = document.createDocumentFragment();
-  const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|~~([^~]+)~~|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|~~([^~]+)~~|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\b([A-Z]{1,5}-\d{2,6})\b/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) frag.append(text.slice(last, m.index));
@@ -162,6 +162,7 @@ function mdInline(text) {
     else if (m[7] !== undefined) frag.append(h("del", {}, mdInline(m[7])));
     else if (m[8] !== undefined) frag.append(safeLink(m[9], mdInline(m[8])));
     else if (m[10] !== undefined) frag.append(safeLink(m[10], m[10]));
+    else if (m[11] !== undefined) frag.append(isRef(m[11]) ? refLink(m[11]) : m[11]);
     last = re.lastIndex;
   }
   if (last < text.length) frag.append(text.slice(last));
@@ -357,11 +358,263 @@ async function showAuth() {
   }
 }
 
+// ── Files: the project's code, read only (the person's folder, a release being built, a task's copy) ──
+const FILE_LANG = {
+  js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript", mts: "typescript", cts: "typescript", jsx: "jsx", tsx: "tsx",
+  json: "json", jsonc: "json", md: "markdown", markdown: "markdown", py: "python", go: "go", rs: "rust", java: "java", c: "c", h: "c",
+  cpp: "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", cs: "csharp", php: "php", rb: "ruby", sql: "sql", yml: "yaml", yaml: "yaml", toml: "toml",
+  sh: "bash", bash: "bash", zsh: "bash", ini: "ini", cfg: "ini", conf: "ini", service: "ini", timer: "ini", socket: "ini", diff: "diff", patch: "diff",
+  kt: "kotlin", kts: "kotlin", swift: "swift", css: "css", scss: "scss", html: "markup", htm: "markup", xml: "markup", svg: "markup", vue: "markup",
+  graphql: "graphql", gql: "graphql", lua: "lua", pl: "perl", r: "r", dart: "dart", tf: "hcl", hcl: "hcl", properties: "properties",
+  ps1: "powershell", bat: "batch", cmd: "batch",
+};
+const FILE_NAME_LANG = { dockerfile: "docker", makefile: "makefile", "nginx.conf": "nginx", ".bashrc": "bash", ".gitignore": "ini" };
+function fileLang(path) {
+  const name = path.split("/").pop().toLowerCase();
+  if (FILE_NAME_LANG[name]) return FILE_NAME_LANG[name];
+  if (name.startsWith("dockerfile")) return "docker";
+  const ext = name.includes(".") ? name.split(".").pop() : "";
+  return FILE_LANG[ext] || null;
+}
+let prismLoading = null;
+/** Prism (public/vendor/prism.js) loads the first time a file is shown. */
+function loadPrism() {
+  if (window.Prism && window.Prism.highlight) return Promise.resolve(window.Prism);
+  if (!prismLoading) prismLoading = new Promise((resolve) => {
+    const s = h("script", { src: "/vendor/prism.js", onload: () => resolve(window.Prism), onerror: () => resolve(null) });
+    document.head.append(s);
+  });
+  return prismLoading;
+}
+const FILE_LINE_PX = 20;
+/** Text with line numbers and syntax colors; `line` is marked and scrolled to. */
+function codeView(text, path, line) {
+  const lines = text.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const gutter = h("pre", { class: "cv-gutter", "aria-hidden": "true", text: lines.map((_, i) => i + 1).join("\n") });
+  const code = h("code", { text: lines.join("\n") });
+  const mark = line ? h("div", { class: "cv-mark", style: `top:${(line - 1) * FILE_LINE_PX + 12}px` }) : null;
+  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": `Conteúdo de ${path}` }, h("div", { class: "cv" }, mark, gutter, h("pre", { class: "cv-code" }, code)));
+  const lang = fileLang(path);
+  if (lang && text.length < 400_000) loadPrism().then((P) => {
+    if (P && P.languages[lang]) code.innerHTML = P.highlight(lines.join("\n"), P.languages[lang], lang); // Prism escapes the text
+  });
+  if (line) requestAnimationFrame(() => { scroller.scrollTop = Math.max(0, (line - 1) * FILE_LINE_PX - 120); });
+  return scroller;
+}
+/**
+ * The viewer of one file. `onBrowse`: an icon that opens the file in the Files tab (in the dialog).
+ * Returns { el, open(source, path, line) }.
+ */
+function fileViewer({ onBrowse } = {}) {
+  const el = h("div", { class: "file-view" });
+  let current = null;
+  const blank = () => el.replaceChildren(empty("file", "Escolha um arquivo", null));
+  blank();
+  async function open(source, path, line) {
+    const pid = state.project.id;
+    current = { source, path, line };
+    const me = current;
+    el.replaceChildren(h("div", { class: "file-head" }, h("span", { class: "mono small grow file-path", text: path })), h("div", { class: "file-body" }, skeleton(8)));
+    let f;
+    try { f = await api("GET", `/api/projects/${pid}/files/content?${new URLSearchParams({ source, path })}`); }
+    catch (e) { if (current === me) el.replaceChildren(errorCard(e, () => open(source, path, line))); return; }
+    if (current !== me) return;
+    const isMd = fileLang(path) === "markdown" && f.content !== undefined;
+    let rendered = isMd && !line;
+    const body = h("div", { class: "file-body" });
+    const toggle = isMd ? btn("", () => { rendered = !rendered; draw(); }, { variant: "ghost", size: "sm" }) : null;
+    const draw = () => {
+      if (f.denied) body.replaceChildren(empty("lock", "Arquivo protegido", "A máquina do agente não deixa ler arquivos como este."));
+      else if (f.binary) body.replaceChildren(empty("file", "Arquivo binário", "Não dá para mostrar como texto."));
+      else if (f.tooLarge) body.replaceChildren(empty("file", "Arquivo grande demais", `${f.size ? fmtBytes(f.size) + ". " : ""}O visualizador mostra até 1 MB.`));
+      else if (rendered) body.replaceChildren(h("div", { class: "file-md md" }, mdBlocks(f.content)));
+      else body.replaceChildren(f.content ? codeView(f.content, path, line) : h("p", { class: "small muted file-empty", text: "Arquivo vazio." }));
+      if (toggle) {
+        const label = rendered ? "Ver código" : "Ver formatado";
+        toggle.replaceChildren(icon(rendered ? "code" : "file"));
+        toggle.title = label; toggle.setAttribute("aria-label", label);
+      }
+    };
+    draw();
+    el.replaceChildren(h("div", { class: "file-head" },
+      h("span", { class: "mono small grow file-path", text: path }),
+      f.size !== undefined && !f.tooLarge ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
+      toggle, f.content ? copyButton(f.content) : null,
+      onBrowse ? btn("", () => onBrowse(source, path), { variant: "ghost", size: "sm", ic: "folder", title: "Abrir na aba Arquivos", ariaLabel: "Abrir na aba Arquivos" }) : null),
+    body);
+  }
+  return { el, open, blank };
+}
+const filesHash = (pid, source, path) => `#/p/${pid}/files${source ? `/${encodeURIComponent(source)}` : ""}${path ? "/" + path.split("/").map(encodeURIComponent).join("/") : ""}`;
+/** The Files tab. Its tree and open file stay as they were while the page updates live. */
+function tabFiles() {
+  const pid = state.project.id, r = state.route;
+  let f = state.files;
+  const want = r.fileSource ? { source: r.fileSource, path: r.filePath || null, line: r.fileLine || null } : null;
+  if (f && f.pid === pid) {
+    if (want && (want.source !== f.source || want.path !== f.path || want.line)) f.go(want);
+    r.fileSource = null; r.fileLine = null;
+    return f.el;
+  }
+  f = state.files = { pid, source: null, path: null, sources: [], nodes: new Map() };
+  const picker = h("div", { class: "files-source" });
+  const tree = h("div", { class: "files-tree", role: "navigation", "aria-label": "Pastas e arquivos" });
+  const viewer = fileViewer();
+  f.el = card({ class: "files-card" }, picker, h("div", { class: "files" }, tree, viewer.el));
+
+  const url = () => history.replaceState(null, "", filesHash(pid, f.source === "folder" ? (f.path ? "folder" : null) : f.source, f.path));
+  const mark = () => { for (const [p, n] of f.nodes) if (n.file) n.btn.classList.toggle("is-active", p === f.path); };
+  function openFile(path, line) {
+    f.path = path; mark(); url();
+    viewer.open(f.source, path, line);
+    if (window.matchMedia("(max-width: 767px)").matches) viewer.el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function entryNode(dir, e, depth) {
+    const path = dir ? `${dir}/${e.name}` : e.name;
+    const isDir = e.type === "dir";
+    const pad = `padding-left:${8 + depth * 16}px`;
+    if (!isDir) {
+      const b = h("button", { type: "button", class: "ft-row", style: pad, disabled: e.denied || e.type === "other", title: e.denied ? "A máquina do agente não deixa ler este arquivo" : null, onclick: () => openFile(path) },
+        h("span", { class: "ft-chev" }), icon(e.denied ? "lock" : "file", "icon-sm"), h("span", { class: "ft-name", text: e.name }));
+      f.nodes.set(path, { file: true, btn: b });
+      return h("li", {}, b);
+    }
+    const kids = h("ul", { class: "ft-list", hidden: true });
+    const b = h("button", { type: "button", class: "ft-row ft-dir", style: pad, "aria-expanded": "false", onclick: () => toggle(path) },
+      h("span", { class: "ft-chev" }, icon("chevron-right", "icon-sm")), icon("folder", "icon-sm"), h("span", { class: "ft-name", text: e.name }));
+    f.nodes.set(path, { file: false, btn: b, kids, depth: depth + 1, loaded: false });
+    return h("li", {}, b, kids);
+  }
+  async function load(dir, list, depth) {
+    list.replaceChildren(h("li", { class: "ft-wait", style: `padding-left:${8 + depth * 16}px` }, h("span", { class: "spinner" })));
+    try {
+      const res = await api("GET", `/api/projects/${pid}/files?${new URLSearchParams({ source: f.source, path: dir })}`);
+      list.replaceChildren(...res.entries.map((e) => entryNode(dir, e, depth)),
+        ...(res.entries.length ? [] : [h("li", { class: "ft-wait xs muted", style: `padding-left:${8 + depth * 16}px`, text: "Pasta vazia" })]),
+        ...(res.truncated ? [h("li", { class: "ft-wait xs muted", style: `padding-left:${8 + depth * 16}px`, text: "Mostrando só os primeiros itens." })] : []));
+      mark();
+      return true;
+    } catch (e) {
+      list.replaceChildren(h("li", { class: "ft-wait" }, errorCard(e, () => load(dir, list, depth))));
+      return false;
+    }
+  }
+  async function toggle(path, open) {
+    const n = f.nodes.get(path);
+    if (!n) return;
+    const want = open ?? n.btn.getAttribute("aria-expanded") !== "true";
+    n.btn.setAttribute("aria-expanded", String(want));
+    n.kids.hidden = !want;
+    if (want && !n.loaded) n.loaded = await load(path, n.kids, n.depth);
+  }
+  /** Opens the folders down to `path` and shows the file. */
+  async function reveal(path, line) {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join("/");
+      if (!f.nodes.has(dir)) break;
+      await toggle(dir, true);
+    }
+    openFile(path, line);
+    const n = f.nodes.get(path);
+    if (n) n.btn.scrollIntoView({ block: "nearest" });
+  }
+  async function useSource(source, path, line) {
+    f.source = source; f.nodes = new Map();
+    const select = picker.querySelector("select");
+    if (select) select.value = source;
+    const root = h("ul", { class: "ft-list ft-root" });
+    tree.replaceChildren(root);
+    viewer.blank(); f.path = null;
+    if (await load("", root, 0) && path) await reveal(path, line);
+    else url();
+  }
+  f.go = (w) => {
+    if (w.source !== f.source && f.sources.some((s) => s.id === w.source)) useSource(w.source, w.path, w.line);
+    else if (w.path) reveal(w.path, w.line);
+  };
+  (async () => {
+    tree.replaceChildren(skeleton(6));
+    let res;
+    try { res = await api("GET", `/api/projects/${pid}/files/sources`); }
+    catch (e) {
+      // No agent, or an agent without the viewer: the tab says so and tries again when opened again.
+      state.files = null;
+      f.el.replaceChildren(empty("folder", "Arquivos indisponíveis", humanError(e)[0]));
+      return;
+    }
+    f.sources = res.sources;
+    if (res.sources.length > 1) {
+      const select = h("select", { class: "select", "aria-label": "Ver os arquivos de", onchange: (e) => useSource(e.target.value, f.path) },
+        ...res.sources.map((s) => h("option", { value: s.id, text: s.label })));
+      picker.replaceChildren(field("Ver os arquivos de", select));
+    }
+    const start = want && res.sources.some((s) => s.id === want.source) ? want : { source: "folder", path: want && want.path };
+    r.fileSource = null; r.fileLine = null;
+    await useSource(start.source, start.path, want && want.line);
+  })();
+  return f.el;
+}
+/** One file in a dialog, on top of what is open (a diff, an execution). `prefer`: a task or release to read it from. */
+async function fileDialog({ source, prefer, path, line }) {
+  const pid = state.project.id;
+  let d = $("fileDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "fileDialog", "aria-labelledby": "fileDialogTitle" }); document.body.append(d); }
+  const viewer = fileViewer({ onBrowse: (s, p) => { d.close(); location.hash = filesHash(pid, s, p); } });
+  const sub = h("span", { class: "xs muted" });
+  const { x, head } = dialogHead(d, { title: path.split("/").pop(), id: "fileDialogTitle" });
+  head.firstElementChild.append(sub);
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, viewer.el));
+  if (!d.open) d.showModal();
+  x.focus();
+  try {
+    if (!source) {
+      const s = await api("GET", `/api/projects/${pid}/files/sources?${new URLSearchParams(prefer ? { prefer } : {})}`);
+      source = s.selected;
+      sub.textContent = (s.sources.find((x) => x.id === source) || {}).label || "";
+    }
+  } catch (e) { viewer.el.replaceChildren(errorCard(e, () => fileDialog({ source, prefer, path, line }))); return; }
+  viewer.open(source, path, line);
+}
+// Ids written in documents and notes (BL-02, T-012) open their source: a task, or the line of a file that defines it.
+const REF_STOP = new Set(["ISO", "SHA", "UTF", "RFC", "CVE", "HTTP", "TLS", "SSL", "AES", "RSA", "MD", "ES", "PEP", "GPT", "WCAG", "IEC", "IEEE", "NBR", "COVID", "PT", "EN", "UTC", "GMT", "X", "Y", "AWS", "GCP"]);
+const isRef = (s) => state.project && !REF_STOP.has(s.split("-")[0]);
+function refLink(ref) {
+  return h("button", { type: "button", class: "ref-link", title: `Abrir ${ref}`, onclick: (e) => openRef(ref, e.currentTarget) }, ref);
+}
+async function openRef(ref, button) {
+  const l = state.lifecycle, pid = state.project.id;
+  const task = /^T-\d{3,5}$/.test(ref) && l && (l.plan || []).find((t) => t.key === ref);
+  if (task) return taskDialog(task, l);
+  // Where the text came from says where to look first: the task of the open dialog, or the source on screen.
+  const v = state.stepsDialog, td = $("taskDialog");
+  const ctxTask = td && td.open ? td.dataset.task : v && v.query && v.query.task;
+  const prefer = ctxTask ? `task:${ctxTask}` : state.route && state.route.tab === "files" && state.files ? state.files.source : null;
+  if (button) { button.setAttribute("aria-busy", "true"); }
+  try {
+    const s = await api("GET", `/api/projects/${pid}/files/sources?${new URLSearchParams(prefer ? { prefer } : {})}`);
+    const order = [s.selected, ...s.sources.map((x) => x.id).filter((x) => x !== s.selected)];
+    let hit = null, last = null;
+    for (const source of order) {
+      try { hit = await api("GET", `/api/projects/${pid}/files/find?${new URLSearchParams({ ref, source })}`); break; }
+      catch (e) { last = e; if (e.status !== 404) break; }
+    }
+    if (!hit) throw last;
+    fileDialog({ source: hit.source, path: hit.path, line: hit.line });
+  } catch (e) { fail(e); }
+  finally { if (button) button.removeAttribute("aria-busy"); }
+}
 // ── Router ──
 window.addEventListener("hashchange", () => route());
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   // #/p/<id>/step/<stepId> opens the project with that step's execution on top (links from the panel and the bell).
+  // #/p/<id>/files/<source>/<path> opens a file in the Files tab.
+  if (parts[0] === "p" && parts[1] && parts[2] === "files" && parts[3]) {
+    const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+    return { page: "project", id: parts[1], tab: "files", fileSource: dec(parts[3]), filePath: parts.slice(4).map(dec).join("/") || null };
+  }
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null };
   if (parts[0] === "projects") return { page: "projects" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
@@ -1100,7 +1353,7 @@ function renderProject(keepScroll) {
     setTimeout(() => { const el = $(`tab-${next}`); if (el) el.focus(); }, 0);
   });
   const panel = h("div", { id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}`, class: "stack-lg" });
-  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, settings: tabSettings }[tab];
+  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, files: tabFiles, settings: tabSettings }[tab];
   panel.append(...[].concat(render(l)).filter(Boolean));
   setView(head, attention, tabs, panel);
   if (keepScroll) window.scrollTo(0, y);
@@ -1397,6 +1650,7 @@ function instructionText(desc) {
 function taskDialog(t, l) {
   let d = $("taskDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "taskDialog", "aria-labelledby": "taskDialogTitle" }); document.body.append(d); }
+  d.dataset.task = t.key;
   const rows = [
     ["Estado", badge(t.status, TASK[t.status] || t.status)],
     ["Marco", h("span", { text: `${t.label || ""} ${t.milestone}`.trim() })],
@@ -1618,6 +1872,7 @@ function parseDiff(text) {
     if (line.startsWith("[… diff cortado")) { cut = line.slice(1, -1); continue; }
     if (line.startsWith("diff --git ")) { const m = line.match(/ b\/(.*)$/); f = { name: m ? m[1] : line.slice(11), lines: [], add: 0, del: 0 }; files.push(f); continue; }
     if (!f) continue;
+    if (line.startsWith("deleted file")) { f.deleted = true; continue; }
     if (/^(index |new file|deleted file|similarity|rename from|old mode|new mode|--- |\+\+\+ )/.test(line)) continue;
     if (line.startsWith("rename to ")) { f.name = line.slice(10); continue; }
     if (line.startsWith("Binary files")) { f.binary = true; continue; }
@@ -1629,7 +1884,7 @@ function parseDiff(text) {
   }
   return { files, cut };
 }
-function diffView(text, onPick) {
+function diffView(text, onPick, onOpen) {
   const { files, cut } = parseDiff(text);
   if (!files.length) return h("p", { class: "small muted", text: "Nenhuma mudança de código." });
   const fileBox = (f) => {
@@ -1642,6 +1897,8 @@ function diffView(text, onPick) {
         h("td", { class: "diff-code", text: `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} ${x.text}` })));
     return h("details", { class: "diff-file", open: f.lines.length <= 400 },
       h("summary", {}, h("span", { class: "mono grow", text: f.name }),
+        onOpen && !f.deleted && !f.binary ? btn("", (e) => { e.preventDefault(); const first = f.lines.find((x) => x.t === "add" || x.t === "ctx"); onOpen(f.name, first && first.t === "add" ? first.n : null); },
+          { variant: "ghost", size: "sm", ic: "file", title: "Abrir o arquivo inteiro", ariaLabel: `Abrir ${f.name}` }) : null,
         f.binary ? h("span", { class: "xs muted", text: "binário" }) : h("span", { class: "xs num" }, h("span", { class: "diff-count-add", text: `+${f.add}` }), " ", h("span", { class: "diff-count-del", text: `−${f.del}` }))),
       rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : null);
   };
@@ -1649,7 +1906,7 @@ function diffView(text, onPick) {
     ...files.map(fileBox), cut ? h("p", { class: "xs muted", text: "As mudanças são grandes demais para mostrar inteiras." }) : null);
 }
 /** A dialog with a task's or a release's diff. With `adjust`, the reader can ask for a change (it becomes a fix task). */
-function changesDialog({ eyebrow, title, load, adjust }) {
+function changesDialog({ eyebrow, title, load, adjust, prefer }) {
   let d = $("changesDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "changesDialog", "aria-labelledby": "changesTitle" }); document.body.append(d); }
   const body = h("div", {}, skeleton(6));
@@ -1666,7 +1923,7 @@ function changesDialog({ eyebrow, title, load, adjust }) {
     note ? field("O que precisa mudar", note, "Clique no número de uma linha para citá-la.") : null),
     ...(send ? [h("div", { class: "dialog-actions" }, send)] : []));
   d.showModal(); x.focus();
-  load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick)].filter(Boolean)))
+  load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick, prefer ? (path, line) => fileDialog({ prefer, path, line }) : null)].filter(Boolean)))
     .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
 }
 /** The release's pull request: a link, and its checks and review as GitHub sees them now. */
@@ -1690,10 +1947,10 @@ function prLine(rel) {
 const canAdjust = (t) => canRunSteps() && t.commit && ["building", "reviewing"].includes(t.releaseStatus);
 function taskChanges(t) {
   changesDialog({ eyebrow: t.key, title: `Mudanças: ${t.title}`, load: () => api("GET", `/api/projects/${state.project.id}/tasks/${t.key}/changes`),
-    adjust: canAdjust(t) ? `/api/projects/${state.project.id}/tasks/${t.key}/adjust` : null });
+    adjust: canAdjust(t) ? `/api/projects/${state.project.id}/tasks/${t.key}/adjust` : null, prefer: `task:${t.key}` });
 }
 function releaseChanges(rel) {
-  changesDialog({ eyebrow: `Release ${rel.seq}`, title: `Mudanças da release: ${rel.title}`, load: () => api("GET", `/api/projects/${state.project.id}/releases/${rel.id}/changes`) });
+  changesDialog({ eyebrow: `Release ${rel.seq}`, title: `Mudanças da release: ${rel.title}`, load: () => api("GET", `/api/projects/${state.project.id}/releases/${rel.id}/changes`), prefer: `release:${rel.seq}` });
 }
 // ── Uncommitted changes in the project's folder: they stop a release from being published ──
 const DIRTY_CHECKOUT = /alterações não salvas/i;
@@ -2796,7 +3053,7 @@ function refreshStepsDialog() {
 const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 
 // What the step's calls to its machine cost on the tunnel: total, and per operation in a table.
-const OP_LABEL = { exec: "Comandos", read_file: "Leituras", write_file: "Gravações", edit_file: "Edições", grep: "Buscas (grep)", glob: "Listagens (glob)", job_output: "Saída em segundo plano", job_kill: "Parar comando", workspace: "Workspace", stat: "Stat", mkdir: "Criar pasta", remove: "Remover", deploy: "Deploy" };
+const OP_LABEL = { exec: "Comandos", read_file: "Leituras", write_file: "Gravações", edit_file: "Edições", grep: "Buscas (grep)", glob: "Listagens (glob)", job_output: "Saída em segundo plano", job_kill: "Parar comando", workspace: "Workspace", stat: "Stat", mkdir: "Criar pasta", remove: "Remover", deploy: "Deploy", list_dir: "Listar pasta", read_ref: "Ler da release", grep_ref: "Buscar na release" };
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0).replace(".", ",")} KB`;
