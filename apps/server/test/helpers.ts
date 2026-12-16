@@ -159,3 +159,40 @@ export async function until<T>(fn: () => Promise<T | undefined | false> | T | un
 export async function makeAdmin(db: Db, userId: string) {
   await db.one("UPDATE users SET is_admin = true WHERE id = $1", [userId]);
 }
+
+/**
+ * The whole project as one object, for tests: the lifecycle (which carries only the
+ * current release's tasks) plus every release's tasks, every issue, reviews and gates.
+ */
+export async function projectView(c: Client, base: string): Promise<any> {
+  // The parts come from several calls: read until two reads agree, so a test never mixes states.
+  let last = JSON.stringify(await readView(c, base));
+  for (let i = 0; i < 20; i++) {
+    const now = JSON.stringify(await readView(c, base));
+    if (now === last) return JSON.parse(now);
+    last = now;
+  }
+  return JSON.parse(last);
+}
+
+async function readView(c: Client, base: string): Promise<any> {
+  const issues: any[] = [];
+  for (const status of ["open", "scheduled", "done", "rejected"]) {
+    const r = await c.get(`${base}/issues?status=${status}&limit=200`);
+    if (r.status !== 200) return (await c.get(`${base}/lifecycle`)).body;
+    issues.push(...r.body.items);
+  }
+  issues.sort((a, b) => b.key.localeCompare(a.key));
+  const { reviews, gates } = (await c.get(`${base}/quality`)).body;
+  const backlog = (await c.get(`${base}/backlog`)).body;
+  const plan: any[] = [];
+  for (const r of backlog.releases) {
+    const rel = (await c.get(`${base}/backlog/releases/${r.seq}`)).body;
+    for (const m of rel.milestones) {
+      const items = m.items ?? (await c.get(`${base}/backlog/releases/${r.seq}?milestone=${m.seq}`)).body.tasks;
+      plan.push(...items);
+    }
+  }
+  const l: any = (await c.get(`${base}/lifecycle`)).body;
+  return { ...l, plan, issues, reviews, gates };
+}

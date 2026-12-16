@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
@@ -73,7 +74,7 @@ describe.skipIf(!pgUp || !agentBuilt())("requests to Claude", () => {
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended" })).status).toBe(201);
 
-    await until(async () => (await owner.get(`${base}/lifecycle`)).body.plan.some((t: any) => t.key === "T-001" && t.status === "done"), 15000);
+    await until(async () => (await projectView(owner, base)).plan.some((t: any) => t.key === "T-001" && t.status === "done"), 15000);
     expect((await viewer.post(`${base}/instructions`, { text: "atualize o README" })).status).toBe(403);
     expect((await dev.post(`${base}/instructions`, { text: "a" })).status).toBe(400);
     const r = await dev.post(`${base}/instructions`, { text: "Atualize o README com como rodar\nInclua o .service" });
@@ -82,7 +83,7 @@ describe.skipIf(!pgUp || !agentBuilt())("requests to Claude", () => {
 
     openGate();
     const l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.openCheckpoint?.kind === "release" && x;
     }, 15000);
     const t = l.plan.find((x: any) => x.key === "T-002");

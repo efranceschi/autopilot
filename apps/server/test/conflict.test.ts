@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
@@ -81,8 +82,8 @@ describe.skipIf(!pgUp || !agentBuilt())("resolving a conflict in the UI", () => 
     await owner.put(`${base}/members/${(globalThis as any).viewerId}`, { roles: ["viewer"] });
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app que diz olá", presence: "unattended" })).status).toBe(201);
-    await until(async () => (await owner.get(`${base}/lifecycle`)).body.plan.some((t: any) => t.key === "T-001" && t.status === "blocked"), 15000);
-    expect((await owner.get(`${base}/lifecycle`)).body.project.engine).toBe("blocked");
+    await until(async () => (await projectView(owner, base)).plan.some((t: any) => t.key === "T-001" && t.status === "blocked"), 15000);
+    expect((await projectView(owner, base)).project.engine).toBe("blocked");
 
     const c = (await viewer.get(`${base}/tasks/T-001/conflict`)).body;
     expect(c.files).toEqual([
@@ -97,7 +98,7 @@ describe.skipIf(!pgUp || !agentBuilt())("resolving a conflict in the UI", () => 
     expect((await owner.post(`${base}/tasks/T-001/resolve`, { ...choice, files: [{ path: "../x", content: "" }] })).status).toBe(400);
     expect((await owner.post(`${base}/tasks/T-001/resolve`, choice)).status).toBe(200);
 
-    const l = (await owner.get(`${base}/lifecycle`)).body;
+    const l = (await projectView(owner, base));
     expect(l.plan.find((t: any) => t.key === "T-001")).toMatchObject({ status: "done", blockedReason: null });
     expect(l.project.engine).not.toBe("blocked");
     const ch = (await owner.get(`${base}/tasks/T-001/changes`)).body;

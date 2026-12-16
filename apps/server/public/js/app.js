@@ -1300,6 +1300,7 @@ async function openProject(id) {
     const [p, page, l] = await Promise.all([api("GET", `/api/projects/${id}`), api("GET", `/api/projects/${id}/steps?limit=50`), api("GET", `/api/projects/${id}/lifecycle`)]);
     if (!state.route || state.route.id !== id) return;
     const sameProject = state.project && state.project.id === id;
+    if (!sameProject) { tabCache.clear(); state.backlogUi = null; state.issuesUi = null; } else invalidateTabData();
     state.project = p; state.lifecycle = l;
     state.steps = new Map([...page.items, ...page.active].map((s) => [s.stepId, s]));
   } catch (e) { fail(e); return setView(errorCard(e, () => openProject(id))); }
@@ -1316,8 +1317,40 @@ async function reloadProjectHeader() {
 async function refreshLifecycle() {
   if (!state.project) return;
   const pid = state.project.id;
+  invalidateTabData();
   try { const l = await api("GET", `/api/projects/${pid}/lifecycle`); if (state.project && state.project.id === pid) { state.lifecycle = l; scheduleRender(); } }
   catch (e) { fail(e); }
+}
+// Data a tab loads apart from the lifecycle (backlog, issues, quality), kept per project.
+// What is on screen keeps showing while a fresh copy loads after a change; only the tabs
+// and parts being shown are fetched again.
+const tabCache = new Map();
+function tabData(key, path) {
+  const pid = state.project.id, id = `${pid}|${key}`;
+  let e = tabCache.get(id);
+  if (!e || e.path !== path) { e = { path, data: null, error: null, stale: true, loading: false }; tabCache.set(id, e); }
+  if (e.stale && !e.loading) {
+    e.stale = false; e.loading = true;
+    api("GET", path).then((d) => { e.data = d; e.error = null; }, (err) => { e.error = err; })
+      .finally(() => { e.loading = false; if (tabCache.get(id) === e && state.project && state.project.id === pid) scheduleRender(); });
+  }
+  return e;
+}
+function invalidateTabData() { for (const e of tabCache.values()) e.stale = true; }
+/** Loading and error states of a tab's data; null when the data is there. */
+function tabDataState(e, lines = 4) {
+  if (e.data) return null;
+  if (e.error) return errorCard(e.error, () => { e.stale = true; e.error = null; scheduleRender(); });
+  return card({}, skeleton(lines));
+}
+/** "1–50 de 312" with previous and next icon buttons. */
+function pager({ offset, limit, total, onpage, label = "itens" }) {
+  if (total <= limit) return null;
+  const end = Math.min(offset + limit, total);
+  return h("div", { class: "pager" }, h("span", { class: "xs muted num", text: `${offset + 1}–${end} de ${total} ${label}` }),
+    h("div", { class: "row btn-group" },
+      btn("", () => onpage(Math.max(0, offset - limit)), { size: "sm", variant: "ghost", ic: "chevron-left", title: "Anteriores", ariaLabel: "Anteriores", disabled: offset === 0 }),
+      btn("", () => onpage(offset + limit), { size: "sm", variant: "ghost", ic: "chevron-right", title: "Próximos", ariaLabel: "Próximos", disabled: end >= total })));
 }
 // Live updates must not wipe what someone is typing: wait until they leave the field.
 function scheduleRender() {
@@ -1386,7 +1419,7 @@ function projectNav(p, l, tab) {
     sig: `${p.id}:${p.name}:${p.organization.name}`,
     head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name })), h("span", { class: "xs muted", text: p.organization.name })),
     items: TABS.map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab,
-      count: key === "issues" && l ? l.issues.filter((i) => i.status === "open").length : 0 })),
+      count: key === "issues" && l && l.counts ? l.counts.openIssues : 0 })),
   });
 }
 
@@ -2086,7 +2119,9 @@ function constructionBoard(l) {
   const releases = [...new Set(l.plan.map((t) => t.releaseSeq))];
   // An open hotfix goes before everything, as the engine builds it first.
   const hotfix = l.releases.find((r) => r.kind === "hotfix" && r.status !== "released");
-  const relSeq = hotfix ? hotfix.seq : releases.find((r) => l.plan.some((t) => t.releaseSeq === r && t.releaseStatus !== "released")) ?? releases[releases.length - 1];
+  // The server says which release is on the board (the plan also carries blocked tasks of other releases).
+  const relSeq = l.currentReleaseSeq != null ? l.currentReleaseSeq
+    : hotfix ? hotfix.seq : releases.find((r) => l.plan.some((t) => t.releaseSeq === r && t.releaseStatus !== "released")) ?? releases[releases.length - 1];
   const relRows = l.plan.filter((t) => t.releaseSeq === relSeq);
   const rel = relRows[0];
   const milestones = [];
@@ -2291,7 +2326,8 @@ function tabOverview(l) {
   // Releases summary + costs side by side
   const grid = h("div", { class: "grid-2" });
   if (l.releases.length) {
-    const rows = l.releases.map((r) => h("tr", {}, td("Release", h("span", { class: "row", style: "gap:var(--space-1);flex-wrap:nowrap" }, h("strong", { text: `R${r.seq} ${r.title}` }),
+    // The latest releases only (the backlog lists them all).
+    const rows = l.releases.slice(-6).reverse().map((r) => h("tr", {}, td("Release", h("span", { class: "row", style: "gap:var(--space-1);flex-wrap:nowrap" }, h("strong", { text: `R${r.seq} ${r.title}` }),
         r.status === "planned" || r.status === "building" ? null : execButton({ title: `R${r.seq} ${r.title}`, query: { release: r.id } }))),
       td("Estado", badge(r.status, REL[r.status] || r.status)),
       td("Versão", r.version ? h("span", { class: "mono", text: r.tag || "v" + r.version }) : "–")));
@@ -2354,54 +2390,109 @@ function diagramsCard(l) {
 }
 
 // ── Tab: backlog ──
+// Large projects: one line per release. The release being worked on opens with its current and
+// next milestones; any other release or milestone opens on demand. Lists go ten releases at a time.
+const RELEASES_PAGE = 10;
+function backlogUi(current) {
+  const pid = state.project.id;
+  if (!state.backlogUi || state.backlogUi.pid !== pid) state.backlogUi = { pid, open: new Set(current != null ? [current] : []), ms: new Map(), page: { next: 0, done: 0 } };
+  return state.backlogUi;
+}
 function tabBacklog(l) {
-  if (!l.plan.length) return card({}, empty("list", "Ainda não há backlog", "O plano vira releases, marcos e tarefas depois que o PRD e o design forem confirmados."));
+  const pid = state.project.id;
+  const b = tabData("backlog", `/api/projects/${pid}/backlog`);
+  const wait = tabDataState(b, 5);
+  if (wait) return wait;
+  const { releases, current } = b.data;
+  if (!releases.length) return card({}, empty("list", "Ainda não há backlog", "O plano vira releases, marcos e tarefas depois que o PRD e o design forem confirmados."));
+  const ui = backlogUi(current);
   const out = [];
-  // Group: release → milestone → tasks
-  const groups = [];
-  for (const t of l.plan) {
-    let g = groups.find((x) => x.r === t.releaseSeq && x.m === t.milestoneSeq);
-    if (!g) groups.push(g = { r: t.releaseSeq, m: t.milestoneSeq, head: t, tasks: [] });
-    if (t.key) g.tasks.push(t);
-  }
-  let lastRelease = null;
-  for (const g of groups) {
-    const t = g.head;
-    if (t.releaseSeq !== lastRelease) {
-      lastRelease = t.releaseSeq;
-      const rel = l.releases.find((r) => r.seq === t.releaseSeq);
-      const relHead = h("div", { class: "row-between" }, h("div", {}, h("span", { class: "eyebrow", text: `Release ${t.releaseSeq}` }), h("h2", { text: t.release })),
-        h("div", { class: "row" }, badge(t.releaseStatus, REL[t.releaseStatus] || t.releaseStatus), t.version ? h("span", { class: "badge badge-muted mono", text: "v" + t.version }) : null,
-          rel && t.releaseStatus !== "planned" ? btn("Ver mudanças", () => releaseChanges(rel), { size: "sm", ic: "branch" }) : null,
-          rel && !["planned", "building"].includes(t.releaseStatus) ? execButton({ title: `R${rel.seq} ${rel.title}`, query: { release: rel.id } }) : null));
-      const relBits = [relHead];
-      if (t.releaseGoal) relBits.push(h("p", { class: "muted prose small", text: t.releaseGoal }));
-      if (rel && rel.pr) relBits.push(h("div", { class: "row small" }, icon("branch", "icon-sm"), safeLink(rel.pr.url, `PR #${rel.pr.number} no GitHub`)));
-      if (rel && rel.deploy) relBits.push(h("p", { class: "small", text: rel.deploy.skipped ? "Sem deploy neste agente." : rel.deploy.deployed ? "Deploy no ar." : rel.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
-      if (rel && rel.review) relBits.push(disclosure("Revisão da release", h("div", { class: "summary md-box" }, mdView(rel.review))));
-      out.push(h("div", { class: "stack-sm" }, ...relBits));
-    }
-    const done = g.tasks.filter((x) => x.status === "done").length;
-    const pct = g.tasks.length ? Math.round((done / g.tasks.length) * 100) : 0;
-    const ms = t.milestoneStatus;
-    const rows = g.tasks.map((x) => h("tr", {},
-      td("Tarefa", h("button", { type: "button", class: "link-btn mono", onclick: () => taskDialog(x, l), "aria-label": `${x.key}: ver detalhes`, text: x.key })),
-      td("Título", h("span", {}, x.kind === "fix" ? h("span", { class: "badge badge-warning", style: "margin-right:var(--space-2)" }, icon("refresh"), "correção") : null, x.title)),
-      td("Estado", badge(x.status, TASK[x.status] || x.status, { title: x.blockedReason || undefined })),
-      td("Estimativa", h("span", { class: "muted", text: `${x.class} · ${x.estimate || "–"}` })),
-      td("Depende de / commit", h("span", { class: "muted mono xs", text: (x.dependsOn || []).length ? x.dependsOn.join(", ") : x.commit ? x.commit.slice(0, 10) : "–" })),
-      td("", x.status === "todo" ? null : execButton({ title: `${x.key}: ${x.title}`, query: { task: x.key } }))));
-    out.push(card({ class: "card-flush" },
-      h("div", { class: "card-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
-        h("h3", { text: `${t.label || "M" + t.releaseSeq + "." + t.milestoneSeq} · ${t.milestone}` }),
-        t.exitCheck ? h("span", { class: "xs muted", text: `Critério de saída: ${t.exitCheck}` }) : null),
-        h("div", { class: "row" }, ms ? badge(ms, MS[ms] || ms) : null, t.fixRound ? h("span", { class: "badge badge-warning", text: `${t.fixRound} rodada(s) de correção` }) : null,
-          t.forced ? h("span", { class: "badge badge-warning", text: "aceito sem passar" }) : null)),
-      g.tasks.length ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: `${done} de ${g.tasks.length} tarefas feitas` }), h("span", { class: "num", text: `${pct}%` })),
-        h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progresso do marco" }, h("span", { style: `width:${pct}%` }))) : null,
-      g.tasks.length ? table(["Tarefa", "Título", "Estado", "Classe · estimativa", "Depende de / commit", ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-3) var(--space-4)", text: "Sem tarefas neste marco." })));
-  }
+  const cur = releases.find((r) => r.seq === current);
+  if (cur) out.push(releaseBlock(l, cur, ui, true));
+  const group = (title, list, key) => {
+    if (!list.length) return;
+    const from = Math.min(ui.page[key], Math.floor((list.length - 1) / RELEASES_PAGE) * RELEASES_PAGE);
+    const page = list.slice(from, from + RELEASES_PAGE);
+    out.push(h("div", { class: "stack" }, h("div", { class: "row-between" }, h("h2", { class: "h-section", text: title }),
+        pager({ offset: from, limit: RELEASES_PAGE, total: list.length, label: "releases", onpage: (o) => { ui.page[key] = o; scheduleRender(); } })),
+      ...page.map((r) => releaseBlock(l, r, ui, false))));
+  };
+  // Next ones in the order they will be built; published ones newest first.
+  group("Próximas releases", releases.filter((r) => r.seq !== current && r.status !== "released"), "next");
+  group("Releases publicadas", releases.filter((r) => r.seq !== current && r.status === "released").reverse(), "done");
   return out;
+}
+/** A release: a one-line summary that opens into its milestones and tasks. */
+function releaseBlock(l, r, ui, isCurrent) {
+  const pid = state.project.id;
+  const open = ui.open.has(r.seq);
+  const toggle = () => { if (open) ui.open.delete(r.seq); else ui.open.add(r.seq); scheduleRender(); };
+  const pct = r.tasks ? Math.round((r.done / r.tasks) * 100) : 0;
+  const head = h("div", { class: "row-between" },
+    h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
+      h("span", { class: "eyebrow", text: `Release ${r.seq}${r.kind === "hotfix" ? " · hotfix" : r.kind === "maintenance" ? " · manutenção" : ""}` }),
+      h(isCurrent ? "h2" : "h3", { text: r.title })),
+    h("div", { class: "row" }, badge(r.status, REL[r.status] || r.status), r.version ? h("span", { class: "badge badge-muted mono", text: r.tag || "v" + r.version }) : null,
+      h("span", { class: "xs muted num", text: `${r.done} de ${r.tasks} tarefas` }),
+      r.status !== "planned" ? btn("", () => releaseChanges(r), { size: "sm", variant: "ghost", ic: "branch", title: "Ver mudanças", ariaLabel: `Ver mudanças da release ${r.seq}` }) : null,
+      !["planned", "building"].includes(r.status) ? execButton({ title: `R${r.seq} ${r.title}`, query: { release: r.id } }) : null,
+      btn("", toggle, { size: "sm", variant: "ghost", ic: open ? "chevron-down" : "chevron-right", title: open ? "Recolher" : "Abrir", ariaLabel: `${open ? "Recolher" : "Abrir"} release ${r.seq}` })));
+  const bar = h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": `Progresso da release ${r.seq}` }, h("span", { style: `width:${pct}%` }));
+  if (!open) {
+    // Closed: one compact line (name, state, progress) that opens on click of the chevron.
+    const line = h("div", { class: "row-between" },
+      h("div", { class: "row", style: "gap:var(--space-2);min-width:0" }, h("span", { class: "badge badge-muted mono", text: `R${r.seq}` }),
+        r.kind !== "normal" ? h("span", { class: `badge ${r.kind === "hotfix" ? "badge-danger" : "badge-muted"}`, text: r.kind === "hotfix" ? "hotfix" : "manutenção" }) : null,
+        h("strong", { class: "truncate", text: r.title })),
+      head.lastElementChild);
+    return card({ class: "release-line" }, line, r.done ? bar : null);
+  }
+  const d = tabData(`backlog:R${r.seq}`, `/api/projects/${pid}/backlog/releases/${r.seq}`);
+  const bits = [head];
+  if (r.goal) bits.push(h("p", { class: "muted prose small", text: r.goal }));
+  if (r.pr) bits.push(h("div", { class: "row small" }, icon("branch", "icon-sm"), safeLink(r.pr.url, `PR #${r.pr.number} no GitHub`)));
+  if (r.deploy) bits.push(h("p", { class: "small", text: r.deploy.skipped ? "Sem deploy neste agente." : r.deploy.deployed ? "Deploy no ar." : r.deploy.rolledBack ? "Deploy falhou e foi revertido." : "Deploy falhou." }));
+  if (d.data && d.data.release.review) bits.push(disclosure("Revisão da release", h("div", { class: "summary md-box" }, mdView(d.data.release.review))));
+  const wait = tabDataState(d, 4);
+  return h("div", { class: "stack" }, h("div", { class: "stack-sm" }, ...bits),
+    ...(wait ? [wait] : d.data.milestones.map((m) => milestoneBlock(l, r, m, ui))));
+}
+/** A milestone: its task table when it is being worked on or opened, else one line. */
+function milestoneBlock(l, r, m, ui) {
+  const pid = state.project.id, key = `${r.seq}:${m.seq}`;
+  // Open by default: the milestones the server sent tasks for (the current one and the next).
+  const open = ui.ms.has(key) ? ui.ms.get(key) : !!m.items;
+  const toggle = () => { ui.ms.set(key, !open); scheduleRender(); };
+  const pct = m.tasks ? Math.round((m.done / m.tasks) * 100) : 0;
+  const title = `${m.label || `M${r.seq}.${m.seq}`} · ${m.title}`;
+  const right = h("div", { class: "row" }, badge(m.status, MS[m.status] || m.status),
+    m.fixRound ? h("span", { class: "badge badge-warning", text: `${m.fixRound} rodada(s) de correção` }) : null,
+    m.forced ? h("span", { class: "badge badge-warning", text: "aceito sem passar" }) : null,
+    m.gate ? h("span", { class: `badge ${m.gate.passed ? "badge-success" : "badge-muted"} num`, title: `Gate, rodada ${m.gate.round}`, text: `gate ${m.gate.overall}/${m.gate.cutoff}` }) : null,
+    btn("", toggle, { size: "sm", variant: "ghost", ic: open ? "chevron-down" : "chevron-right", title: open ? "Recolher" : "Abrir", ariaLabel: `${open ? "Recolher" : "Abrir"} ${title}` }));
+  const progress = m.tasks ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: `${m.done} de ${m.tasks} tarefas feitas` }), h("span", { class: "num", text: `${pct}%` })),
+    h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progresso do marco" }, h("span", { style: `width:${pct}%` }))) : null;
+  const head = h("div", { class: "card-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h3", { text: title }),
+    open && m.exitCheck ? h("span", { class: "xs muted", text: `Critério de saída: ${m.exitCheck}` }) : null), right);
+  if (!open) return card({ class: "card-flush" }, head, m.done ? progress : null);
+  let items = m.items, body;
+  if (!items) {
+    const d = tabData(`backlog:R${r.seq}:M${m.seq}`, `/api/projects/${pid}/backlog/releases/${r.seq}?milestone=${m.seq}`);
+    body = d.data ? null : d.error ? errorCard(d.error, () => { d.stale = true; d.error = null; scheduleRender(); }) : h("div", { style: "padding:var(--space-3) var(--space-4)" }, skeleton(3));
+    items = d.data && d.data.tasks;
+  }
+  if (items) body = items.length ? taskTable(l, items) : h("p", { class: "small muted", style: "padding:var(--space-3) var(--space-4)", text: "Sem tarefas neste marco." });
+  return card({ class: "card-flush" }, head, progress, body);
+}
+function taskTable(l, tasks) {
+  const rows = tasks.map((x) => h("tr", {},
+    td("Tarefa", h("button", { type: "button", class: "link-btn mono", onclick: () => taskDialog(x, l), "aria-label": `${x.key}: ver detalhes`, text: x.key })),
+    td("Título", h("span", {}, x.kind === "fix" ? h("span", { class: "badge badge-warning", style: "margin-right:var(--space-2)" }, icon("refresh"), "correção") : null, x.title)),
+    td("Estado", badge(x.status, TASK[x.status] || x.status, { title: x.blockedReason || undefined })),
+    td("Estimativa", h("span", { class: "muted", text: `${x.class} · ${x.estimate || "–"}` })),
+    td("Depende de / commit", h("span", { class: "muted mono xs", text: (x.dependsOn || []).length ? x.dependsOn.join(", ") : x.commit ? x.commit.slice(0, 10) : "–" })),
+    td("", x.status === "todo" ? null : execButton({ title: `${x.key}: ${x.title}`, query: { task: x.key } }))));
+  return table(["Tarefa", "Título", "Estado", "Classe · estimativa", "Depende de / commit", ""], rows);
 }
 
 // ── Tab: quality ──
@@ -2409,8 +2500,12 @@ function scoreCell(overall, cutoff, passed) {
   return h("span", { class: "row" }, h("strong", { class: "num", text: String(overall) }), h("span", { class: "muted small num", text: `/ corte ${cutoff}` }),
     passed ? badge("passed", "passou") : badge("notpassed", "não passou"));
 }
-function tabQuality(l) {
+function tabQuality() {
   const pid = state.project.id;
+  const qd = tabData("quality", `/api/projects/${pid}/quality`);
+  const wait = tabDataState(qd);
+  if (wait) return wait;
+  const l = qd.data;
   if (!l.reviews.length && !l.gates.length) return card({}, empty("gauge", "Nenhuma revisão ainda", "Cada documento e cada marco passam por uma revisão pontuada. As notas aparecem aqui."));
   const out = [];
   if (l.reviews.length) {
@@ -2457,7 +2552,7 @@ function tabIssues(l) {
     }), { variant: "secondary", ic: "branch" });
     buttons.append(imp);
   }
-  if (canManage() && l.issues.some((i) => i.status === "open" && i.class !== "change")) {
+  if (canManage() && l.counts && l.counts.maintainableIssues > 0) {
     const b = btn("Abrir release de manutenção", () => act(b, async () => { await api("POST", `/api/projects/${pid}/maintenance`); await refreshLifecycle(); }, "Release de manutenção aberta."), { variant: "secondary", ic: "tag" });
     buttons.append(b);
   }
@@ -2480,8 +2575,29 @@ function tabIssues(l) {
       field("Descrição", desc, "O que acontece, como reproduzir e o que se espera."), h("div", {}, submit));
     out.push(disclosure(h("span", { class: "row" }, icon("plus"), "Nova issue"), form));
   }
-  if (!l.issues.length) { out.push(card({}, empty("bug", "Nenhuma issue", l.project.engine === "idle" ? "Issues ficam disponíveis depois que o ciclo de vida começa." : "Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui."))); return out; }
-  const rows = l.issues.map((i) => {
+  // One state at a time (open by default), a page at a time, searchable: projects can have thousands.
+  if (!state.issuesUi || state.issuesUi.pid !== pid) state.issuesUi = { pid, status: "open", q: "", offset: 0 };
+  const ui = state.issuesUi;
+  const qs = new URLSearchParams({ status: ui.status, offset: String(ui.offset), ...(ui.q ? { q: ui.q } : {}) });
+  const d = tabData("issues", `/api/projects/${pid}/issues?${qs}`);
+  if (!d.data) { out.push(tabDataState(d)); return out; }
+  const data = d.data;
+  const all = Object.values(data.counts).reduce((n, x) => n + x, 0);
+  if (!all) { out.push(card({}, empty("bug", "Nenhuma issue", l.project.engine === "idle" ? "Issues ficam disponíveis depois que o ciclo de vida começa." : "Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui."))); return out; }
+  const set = (patch) => { Object.assign(ui, patch); scheduleRender(); };
+  const states = h("div", { class: "segmented", role: "group", "aria-label": "Estado das issues" },
+    ...[["open", "Na fila"], ["scheduled", "Agendadas"], ["done", "Resolvidas"], ["rejected", "Rejeitadas"]].map(([id, label]) =>
+      h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(ui.status === id), onclick: () => set({ status: id, offset: 0 }) },
+        `${label} `, h("span", { class: "num muted", text: String(data.counts[id] || 0) }))));
+  const search = h("input", { class: "input", type: "search", value: ui.q, placeholder: "Chave, título ou nº do GitHub", "aria-label": "Buscar issues" });
+  const searchForm = h("form", { class: "row", role: "search", onsubmit: (e) => { e.preventDefault(); search.blur(); set({ q: search.value.trim(), offset: 0 }); } }, search,
+    ui.q ? btn("", () => set({ q: "", offset: 0 }), { size: "sm", variant: "ghost", ic: "x", title: "Limpar busca", ariaLabel: "Limpar busca" }) : null);
+  out.push(h("div", { class: "row-between" }, states, searchForm));
+  if (!data.items.length) {
+    out.push(card({}, empty("bug", ui.q ? "Nenhuma issue encontrada" : "Nada neste estado", ui.q ? "Tente outra chave ou palavra do título." : null)));
+    return out;
+  }
+  const rows = data.items.map((i) => {
     const actions = h("div", { class: "row" });
     if (canManage() && i.status === "open") {
       const sel = h("select", { class: "select", "aria-label": `Classe de ${i.key}`, style: "min-width:200px" }, ...Object.entries(CLASS).map(([v, t]) => h("option", { value: v, text: t, selected: v === i.class })));
@@ -2500,7 +2616,8 @@ function tabIssues(l) {
       td("Estado", h("div", { class: "row" }, badge(i.status, ISSUE[i.status] || i.status), i.taskKey ? h("span", { class: "mono xs muted", text: i.taskKey }) : null, i.releaseSeq ? h("span", { class: "mono xs muted", text: "R" + i.releaseSeq }) : null)),
       td("", h("div", { class: "row" }, actions, i.taskKey ? execButton({ title: `${i.key}: ${i.title}`, query: { task: i.taskKey } }) : null)));
   });
-  out.push(card({ class: "card-flush" }, table(["Issue", "Título", "Tipo", "Classe", "Estado", ""], rows)));
+  out.push(card({ class: "card-flush" }, table(["Issue", "Título", "Tipo", "Classe", "Estado", ""], rows),
+    pager({ offset: data.offset, limit: data.limit, total: data.total, label: "issues", onpage: (o) => set({ offset: o }) })));
   return out;
 }
 

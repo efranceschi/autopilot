@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
@@ -73,12 +74,12 @@ describe.skipIf(!pgUp || !agentBuilt())("GitHub", () => {
     const imp = await owner.post(`${base}/issues/import`);
     expect(imp.body).toEqual({ imported: 1, found: 1 });
     expect((await owner.post(`${base}/issues/import`)).body).toEqual({ imported: 0, found: 1 }); // not twice
-    let l = (await owner.get(`${base}/lifecycle`)).body;
+    let l = (await projectView(owner, base));
     expect(l.issues[0]).toMatchObject({ key: "I-001", title: "Erro no login", kind: "bug", severity: "medium", class: "standard", external: { source: "github", number: 12 } });
 
     // Through conception and planning (every confirmation approved), then construction.
     for (let i = 0; i < 20; i++) {
-      l = (await owner.get(`${base}/lifecycle`)).body;
+      l = (await projectView(owner, base));
       if (l.openCheckpoint?.kind === "release") break;
       if (l.openCheckpoint) await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" });
       await new Promise((r) => setTimeout(r, 150));
@@ -94,16 +95,16 @@ describe.skipIf(!pgUp || !agentBuilt())("GitHub", () => {
 
     // A maintenance release with the imported issue, then publish: the finalize step goes through the PR and closes it on GitHub.
     await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" });
-    await until(async () => (await owner.get(`${base}/lifecycle`)).body.releases[0].status === "released", 15000);
+    await until(async () => (await projectView(owner, base)).releases[0].status === "released", 15000);
     expect(seen.finalize.github).toEqual({ pr: 7 });
     expect(seen.finalize.closeIssues).toEqual([]); // I-001 waits for maintenance, not in R1
 
     // The maintenance release carries I-001: publishing it closes GitHub issue #12.
     expect((await owner.post(`${base}/maintenance`)).status).toBe(201);
-    await until(async () => (await owner.get(`${base}/lifecycle`)).body.openCheckpoint?.kind === "release", 15000);
-    l = (await owner.get(`${base}/lifecycle`)).body;
+    await until(async () => (await projectView(owner, base)).openCheckpoint?.kind === "release", 15000);
+    l = (await projectView(owner, base));
     await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" });
-    await until(async () => (await owner.get(`${base}/lifecycle`)).body.releases[1]?.status === "released", 15000);
+    await until(async () => (await projectView(owner, base)).releases[1]?.status === "released", 15000);
     expect(seen.finalize.closeIssues).toEqual([{ number: 12, key: "I-001" }]);
   });
 });

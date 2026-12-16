@@ -4,6 +4,7 @@ import { z } from "zod";
 import { DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
+import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { EngineError } from "../lifecycle/engine.js";
@@ -52,7 +53,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
     }
   };
 
-  /** Everything the project page shows about the lifecycle, in one call. */
+  /**
+   * What every tab of the project page needs about the lifecycle, in one call. Kept small for
+   * large projects: the backlog, issues and quality come from their own routes (project-data.ts).
+   */
   app.get<Params>(`${P}/lifecycle`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const projectId = req.params.projectId;
@@ -85,51 +89,45 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
           [projectId],
         )
       ).rows;
-      const reviews = (
-        await c.query(
-          `SELECT target, round, overall, cutoff, passed, scores, reasons, summary, artifact_versions AS "artifactVersions",
-                  jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt", step_id AS "stepId"
-             FROM reviews WHERE project_id = $1 ORDER BY created_at`,
-          [projectId],
-        )
-      ).rows;
-      const plan = (
-        await c.query(
-          `SELECT r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
-                  m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
-                  m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
-                  t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
-                  t.summary, (t.origin ? 'instruction') AS "instruction", t.acceptance, t.depends_on AS "dependsOn"
-             FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
-            WHERE r.project_id = $1 ORDER BY r.seq, m.seq, t.priority DESC, t.seq`,
-          [projectId],
-        )
-      ).rows;
+      // The board's release only (and blocked tasks anywhere): the backlog loads the rest by release.
+      const current = (await c.query(CURRENT_RELEASE, [projectId])).rows[0] ?? null;
+      const plan = current
+        ? [
+            ...(
+              await c.query(
+                `SELECT ${TASK_ROW}
+                   FROM milestones m JOIN releases r ON r.id = m.release_id LEFT JOIN tasks t ON t.milestone_id = m.id
+                  WHERE m.project_id = $1 AND m.release_id = $2
+                  ORDER BY m.seq, t.priority DESC, t.seq`,
+                [projectId, current.id],
+              )
+            ).rows,
+            ...(
+              await c.query(
+                `SELECT ${TASK_ROW}
+                   FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+                  WHERE t.project_id = $1 AND t.status = 'blocked' AND m.release_id <> $2
+                  ORDER BY r.seq, m.seq, t.priority DESC, t.seq`,
+                [projectId, current.id],
+              )
+            ).rows,
+          ]
+        : [];
       const releases = (
         await c.query(
-          `SELECT id, seq, title, kind, status, version, tag, deploy, pr, review_markdown AS review, started_at AS "startedAt", released_at AS "releasedAt"
+          `SELECT id, seq, title, kind, status, version, tag, deploy, pr, started_at AS "startedAt", released_at AS "releasedAt"
              FROM releases WHERE project_id = $1 ORDER BY seq`,
           [projectId],
         )
       ).rows;
-      const gates = (
+      const counts = (
         await c.query(
-          `SELECT m.label, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores, g.hard_floor AS "hardFloor",
-                  g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount", g.created_at AS "createdAt", g.step_id AS "stepId"
-             FROM gates g JOIN milestones m ON m.id = g.milestone_id WHERE g.project_id = $1 ORDER BY g.created_at`,
+          `SELECT count(*) FILTER (WHERE status = 'open')::int AS "openIssues",
+                  count(*) FILTER (WHERE status = 'open' AND class <> 'change')::int AS "maintainableIssues"
+             FROM issues WHERE project_id = $1`,
           [projectId],
         )
-      ).rows;
-      const issues = (
-        await c.query(
-          `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt",
-                  u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
-             FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id
-             LEFT JOIN releases r ON r.id = i.release_id
-            WHERE i.project_id = $1 ORDER BY i.seq DESC`,
-          [projectId],
-        )
-      ).rows;
+      ).rows[0];
       // Cost and time per stage, from what the machines reported.
       const costs = (
         await c.query(
@@ -151,7 +149,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
           [projectId],
         )
       ).rows;
-      return { project: p, issues, costs, releases, gates, stages, openCheckpoint, checkpoints, artifacts, reviews, plan, diagrams };
+      return { project: p, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams };
     });
   });
 

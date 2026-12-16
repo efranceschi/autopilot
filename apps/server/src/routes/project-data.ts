@@ -1,0 +1,204 @@
+/**
+ * A project's data by tab, so a page with hundreds of releases, thousands of
+ * tasks and issues never loads it all at once:
+ * - backlog: one summary line per release; a release's milestones with the tasks
+ *   of the ones being worked on; any other milestone's tasks on demand;
+ * - issues: by state, paginated, searchable;
+ * - quality: reviews and gates.
+ */
+import type { FastifyReply } from "fastify";
+import { z } from "zod";
+import { requireUser, type AppContext } from "../app.js";
+import { projectAccess, type Req } from "./projects.js";
+
+/** A task as the board, the backlog and the task dialog show it. */
+export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
+  m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
+  m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
+  t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
+  t.summary, (t.origin ? 'instruction') AS "instruction", t.acceptance, t.depends_on AS "dependsOn"`;
+
+/**
+ * The release the project works on now: an open hotfix first (the engine builds it
+ * first), else the first release not yet published, else the last one.
+ */
+export const CURRENT_RELEASE = `SELECT id, seq FROM releases WHERE project_id = $1
+  ORDER BY (kind = 'hotfix' AND status <> 'released') DESC, (status <> 'released') DESC,
+           CASE WHEN status <> 'released' THEN seq END, seq DESC
+  LIMIT 1`;
+
+/** Issues per page. */
+export const ISSUE_PAGE = 50;
+
+const IssueQuery = z.object({
+  status: z.enum(["open", "scheduled", "done", "rejected"]).optional(),
+  q: z.string().trim().max(200).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+export function registerProjectDataRoutes({ app, db }: AppContext) {
+  const P = "/api/projects/:projectId";
+
+  const guard = async (req: Req, reply: FastifyReply) => {
+    if (!requireUser(req, reply)) return null;
+    return projectAccess(db, req, reply, (req.params as { projectId: string }).projectId, "view");
+  };
+
+  /** One line per release: what it is, its state and how far its tasks are. */
+  app.get<{ Params: { projectId: string } }>(`${P}/backlog`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      const releases = (
+        await c.query(
+          // Tasks are counted in one pass over the project's tasks, then summed per release.
+          `WITH per_milestone AS (
+             SELECT milestone_id, count(*)::int AS tasks,
+                    count(*) FILTER (WHERE status IN ('done', 'skipped'))::int AS done,
+                    count(*) FILTER (WHERE status = 'blocked')::int AS blocked
+               FROM tasks WHERE project_id = $1 GROUP BY milestone_id),
+           counts AS (
+             SELECT m.release_id, count(*)::int AS milestones, coalesce(sum(pm.tasks), 0)::int AS tasks,
+                    coalesce(sum(pm.done), 0)::int AS done, coalesce(sum(pm.blocked), 0)::int AS blocked
+               FROM milestones m LEFT JOIN per_milestone pm ON pm.milestone_id = m.id
+              WHERE m.project_id = $1 GROUP BY m.release_id)
+           SELECT r.id, r.seq, r.title, r.goal, r.kind, r.status, r.version, r.tag, r.deploy, r.pr,
+                  r.started_at AS "startedAt", r.released_at AS "releasedAt",
+                  coalesce(k.milestones, 0) AS milestones, coalesce(k.tasks, 0) AS tasks, coalesce(k.done, 0) AS done, coalesce(k.blocked, 0) AS blocked
+             FROM releases r LEFT JOIN counts k ON k.release_id = r.id
+            WHERE r.project_id = $1 ORDER BY r.seq`,
+          [projectId],
+        )
+      ).rows;
+      const current = (await c.query(CURRENT_RELEASE, [projectId])).rows[0]?.seq ?? null;
+      return { releases, current };
+    });
+  });
+
+  /**
+   * A release: its review and milestones with their progress. The tasks come for the
+   * milestone being worked on and the next one; ?milestone=<seq> gives one milestone's tasks.
+   */
+  app.get<{ Params: { projectId: string; seq: string }; Querystring: { milestone?: string } }>(`${P}/backlog/releases/:seq`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const seq = Number(req.params.seq);
+    const only = req.query.milestone === undefined ? null : Number(req.query.milestone);
+    if (!Number.isInteger(seq) || (only !== null && !Number.isInteger(only))) return reply.code(400).send({ error: "release inválida" });
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      const rel = (
+        await c.query(
+          `SELECT id, seq, title, goal, kind, status, version, tag, deploy, pr, review_markdown AS review,
+                  started_at AS "startedAt", released_at AS "releasedAt"
+             FROM releases WHERE project_id = $1 AND seq = $2`,
+          [projectId, seq],
+        )
+      ).rows[0];
+      if (!rel) return reply.code(404).send({ error: "release não encontrada" });
+      const tasksOf = async (milestoneIds: string[]) =>
+        milestoneIds.length
+          ? (
+              await c.query(
+                `SELECT m.id AS "milestoneId", ${TASK_ROW}
+                   FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+                  WHERE t.project_id = $1 AND t.milestone_id = ANY($2::uuid[]) ORDER BY m.seq, t.priority DESC, t.seq`,
+                [projectId, milestoneIds],
+              )
+            ).rows
+          : [];
+      if (only !== null) {
+        const m = (await c.query("SELECT id FROM milestones WHERE project_id = $1 AND release_id = $2 AND seq = $3", [projectId, rel.id, only])).rows[0];
+        if (!m) return reply.code(404).send({ error: "marco não encontrado" });
+        return { tasks: (await tasksOf([m.id])).map(({ milestoneId: _, ...t }) => t) };
+      }
+      const milestones = (
+        await c.query(
+          `SELECT m.id, m.seq, m.label, m.title, m.status, m.kind, m.fix_round AS "fixRound", m.forced, m.goal, m.exit_check AS "exitCheck",
+                  count(t.id)::int AS tasks, count(t.id) FILTER (WHERE t.status IN ('done', 'skipped'))::int AS done,
+                  (SELECT jsonb_build_object('overall', g.overall, 'cutoff', g.cutoff, 'passed', g.passed, 'round', g.round)
+                     FROM gates g WHERE g.milestone_id = m.id ORDER BY g.round DESC LIMIT 1) AS gate
+             FROM milestones m LEFT JOIN tasks t ON t.milestone_id = m.id
+            WHERE m.project_id = $1 AND m.release_id = $2 GROUP BY m.id ORDER BY m.seq`,
+          [projectId, rel.id],
+        )
+      ).rows;
+      // The milestones being worked on: the first two not closed (the current one and the next).
+      const open = milestones.filter((m) => m.status !== "closed").slice(0, 2).map((m) => m.id as string);
+      const tasks = await tasksOf(open);
+      const byMilestone = new Map<string, unknown[]>();
+      for (const { milestoneId, ...t } of tasks) {
+        const list = byMilestone.get(milestoneId) ?? [];
+        list.push(t);
+        byMilestone.set(milestoneId, list);
+      }
+      return {
+        release: rel,
+        milestones: milestones.map(({ id, ...m }) => ({ ...m, items: open.includes(id) ? (byMilestone.get(id) ?? []) : null })),
+      };
+    });
+  });
+
+  /** Issues of one state (open by default), newest first, a page at a time; with the count per state. */
+  app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/issues`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const q = IssueQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
+    const { status = "open", q: text, offset = 0, limit = ISSUE_PAGE } = q.data;
+    const projectId = req.params.projectId;
+    const where = ["i.project_id = $1", "i.status = $2"];
+    const args: unknown[] = [projectId, status];
+    if (text) {
+      const n = text.replace(/^#/, "");
+      args.push(`%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`);
+      const like = `$${args.length}`;
+      // A key (I-012), a title, or the issue's number on GitHub (#34).
+      where.push(`(i.key ILIKE ${like} OR i.title ILIKE ${like}${/^\d+$/.test(n) ? ` OR i.external->>'number' = $${args.push(n)}` : ""})`);
+    }
+    return db.tx(projectId, async (c) => {
+      const items = (
+        await c.query(
+          `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt",
+                  u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
+             FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id
+             LEFT JOIN releases r ON r.id = i.release_id
+            WHERE ${where.join(" AND ")}
+            ORDER BY i.seq DESC LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+          [...args, limit, offset],
+        )
+      ).rows;
+      const total = (await c.query(`SELECT count(*)::int AS n FROM issues i WHERE ${where.join(" AND ")}`, args)).rows[0].n as number;
+      const byState = (await c.query("SELECT status, count(*)::int AS n FROM issues WHERE project_id = $1 GROUP BY status", [projectId])).rows;
+      const counts = { open: 0, scheduled: 0, done: 0, rejected: 0 } as Record<string, number>;
+      for (const r of byState) counts[r.status] = r.n;
+      // Open issues that a maintenance release would take (scope changes go to planning).
+      const maintainable = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [projectId])).rows[0].n as number;
+      return { items, total, offset, limit, status, counts, maintainable };
+    });
+  });
+
+  /** Document reviews and milestone gates, in time order. */
+  app.get<{ Params: { projectId: string } }>(`${P}/quality`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      const reviews = (
+        await c.query(
+          `SELECT target, round, overall, cutoff, passed, scores, reasons, summary, artifact_versions AS "artifactVersions",
+                  jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt", step_id AS "stepId"
+             FROM reviews WHERE project_id = $1 ORDER BY created_at`,
+          [projectId],
+        )
+      ).rows;
+      const gates = (
+        await c.query(
+          `SELECT m.label, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores, g.hard_floor AS "hardFloor",
+                  g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount", g.created_at AS "createdAt", g.step_id AS "stepId"
+             FROM gates g JOIN milestones m ON m.id = g.milestone_id WHERE g.project_id = $1 ORDER BY g.created_at`,
+          [projectId],
+        )
+      ).rows;
+      return { reviews, gates };
+    });
+  });
+}
