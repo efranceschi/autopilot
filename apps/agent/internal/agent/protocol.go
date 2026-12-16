@@ -30,6 +30,7 @@ type helloInfo struct {
 	Hostname         string `json:"hostname"`
 	Platform         string `json:"platform"`
 	AgentVersion     string `json:"agentVersion"`
+	Arch             string `json:"arch"`
 	MaxParallelSteps int    `json:"maxParallelSteps"`
 }
 

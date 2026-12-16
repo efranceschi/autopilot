@@ -112,6 +112,8 @@ interface Live {
   lastSeen: number;
   /** The connection negotiated permessage-deflate. */
   compressed: boolean;
+  /** Calls and background commands the last heartbeat said still run there (null: none came yet). */
+  busy: number | null;
 }
 
 interface PendingCall {
@@ -247,6 +249,17 @@ export class Relay {
     return this.live.has(machineId);
   }
 
+  /**
+   * Nothing runs on the machine now: no call waits for it here, and its last
+   * heartbeat had no call nor background command (a restart would lose them).
+   */
+  isIdle(machineId: string) {
+    const l = this.live.get(machineId);
+    if (!l || l.busy !== 0) return false;
+    for (const p of this.pending.values()) if (p.machineId === machineId) return false;
+    return true;
+  }
+
   /** Closes the tunnel of a revoked machine at once. */
   disconnect(machineId: string) {
     this.live.get(machineId)?.ws.close(4003, "machine revoked");
@@ -264,6 +277,7 @@ export class Relay {
   handleConnection(ws: WebSocket) {
     const nonce = randomBytes(32).toString("base64");
     let claimed: string | null = null;
+    let info: Extract<AgentMessage, { type: "hello" }>["info"] | null = null;
     let machineId: string | null = null;
     let queue = Promise.resolve();
     const send = (m: ServerMessage) => ws.send(JSON.stringify(m));
@@ -290,6 +304,7 @@ export class Relay {
       if (!machineId) {
         if (msg.type === "hello" && UUID.test(msg.agentId)) {
           claimed = msg.agentId;
+          info = msg.info;
           return;
         }
         if (msg.type === "auth" && claimed) {
@@ -301,10 +316,11 @@ export class Relay {
             machineId = claimed;
             clearTimeout(authTimer);
             this.live.get(machineId)?.ws.close(4009, "replaced by a newer connection");
-            this.live.set(machineId, { ws, lastSeen: Date.now(), compressed: /permessage-deflate/.test(ws.extensions ?? "") });
+            this.live.set(machineId, { ws, lastSeen: Date.now(), compressed: /permessage-deflate/.test(ws.extensions ?? ""), busy: null });
             this.offlineSince.delete(machineId);
             this.opts.onMachineStatus?.(machineId, true);
-            await this.db.one("UPDATE machines SET last_seen = now() WHERE id = $1", [machineId]);
+            // What the agent says about itself (its version, for updates) is kept with the machine.
+            await this.db.one("UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1", [machineId, JSON.stringify(info ?? {})]);
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
             await this.flushQueue(machineId);
             return;
@@ -363,6 +379,8 @@ export class Relay {
    * cancelled, and background commands of steps that ended are stopped.
    */
   private reconcile(machineId: string, hb: Extract<AgentMessage, { type: "heartbeat" }>) {
+    const l = this.live.get(machineId);
+    if (l) l.busy = (hb.calls?.length ?? hb.runningCalls) + (hb.jobs?.length ?? 0);
     for (const callId of hb.calls ?? []) {
       const p = this.pending.get(callId);
       if (p && p.machineId === machineId) continue;

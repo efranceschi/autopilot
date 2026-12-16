@@ -14,7 +14,7 @@ const Uuid = z.string().uuid();
  * Server administration: people, machines and the audit log. Only server
  * administrators reach these routes; projects have their own (routes/projects.ts).
  */
-export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
+export function registerAdminRoutes({ app, db, relay, opts, agentUpdates }: AppContext) {
   // ---- people ----
   app.get("/api/users", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
@@ -78,6 +78,7 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
     const rows = (
       await db.pool.query(
         `SELECT m.id, m.hostname, m.paired_at, m.revoked_at, m.last_seen, m.info,
+                m.update_requested_at, m.update_error,
                 coalesce(array_agg(mp.project_id) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_ids,
                 coalesce(jsonb_object_agg(mp.project_id, mp.path) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_paths,
                 coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'key', p.key, 'name', p.name, 'path', mp.path) ORDER BY p.key)
@@ -89,7 +90,38 @@ export function registerAdminRoutes({ app, db, relay, opts }: AppContext) {
         [req.user.id],
       )
     ).rows;
-    return rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
+    const latest = agentUpdates.version();
+    return rows.map(({ update_requested_at, update_error, ...m }) => ({
+      ...m,
+      online: relay.isOnline(m.id),
+      agentVersion: m.info?.agentVersion ?? null,
+      // Not on the version this server hands out (unknown until the agent connects once).
+      outdated: Boolean(m.info?.agentVersion) && m.info.agentVersion !== latest,
+      update: update_requested_at ? { state: "pending", since: update_requested_at } : update_error ? { state: "failed", error: update_error } : null,
+    }));
+  });
+
+  /**
+   * Asks agents to update themselves to the version this server hands out:
+   * one (`/api/machines/:id/update`) or every outdated one (`/api/machines/update`).
+   * Offline or busy agents take it when they connect or are free.
+   */
+  app.post("/api/machines/update", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    return { requested: await agentUpdates.request(null, req.user.id) };
+  });
+  app.post<{ Params: { machineId: string } }>("/api/machines/:machineId/update", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const n = await agentUpdates.request([req.params.machineId], req.user.id);
+    if (!n) return reply.code(409).send({ error: "este agente já está na versão atual" });
+    return { requested: n };
+  });
+  app.delete<{ Params: { machineId: string } }>("/api/machines/:machineId/update", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });
+    await agentUpdates.cancel(req.params.machineId, req.user.id);
+    return { ok: true };
   });
 
   /**

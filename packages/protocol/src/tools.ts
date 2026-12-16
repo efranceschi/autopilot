@@ -202,6 +202,18 @@ export const DeployResult = z.object({
   log: z.string(),
 });
 
+/**
+ * Replaces the agent with the version the server hands out and restarts it.
+ * The hash travels in the signed call, so the agent installs only that exact
+ * file. The machine can refuse it (autopilot-agent policy --updates manual), and
+ * answers "busy" while calls or background commands still run there.
+ */
+export const AgentUpdateArgs = z.object({
+  version: z.string().min(1).max(128),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export const AgentUpdateResult = z.object({ updated: z.boolean(), from: z.string(), to: z.string() });
+
 export const TOOL_OPS = {
   exec: { args: ExecArgs, result: ExecResult },
   job_output: { args: JobOutputArgs, result: JobOutputResult },
@@ -217,6 +229,7 @@ export const TOOL_OPS = {
   workspace: { args: WorkspaceArgs, result: WorkspaceResult },
   folders: { args: FoldersArgs, result: FoldersResult },
   deploy: { args: DeployArgs, result: DeployResult },
+  agent_update: { args: AgentUpdateArgs, result: AgentUpdateResult },
 } as const;
 export type ToolOp = keyof typeof TOOL_OPS;
 export const ToolOpName = z.enum(Object.keys(TOOL_OPS) as [ToolOp, ...ToolOp[]]);
