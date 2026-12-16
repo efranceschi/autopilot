@@ -162,10 +162,12 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect((await b.get(`/api/projects/${projA.id}/lifecycle`)).status).toBe(404);
       expect((await b.post(`/api/projects/${projA.id}/invites`, { email: "x@example.com" })).status).toBe(404);
       expect((await b.put(`/api/projects/${projA.id}/members/${bId}`, { roles: ["viewer"] })).status).toBe(404);
-      // The people picker: a product owner sees the server's people (and who is already in), never for another project.
-      const people = (await b.get(`/api/projects/${projB.id}/people`)).body;
+      // The people picker: administrators see the server's people (and who is already in); a product owner does not,
+      // and never for another project.
+      const people = (await a.get(`/api/projects/${projB.id}/people`)).body;
       expect(people.find((x: any) => x.id === aId)).toMatchObject({ email: "owner-a@example.com", member: true });
       expect(people.find((x: any) => x.id === bId)).toMatchObject({ member: true });
+      expect((await b.get(`/api/projects/${projB.id}/people`)).status).toBe(403);
       expect((await b.get(`/api/projects/${projA.id}/people`)).status).toBe(404);
       expect((await b.put(`/api/machines/00000000-0000-0000-0000-000000000000/projects`, { projectIds: [projA.id] })).status).toBe(403);
 
@@ -222,7 +224,7 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect(listed.map((p: { key: string; my_roles: string[] }) => [p.key, p.my_roles])).toEqual([["todo", ["developer"]]]);
     });
 
-    it("only the project's product owner invites people to it", async () => {
+    it("only administrators invite people to a project", async () => {
       expect((await users.dev!.c.post(`/api/projects/${projectId}/invites`, { email: "z@example.com" })).status).toBe(403);
       expect((await users.outsider!.c.post(`/api/projects/${projectId}/invites`, { email: "z@example.com" })).status).toBe(404);
     });

@@ -18,7 +18,7 @@ import { registerLifecycleRoutes } from "./routes/lifecycle.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { registerUpdateRoutes } from "./routes/update.js";
-import { registerClaudeCredentialRoutes } from "./routes/claude-credential.js";
+import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
@@ -100,10 +100,10 @@ export async function buildServer(opts: ServerOptions) {
   const broadcast = async (projectId: string, message: unknown) => {
     const targets = [...ui];
     if (!targets.length) return;
-    const roles = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
+    const { roles, orgAdmins } = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
     const text = JSON.stringify(message);
     for (const t of targets) {
-      if (canProject(t.user.isAdmin, roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
+      if (canProject(t.user.isAdmin || orgAdmins.has(t.user.id), roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
     }
   };
   /** Pushes a step to the pages that may view its project. */
@@ -131,7 +131,7 @@ export async function buildServer(opts: ServerOptions) {
     maxConcurrentSteps: opts.maxConcurrentSteps,
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
-    claudeCredential: () => credentials.forRun(),
+    claudeCredential: (projectId) => credentials.forRun(projectId),
     onMachineStatus: (machineId, online) => void notifyAgent(machineId, online).catch(() => {}),
   });
   const engine: Engine = new Engine({
@@ -191,7 +191,7 @@ export async function buildServer(opts: ServerOptions) {
   registerDashboardRoutes(ctx);
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
-  registerClaudeCredentialRoutes(ctx);
+  registerOrganizationRoutes(ctx);
   registerNotificationRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
@@ -248,18 +248,21 @@ export type AppContext = {
   credentials: AnthropicCredentials;
 };
 
+/** The users' roles in the project, and which of them administer its organization. */
 export async function projectRolesOf(db: Db, projectId: string, userIds: string[]) {
-  const rows = await db.tx(projectId, async (c) =>
-    (
-      await c.query("SELECT user_id, role FROM project_memberships WHERE project_id = $1 AND user_id = ANY($2)", [
-        projectId,
-        userIds,
-      ])
+  const { rows, admins } = await db.tx(projectId, async (c) => ({
+    rows: (await c.query("SELECT user_id, role FROM project_memberships WHERE project_id = $1 AND user_id = ANY($2)", [projectId, userIds])).rows,
+    admins: (
+      await c.query(
+        `SELECT oa.user_id FROM projects p JOIN organization_admins oa ON oa.organization_id = p.organization_id
+          WHERE p.id = $1 AND oa.user_id = ANY($2)`,
+        [projectId, userIds],
+      )
     ).rows,
-  );
+  }));
   const map = new Map<string, ProjectRole[]>();
   for (const r of rows) map.set(r.user_id, [...(map.get(r.user_id) ?? []), r.role]);
-  return map;
+  return { roles: map, orgAdmins: new Set<string>(admins.map((r) => r.user_id)) };
 }
 
 export function requireUser(req: FastifyRequest, reply: FastifyReply): req is FastifyRequest & { user: SessionUser } {

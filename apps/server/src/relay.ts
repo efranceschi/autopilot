@@ -57,7 +57,8 @@ export interface RelayOptions {
   /** How long a question or permission waits for a person before the step times out (default 24 h). */
   askTimeoutMs?: number;
   /** The Anthropic credential for one Claude run; null when the server has none. */
-  claudeCredential?: () => Promise<RunCredential | null>;
+  /** The Claude credential for a run of the project (its organization's). */
+  claudeCredential?: (projectId: string) => Promise<RunCredential | null>;
   /** A machine connected (true) or went away (false). */
   onMachineStatus?: (machineId: string, online: boolean) => void;
 }
@@ -676,7 +677,7 @@ export class Relay {
         },
         askQuestions: (questions) => ask("question", { questions }),
         askPermission: async (tool, detail) => (await ask("permission", { tool, detail })).allow === true,
-        claudeCredential: this.opts.claudeCredential,
+        claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);

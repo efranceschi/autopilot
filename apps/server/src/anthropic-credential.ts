@@ -1,12 +1,10 @@
 /**
- * The one credential the server's Claude runs use: a long-lived token of a
- * Claude subscription, made with `claude setup-token` and handed to Claude
- * Code as CLAUDE_CODE_OAUTH_TOKEN. An administrator sets it on the
- * "Credencial do Claude" page; it is stored encrypted, with a key that lives
- * outside the database.
- *
- * Without one, credentials already in the server's environment
- * (CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY and the like) are used.
+ * The credential Claude runs use, one per organization: a long-lived token of
+ * a Claude subscription, made with `claude setup-token` and handed to Claude
+ * Code as CLAUDE_CODE_OAUTH_TOKEN. An administrator of the organization sets
+ * it on the organization's page; it is stored encrypted, with a key that lives
+ * outside the database. A project runs with its organization's token only:
+ * credentials in the server's environment are never used.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -24,17 +22,18 @@ const CREDENTIAL_VARS = [
   "ANTHROPIC_IDENTITY_TOKEN_FILE",
   "ANTHROPIC_SERVICE_ACCOUNT_ID",
   "ANTHROPIC_WORKSPACE_ID",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
 ];
-/** Any of these in the server's environment means a credential is already there. */
-const ENV_CREDENTIALS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_FEDERATION_RULE_ID", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
 /** Text of the error a step fails with when there is no credential; the UI links it to the page. */
 export const MISSING_CREDENTIAL =
-  "Sem credencial da Anthropic no servidor: um administrador precisa configurá-la em Credencial do Claude antes de os passos com Claude rodarem.";
+  "Sem credencial da Anthropic na organização do projeto: um administrador da organização precisa configurá-la em Organizações antes de os passos com Claude rodarem.";
 
 /** Prefix of the error of a run the API refused for its credential. */
 export const REJECTED_CREDENTIAL =
-  "A API da Anthropic recusou a credencial do servidor. Um administrador precisa conferi-la em Credencial do Claude (o botão Testar mostra o motivo).";
+  "A API da Anthropic recusou a credencial da organização. Um administrador da organização precisa conferi-la em Organizações (o botão Testar mostra o motivo).";
 
 export class MissingCredentialError extends Error {
   readonly code = "missing_anthropic_credential";
@@ -68,8 +67,8 @@ export class SecretBox {
 
 export interface CredentialStatus {
   configured: boolean;
-  /** Where runs get their credential: the token saved on the page, the server's environment, or nowhere. */
-  source: "oauth_token" | "env" | null;
+  /** The organization's saved token, or nothing. */
+  source: "oauth_token" | null;
   tokenHint?: string;
   updatedAt?: string;
   updatedBy?: string | null;
@@ -79,7 +78,7 @@ export interface CredentialStatus {
 export interface RunCredential {
   /** Replaces the process environment; undefined = inherit the server's. */
   env?: Record<string, string>;
-  source: "oauth_token" | "env";
+  source: "oauth_token";
   dispose(): Promise<void>;
 }
 
@@ -140,7 +139,7 @@ export class AnthropicCredentials {
     private readonly opts: {
       /** Anthropic API base URL for runs (tests point it at a fake). */
       baseUrl?: string;
-      /** The server's environment (default process.env). */
+      /** The server's environment (default process.env); its credential variables are never passed on. */
       env?: NodeJS.ProcessEnv;
       /** How Testar checks the token (default: one turn of Claude Code). */
       probe?: CredentialProbe;
@@ -151,54 +150,53 @@ export class AnthropicCredentials {
     return this.opts.env ?? process.env;
   }
 
-  private async row() {
-    return this.db.one<Row>("SELECT oauth_token_enc, oauth_token_hint, updated_at, updated_by FROM anthropic_credential");
-  }
-
-  private envHasCredential() {
-    return ENV_CREDENTIALS.some((v) => !!this.env[v]);
-  }
-
-  async status(): Promise<CredentialStatus> {
-    const r = await this.row();
-    if (r) {
-      const by = r.updated_by ? (await this.db.one<{ name: string }>("SELECT name FROM users WHERE id = $1", [r.updated_by]))?.name ?? null : null;
-      return { configured: true, source: "oauth_token", tokenHint: r.oauth_token_hint, updatedAt: r.updated_at.toISOString(), updatedBy: by };
-    }
-    const env = this.envHasCredential();
-    return { configured: env, source: env ? "env" : null };
-  }
-
-  async saveToken(token: string, userId: string) {
-    await this.db.pool.query(
-      `INSERT INTO anthropic_credential (id, oauth_token_enc, oauth_token_hint, updated_by, updated_at) VALUES (true, $1, $2, $3, now())
-       ON CONFLICT (id) DO UPDATE SET oauth_token_enc = $1, oauth_token_hint = $2, updated_by = $3, updated_at = now()`,
-      [this.box.seal(token), tokenHint(token), userId],
+  private async row(organizationId: string) {
+    return this.db.one<Row>(
+      "SELECT oauth_token_enc, oauth_token_hint, updated_at, updated_by FROM anthropic_credential WHERE organization_id = $1",
+      [organizationId],
     );
   }
 
-  async clear() {
-    await this.db.pool.query("DELETE FROM anthropic_credential");
+  async status(organizationId: string): Promise<CredentialStatus> {
+    const r = await this.row(organizationId);
+    if (!r) return { configured: false, source: null };
+    const by = r.updated_by ? (await this.db.one<{ name: string }>("SELECT name FROM users WHERE id = $1", [r.updated_by]))?.name ?? null : null;
+    return { configured: true, source: "oauth_token", tokenHint: r.oauth_token_hint, updatedAt: r.updated_at.toISOString(), updatedBy: by };
   }
 
-  /** The credential for one Claude run, or null when the server has none. */
-  async forRun(): Promise<RunCredential | null> {
-    const r = await this.row();
-    if (r) {
-      const env: Record<string, string> = {};
-      // The saved token wins over any credential in the server's environment.
-      for (const [k, v] of Object.entries(this.env)) if (v !== undefined && !CREDENTIAL_VARS.includes(k)) env[k] = v;
-      if (this.opts.baseUrl) env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
-      env.CLAUDE_CODE_OAUTH_TOKEN = this.box.open(r.oauth_token_enc);
-      return { source: "oauth_token", env, dispose: async () => {} };
-    }
-    if (this.envHasCredential()) return { source: "env", dispose: async () => {} };
-    return null;
+  async saveToken(organizationId: string, token: string, userId: string) {
+    await this.db.pool.query(
+      `INSERT INTO anthropic_credential (organization_id, oauth_token_enc, oauth_token_hint, updated_by, updated_at) VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (organization_id) DO UPDATE SET oauth_token_enc = $2, oauth_token_hint = $3, updated_by = $4, updated_at = now()`,
+      [organizationId, this.box.seal(token), tokenHint(token), userId],
+    );
   }
 
-  /** Checks the credential runs would use, the way they use it. */
-  async test(): Promise<CredentialTestResult> {
-    const run = await this.forRun();
+  async clear(organizationId: string) {
+    await this.db.pool.query("DELETE FROM anthropic_credential WHERE organization_id = $1", [organizationId]);
+  }
+
+  /** The organization's credential as a Claude run gets it, or null when it has none. */
+  async forOrganization(organizationId: string): Promise<RunCredential | null> {
+    const r = await this.row(organizationId);
+    if (!r) return null;
+    const env: Record<string, string> = {};
+    // Only the organization's token: a credential in the server's environment is never passed on.
+    for (const [k, v] of Object.entries(this.env)) if (v !== undefined && !CREDENTIAL_VARS.includes(k)) env[k] = v;
+    if (this.opts.baseUrl) env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
+    env.CLAUDE_CODE_OAUTH_TOKEN = this.box.open(r.oauth_token_enc);
+    return { source: "oauth_token", env, dispose: async () => {} };
+  }
+
+  /** The credential for one Claude run of a project: its organization's. */
+  async forRun(projectId: string): Promise<RunCredential | null> {
+    const org = await this.db.one<{ id: string | null }>("SELECT project_organization($1) AS id", [projectId]);
+    return org?.id ? this.forOrganization(org.id) : null;
+  }
+
+  /** Checks the organization's credential the way runs use it. */
+  async test(organizationId: string): Promise<CredentialTestResult> {
+    const run = await this.forOrganization(organizationId);
     if (!run) return { ok: false, message: "Nenhuma credencial configurada." };
     return (this.opts.probe ?? claudeCodeProbe)(run.env);
   }

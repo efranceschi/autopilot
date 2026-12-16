@@ -45,11 +45,16 @@ describe("credential errors", () => {
 
 const pgUp = await postgresAvailable();
 
-describe.skipIf(!pgUp)("Claude subscription token", () => {
+describe.skipIf(!pgUp)("organizations and their Claude token", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let admin: Client;
   let other: Client;
+  let otherId: string;
+  let third: Client;
+  let thirdId: string;
+  let acme: string;
+  let beta: string;
   /** What "Testar" ran Claude Code with. */
   const probed: (Record<string, string> | undefined)[] = [];
   const probe: CredentialProbe = async (e) => {
@@ -59,64 +64,102 @@ describe.skipIf(!pgUp)("Claude subscription token", () => {
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db, { anthropicEnv: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "" }, credentialProbe: probe, anthropicBaseUrl: "http://127.0.0.1:9" });
+    srv = await startServer(
+      env.db,
+      // A credential in the server's environment is never used.
+      { anthropicEnv: { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-env", ANTHROPIC_API_KEY: "x" }, credentialProbe: probe, anthropicBaseUrl: "http://127.0.0.1:9" },
+      { organization: false },
+    );
     admin = srv.client();
     other = srv.client();
+    third = srv.client();
     await makeAdmin(env.db, (await admin.signup("admin@example.com")).userId);
-    await other.signup("outra@example.com");
+    otherId = (await other.signup("outra@example.com")).userId;
+    thirdId = (await third.signup("terceira@example.com")).userId;
   });
   afterAll(async () => {
     await srv?.app.close().catch(() => {});
     await env?.drop();
   });
 
-  it("starts without a credential; only administrators see or change it", async () => {
-    expect((await other.get("/api/claude-credential/status")).body).toEqual({ configured: false, source: null });
-    for (const [m, p] of [["get", "/api/admin/claude-credential"], ["post", "/api/admin/claude-credential/test"], ["del", "/api/admin/claude-credential"]] as const)
-      expect((await (other[m] as (p: string) => Promise<{ status: number }>)(p)).status).toBe(403);
-    expect((await other.put("/api/admin/claude-credential/token", { token: TOKEN })).status).toBe(403);
-    expect((await admin.get("/api/admin/claude-credential")).body).toEqual({ configured: false, source: null });
-    expect(await srv.credentials.forRun()).toBeNull();
-    expect((await admin.post("/api/admin/claude-credential/test")).body).toMatchObject({ ok: false });
-    // Federation and API keys are gone, and so is the OIDC issuer.
-    expect((await admin.put("/api/admin/claude-credential/api-key", { apiKey: "sk-ant-api03-x".padEnd(40, "x") })).status).toBe(404);
+  it("there is no default organization; only server administrators create one", async () => {
+    expect((await admin.get("/api/organizations")).body).toEqual([]);
+    expect((await admin.post("/api/projects", { key: "sem-org", name: "x" })).status).toBe(409);
+    expect((await other.post("/api/organizations", { name: "Minha" })).status).toBe(403);
+    const a = await admin.post("/api/organizations", { name: "Acme" });
+    expect(a.status).toBe(201);
+    acme = a.body.id;
+    beta = (await admin.post("/api/organizations", { name: "Beta" })).body.id;
+    expect((await admin.post("/api/organizations", { name: "acme" })).status).toBe(409);
+    expect((await admin.get("/api/organizations")).body.map((o: { name: string }) => o.name)).toEqual(["Acme", "Beta"]);
+    // The old server-wide credential pages are gone.
+    expect((await admin.get("/api/admin/claude-credential")).status).toBe(404);
     expect((await fetch(`${srv.base}/.well-known/openid-configuration`)).status).toBe(404);
   });
 
-  it("keeps the token encrypted, gives it to runs and tests it with Claude Code", async () => {
+  it("an organization's administrators manage its token; nobody else sees it", async () => {
+    expect((await other.get("/api/organizations")).body).toEqual([]);
+    expect((await other.get(`/api/organizations/${acme}/claude-credential`)).status).toBe(404);
+    expect((await other.put(`/api/organizations/${acme}/claude-credential/token`, { token: TOKEN })).status).toBe(404);
+    expect((await admin.put(`/api/organizations/${acme}/admins/${otherId}`, {})).status).toBe(200);
+    expect((await other.get("/api/organizations")).body).toMatchObject([{ id: acme, name: "Acme", admins: [{ id: otherId }], claudeReady: false }]);
+    expect((await other.get(`/api/organizations/${beta}/claude-credential`)).status).toBe(404);
+    expect((await other.get(`/api/organizations/${acme}/claude-credential`)).body).toEqual({ configured: false, source: null });
+    expect((await other.post(`/api/organizations/${acme}/claude-credential/test`)).body).toMatchObject({ ok: false });
+
     for (const bad of ["sk-ant-api03-not-a-subscription-token-000000", "curto", `${TOKEN} extra`])
-      expect((await admin.put("/api/admin/claude-credential/token", { token: bad })).status).toBe(400);
-    const v = await admin.put("/api/admin/claude-credential/token", { token: ` ${TOKEN}\n` });
+      expect((await other.put(`/api/organizations/${acme}/claude-credential/token`, { token: bad })).status).toBe(400);
+    const v = await other.put(`/api/organizations/${acme}/claude-credential/token`, { token: ` ${TOKEN}\n` });
     expect(v.status).toBe(200);
     expect(v.body).toMatchObject({ configured: true, source: "oauth_token", tokenHint: "sk-ant-oat01-A…wxyz", updatedBy: expect.any(String) });
     expect(JSON.stringify(v.body)).not.toContain(TOKEN);
     expect(JSON.stringify(await env.db.one("SELECT * FROM anthropic_credential"))).not.toContain(TOKEN);
-    expect((await other.get("/api/claude-credential/status")).body).toEqual({ configured: true, source: "oauth_token" });
-
-    const run = (await srv.credentials.forRun())!;
-    expect(run.source).toBe("oauth_token");
-    // The token replaces any credential of the server's environment.
-    expect(run.env).toEqual({ PATH: "/usr/bin", ANTHROPIC_BASE_URL: "http://127.0.0.1:9", CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
-
-    expect((await admin.post("/api/admin/claude-credential/test")).body).toEqual({ ok: true, message: "ok" });
+    expect((await other.post(`/api/organizations/${acme}/claude-credential/test`)).body).toEqual({ ok: true, message: "ok" });
     expect(probed.at(-1)?.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN);
-
     const audit = await env.db.pool.query("SELECT detail FROM audit_log WHERE action = 'anthropic_credential.set'");
     expect(audit.rows).toHaveLength(1);
     expect(JSON.stringify(audit.rows)).not.toContain(TOKEN);
   });
 
-  it("removing the token falls back to the server's environment, if it has one", async () => {
-    expect((await admin.del("/api/admin/claude-credential")).body).toEqual({ configured: false, source: null });
-    expect(await srv.credentials.forRun()).toBeNull();
-    const withEnv = await startServer(env.db, { anthropicEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-env" } });
-    try {
-      const run = await withEnv.credentials.forRun();
-      expect(run?.source).toBe("env");
-      expect(run?.env).toBeUndefined();
-      expect(await withEnv.credentials.status()).toEqual({ configured: true, source: "env" });
-    } finally {
-      await withEnv.app.close();
-    }
+  it("a project runs with its organization's token only", async () => {
+    // Two organizations: the server administrator chooses; Acme's administrator has only Acme.
+    expect((await admin.post("/api/projects", { key: "x", name: "x" })).status).toBe(400);
+    const inBeta = (await admin.post("/api/projects", { key: "beta-app", name: "Beta app", organizationId: beta })).body.id;
+    const inAcme = await other.post("/api/projects", { key: "acme-app", name: "Acme app" });
+    expect(inAcme.status).toBe(201);
+    expect(inAcme.body.organization_id).toBe(acme);
+    expect((await other.post("/api/projects", { key: "intrusa", name: "x", organizationId: beta })).status).toBe(403);
+    expect((await third.post("/api/projects", { key: "nada", name: "x" })).status).toBe(403);
+
+    const run = (await srv.credentials.forRun(inAcme.body.id))!;
+    expect(run.env).toEqual({ PATH: "/usr/bin", ANTHROPIC_BASE_URL: "http://127.0.0.1:9", CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    expect(await srv.credentials.forRun(inBeta)).toBeNull();
+    expect((await other.get(`/api/projects/${inAcme.body.id}`)).body).toMatchObject({ organization: { id: acme, name: "Acme" }, claude_ready: true });
+    expect((await other.get(`/api/projects/${inBeta}`)).status).toBe(404);
+
+    expect((await other.del(`/api/organizations/${acme}/claude-credential`)).body).toEqual({ configured: false, source: null });
+    expect(await srv.credentials.forRun(inAcme.body.id)).toBeNull();
+    // An organization with projects stays.
+    expect((await admin.del(`/api/organizations/${acme}`)).status).toBe(409);
+  });
+
+  it("the organization's administrator gives access to anyone, saying whether they may act", async () => {
+    const pid = (await admin.get("/api/projects")).body.find((p: { key: string }) => p.key === "acme-app").id;
+    expect((await third.get(`/api/projects/${pid}`)).status).toBe(404);
+    expect((await other.put(`/api/projects/${pid}/members/${thirdId}`, { roles: ["viewer"] })).status).toBe(200);
+    expect((await third.get(`/api/projects/${pid}`)).body.myActions).toEqual(["view"]);
+    expect((await other.put(`/api/projects/${pid}/members/${thirdId}`, { roles: ["manager"] })).status).toBe(200);
+    const acts = (await third.get(`/api/projects/${pid}`)).body.myActions as string[];
+    expect(acts).toEqual(expect.arrayContaining(["run_steps", "approve_release", "confirm_checkpoints", "manage_project", "resume"]));
+    // Acting in the project is not managing who has access to it.
+    expect(acts).not.toContain("manage_people");
+    expect((await third.put(`/api/projects/${pid}/members/${otherId}`, { roles: ["viewer"] })).status).toBe(403);
+    expect((await third.get(`/api/projects/${pid}/people`)).status).toBe(403);
+    // The organization's administrator may do everything there without a role.
+    expect((await other.get(`/api/projects/${pid}`)).body.myActions).toContain("manage_people");
+    // Taking the administrator out takes the access with it.
+    expect((await admin.del(`/api/organizations/${acme}/admins/${otherId}`)).status).toBe(200);
+    expect((await other.get(`/api/projects/${pid}`)).body.myRoles).toEqual(["manager"]);
+    expect((await other.get(`/api/organizations/${acme}/claude-credential`)).status).toBe(404);
   });
 });

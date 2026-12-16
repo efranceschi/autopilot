@@ -5,11 +5,11 @@ import { requireAdmin, requireUser, type AppContext, type SessionUser } from "..
 import { EngineError } from "../lifecycle/engine.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
-import { canAdmin, canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
+import { canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
-const ProjectRoleZ = z.enum(["product_owner", "approver", "developer", "viewer"]);
+const ProjectRoleZ = z.enum(["manager", "product_owner", "approver", "developer", "viewer"]);
 
 export type Req = FastifyRequest & { user: SessionUser };
 
@@ -30,16 +30,27 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
     return null;
   }
   const r = await db.tx(projectId, async (c) => {
-    const p = (await c.query("SELECT id, key, name, description, created_at, archived_at, settings FROM projects WHERE id = $1", [projectId])).rows[0];
+    const p = (
+      await c.query(
+        `SELECT p.id, p.key, p.name, p.description, p.created_at, p.archived_at, p.settings,
+                jsonb_build_object('id', o.id, 'name', o.name) AS organization,
+                EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = o.id AND oa.user_id = $2) AS org_admin,
+                EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.organization_id = o.id) AS claude_ready
+           FROM projects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = $1`,
+        [projectId, req.user.id],
+      )
+    ).rows[0];
     if (!p) return null;
-    const { settings, ...project } = p;
-    return { project, roles: await rolesIn(c, projectId, req.user.id), policy: policyOf(settings) };
+    const { settings, org_admin, ...project } = p;
+    // Server administrators and the organization's administrators may do everything in the project.
+    const admin = req.user.isAdmin || org_admin === true;
+    return { project, admin, roles: await rolesIn(c, projectId, req.user.id), policy: policyOf(settings) };
   });
-  if (!r || !canProject(req.user.isAdmin, r.roles, "view")) {
+  if (!r || !canProject(r.admin, r.roles, "view")) {
     void reply.code(404).send({ error: "projeto não encontrado" });
     return null;
   }
-  if (!canProject(req.user.isAdmin, r.roles, action, r.policy)) {
+  if (!canProject(r.admin, r.roles, action, r.policy)) {
     void reply.code(403).send({ error: "sem permissão" });
     return null;
   }
@@ -76,27 +87,43 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     return projects.map((p) => ({ ...p, agent: byProject.get(p.id) ?? null }));
   });
 
+  /**
+   * Creates a project in an organization the user administers. Without
+   * organizationId it goes to the only one they administer; with several, they choose.
+   */
   app.post(P, async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    if (!canAdmin(req.user.isAdmin, "create_projects")) return reply.code(403).send({ error: "sem permissão" });
     const body = z
       .object({
         key: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "use letras minúsculas, números e hífen"),
         name: z.string().trim().min(1).max(120),
         description: z.string().max(5000).default(""),
+        organizationId: Uuid.optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
+    const orgs = (
+      await db.pool.query<{ id: string }>(
+        "SELECT o.id FROM organizations o WHERE $2 OR EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = o.id AND oa.user_id = $1)",
+        [req.user.id, req.user.isAdmin],
+      )
+    ).rows.map((o) => o.id);
+    if (!orgs.length) {
+      return reply.code(req.user.isAdmin ? 409 : 403).send({ error: req.user.isAdmin ? "crie uma organização antes do primeiro projeto" : "sem permissão" });
+    }
+    const organizationId = body.data.organizationId ?? (orgs.length === 1 ? orgs[0] : undefined);
+    if (!organizationId) return reply.code(400).send({ error: "escolha a organização" });
+    if (!orgs.includes(organizationId)) return reply.code(403).send({ error: "sem permissão" });
     try {
       const id = randomUUID();
       const p = await db.tx(id, async (c) => {
         const row = (
           await c.query(
-            "INSERT INTO projects(id, key, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, key, name, description, created_at",
-            [id, body.data.key, body.data.name, body.data.description, req.user.id],
+            "INSERT INTO projects(id, key, name, description, created_by, organization_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, key, name, description, created_at, organization_id",
+            [id, body.data.key, body.data.name, body.data.description, req.user.id, organizationId],
           )
         ).rows[0];
-        await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'product_owner')", [id, req.user.id]);
+        await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'manager')", [id, req.user.id]);
         await audit(c, id, "project.created", { userId: req.user.id, target: row.id, detail: { key: row.key } });
         return row;
       });
@@ -111,7 +138,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     if (!requireUser(req, reply)) return;
     const r = await access(req, reply, req.params.projectId, "view");
     if (!r) return;
-    return { ...r.project, myRoles: r.roles, myActions: projectActions(req.user.isAdmin, r.roles, r.policy) };
+    return { ...r.project, myRoles: r.roles, myActions: projectActions(r.admin, r.roles, r.policy) };
   });
 
   /** Deletes a project and all its records. The code in the agents' folders stays. */
@@ -149,7 +176,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
    */
   app.get<{ Params: { projectId: string } }>(`${P}/:projectId/people`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    if (!(await access(req, reply, req.params.projectId, "manage_project"))) return;
+    if (!(await access(req, reply, req.params.projectId, "manage_people"))) return;
     return db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
@@ -164,8 +191,8 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
   /** Sets all of a user's roles in the project (empty list removes them). */
   app.put<{ Params: { projectId: string; userId: string } }>(`${P}/:projectId/members/:userId`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    if (!(await access(req, reply, req.params.projectId, "manage_project"))) return;
-    const body = z.object({ roles: z.array(ProjectRoleZ).max(4) }).safeParse(req.body);
+    if (!(await access(req, reply, req.params.projectId, "manage_people"))) return;
+    const body = z.object({ roles: z.array(ProjectRoleZ).max(5) }).safeParse(req.body);
     if (!body.success || !Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
     const ok = await db.tx(req.params.projectId, async (c) => {
       const user = await c.query("SELECT 1 FROM users WHERE id = $1", [req.params.userId]);
@@ -196,7 +223,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
    */
   app.post<{ Params: { projectId: string } }>(`${P}/:projectId/invites`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    if (!(await access(req, reply, req.params.projectId, "manage_project"))) return;
+    if (!(await access(req, reply, req.params.projectId, "manage_people"))) return;
     const body = z
       .object({ email: z.string().trim().toLowerCase().email(), roles: z.array(ProjectRoleZ).min(1).max(4).default(["viewer"]) })
       .safeParse(req.body);

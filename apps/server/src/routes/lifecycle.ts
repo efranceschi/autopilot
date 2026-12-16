@@ -413,7 +413,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     // Only who manages the project may pick the class; others get dev-kit's proposal.
-    if (body.data.class && !canProject(req.user!.isAdmin, r.roles, "manage_project")) return reply.code(403).send({ error: "só o Product Owner escolhe a classe" });
+    if (body.data.class && !canProject(r.admin, r.roles, "manage_project")) return reply.code(403).send({ error: "só quem gerencia o projeto escolhe a classe" });
     let issue: unknown;
     if (!(await run(reply, async () => (issue = await engine.reportIssue(req.params.projectId, req.user!.id, body.data))))) return;
     return reply.code(201).send(issue);

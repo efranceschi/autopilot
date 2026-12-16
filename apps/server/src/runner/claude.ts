@@ -124,7 +124,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const toolNames = new Map<string, string>();
   const credential = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
   if (credential === null) throw new MissingCredentialError();
-  if (credential) ctx.emit("status", `Anthropic credential: ${credential.source === "oauth_token" ? "subscription token (server settings)" : "server environment"}`);
+  if (credential) ctx.emit("status", "Anthropic credential: the organization's subscription token");
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
