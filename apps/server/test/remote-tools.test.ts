@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepContext } from "../src/runner/executor.js";
-import { RunState, remoteTools } from "../src/runner/remote-tools.js";
+import { RunState, commandIntoWorktree, intoWorktree, remoteTools } from "../src/runner/remote-tools.js";
 import { agentBuilt, localMachine } from "./agent.js";
 
 type Raw = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
@@ -157,5 +157,31 @@ describe.skipIf(!agentBuilt())("remote tools", () => {
     expect(m?.[1]?.startsWith(join(ws, ".autopilot", "saidas"))).toBe(true);
     expect((await call("grep", { pattern: "^43210$", path: m![1], output_mode: "content" })).text).toContain("43210:43210");
     expect((await call("bash", { command: "echo curto" })).text).not.toContain("completa na máquina");
+  });
+});
+
+describe("a run in a worktree keeps the person's checkout untouched", () => {
+  const state = new RunState("/p/.autopilot/worktrees/T-001");
+  state.checkout = "/p";
+  it("takes the checkout's paths to the same file in the worktree", () => {
+    expect(intoWorktree(state, "/p/README.md")).toBe("/p/.autopilot/worktrees/T-001/README.md");
+    expect(intoWorktree(state, "/p")).toBe("/p/.autopilot/worktrees/T-001");
+    expect(intoWorktree(state, "/p/.autopilot/worktrees/T-001/a.ts")).toBe("/p/.autopilot/worktrees/T-001/a.ts");
+    expect(intoWorktree(state, "/p/.autopilot/saidas/x.log")).toBe("/p/.autopilot/saidas/x.log");
+    expect(intoWorktree(state, "/pq/a")).toBe("/pq/a");
+    expect(intoWorktree(state, "/etc/hosts")).toBe("/etc/hosts");
+  });
+  it("and in shell commands", () => {
+    const w = "/p/.autopilot/worktrees/T-001";
+    expect(commandIntoWorktree(state, "cd /p && echo x > /p/viagem.service")).toBe(`cd ${w} && echo x > ${w}/viagem.service`);
+    expect(commandIntoWorktree(state, "cat '/p/CLAUDE.md'")).toBe(`cat '${w}/CLAUDE.md'`);
+    expect(commandIntoWorktree(state, `ls ${w}/src`)).toBe(`ls ${w}/src`);
+    expect(commandIntoWorktree(state, "ls /p/.autopilot/saidas")).toBe("ls /p/.autopilot/saidas");
+    expect(commandIntoWorktree(state, "ls /pq /p-x /p.bak")).toBe("ls /pq /p-x /p.bak");
+  });
+  it("does nothing when the run works in the checkout itself", () => {
+    const own = new RunState("/p");
+    expect(intoWorktree(own, "/p/README.md")).toBe("/p/README.md");
+    expect(commandIntoWorktree(own, "cd /p")).toBe("cd /p");
   });
 });

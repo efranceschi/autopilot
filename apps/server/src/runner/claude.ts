@@ -40,7 +40,7 @@ async function projectInstructions(ctx: StepContext, root: string) {
 export function systemPrompt(root: string, platform: string, instructions: string) {
   return [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
-    `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it.`,
+    `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
     "Read a file before you edit or overwrite it. Do not use git to commit, push or change branches unless the task says so.",
     instructions ? `## Project instructions (CLAUDE.md)\n${instructions}` : "",
   ]
@@ -118,6 +118,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   };
   const root = o.cwd ?? ctx.cwd;
   const state = new RunState(root);
+  // A worktree of Auto Pilot inside the person's checkout: their files stay out of reach.
+  if (root !== ctx.cwd && root.startsWith(ctx.cwd + ctx.path.sep)) state.checkout = ctx.cwd;
   const { server } = remoteTools(ctx, state, o.tools);
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */

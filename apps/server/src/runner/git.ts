@@ -171,6 +171,42 @@ export async function dirtyFiles(r: Remote, ws: string) {
   return out ? out.split("\n") : [];
 }
 
+/** The person's checkout as it is now: branch, tracked files changed (with how) and their diff. */
+export async function checkoutChanges(r: Remote, ws: string, max: number) {
+  const branch = await currentBranch(r, ws);
+  const out = await git(r, ws, "diff", "--name-status", "--no-renames", "HEAD");
+  const files = out
+    ? out.split("\n").map((l) => {
+        const [st, ...rest] = l.split("\t");
+        return { path: rest.at(-1)!, status: st!.startsWith("A") ? "added" : st!.startsWith("D") ? "deleted" : "modified" };
+      })
+    : [];
+  return { branch, files, diff: files.length ? await diff(r, ws, "HEAD", max) : "" };
+}
+
+export type CheckoutAction = "commit" | "stash" | "discard";
+
+/**
+ * What a person chose for the uncommitted changes of their checkout, done by
+ * the agent: a commit of the changed tracked files, a stash (git stash list
+ * keeps it) or putting them back as they are in HEAD. `files` is what the
+ * person saw; nothing happens if the checkout changed since.
+ */
+export async function settleCheckout(r: Remote, ws: string, o: { action: CheckoutAction; files: string[]; message: string }) {
+  const now = await dirtyFiles(r, ws);
+  const same = now.length === o.files.length && [...now].sort().every((f, i) => f === [...o.files].sort()[i]);
+  if (!same) throw new GitError("as alterações da pasta mudaram desde que você as abriu");
+  if (!now.length) return;
+  if (o.action === "commit") {
+    await git(r, ws, "add", "-u", "--", ...now);
+    await git(r, ws, "commit", "-q", "-m", o.message, "--", ...now);
+  } else if (o.action === "stash") {
+    await git(r, ws, "stash", "push", "-q", "-m", o.message, "--", ...now);
+  } else {
+    await git(r, ws, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...now);
+  }
+}
+
 export async function ensureBranch(r: Remote, ws: string, branch: string, from: string) {
   if (!(await tryGit(r, ws, "rev-parse", "--verify", "-q", `refs/heads/${branch}`))) await git(r, ws, "branch", branch, from);
 }

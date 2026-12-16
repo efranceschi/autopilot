@@ -49,10 +49,37 @@ export class RunState {
   readonly hashes = new Map<string, string>();
   /** Commands a person approved in this run (risky commands need it on the machine too). */
   readonly approved = new Set<string>();
+  /**
+   * The person's checkout, when the run works in one of Auto Pilot's worktrees
+   * inside it. Claude often learns the checkout's paths (from the project's
+   * documents, CLAUDE.md or a search) and writes there: the files then change
+   * outside any commit and the release cannot be published. Such paths are
+   * taken to the same file in the worktree.
+   */
+  checkout?: string;
   constructor(
     readonly root: string,
     public shellCwd: string = root,
   ) {}
+}
+
+/** A path inside the person's checkout (outside .autopilot/) → the same path in the run's worktree; others unchanged. */
+export function intoWorktree(state: RunState, p: string, sep = "/") {
+  const co = state.checkout;
+  if (!co || state.root === co) return p;
+  if (p !== co && !p.startsWith(co + sep)) return p;
+  const own = co + sep + ".autopilot";
+  if (p === own || p.startsWith(own + sep)) return p;
+  return state.root + p.slice(co.length);
+}
+
+/** The same for every mention of the checkout's folder in a shell command. */
+export function commandIntoWorktree(state: RunState, command: string) {
+  const co = state.checkout;
+  if (!co || state.root === co || !command.includes(co)) return command;
+  const esc = co.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // The folder itself, or a path under it other than .autopilot/, ending where a path ends.
+  return command.replace(new RegExp(`${esc}(?![\\w.-])(?!/\\.autopilot(?:[/\\s'"\`;|&)]|$))`, "g"), state.root);
 }
 
 function numbered(content: string, firstLine: number) {
@@ -64,7 +91,8 @@ function numbered(content: string, firstLine: number) {
 
 /** Builds the tools for one run. `names` are Claude Code names (Read, Bash...). */
 export function remoteTools(ctx: StepContext, state: RunState, names: string[]) {
-  const abs = (p: string | undefined) => (p ? (ctx.path.isAbsolute(p) ? ctx.path.normalize(p) : ctx.path.join(state.root, p)) : state.root);
+  const abs = (p: string | undefined) =>
+    p ? intoWorktree(state, ctx.path.isAbsolute(p) ? ctx.path.normalize(p) : ctx.path.join(state.root, p), ctx.path.sep) : state.root;
   const guard = async <T>(fn: () => Promise<T>) => {
     try {
       return await fn();
@@ -181,7 +209,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
           const r = await m.call(
             "exec",
             {
-              command: a.command,
+              command: commandIntoWorktree(state, a.command),
               cwd: state.shellCwd,
               // git works in the project even when its folder belongs to another user.
               env: trustFolder(state.root),
@@ -199,7 +227,8 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
             },
           );
           if (r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Leia a saída com bash_output.`);
-          if (r.cwd) state.shellCwd = r.cwd;
+          // A `cd` into the checkout carries on in the worktree.
+          if (r.cwd) state.shellCwd = intoWorktree(state, r.cwd, ctx.path.sep);
           const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean);
           const full = r.fullOutput ? `\n(saída longa cortada no meio; completa na máquina em ${r.fullOutput}: use grep, ou read com offset)` : "";
           const tail = full + (r.timedOut ? `\n(tempo esgotado após ${a.timeout ?? 120_000} ms)` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");

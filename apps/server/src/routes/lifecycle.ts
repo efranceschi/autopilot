@@ -13,7 +13,7 @@ import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, withLock } from "../runner/git.js";
+import { checkoutChanges, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 
@@ -337,7 +337,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
             tasks.length ? `Blocked tasks:\n${tasks.map((t) => `- ${t.key} ${t.title}: ${t.blocked_reason ?? "?"}`).join("\n")}` : "",
             failed ? `Last failed step (${failed.type}): ${failed.error ?? "?"}` : "",
             tail.length ? `Its last log lines:\n${tail.map((e) => `[${e.kind}] ${String(e.text).slice(0, 600)}`).join("\n")}` : "",
-            `Options on the screen: "Continuar" (try again from where it stopped, after fixing the cause), per task "Tentar de novo" with a note, "Já fiz à mão", "Pular", and "Resolver conflito" when tasks conflict.`,
+            `Options on the screen: "Continuar" (try again from where it stopped, after fixing the cause), per task "Tentar de novo" with a note, "Já fiz à mão", "Pular", "Resolver conflito" when tasks conflict, and "Resolver alterações" when the project's folder has uncommitted changes (see them, then keep them aside with git stash, commit them, or discard them; the release then goes on by itself).`,
           ]
             .filter(Boolean)
             .join("\n\n"),
@@ -549,6 +549,48 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
     }
     if (!(await run(reply, () => engine.taskAction(req.params.projectId, key, req.user!.id, { action: "resolved", merge: { ...merge, diff: merge.patch } })))) return;
     return { ok: true };
+  });
+
+  /** Uncommitted changes in the project's folder (they block publishing a release), read live from its agent. */
+  app.get<Params>(`${P}/checkout`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    try {
+      return await checkoutChanges(remote, remote.cwd, MAX_DIFF);
+    } catch (e) {
+      if (e instanceof GitError) return reply.code(409).send({ error: e.message });
+      throw e;
+    }
+  });
+
+  /** A person's choice for those changes, done by the agent: commit, stash or discard. Then the project goes on. */
+  app.post<Params>(`${P}/checkout`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const path = z.string().min(1).max(4096).refine((p) => !p.split("/").includes("..") && !p.startsWith("/") && !p.startsWith("-"));
+    const body = z
+      .object({ action: z.enum(["commit", "stash", "discard"]), files: z.array(path).min(1).max(5000), message: z.string().trim().max(500).optional() })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(120_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    const who = req.user!.name || req.user!.email;
+    const message =
+      body.data.message || (body.data.action === "commit" ? `Alterações da pasta do projeto (salvas por ${who} no Auto Pilot)` : `Auto Pilot: guardado por ${who} antes de continuar`);
+    try {
+      await withLock(remote, remote.cwd, () => settleCheckout(remote, remote.cwd, { action: body.data.action, files: body.data.files, message }));
+    } catch (e) {
+      if (e instanceof GitError) return reply.code(409).send({ error: `Não deu: ${e.message}. Abra as alterações de novo.` });
+      throw e;
+    }
+    await db.tx(req.params.projectId, (c) =>
+      audit(c, req.params.projectId, "checkout.settled", { userId: req.user!.id, target: req.params.projectId, detail: { action: body.data.action, files: body.data.files.slice(0, 50) } }),
+    );
+    const blocked = await db.tx(req.params.projectId, async (c) => (await c.query("SELECT engine FROM projects WHERE id = $1", [req.params.projectId])).rows[0]?.engine === "blocked");
+    if (blocked && !(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
+    return { ok: true, resumed: blocked };
   });
 
   /** A person edits a document by hand (a new version). */

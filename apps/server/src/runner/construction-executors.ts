@@ -59,12 +59,13 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     const ws = ctx.cwd;
     const { task } = input;
     const branch = `task/${task.key}`;
-    const { dir, base, start } = await withLock(ctx, ws, async () => {
+    const { dir, base, start, dirtyBefore } = await withLock(ctx, ws, async () => {
       const base = await ensureRepo(ctx, ws, input.baseBranch);
       await commitDocs(ctx, ws, base, "Documentos do projeto (Auto Pilot)");
       await ensureBranch(ctx, ws, input.releaseBranch, base);
       const start = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
-      return { dir: await addWorktree(ctx, ws, task.key, input.releaseBranch, branch), base, start };
+      const dirtyBefore = new Set(await dirtyFiles(ctx, ws));
+      return { dir: await addWorktree(ctx, ws, task.key, input.releaseBranch, branch), base, start, dirtyBefore };
     });
     try {
       const prompt = [
@@ -91,6 +92,9 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         allowBash: true,
       });
       const out = r.output as z.infer<typeof ImplementClaudeOutput>;
+      // The task works in its worktree; a change that still reached the person's checkout would block the release later.
+      const escaped = (await dirtyFiles(ctx, ws).catch(() => [])).filter((f) => !dirtyBefore.has(f));
+      if (escaped.length) ctx.emit("log", `aviso: a pasta do projeto ganhou alterações fora de commit durante ${task.key}: ${escaped.slice(0, 10).join(", ")}`);
       const commit = await withLock(ctx, ws, async () => {
         await commitWorktree(ctx, dir, `${task.key}: ${task.title}`);
         // The task's own changes, from where it started: what a person reviews.
@@ -214,7 +218,7 @@ export const finalizeExecutor: Executor = async (ctx) => {
       const dirty = await dirtyFiles(ctx, ws);
       if (dirty.length) {
         throw new Error(
-          `A pasta do projeto tem alterações não salvas em ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? "…" : ""}. Faça commit ou guarde-as (git stash) e continue.`,
+          `A pasta do projeto tem alterações não salvas em ${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? "…" : ""}. Em "Resolver alterações", guarde, salve num commit ou descarte e continue.`,
         );
       }
       await git(ctx, ws, "merge", "--no-ff", "-q", "-m", message, input.releaseBranch);

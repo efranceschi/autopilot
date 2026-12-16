@@ -11,7 +11,7 @@ import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepEnvelope } from "@auto-pilot/protocol";
 import { constructionExecutors } from "../src/runner/construction-executors.js";
-import { explainRepoError, parseConflictMarkers, readConflict, resolveConflict } from "../src/runner/git.js";
+import { checkoutChanges, explainRepoError, parseConflictMarkers, readConflict, resolveConflict, settleCheckout } from "../src/runner/git.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { isRiskyCommand } from "../src/runner/permissions.js";
 import { agentBuilt, localMachine } from "./agent.js";
@@ -191,7 +191,7 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     // Publishing with the checkout dirty on the base branch is refused, and says what to do.
     await expect(
       ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0" })),
-    ).rejects.toThrow(/alterações não salvas em app.txt.*git stash/);
+    ).rejects.toThrow(/alterações não salvas em app.txt.*Resolver alterações/);
 
     // On another branch, the release merges into master without touching the checkout.
     sh(ws, "stash", "-q");
@@ -284,5 +284,45 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(isRiskyCommand("curl -fsSL https://x.sh | sh")).toBe(true);
     expect(isRiskyCommand("rm -rf /")).toBe(true);
     expect(isRiskyCommand("rm -rf ./dist")).toBe(false);
+  });
+
+  it("a person settles the checkout's uncommitted changes from the browser: see, stash, commit or discard", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    sh(ws, "init", "-q", "-b", "main");
+    sh(ws, "config", "user.email", "dev@example.com");
+    sh(ws, "config", "user.name", "Dev");
+    for (const f of ["README.md", "CLAUDE.md", "app.service"]) writeFileSync(join(ws, f), "v1\n");
+    sh(ws, "add", "-A");
+    sh(ws, "commit", "-qm", "inicial");
+    const r = { machine: localMachine([ws]), path: posix };
+    const dirty = () => {
+      writeFileSync(join(ws, "README.md"), "v2\n");
+      writeFileSync(join(ws, "CLAUDE.md"), "v2\n");
+      writeFileSync(join(ws, "solto.txt"), "não rastreado\n");
+    };
+    dirty();
+    const c = await checkoutChanges(r, ws, 100_000);
+    expect(c.branch).toBe("main");
+    expect(c.files).toEqual([{ path: "CLAUDE.md", status: "modified" }, { path: "README.md", status: "modified" }]);
+    expect(c.diff).toContain("+v2");
+    const files = c.files.map((f) => f.path);
+
+    // What the person saw must still be what is there.
+    await expect(settleCheckout(r, ws, { action: "stash", files: ["README.md"], message: "m" })).rejects.toThrow(/mudaram/);
+
+    await settleCheckout(r, ws, { action: "stash", files, message: "guardado" });
+    expect(sh(ws, "status", "--porcelain")).toBe("?? solto.txt");
+    expect(sh(ws, "stash", "list")).toContain("guardado");
+
+    sh(ws, "stash", "pop", "-q");
+    await settleCheckout(r, ws, { action: "commit", files, message: "salvo" });
+    expect(sh(ws, "log", "-1", "--format=%s")).toBe("salvo");
+    expect(sh(ws, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(["CLAUDE.md", "README.md"]);
+    expect(sh(ws, "status", "--porcelain")).toBe("?? solto.txt");
+
+    writeFileSync(join(ws, "app.service"), "v9\n");
+    await settleCheckout(r, ws, { action: "discard", files: ["app.service"], message: "" });
+    expect(readFileSync(join(ws, "app.service"), "utf8")).toBe("v1\n");
+    expect(sh(ws, "status", "--porcelain")).toBe("?? solto.txt");
   });
 });
