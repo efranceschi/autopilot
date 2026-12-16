@@ -9,6 +9,7 @@
  * The server decides every git command; none of them pushes or rewrites history.
  */
 import type { posix } from "node:path";
+import { MAX_DIFF } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
 
 export class GitError extends Error {}
@@ -227,4 +228,155 @@ export async function changedFiles(r: Remote, cwd: string, from: string, to = "H
 export async function diff(r: Remote, cwd: string, range: string, max: number) {
   const out = await git(r, cwd, "diff", "--no-color", "--no-ext-diff", "-M", range);
   return out.length > max ? `${out.slice(0, max)}\n\n[… diff cortado: ${out.length - max} caracteres a mais]` : out;
+}
+
+// ── Conflicts a person resolves in the web UI ──
+
+/** One side of a conflicting stretch, as lines. `base` is the code both sides started from (null when unknown). */
+export type ConflictSegment = { same: string[] } | { ours: string[]; base: string[] | null; theirs: string[] };
+
+/**
+ * A file in conflict. "content": both sides changed the same lines of a text
+ * file (segments to choose from); "file": the choice is the whole file (one
+ * side deleted it, it is binary or too big to show).
+ */
+export interface ConflictFile {
+  path: string;
+  kind: "content" | "file";
+  ours: boolean;
+  theirs: boolean;
+  segments?: ConflictSegment[];
+}
+
+export interface Conflict {
+  target: string;
+  source: string;
+  files: ConflictFile[];
+}
+
+/** A choice for one file: its final text, or one side as it is (that side may have deleted it). */
+export type ConflictChoice = { path: string; content: string } | { path: string; take: "ours" | "theirs" };
+
+const MAX_CONFLICT_FILE = 300_000;
+const MAX_CONFLICT_FILES = 40;
+
+async function gitRaw(r: Remote, cwd: string, ...args: string[]) {
+  return r.machine.call(
+    "exec",
+    { argv: ["git", ...args], cwd, env: trustFolder(cwd), timeoutMs: 5 * 60 * 1000, maxOutput: 10_000_000 },
+    { signal: r.signal },
+  );
+}
+
+/** Splits text with diff3 conflict markers into what both sides share and what they disagree on. */
+export function parseConflictMarkers(text: string): ConflictSegment[] | null {
+  const out: ConflictSegment[] = [];
+  let same: string[] = [];
+  let cur: { ours: string[]; base: string[] | null; theirs: string[] } | null = null;
+  let part: "ours" | "base" | "theirs" = "ours";
+  for (const line of text.split("\n")) {
+    if (!cur && line.startsWith("<<<<<<< ")) {
+      if (same.length) out.push({ same });
+      same = [];
+      cur = { ours: [], base: null, theirs: [] };
+      part = "ours";
+    } else if (cur && part === "ours" && line.startsWith("||||||| ")) {
+      cur.base = [];
+      part = "base";
+    } else if (cur && part !== "theirs" && line === "=======") {
+      part = "theirs";
+    } else if (cur && part === "theirs" && line.startsWith(">>>>>>> ")) {
+      out.push(cur);
+      cur = null;
+    } else if (cur) {
+      (part === "base" ? cur.base! : cur[part]).push(line);
+    } else same.push(line);
+  }
+  if (cur) return null; // unbalanced markers: not something to choose from line by line
+  if (same.length) out.push({ same });
+  return out.some((s) => !("same" in s)) ? out : null;
+}
+
+/**
+ * What conflicts when `source` is merged into `target`, read without touching
+ * any checkout. No files: the merge has no conflict (anymore).
+ */
+export async function readConflict(r: Remote, ws: string, target: string, source: string): Promise<Conflict> {
+  const t = await head(r, ws, `refs/heads/${target}`);
+  const s = await head(r, ws, `refs/heads/${source}`);
+  const res = await gitRaw(r, ws, "-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "-z", t, s);
+  if (res.code === 0) return { target: t, source: s, files: [] };
+  if (res.code !== 1) throw new GitError(`git merge-tree: ${(res.stderr || res.stdout).trim().slice(0, 500)}`);
+  const parts = res.stdout.split("\0");
+  const tree = parts[0]!;
+  const stages = new Map<string, Set<number>>();
+  for (const entry of parts.slice(1)) {
+    if (!entry) break; // the file list ends with an empty entry; messages follow
+    const m = entry.match(/^\d{6} [0-9a-f]+ ([123])\t([\s\S]+)$/);
+    if (!m) continue;
+    if (!stages.has(m[2]!)) stages.set(m[2]!, new Set());
+    stages.get(m[2]!)!.add(Number(m[1]));
+  }
+  const files: ConflictFile[] = [];
+  for (const [path, st] of [...stages].slice(0, MAX_CONFLICT_FILES)) {
+    const f: ConflictFile = { path, kind: "file", ours: st.has(2), theirs: st.has(3) };
+    if (f.ours && f.theirs) {
+      const blob = await gitRaw(r, ws, "cat-file", "-p", `${tree}:${path}`);
+      const text = blob.code === 0 ? blob.stdout : "";
+      if (text && text.length <= MAX_CONFLICT_FILE && !text.includes("\0")) {
+        const segments = parseConflictMarkers(text);
+        if (segments) Object.assign(f, { kind: "content", segments });
+      }
+    }
+    files.push(f);
+  }
+  return { target: t, source: s, files };
+}
+
+/**
+ * Merges `source` into `target` with a person's choices for the files in
+ * conflict, in a worktree of Auto Pilot's own (the person's checkout is never
+ * touched). Refuses when either branch moved since the conflict was read.
+ * Returns the merge commit and what the source branch itself changed.
+ */
+export async function resolveConflict(
+  r: Remote,
+  ws: string,
+  o: { target: string; source: string; expect: { target: string; source: string }; choices: ConflictChoice[]; message: string; name: string },
+) {
+  return withLock(r, ws, async () => {
+    const t = await head(r, ws, `refs/heads/${o.target}`);
+    const s = await head(r, ws, `refs/heads/${o.source}`);
+    if (t !== o.expect.target || s !== o.expect.source) throw new GitError("o código mudou desde que o conflito foi aberto");
+    const dir = await addWorktree(r, ws, o.name, t);
+    try {
+      await gitRaw(r, dir, "merge", "--no-ff", "--no-commit", "-q", s);
+      const listed = await git(r, dir, "diff", "--name-only", "-z", "--diff-filter=U");
+      const unmerged = new Set(listed ? listed.split("\0").filter(Boolean) : []);
+      const chosen = new Map(o.choices.map((c) => [c.path, c]));
+      const missing = [...unmerged].filter((p) => !chosen.has(p));
+      if (missing.length) throw new GitError(`faltou escolher o que fica em ${missing.slice(0, 3).join(", ")}`);
+      for (const [path, c] of chosen) {
+        if (!unmerged.has(path)) throw new GitError(`${path} não está em conflito`);
+        if ("content" in c) {
+          await r.machine.call("write_file", { path: r.path.join(dir, path), content: c.content });
+          await git(r, dir, "add", "--", path);
+          continue;
+        }
+        const st = await git(r, dir, "ls-files", "-u", "--", path);
+        const has = st.split("\n").some((l) => l.split("\t")[0]!.endsWith(c.take === "ours" ? " 2" : " 3"));
+        if (has) {
+          await git(r, dir, "checkout", `--${c.take}`, "--", path);
+          await git(r, dir, "add", "--", path);
+        } else await git(r, dir, "rm", "-q", "--", path);
+      }
+      await git(r, dir, "commit", "-q", "--no-verify", "-m", o.message);
+      const merged = await head(r, dir);
+      await git(r, ws, "update-ref", `refs/heads/${o.target}`, merged, t);
+      const names = await git(r, ws, "diff", "--name-only", `${t}...${s}`);
+      return { commit: merged, files: names ? names.split("\n") : [], patch: await diff(r, ws, `${t}...${s}`, MAX_DIFF) };
+    } finally {
+      await removeWorktree(r, ws, r.path.join(ws, ".autopilot", "worktrees", o.name));
+    }
+  });
 }
