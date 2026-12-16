@@ -250,5 +250,36 @@ const RISKY_COMMANDS = [
   /\bdd\s+if=/,
 ];
 export function isRiskyCommand(cmd: string) {
-  return RISKY_COMMANDS.some((r) => r.test(cmd));
+  const code = withoutWrittenText(cmd);
+  return RISKY_COMMANDS.some((r) => r.test(code));
+}
+
+/** `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file. */
+const WRITE_HEREDOC = /\b(?:cat|tee)\b[^<|]*<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))([^\n]*)$/;
+
+/**
+ * The command without the text it only writes to files: the body of a heredoc
+ * fed to cat or tee. That text is a document ("run `git push` to publish"),
+ * not something the shell runs, so it must not make the command look risky.
+ * A body the shell expands ($(…) or `…` with an unquoted delimiter) is kept,
+ * and so is one whose output is piped onwards. Same rule as the machine's.
+ */
+export function withoutWrittenText(cmd: string) {
+  const lines = cmd.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    out.push(line);
+    const m = WRITE_HEREDOC.exec(line);
+    if (!m || m[4]!.includes("|")) continue;
+    const delim = m[1] ?? m[2] ?? m[3]!;
+    const end = lines.findIndex((l, j) => j > i && l.trim() === delim);
+    if (end < 0) continue;
+    const body = lines.slice(i + 1, end);
+    const literal = m[3] === undefined || !body.some((l) => l.includes("$(") || l.includes("`"));
+    if (!literal) continue;
+    out.push(lines[end]!);
+    i = end;
+  }
+  return out.join("\n");
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 const ProtocolVersion = 2
@@ -503,10 +504,72 @@ var riskyCommands = []*regexp.Regexp{
 
 // IsRiskyCommand reports whether a command needs a person's approval.
 func IsRiskyCommand(cmd string) bool {
+	code := withoutWrittenText(cmd)
 	for _, r := range riskyCommands {
-		if r.MatchString(cmd) {
+		if r.MatchString(code) {
 			return true
 		}
 	}
 	return false
+}
+
+// `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file.
+var writeHeredoc = regexp.MustCompile(`\b(?:cat|tee)\b[^<|]*<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))([^\n]*)$`)
+
+// withoutWrittenText drops the text a command only writes to files: the body
+// of a heredoc fed to cat or tee. That text is a document, not something the
+// shell runs. A body the shell expands ($(…) or backticks with an unquoted
+// delimiter) is kept, and so is one piped onwards. Same rule as the server's.
+func withoutWrittenText(cmd string) string {
+	lines := strings.Split(cmd, "\n")
+	out := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		out = append(out, line)
+		m := writeHeredoc.FindStringSubmatchIndex(line)
+		if m == nil {
+			continue
+		}
+		group := func(n int) (string, bool) {
+			if m[2*n] < 0 {
+				return "", false
+			}
+			return line[m[2*n]:m[2*n+1]], true
+		}
+		if rest, _ := group(4); strings.Contains(rest, "|") {
+			continue
+		}
+		delim, quoted := group(1)
+		if !quoted {
+			delim, quoted = group(2)
+		}
+		if !quoted {
+			delim, _ = group(3)
+		}
+		end := -1
+		for j := i + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) == delim {
+				end = j
+				break
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		if !quoted {
+			expands := false
+			for _, l := range lines[i+1 : end] {
+				if strings.Contains(l, "$(") || strings.Contains(l, "`") {
+					expands = true
+					break
+				}
+			}
+			if expands {
+				continue
+			}
+		}
+		out = append(out, lines[end])
+		i = end
+	}
+	return strings.Join(out, "\n")
 }
