@@ -9,4 +9,5 @@ Pedido do dono do produto: a interface mostra só o que a pessoa precisa para de
 - **Nada de dados crus.** Não mostre caminhos, listas de arquivos, ids, hashes ou saídas de ferramentas na interface, a não ser em telas de diagnóstico (Atividade, detalhes de um passo).
 - **Dicas só quando evitam um erro.** Um campo leva dica (hint) apenas se, sem ela, a pessoa provavelmente preencheria errado.
 - **O caso comum não pede nada.** Se o sistema consegue decidir sozinho (por exemplo, detectar que a pasta tem código), ele decide e só pergunta quando há uma escolha real.
+- **Modais largas.** Melhor sobrar espaço do que faltar: confirmações usam `.dialog` (600px), detalhes com texto ou blocos de código usam `.dialog-wide` (920px), conteúdo longo como diffs usa `.dialog-xl`. Nunca deixe um bloco de código quebrar em colunas estreitas.
 - **Na dúvida, tire.** Antes de entregar uma tela, releia cada frase e remova o que a pessoa não sentiria falta.
