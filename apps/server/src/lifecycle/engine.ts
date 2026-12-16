@@ -16,6 +16,7 @@ import {
 import type { z } from "zod";
 import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
+import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
 import {
@@ -43,6 +44,7 @@ interface ProjectRow {
   phase: string;
   quality_preset: Preset;
   presence: "supervised" | "unattended";
+  autonomy: number;
   language: string;
   idea: string | null;
   start_mode: "idea" | "existing" | "operate" | null;
@@ -125,21 +127,21 @@ export class Engine {
   async start(
     projectId: string,
     userId: string,
-    opts: { idea: string; presence: ProjectRow["presence"]; preset: Preset; language: string; mode?: "idea" | "existing" | "operate" },
+    opts: { idea: string; autonomy: Autonomy; preset: Preset; language: string; mode?: "idea" | "existing" | "operate" },
   ) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine !== "idle") throw new EngineError("o ciclo de vida deste projeto já começou");
       await c.query(
-        `UPDATE projects SET idea = $2, presence = $3, quality_preset = $4, language = $5, start_mode = $6, engine = 'running',
+        `UPDATE projects SET idea = $2, presence = $7, autonomy = $3, quality_preset = $4, language = $5, start_mode = $6, engine = 'running',
                 engine_note = NULL, phase = 'conception', lifecycle_started_at = now() WHERE id = $1`,
-        [projectId, opts.idea, opts.presence, opts.preset, opts.language, opts.mode ?? null],
+        [projectId, opts.idea, opts.autonomy, opts.preset, opts.language, opts.mode ?? null, presenceOf(opts.autonomy)],
       );
       let seq = 0;
       for (const s of STAGES) {
         await c.query("INSERT INTO project_stages(project_id, stage, seq) VALUES ($1,$2,$3)", [projectId, s.key, seq++]);
       }
-      await audit(c, projectId, "lifecycle.started", { userId, target: projectId, detail: { presence: opts.presence, preset: opts.preset, mode: opts.mode ?? null } });
+      await audit(c, projectId, "lifecycle.started", { userId, target: projectId, detail: { autonomy: opts.autonomy, preset: opts.preset, mode: opts.mode ?? null } });
     });
     return this.advance(projectId);
   }
@@ -307,7 +309,7 @@ export class Engine {
     const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
     if (queued && p.engine === "done") {
       // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
-      if (p.presence === "unattended") await c.query("UPDATE projects SET engine = 'running' WHERE id = $1", [p.id]);
+      if (autonomyPolicy(p.autonomy).maintenance) await c.query("UPDATE projects SET engine = 'running' WHERE id = $1", [p.id]);
       else {
         const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
         await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} issue(s) na fila: abra uma release de manutenção.`]);
@@ -444,7 +446,7 @@ export class Engine {
 
   /** Starts work for a pending stage. Returns a step id to dispatch, "continue" or "blocked". */
   private async act(c: Client, p: ProjectRow, stage: Stage, row: StageRow): Promise<string | "continue" | "blocked"> {
-    const common = { language: p.language, autoAnswer: p.presence === "unattended" };
+    const common = { language: p.language, autoAnswer: autonomyPolicy(p.autonomy).interview };
     if (stage.kind === "produce") {
       const previous = await latestDoc(c, p.id, stage.doc);
       if (stage.doc === "brief") {
@@ -511,7 +513,7 @@ export class Engine {
     ]
       .filter(Boolean)
       .join("\n\n");
-    if (p.presence === "unattended") {
+    if (autonomyPolicy(p.autonomy).documents) {
       await openCheckpoint(c, p.id, stage.key, "confirm", text, { decision: "approve", note: "aprovado pela política (modo autônomo)" });
       await this.applyDecision(c, p.id, stage.key, "confirm", "approve");
       return "continue";
@@ -648,7 +650,7 @@ export class Engine {
         }
         await setStage(c, projectId, stage.key, { status: "waiting", round, data: { ...row.data, revise, findings } });
         const text = `${stage.label}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${result.reasons.join("\n")}`;
-        if (p.presence === "unattended") {
+        if (autonomyPolicy(p.autonomy).documents) {
           const critical = findings.some((f) => f.severity === "critical");
           const decision = critical ? "stop" : "accept";
           await openCheckpoint(c, projectId, stage.key, "rounds_exhausted", text, { decision, note: "decidido pela política (modo autônomo)" });
@@ -707,7 +709,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 async function lockProject(c: Client, projectId: string): Promise<ProjectRow> {
   const p = (
     await c.query(
-      "SELECT id, key, phase, quality_preset, presence, language, idea, start_mode, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT id, key, phase, quality_preset, presence, autonomy, language, idea, start_mode, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
       [projectId],
     )
   ).rows[0];

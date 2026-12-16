@@ -13,6 +13,7 @@ import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, ReleaseRevie
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
+import { autonomyPolicy } from "./autonomy.js";
 import { MAX_REVIEW_ROUNDS } from "./flow.js";
 import { CUTOFFS, DIMENSION_MIN, scoreReview, type Preset } from "./scoring.js";
 
@@ -21,7 +22,7 @@ export const MAX_FIX_ROUNDS = MAX_REVIEW_ROUNDS;
 
 export interface ConstructionProject {
   id: string;
-  presence: "supervised" | "unattended";
+  autonomy: number;
   quality_preset: Preset;
   language: string;
   settings: ProjectSettings;
@@ -66,7 +67,7 @@ export class Construction {
     if (!release) {
       // Queued maintenance work: unattended projects open the maintenance release themselves.
       const queued = await queuedIssues(c, p.id);
-      if (queued.length && p.presence === "unattended") {
+      if (queued.length && autonomyPolicy(p.autonomy).maintenance) {
         await this.openMaintenance(c, p.id, null);
         return { dispatch: [], stop: false };
       }
@@ -150,14 +151,23 @@ export class Construction {
       (await c.query("SELECT key FROM tasks WHERE project_id = $1 AND status IN ('done', 'skipped')", [p.id])).rows.map((r) => r.key as string),
     );
     const running = tasks.filter((t) => t.status === "doing").length;
-    const slots = Math.max(0, Math.min(6, p.settings.parallel ?? 2) - running);
+    // A task waiting for a person (a risky command to authorize, a question) holds no place:
+    // the tasks that do not depend on it go on meanwhile.
+    const paused = (
+      await c.query(
+        `SELECT count(DISTINCT stage_meta->>'taskId')::int AS n FROM steps
+          WHERE project_id = $1 AND stage = 'implement' AND state = 'waiting' AND stage_meta->>'taskId' = ANY($2)`,
+        [p.id, tasks.filter((t) => t.status === "doing").map((t) => String(t.id))],
+      )
+    ).rows[0].n as number;
+    const slots = Math.max(0, Math.min(6, p.settings.parallel ?? 2) - (running - paused));
     const runnable = tasks.filter((t) => t.status === "todo" && (t.depends_on as string[]).every((k) => doneKeys.has(k))).slice(0, slots);
     const dispatch: string[] = [];
     const sources = runnable.length ? await this.host.sources(c, p.id) : [];
     for (const t of runnable) {
       const input = {
         language: p.language,
-        autoAnswer: p.presence === "unattended",
+        autoAnswer: autonomyPolicy(p.autonomy).taskQuestions,
         ...baseOf(p),
         releaseBranch: branch,
         milestone,
@@ -221,7 +231,15 @@ export class Construction {
         await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3, pr = coalesce($4::jsonb, pr) WHERE id = $1", [
           s.stage_meta.releaseId, o.version, o.review_markdown, o.pr ? JSON.stringify(o.pr) : null,
         ]);
-        await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", `**Release R${r.seq}** · versão ${o.version}\n\n${o.summary}`);
+        const summary = `**Release R${r.seq}** · versão ${o.version}\n\n${o.summary}`;
+        // Highest autonomy: a release whose milestones all passed their gates (none accepted with findings) is approved by the policy.
+        const forced = (await c.query("SELECT 1 FROM milestones WHERE release_id = $1 AND forced LIMIT 1", [s.stage_meta.releaseId])).rowCount;
+        if (autonomyPolicy(p.autonomy).releases && !forced) {
+          await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", summary, { decision: "approve", note: "aprovada pela política (autonomia máxima)" });
+          await this.decide(c, p, `release:${s.stage_meta.releaseId}`, "approve");
+          return true;
+        }
+        await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", summary);
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${r.seq}`);
         return true;
       }
@@ -571,7 +589,7 @@ export class Construction {
       !findings.some((f) => f.severity === "critical" || f.severity === "high") &&
       floor.length === 0 &&
       (result.scores.security ?? 100) >= (DIMENSION_MIN.security ?? 90);
-    if (p.presence === "unattended" && safe) {
+    if (autonomyPolicy(p.autonomy).gateRounds && safe) {
       await this.host.openCheckpoint(c, p.id, `gate:${msId}`, "rounds_exhausted", text, { decision: "accept", note: "decidido pela política (modo autônomo)" });
       await this.decide(c, p, `gate:${msId}`, "accept");
       return true;

@@ -1,4 +1,5 @@
 import type { FastifyReply } from "fastify";
+import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { z } from "zod";
 import { DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { requireUser, type AppContext } from "../app.js";
@@ -56,7 +57,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     return db.tx(req.params.projectId, async (c) => {
       const p = (
         await c.query(
-          `SELECT id, key, name, phase, engine, engine_note, presence, quality_preset, language, idea, start_mode, lifecycle_started_at, settings
+          `SELECT id, key, name, phase, engine, engine_note, presence, autonomy, quality_preset, language, idea, start_mode, lifecycle_started_at, settings
              FROM projects WHERE id = $1`,
           [projectId],
         )
@@ -243,7 +244,9 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
         // operate: maintenance only (issues and hotfixes on existing code, no PRD or plan).
         mode: z.enum(["idea", "existing", "operate"]).optional(),
         idea: z.string().trim().max(20_000).default(""),
-        presence: z.enum(["supervised", "unattended"]).default("supervised"),
+        // How much the project decides by itself, 1 to 4; the older two-way presence still works.
+        autonomy: z.number().int().min(AUTONOMY_MIN).max(AUTONOMY_MAX).optional(),
+        presence: z.enum(["supervised", "unattended"]).optional(),
         preset: z.enum(["prototype", "standard", "premium"]).default("standard"),
         language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default("pt-BR"),
       })
@@ -252,7 +255,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
     if (!body.success || (body.data.mode !== "existing" && body.data.mode !== "operate" && body.data.idea.length < 10)) {
       return reply.code(400).send({ error: "descreva a ideia com pelo menos 10 caracteres" });
     }
-    const data = { ...body.data, idea: body.data.idea || (body.data.mode === "operate" ? OPERATE : TAKE_OVER) };
+    const { presence, autonomy, ...fields } = body.data;
+    const data = { ...fields, autonomy: (autonomy ?? autonomyFromPresence(presence)) as Autonomy, idea: body.data.idea || (body.data.mode === "operate" ? OPERATE : TAKE_OVER) };
     const problem = await prepareFolder(req.params.projectId);
     if (problem) return reply.code(409).send({ error: problem });
     if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
@@ -271,7 +275,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
         // The branch releases come from and merge into (learned from the repository when not set).
         // Spending limit for the project (0: none); past it no new step starts.
         budget: z.object({ limitUsd: z.number().min(0).max(1_000_000) }).optional(),
-        // Supervised stops at confirmations and questions; unattended decides by the recommendation.
+        // How much the project decides by itself (1 to 4); presence is the older two-way form.
+        autonomy: z.number().int().min(AUTONOMY_MIN).max(AUTONOMY_MAX).optional(),
         presence: z.enum(["supervised", "unattended"]).optional(),
         // On call: developers may also authorize risky commands and unblock the project.
         oncall: z.boolean().optional(),
@@ -281,9 +286,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const { presence, ...rest } = body.data;
+    const { presence, autonomy, ...rest } = body.data;
+    const level = autonomy ?? (presence ? autonomyFromPresence(presence) : undefined);
     const settings = await db.tx(req.params.projectId, async (c) => {
-      if (presence) await c.query("UPDATE projects SET presence = $2 WHERE id = $1", [req.params.projectId, presence]);
+      if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
       const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
         req.params.projectId,
         JSON.stringify(rest),

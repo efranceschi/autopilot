@@ -46,6 +46,8 @@ export type StepFinalHook = (projectId: string, stepId: string) => void;
 export interface RelayOptions {
   heartbeatSec?: number;
   onFinal?: StepFinalHook;
+  /** Called once a step started waiting for a person (after it was stored): other work may go on meanwhile. */
+  onWaiting?: StepFinalHook;
   onEvent?: StepEventNotifier;
   executors: Executors;
   /** Ed25519 private key that signs every call; machines pin its public half. */
@@ -637,11 +639,22 @@ export class Relay {
         (await c.query<{ path: string | null }>("SELECT path FROM machine_projects WHERE machine_id = $1 AND project_id = $2", [s.machineId, s.projectId])).rows[0]?.path,
       );
       const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen || "." }, { signal: r.abort.signal });
+      // While a person is asked, the step gives its place to other steps and takes one again when answered.
+      let asking = 0;
       const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string }) =>
         new Promise<AskAnswer>((resolveAsk, rejectAsk) => {
           const askId = `ask_${randomUUID()}`;
           // While a person is asked, the step's clock stops; the question has its own deadline.
           theClock.pause();
+          if (asking++ === 0 && acquired) {
+            acquired = false;
+            this.slots.release();
+          }
+          const back = async () => {
+            if (--asking > 0 || acquired) return;
+            await this.slots.acquire(s.stepId, Number.MAX_SAFE_INTEGER, r.abort.signal);
+            acquired = true;
+          };
           const deadline = setTimeout(
             () => stop("timed_out", `${kind === "question" ? "pergunta" : "pedido de permissão"} sem resposta em ${fmtDuration(askLimit)}`),
             askLimit,
@@ -652,17 +665,18 @@ export class Relay {
           };
           r.asks.set(askId, (a) => {
             settle();
-            resolveAsk(a);
+            back().then(() => resolveAsk(a), rejectAsk);
           });
           r.abort.signal.addEventListener(
             "abort",
             () => {
               settle();
+              asking--;
               rejectAsk(new Error(r.stopped?.reason ?? "step cancelled"));
             },
             { once: true },
           );
-          void record(() => this.recordAsk(projectId, s.stepId, askId, kind, extra));
+          void record(() => this.recordAsk(projectId, s.stepId, askId, kind, extra)).then(() => this.opts.onWaiting?.(projectId, s.stepId));
         });
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },

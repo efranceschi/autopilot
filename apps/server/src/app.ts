@@ -126,6 +126,8 @@ export async function buildServer(opts: ServerOptions) {
     heartbeatSec: opts.heartbeatSec,
     onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }).catch(() => {}),
     onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
+    // A task waiting for a person frees its place: the engine starts the work that does not depend on it.
+    onWaiting: (projectId) => void engine.advance(projectId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     executors: opts.executors ?? defaultExecutors(),
     signingKey,
     maxConcurrentSteps: opts.maxConcurrentSteps,
