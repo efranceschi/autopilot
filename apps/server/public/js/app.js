@@ -1275,7 +1275,7 @@ function taskDialog(t, l) {
   const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: "Critérios de aceite" }),
     h("ul", { class: "md" }, ...t.acceptance.map((a) => h("li", {}, mdInline(typeof a === "string" ? a : a.text || a.criterion || JSON.stringify(a)))))) : null;
   const { x, head } = dialogHead(d, { eyebrow: t.key, title: t.title, id: "taskDialogTitle" });
-  d.replaceChildren(h("div", { class: "dialog-body" }, head,
+  d.replaceChildren(head, h("div", { class: "dialog-body" },
     h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc, taskControls(t, d)),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
       t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
@@ -1499,8 +1499,8 @@ function changesDialog({ eyebrow, title, load, adjust }) {
     const r = await api("POST", adjust, { note: note.value });
     d.close(); await refreshLifecycle(); return r;
   }, "Ajuste enviado: vira uma tarefa de correção."), { variant: "primary" }) : null;
-  d.replaceChildren(h("div", { class: "dialog-body" },
-    head, body,
+  d.replaceChildren(head, h("div", { class: "dialog-body" },
+    body,
     note ? field("O que precisa mudar", note, "Clique no número de uma linha para citá-la.") : null),
     ...(send ? [h("div", { class: "dialog-actions" }, send)] : []));
   d.showModal(); x.focus();
