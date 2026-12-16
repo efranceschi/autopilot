@@ -230,6 +230,11 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(prompts.at(-1)).toContain("sempre falha");
     expect((await owner.get(`${base}/summary/checkpoint?ref=${l.openCheckpoint.id}`)).body.text).toBe(sum.body.text);
     expect(prompts.length).toBe(before + 1);
+    // "Me explique": the longer explanation is its own text, kept apart from the short one.
+    const long = await owner.get(`${base}/summary/checkpoint?ref=${l.openCheckpoint.id}&detail=1`);
+    expect(long.body.text).toMatch(/^RESUMO /);
+    expect(prompts.at(-1)).toContain("150 to 300 words");
+    expect(prompts.length).toBe(before + 2);
     expect((await owner.get(`${base}/summary/blocked`)).body).toEqual({ text: null }); // not blocked
     expect((await owner.get(`${base}/summary/nada`)).status).toBe(404);
     expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "accept" })).status).toBe(200);
@@ -268,6 +273,12 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     const asking = prompts.find((x) => x.includes("<task>T-001 Login"))!;
     expect(asking).toContain("Preciso publicar o branch para o CI rodar.");
     expect(asking).toContain("Envia código para o repositório remoto");
+    // "Me explique" on the same request: the command, the risk and what the agent said.
+    const why = await owner.get(`${base}/summary/ask?detail=1&ref=${asked.get("T-001")}/${ask.askId}`);
+    expect(why.body.text).toMatch(/^RESUMO /);
+    expect(prompts.at(-1)).toContain("git push origin main");
+    expect(prompts.at(-1)).toContain("Preciso publicar o branch para o CI rodar.");
+    expect((await owner.get(`${base}/summary/ask?detail=1&ref=x/y`)).body).toEqual({ text: null });
     expect((await owner.post(stepPath + "/answers", { askId: ask.askId, allow: true })).status).toBe(200);
 
     // No release approval by a person: every milestone passed its gate.

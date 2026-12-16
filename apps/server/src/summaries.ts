@@ -8,9 +8,9 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db/db.js";
 import type { AnthropicCredentials } from "./anthropic-credential.js";
-import { PLAIN, type Haiku } from "./runner/explain.js";
+import { DETAILED, PLAIN, type Haiku } from "./runner/explain.js";
 
-export type SummaryKind = "blocked" | "checkpoint" | "conflict";
+export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask";
 
 export interface SummaryMaterial {
   /** What the model is asked to do with the material. */
@@ -18,6 +18,8 @@ export interface SummaryMaterial {
   /** The data, as text. Its hash decides when a kept summary is stale. */
   material: string;
   language?: string;
+  /** The longer explanation ("Me explique") instead of the short summary. */
+  detailed?: boolean;
 }
 
 const MAX_MATERIAL = 24_000;
@@ -33,7 +35,7 @@ export class Summaries {
   /** The summary for this material: kept, or written now. null when there is none. */
   async get(projectId: string, key: string, m: SummaryMaterial): Promise<string | null> {
     const material = m.material.slice(0, MAX_MATERIAL);
-    const hash = createHash("sha256").update(m.ask).update("\0").update(material).digest("hex");
+    const hash = createHash("sha256").update(m.ask).update(m.detailed ? "\0detailed\0" : "\0").update(material).digest("hex");
     const kept = await this.db.tx(projectId, async (c) =>
       (await c.query<{ text: string }>("SELECT text FROM summaries WHERE project_id = $1 AND key = $2 AND input_hash = $3", [projectId, key, hash])).rows[0]?.text,
     );
@@ -41,18 +43,18 @@ export class Summaries {
     const id = `${projectId}:${key}:${hash}`;
     let job = this.pending.get(id);
     if (!job) {
-      job = this.write(projectId, key, hash, m.ask, material, m.language).finally(() => this.pending.delete(id));
+      job = this.write(projectId, key, hash, m.ask, material, m.language, m.detailed).finally(() => this.pending.delete(id));
       this.pending.set(id, job);
     }
     return job;
   }
 
-  private async write(projectId: string, key: string, hash: string, ask: string, material: string, language?: string) {
+  private async write(projectId: string, key: string, hash: string, ask: string, material: string, language?: string, detailed?: boolean) {
     const credential = await this.credentials.forRun(projectId);
     if (!credential) return null;
     let text: string | null;
     try {
-      text = await this.haiku(credential.env, [ask, PLAIN(language), "", "<material>", material, "</material>"].join("\n"));
+      text = await this.haiku(credential.env, [ask, detailed ? DETAILED(language) : PLAIN(language), "", "<material>", material, "</material>"].join("\n"));
     } finally {
       await credential.dispose();
     }
@@ -73,7 +75,8 @@ export const SUMMARY_ASK: Record<SummaryKind, string> = {
   blocked:
     "An automatic software-development project stopped. Explain to its owner what went wrong, the most likely cause, and what they can do now with the options on the screen.",
   checkpoint:
-    "An automatic review ran out of rounds without reaching the minimum score. Explain to the person who must decide what is still missing, how serious it is, and what each option on the screen would mean. Do not choose for them.",
+    "An automatic software-development project waits for a person's decision (a document to confirm, a release to approve, or a review that ran out of rounds without reaching the minimum score). Explain to the person who must decide what is being decided, what is still missing or at stake, and what each option on the screen would mean. Do not choose for them.",
+  ask: "A coding agent paused its task and asks a person to answer a question or to allow an action. Explain to that person what is being asked and what each answer would lead to.",
   conflict:
     "Two pieces of work changed the same parts of the code and could not be merged automatically. Explain to the person what each side did in the conflicting parts and what each option on the screen would mean. Do not choose for them.",
 };

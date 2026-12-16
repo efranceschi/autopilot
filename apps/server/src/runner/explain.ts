@@ -54,7 +54,7 @@ export const askHaiku: Haiku = async (env, prompt) => {
         abortController.abort();
         return null;
       }
-      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, 1200) : null;
+      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, 4000) : null;
     }
     return null;
   } catch {
@@ -63,6 +63,14 @@ export const askHaiku: Haiku = async (env, prompt) => {
     clearTimeout(timer);
   }
 };
+
+/** The longer explanation behind "Me explique": for a person unsure how to answer. */
+export const DETAILED = (language = "pt-BR") =>
+  [
+    `Write in ${language} for a person who did not follow the work and does not feel sure how to answer. 150 to 300 words of Markdown in four short parts, each opening with a bold lead-in written in ${language}:`,
+    `what is happening; why it needs the person; what each option on the screen would do, including what happens next; what to check before deciding.`,
+    `Plain words; explain any technical term in a few words the first time. Never invent facts: say so when the material does not tell. Do not choose for them.`,
+  ].join(" ");
 
 /** How every summary reads: the person's language, plain words, short. */
 export const PLAIN = (language = "pt-BR", sentences = 3) =>

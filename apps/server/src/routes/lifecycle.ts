@@ -302,7 +302,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
   });
 
   // ---- plain-words summaries of dense screens (a small model; best effort) ----
-  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
+  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string; detail?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const kind = req.params.kind as SummaryKind;
     if (!(kind in SUMMARY_ASK)) return reply.code(404).send({ error: "resumo desconhecido" });
@@ -311,7 +311,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
     const ref = String(req.query.ref ?? "");
     const built = await summaryMaterial(projectId, kind, ref);
     if (!built) return { text: null };
-    return { text: await summaries.get(projectId, `${kind}:${ref}`, { ask: SUMMARY_ASK[kind], ...built }) };
+    const detailed = req.query.detail === "1";
+    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed }) };
   });
 
   /** The data each summary is written from, as text; null when there is nothing to summarize. */
@@ -346,8 +347,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
     if (kind === "checkpoint") {
       return db.tx(projectId, async (c) => {
         const cp = (await c.query("SELECT stage, kind, summary, options FROM checkpoints WHERE project_id = $1 AND id = $2 AND status = 'open'", [projectId, ref])).rows[0];
-        if (!cp || cp.kind !== "rounds_exhausted") return null;
-        const r = await lastRound(c, projectId, cp.stage);
+        if (!cp) return null;
+        const r = cp.kind === "rounds_exhausted" ? await lastRound(c, projectId, cp.stage) : null;
         const findings = (r?.findings ?? []).slice(0, 30);
         return {
           language,
@@ -358,6 +359,30 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
               ? `Open findings:\n${findings.map((f) => `- [${f.severity}] ${f.title}${f.detail ? `: ${f.detail.slice(0, 400)}` : ""}`).join("\n")}`
               : "",
             `Options on the screen: ${(cp.options as { label: string }[]).map((o) => `"${o.label}"`).join(", ")}.`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        };
+      });
+    }
+    if (kind === "ask") {
+      const [stepId, askId] = ref.split("/");
+      if (!stepId || !askId || !/^[0-9a-f-]{36}$/.test(stepId)) return null;
+      return db.tx(projectId, async (c) => {
+        const a = (await c.query("SELECT kind, payload FROM step_asks WHERE project_id = $1 AND step_id = $2 AND ask_id = $3 AND answered_at IS NULL", [projectId, stepId, askId])).rows[0];
+        if (!a) return null;
+        const s = (await c.query("SELECT type, input FROM steps WHERE id = $1", [stepId])).rows[0];
+        const recent = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'assistant_text' ORDER BY seq DESC LIMIT 6", [stepId])).rows.reverse();
+        const task = s?.input?.task;
+        const payload = a.payload as { questions?: { question: string; options: { label: string; description?: string }[] }[]; tool?: string; detail?: string; risk?: { title: string; command?: string } };
+        return {
+          language,
+          material: [
+            `Step: ${s?.type ?? "?"}${task ? ` — task ${task.key ?? ""} ${task.title ?? ""}\n${String(task.description ?? "").slice(0, 1500)}` : ""}`,
+            recent.length ? `What the agent said just before:\n${recent.map((e) => e.text).join("\n").slice(-4000)}` : "",
+            a.kind === "permission"
+              ? [`Permission asked for tool "${payload.tool}":\n${String(payload.detail ?? "").slice(0, 6000)}`, payload.risk ? `Flagged risk: ${payload.risk.title}${payload.risk.command ? ` (${payload.risk.command})` : ""}` : "", `Options on the screen: "Permitir", "Negar" (the agent is told it was denied and tries another way).`].filter(Boolean).join("\n")
+              : `Questions:\n${(payload.questions ?? []).map((q) => `- ${q.question}\n${q.options.map((o) => `  * ${o.label}${o.description ? `: ${o.description}` : ""}`).join("\n")}`).join("\n")}\nThe person can also answer in their own words.`,
           ]
             .filter(Boolean)
             .join("\n\n"),
