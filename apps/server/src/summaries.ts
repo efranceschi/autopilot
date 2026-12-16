@@ -1,0 +1,79 @@
+/**
+ * Plain-words summaries of the dense screens: why the project is blocked, what
+ * a review out of rounds found, what a merge conflict is about. A small model
+ * writes them from the project's own data; they are kept while that data stays
+ * the same. Best effort: without a Claude credential, or on any error, there is
+ * no summary and the screen shows what it always did.
+ */
+import { createHash } from "node:crypto";
+import type { Db } from "./db/db.js";
+import type { AnthropicCredentials } from "./anthropic-credential.js";
+import { PLAIN, type Haiku } from "./runner/explain.js";
+
+export type SummaryKind = "blocked" | "checkpoint" | "conflict";
+
+export interface SummaryMaterial {
+  /** What the model is asked to do with the material. */
+  ask: string;
+  /** The data, as text. Its hash decides when a kept summary is stale. */
+  material: string;
+  language?: string;
+}
+
+const MAX_MATERIAL = 24_000;
+
+export class Summaries {
+  private readonly pending = new Map<string, Promise<string | null>>();
+  constructor(
+    private readonly db: Db,
+    private readonly credentials: AnthropicCredentials,
+    private readonly haiku: Haiku,
+  ) {}
+
+  /** The summary for this material: kept, or written now. null when there is none. */
+  async get(projectId: string, key: string, m: SummaryMaterial): Promise<string | null> {
+    const material = m.material.slice(0, MAX_MATERIAL);
+    const hash = createHash("sha256").update(m.ask).update("\0").update(material).digest("hex");
+    const kept = await this.db.tx(projectId, async (c) =>
+      (await c.query<{ text: string }>("SELECT text FROM summaries WHERE project_id = $1 AND key = $2 AND input_hash = $3", [projectId, key, hash])).rows[0]?.text,
+    );
+    if (kept !== undefined) return kept;
+    const id = `${projectId}:${key}:${hash}`;
+    let job = this.pending.get(id);
+    if (!job) {
+      job = this.write(projectId, key, hash, m.ask, material, m.language).finally(() => this.pending.delete(id));
+      this.pending.set(id, job);
+    }
+    return job;
+  }
+
+  private async write(projectId: string, key: string, hash: string, ask: string, material: string, language?: string) {
+    const credential = await this.credentials.forRun(projectId);
+    if (!credential) return null;
+    let text: string | null;
+    try {
+      text = await this.haiku(credential.env, [ask, PLAIN(language), "", "<material>", material, "</material>"].join("\n"));
+    } finally {
+      await credential.dispose();
+    }
+    if (!text) return null;
+    await this.db.tx(projectId, (c) =>
+      c.query(
+        `INSERT INTO summaries(project_id, key, input_hash, text) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (project_id, key) DO UPDATE SET input_hash = $3, text = $4, created_at = now()`,
+        [projectId, key, hash, text],
+      ),
+    );
+    return text;
+  }
+}
+
+/** Prompts for each dense screen. */
+export const SUMMARY_ASK: Record<SummaryKind, string> = {
+  blocked:
+    "An automatic software-development project stopped. Explain to its owner what went wrong, the most likely cause, and what they can do now with the options on the screen.",
+  checkpoint:
+    "An automatic review ran out of rounds without reaching the minimum score. Explain to the person who must decide what is still missing, how serious it is, and what each option on the screen would mean. Do not choose for them.",
+  conflict:
+    "Two pieces of work changed the same parts of the code and could not be merged automatically. Explain to the person what each side did in the conflicting parts and what each option on the screen would mean. Do not choose for them.",
+};

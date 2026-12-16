@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { explainPermission, type ExplainInput } from "./runner/explain.js";
+import { askHaiku, explainPrompt, type Haiku } from "./runner/explain.js";
+import { Summaries } from "./summaries.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyCookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
@@ -76,8 +77,8 @@ export interface ServerOptions {
   anthropicEnv?: NodeJS.ProcessEnv;
   /** How "Testar" checks the credential (default: one turn of Claude Code). */
   credentialProbe?: CredentialProbe;
-  /** Explains a permission request in plain words (default: Claude Haiku with the project's credential; false turns it off). */
-  explainPermission?: ((env: Record<string, string> | undefined, input: ExplainInput) => Promise<string | null>) | false;
+  /** The small model that writes plain-words summaries (permission requests, failures, reviews, conflicts). Default: Claude Haiku with the project's credential; false turns them off. */
+  haiku?: Haiku | false;
 }
 
 export interface SessionUser {
@@ -130,6 +131,7 @@ export async function buildServer(opts: ServerOptions) {
     probe: opts.credentialProbe,
   });
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
+  const haiku: Haiku | null = opts.haiku === false ? null : (opts.haiku ?? askHaiku);
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
     heartbeatSec: opts.heartbeatSec,
     onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }).catch(() => {}),
@@ -142,7 +144,7 @@ export async function buildServer(opts: ServerOptions) {
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
     claudeCredential: (projectId) => credentials.forRun(projectId),
-    explainPermission: opts.explainPermission === false ? undefined : async (projectId, step, ask) => {
+    explainPermission: !haiku ? undefined : async (projectId, step, ask) => {
       const credential = await credentials.forRun(projectId);
       if (!credential) return null;
       const input = (step.input ?? {}) as { task?: { key?: string; title?: string; description?: string }; language?: string };
@@ -151,7 +153,7 @@ export async function buildServer(opts: ServerOptions) {
       );
       const task = input.task?.title ? `${input.task.key ?? ""} ${input.task.title}`.trim() : step.type;
       try {
-        return await (opts.explainPermission || explainPermission)(credential.env, { task, description: input.task?.description, recent, ...ask, language: input.language });
+        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }));
       } finally {
         await credential.dispose();
       }
@@ -219,7 +221,8 @@ export async function buildServer(opts: ServerOptions) {
   });
   agentUpdates.start();
 
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, agentBins, agentUpdates };
+  const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -285,6 +288,8 @@ export type AppContext = {
   credentials: AnthropicCredentials;
   agentBins: AgentBinaries;
   agentUpdates: AgentUpdates;
+  /** Plain-words summaries of dense screens; null when they are off. */
+  summaries: Summaries | null;
 };
 
 /** The users' roles in the project, and which of them administer its organization. */
