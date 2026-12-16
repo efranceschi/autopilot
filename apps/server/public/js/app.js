@@ -962,7 +962,7 @@ async function renderMachines() {
   const updateAll = isAdmin() && stale.length > 1 ? btn(`Atualizar todos (${stale.length})`, async () => {
     await act(updateAll, () => api("POST", "/api/machines/update", {}), "Os agentes se atualizam quando estiverem livres.");
     renderMachines();
-  }, { ic: "refresh" }) : null;
+  }, { ic: "download" }) : null;
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Agentes" }),
     h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })),
     h("div", { class: "row" }, updateAll, pairBtn));
@@ -982,12 +982,12 @@ async function renderMachines() {
     const updateBtn = isAdmin() && !m.revoked_at && m.outdated && !(up && up.state === "pending") ? btn("", async () => {
       await act(updateBtn, () => api("POST", `/api/machines/${m.id}/update`, {}), m.online ? "O agente se atualiza assim que estiver livre." : "O agente se atualiza quando conectar.");
       renderMachines();
-    }, { variant: "ghost", size: "sm", ic: "refresh", title: up ? "Tentar de novo" : "Atualizar agente", ariaLabel: up ? "Tentar atualizar de novo" : "Atualizar agente" }) : null;
+    }, { variant: "ghost", size: "sm", ic: "download", title: up ? "Tentar de novo" : "Atualizar agente", ariaLabel: up ? "Tentar atualizar de novo" : "Atualizar agente" }) : null;
     // Current version always shown (short: "0.3.0+abc1234"); amber when it is not the one this server hands out.
     const version = m.agentVersion && !m.revoked_at ? h("span", {
       class: `badge ${m.outdated ? "badge-warning" : "badge-muted"} mono`,
-      title: m.outdated ? `Versão antiga. A atual é ${shortVersion(m.latestVersion)}.` : "Versão atual",
-    }, shortVersion(m.agentVersion)) : null;
+      title: m.outdated ? "Versão do agente → versão nova" : "Versão do agente",
+    }, m.outdated ? `${shortVersion(m.agentVersion)} → ${shortVersion(m.latestVersion)}` : shortVersion(m.agentVersion)) : null;
     const updating = up && up.state === "pending" ? badge("running", m.online ? "Atualizando" : "Atualiza ao conectar")
       : up && up.state === "failed" ? badge("failed", "Atualização falhou") : null;
     const why = up && up.state === "failed" ? h("div", { class: "xs muted", text: up.error }) : null;
