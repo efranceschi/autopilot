@@ -807,18 +807,11 @@ function viewPicker(current, onpick) {
     ...PROJECT_VIEWS.map((v) => h("button", { type: "button", class: "seg-btn", "data-view": v.id, "aria-pressed": String(v.id === current), title: v.label, "aria-label": v.label,
       onclick: () => onpick(v.id) }, icon(v.ic), h("span", { class: "seg-label", text: v.label }))));
 }
-// Lifecycle state per project, fetched once per visit to the page and shared by every view.
-const projectStatusCache = new Map();
+// A project's state, from the projects list itself (never the whole lifecycle per card).
 function projectStatus(p) {
-  const el = h("div", { class: "row" }, h("span", { class: "skeleton sk-line", style: "width:120px" }));
-  let pending = projectStatusCache.get(p.id);
-  if (!pending) { pending = api("GET", `/api/projects/${p.id}/lifecycle`); projectStatusCache.set(p.id, pending); }
-  pending.then((l) => {
-    const pr = l.project;
-    el.replaceChildren(...(pr.engine === "idle" ? [badge("idle", "Ciclo não iniciado")]
-      : [badge("pending", PHASES[pr.phase] || pr.phase), engineBadge(pr.engine), l.openCheckpoint ? badge("waiting", "Precisa de decisão") : null].filter(Boolean)));
-  }).catch(() => el.replaceChildren(h("span", { class: "xs muted", text: "Estado indisponível" })));
-  return el;
+  if (!p.engine) return h("div", { class: "row" });
+  return h("div", { class: "row" }, ...(p.engine === "idle" ? [badge("idle", "Ciclo não iniciado")]
+    : [badge("pending", PHASES[p.phase] || p.phase), engineBadge(p.engine), p.decision ? badge("waiting", "Precisa de decisão") : null].filter(Boolean)));
 }
 // Green: the project's agent is connected. Red: it is away. Grey: the project has no agent yet.
 function agentInfo(a) {
@@ -860,13 +853,17 @@ function projectsBody(view) {
     h("p", { class: "xs muted", text: p.my_roles.length ? `Seus papéis: ${rolesText(p)}` : "Você vê como administrador" }))));
 }
 function renderProjects() {
-  projectStatusCache.clear();
   // The agents may have come or gone since the list was loaded: refresh their dots.
+  // The agents and the project states may have changed since the list was loaded: refresh them.
   api("GET", "/api/projects").then((list) => {
+    let changed = false;
     for (const fresh of list) {
       const p = state.projects.find((x) => x.id === fresh.id);
-      if (p) { p.agent = fresh.agent; updateAgentDots(p.id); }
+      if (!p) continue;
+      p.agent = fresh.agent; updateAgentDots(p.id);
+      for (const k of ["phase", "engine", "decision"]) if (p[k] !== fresh[k]) { p[k] = fresh[k]; changed = true; }
     }
+    if (changed && state.route.page === "projects") slot.replaceChildren(projectsBody(view));
   }).catch(() => {});
   const canCreate = state.orgs.length > 0;
   const formCard = canCreate ? newProjectForm() : null;

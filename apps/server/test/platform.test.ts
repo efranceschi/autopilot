@@ -222,6 +222,8 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect((await users.viewer!.c.get(`/api/projects/${projectId}`)).body.myRoles).toEqual(["viewer"]);
       const listed = (await users.dev!.c.get("/api/projects")).body;
       expect(listed.map((p: { key: string; my_roles: string[] }) => [p.key, p.my_roles])).toEqual([["todo", ["developer"]]]);
+      // The list carries each project's state, so the page never loads a lifecycle per card.
+      expect(listed[0]).toMatchObject({ phase: "conception", engine: "idle", decision: null });
     });
 
     it("only administrators invite people to a project", async () => {
