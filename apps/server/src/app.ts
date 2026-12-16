@@ -23,6 +23,7 @@ import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { registerFileRoutes } from "./routes/files.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
@@ -233,6 +234,7 @@ export async function buildServer(opts: ServerOptions) {
   registerUpdateRoutes(ctx);
   registerOrganizationRoutes(ctx);
   registerNotificationRoutes(ctx);
+  registerFileRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
