@@ -58,9 +58,15 @@
 
 <!-- App shell -->
 <div id="appView" class="shell" hidden>
-  <nav class="brand" aria-label="Início"><a href="#/" class="row" style="color:inherit;text-decoration:none"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a></nav>
   <header class="topbar">
-    <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="sidenav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
+    <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="globalnav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
+    <a class="brand" href="#/" aria-label="Auto Pilot, início"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a>
+    <nav class="globalnav" id="globalnav" aria-label="Principal">
+      <a href="#/" data-nav="dashboard"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-dashboard"/></svg><span class="nav-label">Painel</span></a>
+      <a href="#/projects" data-nav="projects"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
+      <a href="#/orgs" data-nav="orgs" data-orgs hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Organizações</span></a>
+      <a href="#/machines" data-nav="machines" data-admin><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Agentes</span></a>
+    </nav>
     <span class="grow"></span>
     <a class="live-dot" id="liveDot" href="#/" data-state="idle" role="status" aria-live="polite"><span class="live-text" id="liveText">Conectando</span></a>
     <div class="notif" id="notif">
@@ -104,13 +110,12 @@
       </div>
     </div>
   </header>
-  <nav class="sidenav" id="sidenav" aria-label="Principal">
-    <a href="#/" data-nav="dashboard" title="Painel"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-dashboard"/></svg><span class="nav-label">Painel</span></a>
-    <a href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
-    <a href="#/orgs" data-nav="orgs" data-orgs hidden title="Organizações"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Organizações</span></a>
-    <a href="#/machines" data-nav="machines" data-admin title="Agentes"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Agentes</span></a>
+  <!-- Sections of the open page (project, settings). Empty and hidden on pages without sections. -->
+  <nav class="localnav" id="localnav" aria-label="Seções">
+    <div class="localnav-head" id="localnavHead"></div>
+    <div class="localnav-links" id="localnavLinks"></div>
     <span class="grow"></span>
-    <button class="nav-toggle" id="navToggle" aria-controls="sidenav" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sidebar"/></svg><span class="nav-label" id="navToggleLabel">Recolher menu</span></button>
+    <button class="nav-toggle" id="navToggle" aria-controls="localnav" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sidebar"/></svg><span class="nav-label" id="navToggleLabel">Recolher menu</span></button>
   </nav>
   <main class="main" id="main" tabindex="-1">
     <div class="main-inner" id="view"></div>
