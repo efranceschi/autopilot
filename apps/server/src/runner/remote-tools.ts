@@ -169,12 +169,17 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
     ),
     bash: tool(
       "bash",
-      "Runs a shell command on the machine, in the project. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers.",
+      "Runs a shell command on the machine, in the project. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers. Always fill description: the person follows your work by it, not by the command.",
       {
         command: z.string(),
         timeout: z.number().int().min(1000).max(600_000).optional().describe("ms, default 120000"),
         run_in_background: z.boolean().optional(),
-        description: z.string().optional(),
+        description: z
+          .string()
+          .optional()
+          .describe(
+            "What the command does, for a person who does not read shell: 2 to 5 words in the language of the task, verb first, no path or flag (e.g. 'Confere o status do git', 'Roda os testes da API').",
+          ),
       },
       async (a) =>
         guard(async () => {

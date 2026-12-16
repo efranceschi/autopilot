@@ -17,6 +17,14 @@ describe("Claude run helpers", () => {
     expect(toolSummary("bash_output", { job_id: "j-42" })).toBe("bash_output: j-42");
   });
 
+  it("puts a command's own description in brackets, so every screen can say what it does", () => {
+    expect(toolSummary("bash", { command: "cd /w && git status", description: "Confere o  status [git]" })).toBe("bash[Confere o status git]: cd /w && git status");
+    expect(toolSummary("bash", { command: "ls", description: "  " })).toBe("bash: ls");
+    expect(toolSummary("bash", { command: "ls", description: "ls" })).toBe("bash: ls");
+    expect(toolSummary("bash", { command: "ls", description: "x".repeat(80) })).toBe(`bash[${"x".repeat(60)}…]: ls`);
+    expect(toolSummary("read", { file_path: "a.ts", description: "não é comando" })).toBe("read: a.ts");
+  });
+
   it("tags subagents and what they do, so the page can group them", () => {
     expect(agentSummary("toolu_01ABCDEFGH12345678", { description: "Revisar  os testes", subagent_type: "Explore" })).toBe("agent#12345678: Revisar os testes (Explore)");
     expect(agentSummary("toolu_x", { prompt: "faça" , subagent_type: "general-purpose" })).toBe("agent#toolux: faça");
