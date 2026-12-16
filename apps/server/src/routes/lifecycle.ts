@@ -85,7 +85,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       const reviews = (
         await c.query(
           `SELECT target, round, overall, cutoff, passed, scores, reasons, summary, artifact_versions AS "artifactVersions",
-                  jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt"
+                  jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt", step_id AS "stepId"
              FROM reviews WHERE project_id = $1 ORDER BY created_at`,
           [projectId],
         )
@@ -112,7 +112,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       const gates = (
         await c.query(
           `SELECT m.label, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores, g.hard_floor AS "hardFloor",
-                  g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount", g.created_at AS "createdAt"
+                  g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount", g.created_at AS "createdAt", g.step_id AS "stepId"
              FROM gates g JOIN milestones m ON m.id = g.milestone_id WHERE g.project_id = $1 ORDER BY g.created_at`,
           [projectId],
         )

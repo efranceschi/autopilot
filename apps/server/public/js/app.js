@@ -16,7 +16,7 @@ const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "b
 const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", timed_out: "tempo esgotado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
   ["overview", "Visão geral", "layers"], ["backlog", "Backlog", "list"], ["quality", "Qualidade", "gauge"],
-  ["issues", "Issues", "bug"], ["activity", "Atividade", "activity"], ["settings", "Configurações", "settings"],
+  ["issues", "Issues", "bug"], ["settings", "Configurações", "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -30,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, orgs: [], projects: [], people: null, project: null, lifecycle: null, steps: new Map(), stepsTotal: 0, activity: { page: 1, ids: null, loading: false, error: null }, ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, orgs: [], projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -329,7 +329,8 @@ async function showAuth() {
 window.addEventListener("hashchange", () => route());
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview" };
+  // #/p/<id>/step/<stepId> opens the project with that step's execution on top (links from the panel and the bell).
+  if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null };
   if (parts[0] === "projects") return { page: "projects" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
   if (parts[0] === "orgs") return parts[1] ? { page: "org", id: parts[1] } : { page: "orgs" };
@@ -360,8 +361,17 @@ async function route() {
   if (r.page === "updates") return renderUpdates();
   if (r.page === "orgs") return renderOrgs();
   if (r.page === "org") return renderOrg(r.id);
-  if (sameProject) return renderProject(true);
-  return openProject(r.id);
+  if (sameProject) { renderProject(true); return openRouteStep(r); }
+  await openProject(r.id);
+  openRouteStep(r);
+}
+/** The step named in the address opens in its dialog; the address goes back to the overview. */
+function openRouteStep(r) {
+  if (!r.step || !state.project || state.project.id !== r.id) return;
+  const stepId = r.step;
+  r.step = null;
+  history.replaceState(null, "", `#/p/${r.id}/overview`);
+  stepsDialog({ stepId });
 }
 function setView(...nodes) {
   nodes = nodes.filter(Boolean);
@@ -444,7 +454,7 @@ function drawDashboard() {
     })) : h("div", { class: "dash-empty" }, icon("check-circle"), h("span", { class: "small muted", text: "Nada esperando por você." })));
 
   const flight = card({ class: "card-flush" }, cardHead("Em andamento", h("span", { class: "xs muted", text: `${t.running} executando · ${t.queued} na fila` })),
-    d.inFlight.length ? h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/activity` },
+    d.inFlight.length ? h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/step/${s.stepId}` },
       s.state === "queued" ? icon("clock") : h("span", { class: "spinner", "aria-hidden": "true" }),
       h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: s.taskKey ? `Implementar ${s.taskKey}: ${s.taskTitle || ""}` : STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? "na fila" : "executando"} · ${ago(s.createdAt)}` })),
       icon("chevron-right", "icon-sm"))))) : h("div", { class: "dash-empty" }, icon("circle"), h("span", { class: "small muted", text: "Nenhum passo rodando agora." })));
@@ -465,7 +475,7 @@ function drawDashboard() {
     table(["Projeto", "Fase", "Atenção", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows));
 
   const fails = d.failures.length ? card({ class: "card-flush" }, cardHead("Falhas recentes", h("span", { class: "xs muted", text: "últimos 7 dias" })),
-    h("ul", { class: "dash-list" }, ...d.failures.map((f) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${f.projectId}/activity` }, icon("x-circle"),
+    h("ul", { class: "dash-list" }, ...d.failures.map((f) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${f.projectId}/step/${f.stepId}` }, icon("x-circle"),
       h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: `${STEP_TYPE[f.type] || f.type} · ${f.projectName}` }),
         f.error ? h("span", { class: "xs muted dash-err", text: f.error }) : null, h("span", { class: "xs muted", text: ago(f.finishedAt) })),
       icon("chevron-right", "icon-sm")))))) : null;
@@ -967,8 +977,6 @@ async function openProject(id) {
     const sameProject = state.project && state.project.id === id;
     state.project = p; state.lifecycle = l;
     state.steps = new Map([...page.items, ...page.active].map((s) => [s.stepId, s]));
-    state.stepsTotal = page.total;
-    if (!sameProject) state.activity = { page: 1, ids: null, loading: false, error: null };
   } catch (e) { fail(e); return setView(errorCard(e, () => openProject(id))); }
   renderProject(false);
   focusMain();
@@ -1044,10 +1052,11 @@ function renderProject(keepScroll) {
     setTimeout(() => { const el = $(`tab-${next}`); if (el) el.focus(); }, 0);
   });
   const panel = h("div", { id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${tab}`, class: "stack-lg" });
-  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, activity: tabActivity, settings: tabSettings }[tab];
+  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, settings: tabSettings }[tab];
   panel.append(...[].concat(render(l)).filter(Boolean));
   setView(head, attention, tabs, panel);
   if (keepScroll) window.scrollTo(0, y);
+  refreshStepsDialog();
   // Phones: the sticky "decision" button would cover the decision card's own buttons; it hides while the card is on screen.
   const target = $("decisao"), sticky = primary && primary.classList.contains("sticky-mobile") && primary.tagName === "A" ? primary : null;
   if (state.decisionObserver) state.decisionObserver.disconnect();
@@ -1282,6 +1291,7 @@ function taskDialog(t, l) {
   d.replaceChildren(head, h("div", { class: "dialog-body" },
     h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc, taskControls(t, d)),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
+      t.status !== "todo" ? btn("Ver execução", () => { d.close(); stepsDialog({ title: `${t.key}: ${t.title}`, query: { task: t.key } }); }, { ic: "activity" }) : null,
       t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
   d.showModal(); x.focus();
 }
@@ -1753,7 +1763,8 @@ function tabOverview(l) {
     for (const st of l.stages.filter((x) => x.phase === phase)) {
       const extra = st.kind === "review" && st.round ? ` · rodada ${st.round}` : "";
       ul.append(h("li", {}, badge(st.status, `${st.label}${extra}`, { title: `${STATUS[st.status]}${st.forced ? " (aceito sem passar)" : ""}${st.error ? ": " + st.error : ""}`, current: st.status === "running" || st.status === "waiting" ? "true" : undefined }),
-        h("span", { class: "visually-hidden", text: `: ${STATUS[st.status]}` })));
+        h("span", { class: "visually-hidden", text: `: ${STATUS[st.status]}` }),
+        st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null));
     }
     return ul;
   };
@@ -1798,13 +1809,16 @@ function tabOverview(l) {
   // Releases summary + costs side by side
   const grid = h("div", { class: "grid-2" });
   if (l.releases.length) {
-    const rows = l.releases.map((r) => h("tr", {}, td("Release", h("strong", { text: `R${r.seq} ${r.title}` })), td("Estado", badge(r.status, REL[r.status] || r.status)),
+    const rows = l.releases.map((r) => h("tr", {}, td("Release", h("span", { class: "row", style: "gap:var(--space-1);flex-wrap:nowrap" }, h("strong", { text: `R${r.seq} ${r.title}` }),
+        r.status === "planned" || r.status === "building" ? null : execButton({ title: `R${r.seq} ${r.title}`, query: { release: r.id } }))),
+      td("Estado", badge(r.status, REL[r.status] || r.status)),
       td("Versão", r.version ? h("span", { class: "mono", text: r.tag || "v" + r.version }) : "–")));
     grid.append(card({ class: "card-flush" }, cardHead("Releases", iconLink(`#/p/${pid}/backlog`, "list", "Ver backlog")), table(["Release", "Estado", "Versão"], rows)));
   }
   if (l.costs.length) {
     const total = l.costs.reduce((s, c) => s + Number(c.costUsd), 0);
-    const rows = l.costs.map((c) => h("tr", {}, td("Etapa", stageName(l, c.stage)), td("Passos", String(c.steps), "num"), td("Custo", money(c.costUsd), "num"), td("Tempo", `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
+    const rows = l.costs.map((c) => h("tr", {}, td("Etapa", c.stage === "avulso" ? h("span", { class: "row", style: "gap:var(--space-1);flex-wrap:nowrap" }, h("span", { text: stageName(l, c.stage) }), execButton({ title: stageName(l, c.stage), query: { stage: c.stage } })) : stageName(l, c.stage)),
+      td("Passos", String(c.steps), "num"), td("Custo", money(c.costUsd), "num"), td("Tempo", `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
     grid.append(card({ class: "card-flush" }, cardHead("Custos", h("span", { class: "small num", text: `Total ${money(total)}` })),
       table(["Etapa", { label: "Passos", num: true }, { label: "Custo", num: true }, { label: "Tempo", num: true }], rows)));
   }
@@ -1838,7 +1852,8 @@ function tabBacklog(l) {
       const rel = l.releases.find((r) => r.seq === t.releaseSeq);
       const relHead = h("div", { class: "row-between" }, h("div", {}, h("span", { class: "eyebrow", text: `Release ${t.releaseSeq}` }), h("h2", { text: t.release })),
         h("div", { class: "row" }, badge(t.releaseStatus, REL[t.releaseStatus] || t.releaseStatus), t.version ? h("span", { class: "badge badge-muted mono", text: "v" + t.version }) : null,
-          rel && t.releaseStatus !== "planned" ? btn("Ver mudanças", () => releaseChanges(rel), { size: "sm", ic: "branch" }) : null));
+          rel && t.releaseStatus !== "planned" ? btn("Ver mudanças", () => releaseChanges(rel), { size: "sm", ic: "branch" }) : null,
+          rel && !["planned", "building"].includes(t.releaseStatus) ? execButton({ title: `R${rel.seq} ${rel.title}`, query: { release: rel.id } }) : null));
       const relBits = [relHead];
       if (t.releaseGoal) relBits.push(h("p", { class: "muted prose small", text: t.releaseGoal }));
       if (rel && rel.pr) relBits.push(h("div", { class: "row small" }, icon("branch", "icon-sm"), safeLink(rel.pr.url, `PR #${rel.pr.number} no GitHub`)));
@@ -1854,7 +1869,8 @@ function tabBacklog(l) {
       td("Título", h("span", {}, x.kind === "fix" ? h("span", { class: "badge badge-warning", style: "margin-right:var(--space-2)" }, icon("refresh"), "correção") : null, x.title)),
       td("Estado", badge(x.status, TASK[x.status] || x.status, { title: x.blockedReason || undefined })),
       td("Estimativa", h("span", { class: "muted", text: `${x.class} · ${x.estimate || "–"}` })),
-      td("Depende de / commit", h("span", { class: "muted mono xs", text: (x.dependsOn || []).length ? x.dependsOn.join(", ") : x.commit ? x.commit.slice(0, 10) : "–" }))));
+      td("Depende de / commit", h("span", { class: "muted mono xs", text: (x.dependsOn || []).length ? x.dependsOn.join(", ") : x.commit ? x.commit.slice(0, 10) : "–" })),
+      td("", x.status === "todo" ? null : execButton({ title: `${x.key}: ${x.title}`, query: { task: x.key } }))));
     out.push(card({ class: "card-flush" },
       h("div", { class: "card-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
         h("h3", { text: `${t.label || "M" + t.releaseSeq + "." + t.milestoneSeq} · ${t.milestone}` }),
@@ -1863,7 +1879,7 @@ function tabBacklog(l) {
           t.forced ? h("span", { class: "badge badge-warning", text: "aceito sem passar" }) : null)),
       g.tasks.length ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: `${done} de ${g.tasks.length} tarefas feitas` }), h("span", { class: "num", text: `${pct}%` })),
         h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progresso do marco" }, h("span", { style: `width:${pct}%` }))) : null,
-      g.tasks.length ? table(["Tarefa", "Título", "Estado", "Classe · estimativa", "Depende de / commit"], rows) : h("p", { class: "small muted", style: "padding:var(--space-3) var(--space-4)", text: "Sem tarefas neste marco." })));
+      g.tasks.length ? table(["Tarefa", "Título", "Estado", "Classe · estimativa", "Depende de / commit", ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-3) var(--space-4)", text: "Sem tarefas neste marco." })));
   }
   return out;
 }
@@ -1894,15 +1910,17 @@ function tabQuality(l) {
         } catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
       } }) : h("span", { class: "small muted", text: "Sem achados" });
       return h("tr", {}, td("Revisão", h("strong", { text: `${r.target} · rodada ${r.round}` })), td("Nota", scoreCell(r.overall, r.cutoff, r.passed)),
-        td("Motivos", h("span", { class: "small muted", text: (r.reasons || []).join("; ") || "–" })), td("", more));
+        td("Motivos", h("span", { class: "small muted", text: (r.reasons || []).join("; ") || "–" })), td("", more),
+        td("", r.stepId ? execButton({ title: `Revisão ${r.target} · rodada ${r.round}`, stepId: r.stepId }) : null));
     });
-    out.push(card({ class: "card-flush" }, cardHead("Revisões de documentos"), table(["Revisão", "Nota", "Motivos", "Achados"], rows)));
+    out.push(card({ class: "card-flush" }, cardHead("Revisões de documentos"), table(["Revisão", "Nota", "Motivos", "Achados", ""], rows)));
   }
   if (l.gates.length) {
     const rows = l.gates.slice().reverse().map((g) => h("tr", {}, td("Marco", h("strong", { text: `${g.label} · rodada ${g.round}` })), td("Nota", scoreCell(g.overall, g.cutoff, g.passed)),
       td("Piso", g.hardFloor ? (g.hardFloor.ok === false ? badge("failed", "não cumprido") : badge("done", "cumprido")) : "–"),
-      td("Motivos", h("span", { class: "small muted", text: (g.reasons || []).join("; ") || "–" }))));
-    out.push(card({ class: "card-flush" }, cardHead("Gates de QA"), table(["Marco", "Nota", "Piso", "Motivos"], rows)));
+      td("Motivos", h("span", { class: "small muted", text: (g.reasons || []).join("; ") || "–" })),
+      td("", g.stepId ? execButton({ title: `Gate de ${g.label} · rodada ${g.round}`, stepId: g.stepId }) : null)));
+    out.push(card({ class: "card-flush" }, cardHead("Gates de QA"), table(["Marco", "Nota", "Piso", "Motivos", ""], rows)));
   }
   return out;
 }
@@ -1960,7 +1978,7 @@ function tabIssues(l) {
       td("Tipo", h("span", { class: "small muted", text: `${{ bug: "bug", improvement: "melhoria", change: "mudança" }[i.kind] || i.kind}${i.severity ? " · " + SEVERITY[i.severity] : ""}` })),
       td("Classe", h("span", { class: `badge ${i.class === "expedite" ? "badge-danger" : "badge-muted"}`, text: i.class })),
       td("Estado", h("div", { class: "row" }, badge(i.status, ISSUE[i.status] || i.status), i.taskKey ? h("span", { class: "mono xs muted", text: i.taskKey }) : null, i.releaseSeq ? h("span", { class: "mono xs muted", text: "R" + i.releaseSeq }) : null)),
-      td("", actions));
+      td("", h("div", { class: "row" }, actions, i.taskKey ? execButton({ title: `${i.key}: ${i.title}`, query: { task: i.taskKey } }) : null)));
   });
   out.push(card({ class: "card-flush" }, table(["Issue", "Título", "Tipo", "Classe", "Estado", ""], rows)));
   return out;
@@ -2438,13 +2456,11 @@ function queueCard() {
 function nowRunning() {
   const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
-  const pid = state.project.id;
-  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), "Executando agora"),
-    verboseSwitch(), h("a", { class: "btn btn-secondary btn-sm", href: `#/p/${pid}/activity` }, "Ver tudo em Atividade")));
+  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), "Executando agora"), verboseSwitch()));
   for (const s of active.slice(0, 3)) {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
-        h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }), h("span", { class: "grow" }), stopButton(s)),
+        h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }), h("span", { class: "grow" }), execButton({ stepId: s.stepId, title: stepLabel(s) }), stopButton(s)),
       // The timeline already shows the current action; the one-liner stays for the raw console and for a paused step.
       s.state === "waiting" || state.verbose ? h("p", { class: "small muted now-last", "data-last": s.stepId, text: s.state === "waiting" ? "Esperando sua resposta em Precisa de você. O tempo do passo está parado." : lastAction(s) }) : null,
       idleWarning(s),
@@ -2457,83 +2473,108 @@ setInterval(() => {
   for (const el of document.querySelectorAll("[data-idle]")) updateIdle(el);
 }, 1000);
 
-// ── Tab: activity ──
-// The activity tab shows one page of steps at a time. Page 1 is live (new steps appear on top as they start);
-// the others are fetched from the server when opened, and their steps still update live once loaded.
-const ACTIVITY_PAGE = 25;
-const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
-async function loadActivityPage(page) {
+// ── Execution of one item ──
+// There is no list of every step: each item (stage, task, release, review, gate) has an icon that opens
+// its own executions here, newest first, live while they run.
+const STEPS_LIMIT = 20;
+/** One step: status line, and on open its error, queue reason, timeline or console, result and traffic. */
+function stepEntry(s, { open: openDefault } = {}) {
+  const out = outputView(s.output);
+  const details = [];
+  const errTitle = { timed_out: "O passo esgotou o tempo", cancelled: "O passo foi cancelado" }[s.state] || "O passo falhou";
+  if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
+  if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
+  details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
+    idleWarning(s), stepActivity(s, { tall: true })));
+  if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Resultado" }), out));
+  const tr = trafficBlock(s.traffic || (s.live && s.live.traffic));
+  if (tr) details.push(tr);
+  const took = isActive(s) || s.state === "queued" ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
+  const summary = h("span", { class: "row grow" }, inQueue(s) && s.state !== "queued" ? badge("queued", "na fila do servidor") : badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
+    h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, s.attempt > 1 ? h("span", { class: "badge badge-muted", text: `tentativa ${s.attempt}` }) : null);
+  // What the reader opens or closes stays so across live updates.
+  const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : openDefault || isActive(s) || s.state === "queued";
+  const d = disclosure(summary, details, { open });
+  d.addEventListener("toggle", () => state.openSteps.set(s.stepId, d.open));
+  return h("li", { style: "display:block" }, d);
+}
+/**
+ * The icon that opens an item's executions. `query` filters the project's steps (stage, task, release);
+ * `stepId` opens one step.
+ */
+function execButton({ title, query, stepId }) {
+  return btn("", () => stepsDialog({ title, query, stepId }), { variant: "ghost", size: "sm", ic: "activity", title: "Ver execução", ariaLabel: `Ver execução${title ? ": " + title : ""}` });
+}
+async function stepsDialog({ title, query, stepId }) {
   const pid = state.project.id;
-  const toTop = () => { const top = $("activityTop"); if (top) top.scrollIntoView({ block: "start" }); };
-  state.activity = { page, ids: null, loading: page > 1, error: null };
-  scheduleRender();
-  if (page === 1) return toTop();
-  try {
-    const r = await api("GET", `/api/projects/${pid}/steps?limit=${ACTIVITY_PAGE}&offset=${(page - 1) * ACTIVITY_PAGE}`);
-    if (!state.project || state.project.id !== pid || state.activity.page !== page) return;
-    for (const s of r.items) state.steps.set(s.stepId, s);
-    state.stepsTotal = r.total;
-    state.activity = { page, ids: r.items.map((s) => s.stepId), loading: false, error: null };
-  } catch (e) {
-    if (state.activity.page === page) state.activity = { page, ids: null, loading: false, error: e };
+  let d = $("stepsDialog");
+  if (!d) {
+    d = h("dialog", { class: "dialog dialog-wide", id: "stepsDialog", "aria-labelledby": "stepsDialogTitle" });
+    d.addEventListener("close", () => { state.stepsDialog = null; });
+    document.body.append(d);
   }
-  scheduleRender();
-  toTop();
+  const view = { pid, title, ids: null, total: 0, error: null };
+  state.stepsDialog = view;
+  const load = async () => {
+    view.error = null; view.ids = null; fillStepsDialog();
+    try {
+      if (stepId) {
+        const s = await api("GET", `/api/projects/${pid}/steps/${stepId}`);
+        state.steps.set(s.stepId, s);
+        view.ids = [s.stepId]; view.total = 1;
+        if (!view.title) view.title = stepLabel(s);
+      } else {
+        const qs = new URLSearchParams({ ...query, limit: String(STEPS_LIMIT) });
+        const r = await api("GET", `/api/projects/${pid}/steps?${qs}`);
+        for (const s of r.items) state.steps.set(s.stepId, s);
+        view.ids = r.items.map((s) => s.stepId); view.total = r.total;
+        view.query = query;
+      }
+    } catch (e) { view.error = e; }
+    view.retry = load;
+    if (state.stepsDialog === view) fillStepsDialog();
+  };
+  view.retry = load;
+  if (!d.open) d.showModal();
+  load();
 }
-function activityPager(total) {
-  const pages = Math.max(1, Math.ceil(total / ACTIVITY_PAGE));
-  const page = Math.min(state.activity.page, pages);
-  if (pages <= 1) return null;
-  const go = (n) => () => loadActivityPage(n);
-  const from = (page - 1) * ACTIVITY_PAGE + 1, to = Math.min(total, page * ACTIVITY_PAGE);
-  const fmt = (n) => n.toLocaleString("pt-BR");
-  pagers += 1;
-  return h("nav", { class: "pager", "aria-label": pagers === 1 ? "Páginas de passos" : "Páginas de passos (fim da lista)" },
-    h("span", { class: "small muted num", "aria-live": "polite", text: `${fmt(from)}–${fmt(to)} de ${fmt(total)}` }),
-    h("div", { class: "btn-group" },
-      btn("Mais recentes", go(1), { variant: "ghost", size: "sm", disabled: page === 1 }),
-      btn("Anterior", go(page - 1), { variant: "secondary", size: "sm", ic: "chevron-left", disabled: page === 1 }),
-      h("span", { class: "small num pager-page", text: `Página ${fmt(page)} de ${fmt(pages)}` }),
-      btn("Próxima", go(page + 1), { variant: "secondary", size: "sm", ic: "chevron-right", disabled: page >= pages }),
-      btn("Mais antigos", go(pages), { variant: "ghost", size: "sm", disabled: page >= pages })));
-}
-let pagers = 0;
-function tabActivity() {
-  pagers = 0;
-  const total = Math.max(state.stepsTotal, state.steps.size);
-  if (!total) return card({}, empty("activity", "Nenhum passo executado", "Cada passo que um agente executa (entrevista, documento, tarefa, gate) aparece aqui com o log."));
-  const a = state.activity;
-  const pager = activityPager(total);
-  const head = cardHead("Passos", h("span", { class: "xs muted", text: `${total.toLocaleString("pt-BR")} no total` }), verboseSwitch());
-  head.id = "activityTop";
-  if (a.page > 1 && (a.loading || a.error || !a.ids)) {
-    const body = a.error ? h("div", { style: "padding:var(--space-4)" }, errorCard(a.error, () => loadActivityPage(a.page))) : h("div", { style: "padding:var(--space-4)" }, skeleton(5));
-    return card({ class: "card-flush" }, head, pager, body, pager && activityPager(total));
+/** Draws the open dialog from the steps in memory (live updates call it through renderProject). */
+function fillStepsDialog() {
+  const d = $("stepsDialog"), v = state.stepsDialog;
+  if (!d || !v) return;
+  const { x, head } = dialogHead(d, { title: v.title || "Execução", id: "stepsDialogTitle" });
+  head.firstElementChild.classList.add("grow");
+  head.lastElementChild.before(verboseSwitch());
+  let body;
+  if (v.error) body = errorCard(v.error, v.retry);
+  else if (!v.ids) body = skeleton(4);
+  else {
+    // A new run of the same item (a retry, a new round) shows up on top while the dialog is open.
+    if (v.query) {
+      const q = v.query;
+      for (const s of state.steps.values()) {
+        if (v.ids.includes(s.stepId)) continue;
+        const hit = (q.stage === "avulso" ? !s.stage : !q.stage || s.stage === q.stage) && (!q.task || s.taskKey === q.task) && (!q.release || s.releaseId === q.release);
+        if (hit) { v.ids.unshift(s.stepId); v.total += 1; }
+      }
+    }
+    const steps = v.ids.map((id) => state.steps.get(id)).filter(Boolean).sort(byNewest);
+    body = steps.length ? h("ul", { class: "list" }, ...steps.map((s, i) => stepEntry(s, { open: i === 0 })))
+      : empty("activity", "Nada executado ainda", null);
+    if (v.total > steps.length) body = h("div", { class: "stack-sm" }, body, h("p", { class: "xs muted", text: `Mostrando as ${steps.length} execuções mais recentes de ${v.total}.` }));
   }
-  const steps = a.page === 1 ? [...state.steps.values()].sort(byNewest).slice(0, ACTIVITY_PAGE) : a.ids.map((id) => state.steps.get(id)).filter(Boolean);
-  const list = h("ul", { class: "list" });
-  for (const s of steps) {
-    const out = outputView(s.output);
-    const details = [];
-    const errTitle = { timed_out: "O passo esgotou o tempo", cancelled: "O passo foi cancelado" }[s.state] || "O passo falhou";
-    if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
-    if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
-    details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
-      idleWarning(s), stepActivity(s, { tall: true })));
-    if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Resultado" }), out));
-    const tr = trafficBlock(s.traffic || (s.live && s.live.traffic));
-    if (tr) details.push(tr);
-    const took = isActive(s) || s.state === "queued" ? h("span", { class: "xs muted", "data-since": s.createdAt, text: `há ${elapsed(s.createdAt)}` }) : s.finishedAt ? h("span", { class: "xs muted", text: `levou ${elapsed(s.createdAt, s.finishedAt)}` }) : null;
-    const summary = h("span", { class: "row grow" }, inQueue(s) && s.state !== "queued" ? badge("queued", "na fila do servidor") : badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
-      h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, s.attempt > 1 ? h("span", { class: "badge badge-muted", text: `tentativa ${s.attempt}` }) : null);
-    // Running steps open by themselves; what the reader opens or closes stays so across live updates.
-    const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : isActive(s) || s.state === "queued";
-    const d = disclosure(summary, details, { open });
-    d.addEventListener("toggle", () => state.openSteps.set(s.stepId, d.open));
-    list.append(h("li", { style: "display:block" }, d));
-  }
-  return card({ class: "card-flush" }, head, pager, list, pager ? activityPager(total) : null);
+  const scroller = d.querySelector(".dialog-body");
+  const top = scroller ? scroller.scrollTop : 0;
+  const hadFocus = d.contains(document.activeElement) && document.activeElement.classList.contains("dialog-x");
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, body));
+  d.querySelector(".dialog-body").scrollTop = top;
+  if (hadFocus || !scroller) x.focus();
 }
+function refreshStepsDialog() {
+  const d = $("stepsDialog");
+  if (d && d.open && state.stepsDialog) fillStepsDialog();
+}
+const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 
 // What the step's calls to its machine cost on the tunnel: total, and per operation in a table.
 const OP_LABEL = { exec: "Comandos", read_file: "Leituras", write_file: "Gravações", edit_file: "Edições", grep: "Buscas (grep)", glob: "Listagens (glob)", job_output: "Saída em segundo plano", job_kill: "Parar comando", workspace: "Workspace", stat: "Stat", mkdir: "Criar pasta", remove: "Remover", deploy: "Deploy" };
@@ -2852,7 +2893,7 @@ function tabSettings(l) {
   const send = btn("Enviar passo", null, { variant: "secondary", type: "submit" });
   out.push(disclosure("Diagnóstico: enviar um passo avulso", h("form", { class: "stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); }, "Passo enviado. Acompanhe em Atividade.");
+    await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); stepsDialog({ stepId: s.stepId }); }, "Passo enviado.");
   } }, h("p", { class: "small muted", text: "Útil para testar se o agente atribuído responde. Não altera o ciclo de vida." }),
     h("div", { class: "form-grid" }, field("Tipo", type)), field("Entrada", desc), h("div", {}, send))));
 
@@ -2903,7 +2944,6 @@ function connectWs() {
     bellPoke(m);
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
-      if (!before) state.stepsTotal += 1;
       state.steps.set(m.data.stepId, m.data);
       if (m.data.asks.some((a) => !a.answered) && !(before && before.asks.some((a) => !a.answered))) announce("Nova pergunta aguardando você.");
       scheduleRender();

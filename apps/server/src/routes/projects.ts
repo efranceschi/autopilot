@@ -292,24 +292,43 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
   // With ?limit and/or ?offset it returns one page and the total: { items, total, offset, limit }. The first page also
   // carries the steps still in flight that are older than it ("active"), so a waiting question or a running step is never
   // hidden behind the page boundary.
-  const StepPage = z.object({ limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).max(1_000_000).optional() });
+  // Filters narrow the list to the steps of one item: a lifecycle stage ("avulso" for steps sent by hand), a task (by key)
+  // or a release (by id). The page shows each item's own execution instead of one long list of every step.
+  const StepPage = z.object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+    stage: z.string().min(1).max(120).optional(),
+    task: z.string().min(1).max(60).optional(),
+    release: Uuid.optional(),
+  });
   app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/:projectId/steps`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "view"))) return;
     const q = StepPage.safeParse(req.query ?? {});
     if (!q.success) return reply.code(400).send({ error: "paginação inválida" });
-    const paged = q.data.limit !== undefined || q.data.offset !== undefined;
+    const { stage, task, release } = q.data;
+    const filtered = stage !== undefined || task !== undefined || release !== undefined;
+    const paged = filtered || q.data.limit !== undefined || q.data.offset !== undefined;
     const limit = q.data.limit ?? 50;
     const offset = q.data.offset ?? 0;
+    const where = ["project_id = $1"];
+    const args: unknown[] = [req.params.projectId];
+    if (stage === "avulso") where.push("stage IS NULL");
+    else if (stage !== undefined) where.push(`stage = $${args.push(stage)}`);
+    if (task !== undefined) where.push(`stage_meta->>'key' = $${args.push(task)}`);
+    if (release !== undefined) where.push(`stage_meta->>'releaseId' = $${args.push(release)}`);
+    const cond = where.join(" AND ");
     return db.tx(req.params.projectId, async (c) => {
-      const ids = (await c.query("SELECT id FROM steps WHERE project_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3", [req.params.projectId, limit, offset])).rows;
+      const ids = (
+        await c.query(`SELECT id FROM steps WHERE ${cond} ORDER BY created_at DESC, id DESC LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, limit, offset])
+      ).rows;
       // One client runs one query at a time: load the steps in sequence.
       const items = [];
       for (const r of ids) items.push(await loadStep(c, r.id));
       if (!paged) return items;
-      const total = (await c.query("SELECT count(*)::int AS n FROM steps WHERE project_id = $1", [req.params.projectId])).rows[0].n as number;
+      const total = (await c.query(`SELECT count(*)::int AS n FROM steps WHERE ${cond}`, args)).rows[0].n as number;
       const active = [];
-      if (offset === 0) {
+      if (offset === 0 && !filtered) {
         const older = (
           await c.query(
             "SELECT id FROM steps WHERE project_id = $1 AND state IN ('queued', 'dispatched', 'waiting') AND NOT (id = ANY($2::uuid[])) ORDER BY created_at DESC LIMIT 100",
