@@ -11,7 +11,7 @@ import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { diff, ensureRepo, GitError, resolveBase, withLock } from "../runner/git.js";
+import { diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, withLock } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 
@@ -354,6 +354,79 @@ export function registerLifecycleRoutes({ app, db, engine, relay }: AppContext) 
       .safeParse(req.body);
     if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
     if (!(await run(reply, () => engine.taskAction(req.params.projectId, req.params.key, req.user!.id, body.data)))) return;
+    return { ok: true };
+  });
+
+  /** A blocked task's branches: where it is integrated and its own. */
+  const conflictBranches = async (projectId: string, key: string) =>
+    db.tx(projectId, async (c) =>
+      (
+        await c.query<{ title: string; status: string; seq: number }>(
+          `SELECT t.title, t.status, r.seq FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+            WHERE t.project_id = $1 AND t.key = $2`,
+          [projectId, key],
+        )
+      ).rows[0],
+    );
+
+  /**
+   * Why a task could not be integrated, side by side: for each file in
+   * conflict, what is already integrated, what the task did and (when known)
+   * the code both started from. Read live from the project's agent.
+   */
+  app.get<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/conflict`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    if (!/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(404).send({ error: "tarefa não encontrada" });
+    const t = await conflictBranches(req.params.projectId, req.params.key);
+    if (!t) return reply.code(404).send({ error: "tarefa não encontrada" });
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    try {
+      return await readConflict(remote, remote.cwd, `release/R${t.seq}`, `task/${req.params.key}`);
+    } catch (e) {
+      if (e instanceof GitError) return reply.code(409).send({ error: "As mudanças desta tarefa não estão mais no repositório. Peça para refazer a tarefa." });
+      throw e;
+    }
+  });
+
+  /** Integrates a blocked task with a person's choice for each file in conflict; the task is then done. */
+  app.post<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/resolve`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    const sha = z.string().regex(/^[0-9a-f]{40,64}$/);
+    const path = z.string().min(1).max(4096).refine((p) => !p.split("/").includes("..") && !p.startsWith("/"));
+    const body = z
+      .object({
+        target: sha,
+        source: sha,
+        files: z
+          .array(z.union([z.object({ path, content: z.string().max(2_000_000) }), z.object({ path, take: z.enum(["ours", "theirs"]) })]))
+          .max(200),
+      })
+      .safeParse(req.body);
+    if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
+    const key = req.params.key;
+    const t = await conflictBranches(req.params.projectId, key);
+    if (!t) return reply.code(404).send({ error: "tarefa não encontrada" });
+    if (t.status !== "blocked") return reply.code(409).send({ error: "A tarefa não está mais bloqueada." });
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(120_000)).catch(() => null);
+    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    let merge;
+    try {
+      merge = await resolveConflict(remote, remote.cwd, {
+        target: `release/R${t.seq}`,
+        source: `task/${key}`,
+        expect: { target: body.data.target, source: body.data.source },
+        choices: body.data.files,
+        message: `Integra ${key}: ${t.title} (conflito resolvido por ${req.user!.name || req.user!.email})`,
+        name: `resolve-${key}`,
+      });
+    } catch (e) {
+      if (e instanceof GitError) return reply.code(409).send({ error: `Não deu para integrar: ${e.message}. Abra o conflito de novo.` });
+      throw e;
+    }
+    if (!(await run(reply, () => engine.taskAction(req.params.projectId, key, req.user!.id, { action: "resolved", merge: { ...merge, diff: merge.patch } })))) return;
     return { ok: true };
   });
 

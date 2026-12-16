@@ -11,7 +11,7 @@ import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepEnvelope } from "@auto-pilot/protocol";
 import { constructionExecutors } from "../src/runner/construction-executors.js";
-import { explainRepoError } from "../src/runner/git.js";
+import { explainRepoError, parseConflictMarkers, readConflict, resolveConflict } from "../src/runner/git.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { isRiskyCommand } from "../src/runner/permissions.js";
 import { agentBuilt, localMachine } from "./agent.js";
@@ -108,6 +108,52 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     }) as any;
     await expect(constructionExecutors(slow).implement_task(ctx(ws, "implement_task", implInput("T-002", "x.txt")))).rejects.toThrow(/conflito/);
     expect(sh(ws, "show", "release/R1:x.txt")).toBe("outra coisa");
+
+    // A person sees the conflict side by side and resolves it in the UI.
+    const r = { machine: localMachine([ws]), path: posix };
+    const conflict = await readConflict(r, ws, "release/R1", "task/T-002");
+    expect(conflict.files).toEqual([
+      { path: "x.txt", kind: "content", ours: true, theirs: true, segments: [{ ours: ["outra coisa"], base: ["T-001"], theirs: ["T-002"] }, { same: [""] }] },
+    ]);
+    const before = sh(ws, "rev-parse", "HEAD");
+    await expect(
+      resolveConflict(r, ws, { target: "release/R1", source: "task/T-002", expect: { target: "0".repeat(40), source: conflict.source }, choices: [], message: "m", name: "resolve-T-002" }),
+    ).rejects.toThrow(/mudou/);
+    const merged = await resolveConflict(r, ws, {
+      target: "release/R1", source: "task/T-002", expect: conflict,
+      choices: [{ path: "x.txt", content: "outra coisa\nT-002\n" }], message: "Integra T-002", name: "resolve-T-002",
+    });
+    expect(merged.files).toEqual(["x.txt"]);
+    expect(merged.patch).toContain("+T-002");
+    expect(sh(ws, "show", "release/R1:x.txt")).toBe("outra coisa\nT-002");
+    expect(sh(ws, "rev-parse", "release/R1^2")).toBe(conflict.source); // a real merge: the task's branch is a parent
+    expect(sh(ws, "rev-parse", "HEAD")).toBe(before); // the person's checkout is untouched
+    expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
+    expect((await readConflict(r, ws, "release/R1", "task/T-002")).files).toEqual([]);
+  });
+
+  it("parses conflict markers, and resolves a deleted file by taking one side", async () => {
+    expect(parseConflictMarkers("a\n<<<<<<< x\nb\n=======\nc\n>>>>>>> y\nd")).toEqual([{ same: ["a"] }, { ours: ["b"], base: null, theirs: ["c"] }, { same: ["d"] }]);
+    expect(parseConflictMarkers("a\n<<<<<<< x\nb")).toBeNull();
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    sh(ws, "init", "-q", "-b", "main");
+    sh(ws, "config", "user.email", "dev@example.com");
+    sh(ws, "config", "user.name", "Dev");
+    writeFileSync(join(ws, "y.txt"), "v1\n");
+    sh(ws, "add", "-A");
+    sh(ws, "commit", "-qm", "inicial");
+    sh(ws, "branch", "task/T-001");
+    sh(ws, "rm", "-q", "y.txt");
+    sh(ws, "commit", "-qm", "apaga");
+    sh(ws, "checkout", "-q", "task/T-001");
+    writeFileSync(join(ws, "y.txt"), "v2\n");
+    sh(ws, "commit", "-qam", "muda");
+    sh(ws, "checkout", "-q", "main");
+    const r = { machine: localMachine([ws]), path: posix };
+    const c = await readConflict(r, ws, "main", "task/T-001");
+    expect(c.files).toEqual([{ path: "y.txt", kind: "file", ours: false, theirs: true }]);
+    await resolveConflict(r, ws, { target: "main", source: "task/T-001", expect: c, choices: [{ path: "y.txt", take: "theirs" }], message: "m", name: "r" });
+    expect(sh(ws, "show", "main:y.txt")).toBe("v2");
   });
 
   it("respects an existing repository: its default branch, the person's uncommitted work and their checkout", async () => {

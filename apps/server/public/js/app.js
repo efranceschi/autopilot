@@ -86,14 +86,22 @@ function disclosure(summary, body, { open = false, onopen } = {}) {
 function codeBlock(text, { copy = true, log = false } = {}) {
   const pre = h("pre", { class: `code${log || !copy ? " log" : ""}` }, text);
   if (copy) {
-    const b = btn("Copiar", async () => {
-      try { await navigator.clipboard.writeText(text); b.textContent = "Copiado"; announce("Copiado."); setTimeout(() => { b.textContent = "Copiar"; }, 1500); }
-      catch { toast("Não foi possível copiar. Selecione o texto e copie manualmente.", "error"); }
-    }, { size: "sm", variant: "secondary" });
+    const b = copyButton(text);
     b.classList.add("copy");
     pre.append(b);
   }
   return pre;
+}
+/** An icon button that copies `text` (the icon turns into a check for a moment). */
+function copyButton(text) {
+  const b = btn("", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      b.replaceChildren(icon("check")); announce("Copiado.");
+      setTimeout(() => b.replaceChildren(icon("copy")), 1500);
+    } catch { toast("Não foi possível copiar. Selecione o texto e copie manualmente.", "error"); }
+  }, { size: "sm", variant: "ghost", ic: "copy", ariaLabel: "Copiar", title: "Copiar" });
+  return b;
 }
 function table(headers, rows, { stack = true, cls = "" } = {}) {
   return h("div", { class: "table-wrap" }, h("table", { class: `table ${stack ? "stack-mobile" : ""} ${cls}` },
@@ -1104,7 +1112,9 @@ function renderAttention(l) {
       h("span", { class: "small", text: humanFailure(l.project.engine_note || "Um passo falhou.") }),
       humanFailure(l.project.engine_note || "") !== (l.project.engine_note || "") ? disclosure("Detalhes", codeBlock(l.project.engine_note, { copy: true })) : null,
       credentialFix(l.project.engine_note),
+      conflictFix(l),
       h("span", { class: "small muted", text: CREDENTIAL_ERROR.test(l.project.engine_note || "") ? (can("resume") ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, um Product Owner ou administrador clica em Continuar.")
+        : conflicted(l).length ? (can("run_steps") ? null : "Quem gerencia o projeto precisa resolver o conflito.")
         : can("resume") ? "Corrija a causa (agente offline, conflito, comando) e clique em Continuar." : "Quem gerencia o projeto precisa clicar em Continuar." }))));
   }
   if (l.openCheckpoint) items.push(renderCheckpoint(pid, l.openCheckpoint));
@@ -1259,6 +1269,7 @@ function taskDialog(t, l) {
     (t.dependsOn || []).length ? ["Depende de", h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
     t.blockedReason ? ["Por que parou", h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
+      isConflict(t) && can("run_steps") ? h("div", {}, btn("Resolver conflito", () => { d.close(); conflictDialog(t); }, { variant: "primary", ic: "branch" })) : null,
       humanFailure(t.blockedReason) !== t.blockedReason ? disclosure("Detalhes", codeBlock(t.blockedReason, { copy: true })) : null)] : null,
   ].filter(Boolean);
   const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: "Critérios de aceite" }),
@@ -1269,6 +1280,174 @@ function taskDialog(t, l) {
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
       t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
   d.showModal(); x.focus();
+}
+// ── Conflicts: a task that could not be integrated, resolved in the browser (no command line) ──
+const isConflict = (t) => t.status === "blocked" && /conflito|CONFLICT/i.test(t.blockedReason || "");
+const conflicted = (l) => (l.plan || []).filter((t) => t.key && isConflict(t));
+function conflictFix(l) {
+  const ts = conflicted(l);
+  if (!ts.length || !can("run_steps")) return null;
+  return h("div", { class: "row" }, ...ts.map((t) =>
+    btn(ts.length > 1 ? `Resolver ${t.key}` : "Resolver conflito", () => conflictDialog(t), { variant: "primary", ic: "branch" })));
+}
+const PICK = { ours: "Manter o já integrado", theirs: "Usar o desta tarefa", both: "Manter os dois", edit: "Editar" };
+/** The side that is safe to take without reading the code, or null when a person has to look. */
+function suggestPick(seg) {
+  const norm = (a) => a.map((x) => x.trim()).filter(Boolean);
+  const o = norm(seg.ours), t = norm(seg.theirs), b = seg.base ? norm(seg.base) : null;
+  const same = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+  const has = (big, small) => small.every((v) => big.includes(v));
+  if (same(o, t)) return "ours";
+  if (b && same(o, b)) return "theirs";
+  if (b && same(t, b)) return "ours";
+  if (has(t, o)) return "theirs";
+  if (has(o, t)) return "ours";
+  if (b && !b.length) return "both"; // both added code at the same place
+  return null;
+}
+const pickLines = (seg, pick, edited) =>
+  pick === "ours" ? seg.ours : pick === "theirs" ? seg.theirs : pick === "both" ? [...seg.ours, ...seg.theirs] : edited.split("\n");
+
+async function conflictDialog(t) {
+  const pid = state.project.id;
+  let d = $("conflictDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "conflictDialog", "aria-labelledby": "conflictTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { eyebrow: t.key, title: "Resolver conflito", id: "conflictTitle" });
+  const body = h("div", { class: "dialog-body conflict-scroll" }, skeleton(5));
+  d.replaceChildren(h("div", { class: "dialog-body conflict-top" }, head), body);
+  d.showModal();
+  const done = async (msg) => { d.close(); toast(msg); await refreshLifecycle(); };
+  const taskAct = (b, action, msg) => act(b, async () => {
+    await api("POST", `/api/projects/${pid}/tasks/${t.key}/action`, { action });
+    await done(msg);
+  });
+  let c;
+  try { c = await api("GET", `/api/projects/${pid}/tasks/${t.key}/conflict`); }
+  catch (e) {
+    const redo = btn("Refazer a tarefa", () => taskAct(redo, "retry", `${t.key} volta para a fila.`), { variant: "primary", ic: "refresh" });
+    body.replaceChildren(h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" },
+      h("span", { class: "alert-title", text: e.message || "Não foi possível abrir o conflito." }))), h("div", {}, redo));
+    return;
+  }
+  if (!c.files.length) {
+    const go = btn("Integrar agora", () => act(go, async () => {
+      await api("POST", `/api/projects/${pid}/tasks/${t.key}/resolve`, { target: c.target, source: c.source, files: [] });
+      await done(`${t.key} integrada.`);
+    }), { variant: "primary", ic: "check" });
+    body.replaceChildren(h("p", { text: "O conflito não existe mais." }), h("div", {}, go));
+    return;
+  }
+
+  // Every stretch in conflict, with the person's pick.
+  const hunks = [];
+  for (const f of c.files) {
+    if (f.kind === "content") f.segments.forEach((s) => { if (!("same" in s)) hunks.push({ f, s, pick: suggestPick(s), suggested: suggestPick(s), edited: "" }); });
+    else {
+      const sug = f.ours !== f.theirs ? (f.theirs ? "theirs" : "ours") : null;
+      hunks.push({ f, file: true, pick: sug, suggested: sug });
+    }
+  }
+  const allSuggested = hunks.every((x) => x.suggested);
+  const plans = [
+    { id: "pick", label: "Escolher o que fica", desc: "Compare lado a lado e escolha em cada trecho." },
+    { id: "redo", label: "Refazer a tarefa", desc: "O Claude refaz a tarefa a partir do código já integrado." },
+    { id: "drop", label: "Descartar esta tarefa", desc: "Fica só o que já está integrado." },
+  ];
+  const recommended = allSuggested ? "pick" : "redo";
+  let plan = recommended;
+  const optEls = plans.map((p) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(p.id === plan), onclick: () => { plan = p.id; sync(); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm grow", style: "gap:0" },
+      h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: p.label }), p.id === recommended ? h("span", { class: "badge badge-accent", text: "Recomendado" }) : null),
+      h("span", { class: "opt-desc", text: p.desc }))));
+
+  // Side by side, file by file.
+  const sideBox = (x, side) => {
+    const lines = x.file ? null : x.s[side];
+    const content = x.file
+      ? h("p", { class: "small muted conflict-file-note", text: x.f[side] ? (x.f.ours && x.f.theirs ? "Arquivo alterado (não dá para mostrar aqui)." : "Arquivo alterado.") : "Arquivo apagado." })
+      : lines.length ? h("pre", { class: "conflict-code" }, lines.join("\n")) : h("p", { class: "small muted conflict-file-note", text: "Nada (estas linhas foram apagadas)." });
+    return h("div", { class: "conflict-side", "data-side": side },
+      h("div", { class: "conflict-side-head" }, h("span", { text: side === "ours" ? "Já integrado" : "Esta tarefa" })), content);
+  };
+  const ctxLines = (lines, where) => {
+    const keep = 3;
+    if (lines.length <= keep * 2 + 1 || where === "only") return lines.length ? [h("pre", { class: "conflict-ctx", text: lines.join("\n") })] : [];
+    const head = where !== "first" ? lines.slice(0, keep) : [], tail = where !== "last" ? lines.slice(-keep) : [];
+    const hidden = lines.length - head.length - tail.length;
+    return [head.length ? h("pre", { class: "conflict-ctx", text: head.join("\n") }) : null,
+      h("div", { class: "conflict-gap", text: `⋯ ${hidden} ${hidden === 1 ? "linha igual" : "linhas iguais"}` }),
+      tail.length ? h("pre", { class: "conflict-ctx", text: tail.join("\n") }) : null];
+  };
+  const hunkEl = (x, n) => {
+    const picks = x.file ? ["ours", "theirs"] : ["ours", "theirs", "both", "edit"];
+    const edit = h("textarea", { class: "textarea mono conflict-edit", rows: Math.min(14, Math.max(4, x.s ? x.s.ours.length + x.s.theirs.length : 4)), "aria-label": `Texto final do trecho ${n}`,
+      oninput: () => { x.edited = edit.value; } });
+    const seg = h("div", { class: "segmented conflict-picks", role: "radiogroup", "aria-label": `O que fica no trecho ${n}` }, ...picks.map((p) =>
+      h("button", { type: "button", class: "seg-btn seg-text", role: "radio", "data-pick": p, onclick: () => {
+        if (p === "edit" && x.pick !== "edit") { edit.value = x.edited = pickLines(x.s, x.pick || "both", "").join("\n"); }
+        x.pick = p; sync(); if (p === "edit") edit.focus();
+      } }, PICK[p], p === x.suggested ? h("span", { class: "conflict-sug", text: "sugerido" }) : null)));
+    x.el = h("div", { class: "conflict-hunk" },
+      h("div", { class: "conflict-sides" }, sideBox(x, "ours"), sideBox(x, "theirs")),
+      h("div", { class: "conflict-choose" }, seg), edit);
+    x.editEl = edit;
+    return x.el;
+  };
+  let n = 0;
+  const fileEls = c.files.map((f) => {
+    const mine = hunks.filter((x) => x.f === f);
+    const parts = [];
+    if (f.kind === "content") {
+      f.segments.forEach((s, i) => {
+        if ("same" in s) parts.push(...ctxLines(s.same, f.segments.length === 1 ? "only" : i === 0 ? "first" : i === f.segments.length - 1 ? "last" : "mid"));
+        else parts.push(hunkEl(mine.find((x) => x.s === s), ++n));
+      });
+    } else parts.push(hunkEl(mine[0], ++n));
+    return h("section", { class: "conflict-file" },
+      h("div", { class: "conflict-file-head" }, icon("file"), h("span", { class: "mono grow", text: f.path }),
+        h("span", { class: "xs muted", text: mine.length === 1 ? "1 trecho" : `${mine.length} trechos` })), ...parts);
+  });
+  const editor = h("div", { class: "stack" }, ...fileEls);
+
+  const status = h("span", { class: "small muted grow", "aria-live": "polite" });
+  const apply = btn("Integrar", () => act(apply, async () => {
+    const files = c.files.map((f) => {
+      const mine = hunks.filter((x) => x.f === f);
+      if (f.kind !== "content") return { path: f.path, take: mine[0].pick };
+      const lines = f.segments.flatMap((s) => "same" in s ? s.same : (({ pick, edited }) => pickLines(s, pick, edited))(mine.find((x) => x.s === s)));
+      return { path: f.path, content: lines.join("\n") };
+    });
+    await api("POST", `/api/projects/${pid}/tasks/${t.key}/resolve`, { target: c.target, source: c.source, files });
+    await done(`Conflito resolvido. ${t.key} integrada.`);
+  }), { variant: "primary", ic: "check" });
+  const redo = btn("Refazer a tarefa", () => taskAct(redo, "retry", `${t.key} volta para a fila e será refeita.`), { variant: "primary", ic: "refresh" });
+  const drop = btn("Descartar a tarefa", () => taskAct(drop, "skip", `${t.key} descartada.`), { variant: "danger", ic: "trash" });
+  const footer = h("div", { class: "dialog-actions", style: "align-items:center" }, status, apply, redo, drop);
+
+  function sync() {
+    optEls.forEach((o, i) => o.setAttribute("aria-checked", String(plans[i].id === plan)));
+    editor.hidden = plan !== "pick";
+    apply.hidden = plan !== "pick"; redo.hidden = plan !== "redo"; drop.hidden = plan !== "drop";
+    for (const x of hunks) {
+      x.el.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.pick === x.pick)));
+      x.el.querySelectorAll(".conflict-side").forEach((s) => {
+        const kept = x.pick === "both" || x.pick === s.dataset.side;
+        s.classList.toggle("is-kept", !!x.pick && x.pick !== "edit" && kept);
+        s.classList.toggle("is-dropped", !!x.pick && x.pick !== "edit" && !kept);
+      });
+      x.editEl.hidden = x.pick !== "edit";
+    }
+    const chosen = hunks.filter((x) => x.pick).length;
+    apply.disabled = chosen < hunks.length;
+    status.textContent = plan !== "pick" ? "" : chosen < hunks.length ? `${chosen} de ${hunks.length} trechos escolhidos` : "";
+  }
+  body.replaceChildren(
+    h("p", { class: "small", text: "Esta tarefa e outra já integrada mudaram as mesmas linhas." }),
+    h("div", { class: "options", role: "radiogroup", "aria-label": "O que fazer" }, ...optEls),
+    editor);
+  d.append(footer);
+  sync();
 }
 // ── Changes: what a task or a release changed in the code ──
 function parseDiff(text) {

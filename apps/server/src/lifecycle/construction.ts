@@ -462,7 +462,15 @@ export class Construction {
     projectId: string,
     key: string,
     userId: string,
-    a: { action: "retry" | "done" | "skip" | "edit" | "prioritize"; note?: string; title?: string; description?: string; acceptance?: string[] },
+    a: {
+      action: "retry" | "done" | "skip" | "edit" | "prioritize" | "resolved";
+      note?: string;
+      title?: string;
+      description?: string;
+      acceptance?: string[];
+      /** "resolved": the merge a person made in the UI, and what the task changed. */
+      merge?: { commit: string; files: string[]; diff: string };
+    },
   ): Promise<string | null> {
     const t = (
       await c.query(
@@ -486,6 +494,12 @@ export class Construction {
       case "done":
         await c.query("UPDATE tasks SET status = 'done', blocked_reason = NULL, summary = $2, done_at = now() WHERE id = $1", [
           t.id, `Feita manualmente${note ? `: ${note}` : "."}`,
+        ]);
+        break;
+      case "resolved":
+        if (!a.merge) return "faltou o merge";
+        await c.query("UPDATE tasks SET status = 'done', blocked_reason = NULL, commit = $2, files = $3, diff = $4, summary = coalesce(summary, $5), done_at = now() WHERE id = $1", [
+          t.id, a.merge.commit, JSON.stringify(a.merge.files), a.merge.diff, "Integrada depois de resolver um conflito na interface.",
         ]);
         break;
       case "skip":
