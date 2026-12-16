@@ -43,6 +43,50 @@ const Common = {
   autoAnswer: z.boolean().default(false),
 };
 
+// ---- diagrams ----------------------------------------------------------------------
+/**
+ * The diagrams of the system being built (as dev-kit's /dev-kit:diagram): the
+ * author of the architecture (or of the study of existing code) also writes what
+ * the system is made of; the server draws it, always the same way, as a draw.io
+ * file. architecture: users, clients, services, stores and outside
+ * services; data: entities and relationships; deploy: where it runs.
+ */
+export const DIAGRAM_KINDS = ["architecture", "data", "deploy"] as const;
+export const DiagramKind = z.enum(DIAGRAM_KINDS);
+export type DiagramKind = z.infer<typeof DiagramKind>;
+export const NODE_KINDS = ["actor", "client", "service", "worker", "database", "storage", "queue", "cache", "external", "network", "component", "entity"] as const;
+export const EDGE_STYLES = ["sync", "async", "data", "relation"] as const;
+
+const DiagramId = z.string().min(1).max(41);
+export const DiagramNode = z.object({
+  id: DiagramId,
+  label: z.string().min(1).max(60),
+  kind: z.enum(NODE_KINDS).default("component"),
+  /** Framework or product with its major version. */
+  tech: z.string().max(60).default(""),
+  /** Entities only: "PK id uuid", "FK order_id", "total numeric"; at most 12. */
+  fields: z.array(z.string().max(60)).max(16).default([]),
+});
+export const DiagramLayer = z.object({ id: DiagramId, label: z.string().min(1).max(50), nodes: z.array(DiagramNode).min(1).max(10) });
+export const DiagramEdge = z.object({
+  from: DiagramId,
+  to: DiagramId,
+  label: z.string().max(40).default(""),
+  style: z.enum(EDGE_STYLES).default("sync"),
+  both: z.boolean().default(false),
+});
+export const DiagramModel = z.object({
+  kind: DiagramKind,
+  title: z.string().min(1).max(100),
+  subtitle: z.string().max(140).default(""),
+  layers: z.array(DiagramLayer).min(1).max(10),
+  edges: z.array(DiagramEdge).max(100).default([]),
+});
+export type DiagramModel = z.infer<typeof DiagramModel>;
+
+/** Up to one model per kind; only the architecture and the study of existing code carry them. */
+const Diagrams = { diagrams: z.array(DiagramModel).max(3).optional() };
+
 // ---- interview ---------------------------------------------------------------
 export const InterviewInput = z.object({
   ...Common,
@@ -60,6 +104,8 @@ export const InterviewOutput = z.object({
    * features, data, tests, how to run). Empty for a new project.
    */
   codebase_markdown: z.string().max(200_000).default(""),
+  /** Brownfield: the diagrams of the system as it is. */
+  ...Diagrams,
 });
 
 // ---- write_artifact (prd, architecture, ux, ui) ---------------------------------
@@ -80,6 +126,8 @@ export const WriteArtifactOutput = z.object({
   summary: z.string().max(4000).default(""),
   /** PRD only: whether the product has a user interface (decides if UX/UI run). */
   has_ui: z.boolean().optional(),
+  /** Architecture only: the diagrams of the system it describes. */
+  ...Diagrams,
 });
 
 // ---- review_artifact -------------------------------------------------------------

@@ -7,6 +7,7 @@
 import { LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { runClaude } from "./claude.js";
+import { diagramsGuide, exportDiagrams } from "./diagrams.js";
 import type { Executor, StepContext } from "./executor.js";
 
 export { runClaude };
@@ -145,6 +146,7 @@ function brownfieldInterview(input: any) {
     "brief_markdown: the request restated as a change to the existing product, a short summary of the current state, the answers, the decisions taken,",
     "what must be preserved, and open points. has_ui: whether the product (as it is or as it will be) has a user interface.",
     `Both documents: ${MARKDOWN_DOC}`,
+    diagramsGuide("built"),
     "Do not create or edit files.",
     LANGUAGE(input.language),
     "",
@@ -185,6 +187,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         EXISTING_CODE,
         `The document: ${MARKDOWN_DOC}`,
         MARKDOWN_SUMMARY,
+        kind === "architecture" ? diagramsGuide("planned") : "",
         LANGUAGE(input.language),
         ...revising,
         docsBlock("Sources", input.sources ?? []),
@@ -220,7 +223,10 @@ async function exportDoc(ctx: StepContext, name: string, content: string) {
 }
 
 /** Files Auto Pilot itself writes into a new workspace: they do not make a project "existing". */
-const OWN_FILES = new Set(["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`));
+const OWN_FILES = new Set([
+  ...["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`),
+  ...["architecture", "data-model", "deployment"].map((d) => `docs/diagrams/${d}.drawio`),
+]);
 
 /** Hidden files and folders (.cache, .venv, .DS_Store...) and caches are not the project's code. */
 const isNoise = (rel: string) => rel.split("/").some((part) => part.startsWith(".") || part === "__pycache__");
@@ -266,8 +272,10 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
     if (type === "interview") {
       await exportDoc(ctx, "brief", o.brief_markdown);
       if (o.codebase_markdown?.trim()) await exportDoc(ctx, "codebase", o.codebase_markdown);
+      if (input.existing) await exportDiagrams(ctx, o.diagrams, input.language);
     }
     if (type === "write_artifact") await exportDoc(ctx, input.kind, o.content_markdown);
+    if (type === "write_artifact" && input.kind === "architecture") await exportDiagrams(ctx, o.diagrams, input.language);
     if (type === "write_plan") await exportDoc(ctx, "plan", o.plan_markdown);
     return r;
   };

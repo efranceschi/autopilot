@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagrama</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #ffffff; overflow: hidden; }
+  #diagram { width: 100%; height: 100%; }
+  #error { font: 14px system-ui, sans-serif; color: #555555; padding: 16px; }
+</style>
+<script>
+  // draw.io's viewer runs here, in a frame of its own: its globals stay out of the app's page.
+  // Nothing is fetched from diagrams.net: every path it might use points back to this folder.
+  (function () {
+    var here = location.origin + "/vendor/drawio";
+    window.PROXY_URL = window.STYLE_PATH = window.SHAPES_PATH = window.STENCIL_PATH = window.GRAPH_IMAGE_PATH = here;
+    window.DRAW_MATH_URL = here + "/math";
+    window.mxImageBasePath = here + "/images";
+    window.mxBasePath = here + "/";
+    window.mxLoadStylesheets = false;
+    window.onDrawioViewerLoad = function () {
+      // The diagram's address comes after "#": only a diagram of a project of this server.
+      var src = decodeURIComponent(location.hash.slice(1));
+      var box = document.getElementById("diagram");
+      var fail = function () { box.outerHTML = '<p id="error">Não foi possível mostrar o diagrama.</p>'; };
+      if (!/^\/api\/projects\/[0-9a-f-]{36}\/diagrams\/(architecture|data|deploy)(\?v=\d+)?$/.test(src)) return fail();
+      fetch(src, { credentials: "same-origin" })
+        .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+        .then(function (xml) {
+          box.setAttribute("data-mxgraph", JSON.stringify({ xml: xml, toolbar: "zoom", "toolbar-position": "top", "toolbar-nohide": true, nav: true, resize: false, "auto-fit": true, center: true, lightbox: false, border: 16 }));
+          GraphViewer.createViewerForElement(box, function (viewer) {
+            // The viewer sizes itself to the diagram; here it takes the frame instead, and the
+            // diagram starts fitted to it (never above its real size). Zoom and drag move it.
+            var g = viewer.graph, c = g.container, bar = 26;
+            var fit = function () {
+              c.style.width = "100%";
+              c.style.height = Math.max(100, window.innerHeight - bar) + "px";
+              c.style.overflow = "hidden";
+              for (var i = 0; i < c.children.length; i++) if (c.children[i].style.zIndex === "999") c.children[i].style.width = "100%";
+              g.maxFitScale = 1;
+              g.fit(16);
+              g.center(true, true);
+            };
+            // The viewer finishes its own sizing after this callback: fit once it is done.
+            setTimeout(fit, 0);
+            window.addEventListener("resize", fit);
+          });
+        })
+        .catch(fail);
+    };
+  })();
+</script>
+</head>
+<body>
+<div id="diagram" class="mxgraph"></div>
+<script src="viewer-static.min.js"></script>
+</body>
+</html>

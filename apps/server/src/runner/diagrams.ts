@@ -1,0 +1,36 @@
+/**
+ * The diagrams of the system (architecture, data, deploy), written by the same
+ * Claude run that writes the architecture or studies an existing project: no
+ * run of their own. Claude describes what the system is made of; the server
+ * draws it as draw.io files (diagrams/drawio.ts), exported to docs/diagrams/.
+ */
+import type { DiagramModel } from "@auto-pilot/protocol";
+import { DIAGRAM_STEMS, MAX_EDGES, MAX_FIELDS, MAX_LAYERS, MAX_NODES, MAX_PER_LAYER, toDrawio } from "../diagrams/drawio.js";
+import type { StepContext } from "./executor.js";
+
+/** What the author is asked for, beside the document. built: the code as it is; planned: the design being written. */
+export function diagramsGuide(basis: "planned" | "built") {
+  return [
+    "## Diagrams",
+    "Also return `diagrams`: the models of the system's diagrams (the server draws them as draw.io files; never write them yourself).",
+    basis === "built"
+      ? "Draw the system AS IT IS in the code you studied: what is built, not what is wished."
+      : "Draw the system as the architecture document you write describes it; where code already exists, it is part of the picture.",
+    "- `architecture` (always): the high-level view. Deployable units and stores, not classes, modules or endpoints. Layers top to bottom in the order a request travels: people (`actor`), clients (`client`: web, mobile, CLI), edge and services (`network`, `service`, `worker` for jobs and schedulers), then data (`database`, `storage`, `cache`, `queue`) and outside services (`external`). Inside a layer, put next to each other the nodes that talk the most. Group what is alike.",
+    `- \`data\` (only when there are entities): one \`entity\` node per entity with \`fields\`: the primary key first (\`PK id uuid\`), then the foreign keys (\`FK order_id\`), then the few fields that explain it (${MAX_FIELDS} at most). Layers group entities by area. One \`relation\` edge per relationship, labelled with its cardinality (\`1 — N\`).`,
+    "- `deploy` (only when it is known where it runs): layers from the outside in: the Internet (`actor`), the edge (`network`), each host or platform where code runs (its label says the environment), then managed and outside services. Nodes are what is deployed, with their `tech` (`Docker`, `systemd`). Production only. Never secrets or hostnames.",
+    `Every model: at most ${MAX_LAYERS} layers, ${MAX_PER_LAYER} nodes per layer, ${MAX_NODES} nodes and ${MAX_EDGES} edges. ids are lower-case letters, digits, - and _, unique in the model. Every node has a short \`label\` (its role) and \`tech\` (product and major version) when known. Every edge has a 1-3 word \`label\` (\`HTTPS / JSON\`, \`SQL\`, \`publish\`) and a \`style\`: \`sync\` call, \`async\` message or event, \`data\` reads and writes a store, \`relation\` only between entities; \`both: true\` only for a real two-way exchange; one edge per pair of nodes. \`title\`: the product's name and the diagram's name; \`subtitle\`: what it shows, as planned or as built. Texts in the documents' language.`,
+  ].join("\n");
+}
+
+/** Writes docs/diagrams/<stem>.drawio in the workspace, on the machine, one per kind. */
+export async function exportDiagrams(ctx: StepContext, diagrams: DiagramModel[] | undefined, language: string) {
+  const done = new Set<string>();
+  for (const d of diagrams ?? []) {
+    if (done.has(d.kind)) continue;
+    done.add(d.kind);
+    const path = ctx.path.join(ctx.cwd, "docs", "diagrams", `${DIAGRAM_STEMS[d.kind]}.drawio`);
+    await ctx.machine.call("write_file", { path, content: toDrawio(d, language) }, { signal: ctx.signal });
+    ctx.emit("log", `exported docs/diagrams/${DIAGRAM_STEMS[d.kind]}.drawio`);
+  }
+}

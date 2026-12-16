@@ -19,6 +19,7 @@ import { audit } from "../steps-repo.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
+import { storeDiagrams } from "./diagrams.js";
 import {
   CONSTRUCTION_STAGES,
   Construction,
@@ -615,6 +616,7 @@ export class Engine {
         const existing = o.codebase_markdown.trim();
         const content = existing ? `${o.brief_markdown.trimEnd()}\n\n---\n\n# Código existente\n\n${existing}` : o.brief_markdown;
         await insertArtifact(c, projectId, "brief", { title: o.title, content, summary: "", data: { has_ui: o.has_ui, existing: Boolean(existing) } }, s.id);
+        if (existing) await storeDiagrams(c, projectId, s.id, "built", o.diagrams);
         await setStage(c, projectId, stage.key, { status: "done", data: {} });
         const mode = (await c.query("SELECT start_mode FROM projects WHERE id = $1", [projectId])).rows[0]?.start_mode;
         if (mode === "operate") {
@@ -637,6 +639,7 @@ export class Engine {
           kind = (s.stage_meta.revise ?? (stage.kind === "produce" ? stage.doc : undefined)) as DocKind;
           await insertArtifact(c, projectId, kind, { title: o.title, content: o.content_markdown, summary: o.summary, data: o.has_ui === undefined ? {} : { has_ui: o.has_ui } }, s.id);
           if (kind === "prd" && o.has_ui !== undefined) await setUi(c, projectId, o.has_ui);
+          if (kind === "architecture") await storeDiagrams(c, projectId, s.id, "planned", o.diagrams);
         }
         if (stage.kind === "review") {
           const rest = (row.data.revise ?? []).filter((k) => k !== kind);

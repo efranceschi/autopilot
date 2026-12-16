@@ -64,6 +64,29 @@ const fakes: Record<string, Executor> = {
         content_markdown: `# ${input.kind} v${v}\n${input.changeRequest ?? ""}${(input.findings ?? []).map((f: Finding) => `fix ${f.id}`).join(",")}`,
         summary: `resumo ${input.kind} v${v}`,
         ...(input.kind === "prd" ? { has_ui: true } : {}),
+        // The architecture comes with the diagrams of the system.
+        ...(input.kind === "architecture"
+          ? {
+              diagrams: [
+                {
+                  kind: "architecture",
+                  title: `Tarefas — arquitetura v${v}`,
+                  layers: [
+                    { id: "users", label: "Pessoas", nodes: [{ id: "user", label: "Equipe", kind: "actor" }] },
+                    { id: "app", label: "Aplicação", nodes: [{ id: "web", label: "Web <app>", kind: "client", tech: "React 19" }, { id: "api", label: "API", kind: "service" }] },
+                    { id: "data", label: "Dados", nodes: [{ id: "db", label: "Banco", kind: "database", tech: "PostgreSQL 16" }] },
+                  ],
+                  edges: [
+                    { from: "user", to: "web", label: "usa" },
+                    { from: "web", to: "api", label: "HTTPS / JSON" },
+                    { from: "api", to: "db", label: "SQL", style: "data" },
+                    { from: "api", to: "nowhere" },
+                  ],
+                },
+                { kind: "data", title: "Tarefas — dados", layers: [{ id: "core", label: "Núcleo", nodes: [{ id: "task", label: "Tarefa", kind: "entity", fields: ["PK id uuid"] }] }] },
+              ],
+            }
+          : {}),
       },
     };
   },
@@ -214,6 +237,23 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     const design = calls.find((c) => c.project === "tarefas" && c.type === "review_artifact" && c.input.target === "design");
     expect(design!.input.artifacts.map((a: any) => a.kind)).toEqual(["architecture", "ux", "ui"]);
     expect(l.openCheckpoint.summary).toMatch(/\*\*1\.2 Tarefas\*\* · 1 tarefa\b/);
+
+    // The architecture brought the diagrams: stored and drawn as draw.io files.
+    expect(l.diagrams.map((d: any) => [d.kind, d.version, d.basis])).toEqual([["architecture", 1, "planned"], ["data", 1, "planned"]]);
+    const res = await owner.raw("GET", `${base}/diagrams/architecture`);
+    const drawio = { status: res.status, headers: res.headers, text: await res.text() };
+    expect(drawio.status).toBe(200);
+    expect(drawio.headers.get("content-type")).toMatch(/mxfile/);
+    expect(drawio.headers.get("content-disposition")).toBeNull();
+    expect(drawio.text).toMatch(/^<mxfile host="Auto Pilot"/);
+    expect(drawio.text).toContain('source="api" target="db"');
+    expect(drawio.text).not.toContain("nowhere");
+    expect(drawio.text).toContain("Web &amp;lt;app&amp;gt;");
+    const download = await owner.raw("GET", `${base}/diagrams/data?download=1`);
+    expect(download.headers.get("content-disposition")).toBe('attachment; filename="tarefas-data-model.drawio"');
+    expect((await owner.raw("GET", `${base}/diagrams/deploy`)).status).toBe(404);
+    expect((await owner.raw("GET", `${base}/diagrams/nada`)).status).toBe(404);
+    expect((await dev.raw("GET", `${base}/diagrams/architecture`)).status).toBe(404);
 
     // Asking for changes sends the plan back with the note, and reviews it again.
     const cp2 = l.openCheckpoint.id;
