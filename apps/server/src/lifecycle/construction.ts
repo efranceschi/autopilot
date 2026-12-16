@@ -472,6 +472,43 @@ export class Construction {
   }
 
   /**
+   * "Diga ao Claude o que fazer": a person's own request becomes a task of the
+   * release being built, or else of the next planned one (in its active
+   * milestone, or a new "Pedidos" milestone when the release is already in
+   * review), so it is built in a worktree and
+   * goes through the milestone's gate like any other task. Returns null when no
+   * release is being built: the engine makes it an issue then.
+   */
+  async instruct(c: Client, projectId: string, text: string, userId: string): Promise<{ key: string } | null> {
+    const rel = (
+      await c.query(
+        `SELECT id, seq FROM releases WHERE project_id = $1 AND status IN ('building', 'reviewing', 'planned')
+          ORDER BY (status = 'planned'), (kind = 'hotfix') DESC, (status = 'building') DESC, seq LIMIT 1`,
+        [projectId],
+      )
+    ).rows[0] as { id: string; seq: number } | undefined;
+    if (!rel) return null;
+    let ms = (
+      await c.query("SELECT id FROM milestones WHERE release_id = $1 AND status IN ('active', 'planned') ORDER BY (status = 'active') DESC, seq LIMIT 1", [rel.id])
+    ).rows[0]?.id as string | undefined;
+    if (!ms) {
+      const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM milestones WHERE release_id = $1", [rel.id])).rows[0].n as number;
+      ms = (
+        await c.query(
+          `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check, kind)
+           VALUES ($1,$2,$3,$4,$5,$6,'fixes') RETURNING id`,
+          [projectId, rel.id, seq, `Pedidos da release R${rel.seq}`, "Atender aos pedidos feitos ao Claude", "Os pedidos estão feitos e testados"],
+        )
+      ).rows[0].id as string;
+      await c.query("UPDATE releases SET status = 'building' WHERE id = $1 AND status = 'reviewing'", [rel.id]);
+    }
+    const id = await insertTask(c, projectId, ms, { ...instructionTask(text), origin: { instruction: true } });
+    const key = (await c.query("SELECT key FROM tasks WHERE id = $1", [id])).rows[0].key as string;
+    await audit(c, projectId, "task.instructed", { userId, target: id, detail: { key } });
+    return { key };
+  }
+
+  /**
    * A person steers one task: try again with a note, mark it done (they did it
    * by hand on the release branch), skip it, edit it, or put it first.
    */
@@ -738,6 +775,22 @@ async function insertTask(
       [projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null],
     )
   ).rows[0].id as string;
+}
+
+/** Title and description of a task (or issue) made from a person's own request to Claude. */
+export function instructionTask(text: string) {
+  const first = text.trim().split("\n")[0]!.replace(/\s+/g, " ");
+  return {
+    title: first.length > 100 ? `${first.slice(0, 100)}…` : first,
+    description: [
+      "Pedido feito diretamente ao Claude por quem acompanha o projeto:",
+      "",
+      text.trim(),
+      "",
+      "Se o pedido for só uma pergunta ou uma investigação, responda no resumo, com o que encontrou, e não altere arquivos.",
+    ].join("\n"),
+    kind: "feature" as const,
+  };
 }
 
 export interface NewIssue {
