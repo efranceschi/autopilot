@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { explainPermission, type ExplainInput } from "./runner/explain.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyCookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
@@ -70,6 +71,8 @@ export interface ServerOptions {
   anthropicEnv?: NodeJS.ProcessEnv;
   /** How "Testar" checks the credential (default: one turn of Claude Code). */
   credentialProbe?: CredentialProbe;
+  /** Explains a permission request in plain words (default: Claude Haiku with the project's credential; false turns it off). */
+  explainPermission?: ((env: Record<string, string> | undefined, input: ExplainInput) => Promise<string | null>) | false;
 }
 
 export interface SessionUser {
@@ -134,6 +137,20 @@ export async function buildServer(opts: ServerOptions) {
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
     claudeCredential: (projectId) => credentials.forRun(projectId),
+    explainPermission: opts.explainPermission === false ? undefined : async (projectId, step, ask) => {
+      const credential = await credentials.forRun(projectId);
+      if (!credential) return null;
+      const input = (step.input ?? {}) as { task?: { key?: string; title?: string; description?: string }; language?: string };
+      const recent = await db.tx(projectId, async (c) =>
+        (await c.query<{ text: string }>("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'assistant_text' ORDER BY seq DESC LIMIT 4", [step.stepId])).rows.map((r) => r.text).reverse(),
+      );
+      const task = input.task?.title ? `${input.task.key ?? ""} ${input.task.title}`.trim() : step.type;
+      try {
+        return await (opts.explainPermission || explainPermission)(credential.env, { task, description: input.task?.description, recent, ...ask, language: input.language });
+      } finally {
+        await credential.dispose();
+      }
+    },
     onMachineStatus: (machineId, online) => void notifyAgent(machineId, online).catch(() => {}),
   });
   const engine: Engine = new Engine({

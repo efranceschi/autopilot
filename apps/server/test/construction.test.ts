@@ -41,7 +41,8 @@ const fakes: Record<string, Executor> = {
     events.push(`start ${t.key}`);
     if (askOn === t.key) {
       asked.set(t.key, c.step.stepId);
-      const allowed = await c.askPermission("bash", "git push origin main");
+      c.emit("assistant_text", "Preciso publicar o branch para o CI rodar.");
+      const allowed = await c.askPermission("bash", "git push origin main", { title: "Envia código para o repositório remoto", command: "git push origin main" });
       events.push(`${allowed ? "allowed" : "denied"} ${t.key}`);
     }
     await new Promise((r) => setTimeout(r, 30));
@@ -80,7 +81,10 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db, { executors: fakes });
+    srv = await startServer(env.db, {
+      executors: fakes,
+      explainPermission: async (env, i) => (env?.CLAUDE_CODE_OAUTH_TOKEN ? `Explica ${i.task}: ${i.risk?.title ?? "?"}; antes: ${i.recent.join(" ")}` : null),
+    });
     owner = srv.client();
     expect((await owner.signup("dono@example.com")).isAdmin).toBe(true);
     const join2 = async (email: string) => {
@@ -227,6 +231,9 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect((await owner.patch(`${base}/settings`, { parallel: 1 })).status).toBe(200);
     gateScript = () => ({});
     askOn = "T-001";
+    // The project's organization gets a Claude token: the permission request is explained with it.
+    const org = (await owner.get(`/api/organizations`)).body[0].id as string;
+    expect((await owner.put(`/api/organizations/${org}/claude-credential/token`, { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" })).status).toBe(200);
     events.length = 0;
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que decide quase tudo sozinho", autonomy: 4 })).status).toBe(201);
     const life = async () => (await owner.get(`${base}/lifecycle`)).body;
@@ -237,8 +244,12 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(events).not.toContain("done T-001");
     expect(events).not.toContain("start T-002");
     const stepPath = `${base}/steps/${asked.get("T-001")}`;
-    const ask = (await owner.get(stepPath)).body.asks.find((a: any) => !a.answered);
-    expect(ask).toMatchObject({ kind: "permission" });
+    const ask = await until(async () => {
+      const a = (await owner.get(stepPath)).body.asks.find((x: any) => !x.answered);
+      return a?.explain && a;
+    }, 15000);
+    expect(ask).toMatchObject({ kind: "permission", risk: { title: "Envia código para o repositório remoto" } });
+    expect(ask.explain).toBe("Explica T-001 Login: Envia código para o repositório remoto; antes: Preciso publicar o branch para o CI rodar.");
     expect((await owner.post(stepPath + "/answers", { askId: ask.askId, allow: true })).status).toBe(200);
 
     // No release approval by a person: every milestone passed its gate.

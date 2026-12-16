@@ -724,3 +724,7 @@ td.num, .num { white-space: nowrap; }
 .card-risk { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft), var(--shadow-1); }
 .card-risk .attention-head .icon, .card-risk .attention-head h2 { color: var(--danger); }
 .risk-mark { background: var(--danger-soft); color: var(--danger); border-radius: 3px; padding: 0 2px; outline: 1px solid var(--danger); }
+.ask-explain { display: flex; gap: var(--space-2); align-items: flex-start; }
+.ask-explain > .icon { color: var(--accent); margin-top: 3px; flex: none; }
+.ask-explain > p { margin: 0; }
+.ask-explain > .skeleton { flex: 1; margin-top: 6px; }
