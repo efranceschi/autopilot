@@ -175,7 +175,8 @@ export async function buildServer(opts: ServerOptions) {
   await app.register(fastifyWebsocket, {
     options: { maxPayload: 64 * 1024 * 1024, perMessageDeflate: { threshold: 256, zlibDeflateOptions: { level: 6 }, concurrencyLimit: 8 } },
   });
-  await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)) });
+  // preCompressed: the draw.io viewer (5 MB) also ships gzipped and goes out as 1.2 MB.
+  await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)), preCompressed: true });
 
   // Session from cookie.
   app.addHook("onRequest", async (req, reply) => {
