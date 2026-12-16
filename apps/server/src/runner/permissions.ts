@@ -8,8 +8,8 @@
  * command in a step that does not run commands.
  */
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { isRiskyCommand, type Question } from "@auto-pilot/protocol";
-import type { StepContext } from "./executor.js";
+import { commandRisk, isRiskyCommand, type Question } from "@auto-pilot/protocol";
+import type { PermissionRisk, StepContext } from "./executor.js";
 import { shortName, type RunState } from "./remote-tools.js";
 
 export { isRiskyCommand };
@@ -58,8 +58,16 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
       if (inside(p)) return { behavior: "allow" };
     }
     const command = name === "bash" && typeof input.command === "string" ? input.command : null;
-    if (command !== null && opts.allowBash && !isRiskyCommand(command)) return { behavior: "allow" };
-    const ok = await ctx.askPermission(name ?? toolName, permissionDetail(name, input));
+    const danger = command !== null ? commandRisk(command) : null;
+    if (command !== null && opts.allowBash && !danger) return { behavior: "allow" };
+    const risk: PermissionRisk = danger
+      ? { title: danger.title, command: danger.command }
+      : command !== null
+        ? { title: "Esta etapa não deveria rodar comandos" }
+        : name && WRITE_TOOLS.has(name)
+          ? { title: "Altera um arquivo fora da pasta do projeto" }
+          : { title: "Usa uma ferramenta fora do previsto para esta etapa" };
+    const ok = await ctx.askPermission(name ?? toolName, permissionDetail(name, input), risk);
     if (ok && command !== null) state.approved.add(command);
     return ok ? { behavior: "allow" } : { behavior: "deny", message: "Denied by the project owner in Auto Pilot." };
   };

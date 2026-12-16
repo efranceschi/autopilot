@@ -1242,11 +1242,19 @@ function renderAsk(step, ask) {
   if (ask.kind === "permission") {
     const title = ask.tool === "bash" ? "Rodar este comando?" : ask.tool === "write" || ask.tool === "edit" ? "Alterar um arquivo fora do projeto?" : "Permitir esta ação?";
     const what = ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`;
-    const c = card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("shield"), h("h2", { text: title })),
+    const risk = ask.risk;
+    // The risk comes first and stands out: it is what the person decides on. The part of the command that triggered it is marked.
+    const code = codeBlock(what, { copy: false });
+    const at = risk && risk.command ? what.indexOf(risk.command) : -1;
+    if (at >= 0) code.replaceChildren(what.slice(0, at), h("mark", { class: "risk-mark", text: risk.command }), what.slice(at + risk.command.length));
+    const c = card({ class: risk ? "card-attention card-risk" : "card-attention" }, h("div", { class: "attention-head" }, icon(risk ? "alert" : "shield"), h("h2", { text: title })),
+      risk ? h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"),
+        h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: risk.title }),
+          risk.command && at < 0 ? h("code", { class: "mono small", text: risk.command }) : null)) : null,
       h("p", { class: "small muted", text: `Pedido por ${stepLabel(step)}.` }),
-      codeBlock(what, { copy: false }));
+      code);
     if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." })); return c; }
-    const allow = btn("Permitir", () => send(allow, {}, true), { variant: "primary", ic: "check" });
+    const allow = btn("Permitir", () => send(allow, {}, true), { variant: risk ? "danger" : "primary", ic: "check" });
     const deny = btn("Negar", () => send(deny, {}, false), { variant: "secondary", ic: "x" });
     c.append(h("div", { class: "btn-group" }, allow, deny));
     return c;
