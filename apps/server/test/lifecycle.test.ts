@@ -11,6 +11,7 @@ import type { Finding } from "@auto-pilot/protocol";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, pairOnly, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 
@@ -160,7 +161,7 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       expect((await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] })).status).toBe(200);
     }
     const base = `/api/projects/${id}`;
-    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+    const life = async () => (await projectView(owner, base));
     return { id, base, life };
   }
 

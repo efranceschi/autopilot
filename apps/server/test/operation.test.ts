@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, pairOnly, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 const calls: { type: string; input: any }[] = [];
@@ -53,7 +54,7 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
   let owner: Client, dev: Client, viewer: Client;
   let machineId: string, base: string;
   const tunnels: AgentHandle[] = [];
-  const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+  const life = async () => (await projectView(owner, base));
   const approveRelease = async () => {
     const l = await until(async () => {
       const x = await life();
@@ -177,5 +178,43 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(new Set(after).size).toBe(after.length);
     expect(l.issues.find((i: any) => i.title === "Comentários nos posts").status).toBe("done");
     expect(l.costs.length).toBeGreaterThan(0);
+  });
+
+  it("serves a large project in parts: the board's release, release summaries, closed milestones on demand, issues by page", async () => {
+    const light = (await owner.get(`${base}/lifecycle`)).body;
+    // All five releases are out: the lifecycle carries the last one's tasks, not the whole plan.
+    expect(light.currentReleaseSeq).toBe(5);
+    expect(new Set(light.plan.map((t: any) => t.releaseSeq))).toEqual(new Set([5]));
+    expect(light.issues).toBeUndefined();
+    expect(light.releases[0].review).toBeUndefined();
+    expect(light.counts).toEqual({ openIssues: 0, maintainableIssues: 0 });
+
+    const backlog = (await owner.get(`${base}/backlog`)).body;
+    expect(backlog.current).toBe(5);
+    const r1 = backlog.releases[0];
+    expect(r1).toMatchObject({ seq: 1, title: "Posts", status: "released" });
+    expect(r1.tasks).toBeGreaterThan(0);
+    expect(r1.done).toBe(r1.tasks);
+
+    // A published release: its milestones are closed, so their tasks come only when asked.
+    const rel = (await owner.get(`${base}/backlog/releases/1`)).body;
+    expect(rel.release).toMatchObject({ seq: 1, status: "released" });
+    expect(rel.milestones.every((m: any) => m.status === "closed" && m.items === null)).toBe(true);
+    const tasks = (await owner.get(`${base}/backlog/releases/1?milestone=${rel.milestones[0].seq}`)).body.tasks;
+    expect(tasks.length).toBe(rel.milestones[0].tasks);
+    expect(tasks[0]).toMatchObject({ releaseSeq: 1, milestoneSeq: rel.milestones[0].seq });
+    expect((await owner.get(`${base}/backlog/releases/99`)).status).toBe(404);
+
+    // Issues: one state per page, with counts, searchable by key or title.
+    const done = (await owner.get(`${base}/issues?status=done&limit=1`)).body;
+    expect(done.items.length).toBe(1);
+    expect(done.total).toBe(done.counts.done);
+    expect(done.total).toBeGreaterThan(1);
+    const second = (await owner.get(`${base}/issues?status=done&limit=1&offset=1`)).body.items[0];
+    expect(second.key).not.toBe(done.items[0].key);
+    const found = (await owner.get(`${base}/issues?status=done&q=${encodeURIComponent("rodapé")}`)).body.items;
+    expect(found.map((i: any) => i.title)).toEqual(["Erro de digitação no rodapé"]);
+    expect((await owner.get(`${base}/issues?status=done&q=I-001`)).body.items.map((i: any) => i.key)).toEqual(["I-001"]);
+    expect((await owner.get(`${base}/issues?status=nope`)).status).toBe(400);
   });
 });

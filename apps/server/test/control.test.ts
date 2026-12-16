@@ -11,6 +11,7 @@ import type { Executor } from "../src/runner/executor.js";
 import { canProject, projectActions } from "../src/permissions.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
@@ -92,7 +93,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     const { base } = await project("legado");
     expect((await owner.post(`${base}/lifecycle/start`, { mode: "operate", presence: "supervised" })).status).toBe(201);
     const l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.project.engine === "done" && x;
     }, 15000);
     expect(interviews.at(-1)).toMatchObject({ mode: "existing", autoAnswer: true });
@@ -104,7 +105,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     expect((await dev.post(`${base}/issues`, { title: "Checkout quebra", kind: "bug", severity: "critical" })).body.class).toBe("expedite");
     expect((await dev.post(`${base}/issues`, { title: "Trocar o fluxo", kind: "change" })).body.class).toBe("standard");
     const h = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.openCheckpoint?.kind === "release" && x;
     }, 15000);
     expect(h.releases[0]).toMatchObject({ kind: "hotfix", status: "awaiting_approval" });
@@ -114,7 +115,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     const { id, base } = await project("steer");
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended" })).status).toBe(201);
     let l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.project.engine === "blocked" && x.plan.some((t: any) => t.status === "blocked") && x;
     }, 15000);
     const key = (title: string) => l.plan.find((t: any) => t.title === title).key as string;
@@ -134,7 +135,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     failLogin = false;
     expect((await dev.post(`${base}/tasks/${login}/action`, { action: "retry", note: "resolvi o conflito na release, use a versão nova" })).status).toBe(200);
     l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.plan.find((t: any) => t.key === perfil)?.status === "done" && x;
     }, 15000);
     expect(built.findLast((b) => b.key === login)!.description).toBe("Login com e-mail e senha\n\nNota de quem pediu de novo: resolvi o conflito na release, use a versão nova");
@@ -146,14 +147,14 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     failLogin = true;
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended" })).status).toBe(201);
     let l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.project.engine === "blocked" && x.plan.some((t: any) => t.status === "blocked") && x;
     }, 15000);
     const key = (title: string) => l.plan.find((t: any) => t.title === title).key as string;
     // Login done by hand: Perfil (which depends on it) runs; the project goes on to the release.
     expect((await dev.post(`${base}/tasks/${key("Login")}/action`, { action: "done", note: "feito à mão em release/R1" })).status).toBe(200);
     l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.openCheckpoint?.kind === "release" && x;
     }, 15000);
     expect(l.plan.find((t: any) => t.title === "Login")).toMatchObject({ status: "done" });
@@ -172,13 +173,13 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     built.length = 0;
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended", })).status).toBe(201);
     let l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.project.engine === "blocked" && x.plan.some((t: any) => t.status === "blocked") && x;
     }, 15000);
     const key = (title: string) => l.plan.find((t: any) => t.title === title).key as string;
     expect((await dev.post(`${base}/tasks/${key("Login")}/action`, { action: "skip", note: "fora do escopo" })).status).toBe(200);
     l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.openCheckpoint?.kind === "release" && x;
     }, 15000);
     expect(l.plan.find((t: any) => t.title === "Login").status).toBe("skipped");
@@ -190,7 +191,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     expect((await owner.patch(`${base}/settings`, { budget: { limitUsd: 0.5 } })).status).toBe(200);
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "supervised" })).status).toBe(201);
     let l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.project.engine === "blocked" && x;
     }, 15000);
     expect(l.project.engine_note).toBe("O orçamento de US$ 0,50 foi atingido (gasto: US$ 1,00). Aumente o limite em Configurações e continue.");
@@ -200,7 +201,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     expect((await owner.patch(`${base}/settings`, { budget: { limitUsd: 100 }, presence: "unattended" })).status).toBe(200);
     expect((await owner.post(`${base}/lifecycle/resume`)).status).toBe(200);
     l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.stages.find((s: any) => s.key === "prd").status === "done" && x;
     }, 15000);
     expect(l.project.presence).toBe("unattended");

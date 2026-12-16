@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
@@ -77,12 +78,12 @@ describe.skipIf(!pgUp || !agentBuilt())("task changes and adjustments", () => {
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended" })).status).toBe(201);
 
     // T-001 is built; the gate of M1.1 is held.
-    await until(async () => (await owner.get(`${base}/lifecycle`)).body.plan.some((t: any) => t.key === "T-001" && t.status === "done"), 15000);
+    await until(async () => (await projectView(owner, base)).plan.some((t: any) => t.key === "T-001" && t.status === "done"), 15000);
     const ch = (await viewer.get(`${base}/tasks/T-001/changes`)).body;
     expect(ch).toMatchObject({ key: "T-001", files: ["src/login.ts"], summary: "fez Login" });
     expect(ch.diff).toContain("+export const login = 1;");
     expect((await viewer.get(`${base}/tasks/T-999/changes`)).status).toBe(404);
-    expect((await owner.get(`${base}/lifecycle`)).body.project.settings.baseBranch).toBe("trunk");
+    expect((await projectView(owner, base)).project.settings.baseBranch).toBe("trunk");
 
     // A reader cannot ask for changes; a developer can.
     expect((await viewer.post(`${base}/tasks/T-001/adjust`, { note: "trate senha vazia" })).status).toBe(403);
@@ -92,7 +93,7 @@ describe.skipIf(!pgUp || !agentBuilt())("task changes and adjustments", () => {
 
     openGate();
     const l = await until(async () => {
-      const x = (await owner.get(`${base}/lifecycle`)).body;
+      const x = (await projectView(owner, base));
       return x.openCheckpoint?.kind === "release" && x;
     }, 15000);
     const fix = l.plan.find((t: any) => t.key === "T-002");

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, pairOnly, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { projectView } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
 
@@ -132,7 +133,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     // M1.1: round 1 fails (a high finding and failing tests) -> fix tasks; round 2 passes.
     gateScript = (label, round) => (label === "M1.1" && round === 1 ? { findings: [{ title: "cadastro aceita e-mail inválido" }], tests_ok: false } : {});
     expect((await po.post(`${base}/lifecycle/start`, { idea: "uma loja virtual simples", presence: "unattended" })).status).toBe(201);
-    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+    const life = async () => (await projectView(owner, base));
 
     let l = await until(async () => {
       const x = await life();
@@ -203,7 +204,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
     gateScript = () => ({ findings: [{ title: "sempre falha" }] });
     await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que nunca passa no gate" });
-    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+    const life = async () => (await projectView(owner, base));
     // Supervised: approve the PRD and the plan by hand.
     for (const stage of ["prd_checkpoint", "plan_checkpoint"]) {
       const x = await until(async () => {
@@ -256,7 +257,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     askOn = "T-001";
     events.length = 0;
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que decide quase tudo sozinho", autonomy: 4 })).status).toBe(201);
-    const life = async () => (await owner.get(`${base}/lifecycle`)).body;
+    const life = async () => (await projectView(owner, base));
     expect((await life()).project.autonomy).toBe(4);
 
     // T-001 waits for a person; T-003 (independent) goes on; T-002 (depends on T-001) does not.
