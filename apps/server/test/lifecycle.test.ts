@@ -186,6 +186,8 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       ["prd", 2, true, 100],
     ]);
     expect(l.artifacts.find((a: any) => a.kind === "prd").version).toBe(2);
+    // A review row points at the step that ran it.
+    expect((await owner.get(`${base}/steps/${l.reviews[1].stepId}`)).body.type).toBe("review_artifact");
     expect(l.openCheckpoint.summary).toMatch(/resumo prd v2/);
     const revision = calls.find((c) => c.project === "tarefas" && c.type === "write_artifact" && c.input.previous);
     expect(revision!.input.findings.map((f: Finding) => f.severity)).toEqual(["high", "low"]);

@@ -7,7 +7,7 @@ export type FinalState = "succeeded" | "failed" | "cancelled" | "timed_out";
 export async function loadStep(c: Client, stepId: string) {
   const s = (
     await c.query(
-      `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.attempt, s.input, s.state,
+      `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.stage_meta, s.attempt, s.input, s.state,
               s.output, s.error, s.usage, s.traffic, s.created_by, s.created_at, s.finished_at, s.priority,
               m.hostname AS machine_hostname, m.last_seen AS machine_last_seen, m.revoked_at IS NOT NULL AS machine_revoked
          FROM steps s JOIN projects p ON p.id = s.project_id LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = $1`,
@@ -41,6 +41,9 @@ export async function loadStep(c: Client, stepId: string) {
     type: s.type as string,
     /** Lifecycle stage the step belongs to; null for a step sent by hand. */
     stage: (s.stage as string | null) ?? null,
+    /** The task (by key) or the release (by id) the step works on, when it is one of theirs. */
+    taskKey: (s.stage_meta?.key as string | undefined) ?? null,
+    releaseId: (s.stage_meta?.releaseId as string | undefined) ?? null,
     attempt: s.attempt as number,
     input: s.input,
     state: s.state as string,

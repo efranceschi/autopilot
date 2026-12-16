@@ -131,6 +131,20 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(fixes.every((t: any) => t.label === "M1.1" && t.status === "done")).toBe(true);
     expect(l.gates.map((g: any) => [g.label, g.round, g.passed])).toEqual([["M1.1", 1, false], ["M1.1", 2, true], ["M1.2", 1, true]]);
     expect(l.gates[0].reasons).toEqual(expect.arrayContaining(["os testes falharam"]));
+
+    // Each item opens its own executions: a gate by its step, a task by key, a release by id.
+    const gateStep = (await owner.get(`${base}/steps/${l.gates[0].stepId}`)).body;
+    expect(gateStep).toMatchObject({ type: "qa_gate", stage: "qa_gate" });
+    const t1 = (await owner.get(`${base}/steps?task=T-001`)).body;
+    expect(t1.total).toBe(1);
+    expect(t1.items.map((s: any) => [s.type, s.taskKey])).toEqual([["implement_task", "T-001"]]);
+    const rel = (await owner.get(`${base}/steps?release=${l.releases[0].id}`)).body;
+    expect(rel.items.map((s: any) => s.type)).toEqual(["release_review"]);
+    expect(rel.items[0].releaseId).toBe(l.releases[0].id);
+    const gates = (await owner.get(`${base}/steps?stage=qa_gate`)).body;
+    expect(gates.total).toBe(3);
+    expect((await owner.get(`${base}/steps?stage=avulso`)).body.total).toBe(0);
+    expect((await owner.get(`${base}/steps?release=x`)).status).toBe(400);
     expect(l.project.settings.commands).toEqual({ test: "npm test" }); // learned by the gate
 
     // Release approval belongs to approvers: not the product owner.
