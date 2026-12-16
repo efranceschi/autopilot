@@ -26,6 +26,7 @@ import {
   type IssueClass,
   type IssueRow,
   type NewIssue,
+  instructionTask,
   type ProjectSettings,
   type StepRow,
 } from "./construction.js";
@@ -254,6 +255,35 @@ export class Engine {
       if ("error" in r) throw new EngineError(r.error);
       if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
       return r;
+    });
+    await this.advance(projectId);
+    return r;
+  }
+
+  /**
+   * "Diga ao Claude o que fazer". With a release being built, the request is a
+   * task in it. Otherwise it is an issue: queued while a release waits for
+   * approval or publishing, else a maintenance release opens with it at once.
+   */
+  async instruct(projectId: string, userId: string, text: string): Promise<{ task?: string; issue?: string; queued: boolean }> {
+    const r = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle" || !["construction", "stable"].includes(p.phase)) {
+        throw new EngineError("Os pedidos ao Claude ficam disponíveis quando a construção começar.");
+      }
+      const t = await this.construction.instruct(c, projectId, text, userId);
+      if (t) {
+        if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+        return { task: t.key, queued: false };
+      }
+      const { title, description } = instructionTask(text);
+      const issue = await this.construction.reportIssue(c, projectId, userId, { title, description, kind: "improvement", class: "standard" });
+      const pending = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND status NOT IN ('released', 'planned') LIMIT 1", [projectId])).rowCount;
+      if (pending) return { issue: issue.key, queued: true };
+      await this.construction.openMaintenance(c, projectId, userId);
+      await c.query("UPDATE projects SET engine = CASE WHEN engine = 'blocked' THEN engine ELSE 'running'::engine_state END, engine_note = CASE WHEN engine = 'blocked' THEN engine_note END, phase = 'construction' WHERE id = $1", [projectId]);
+      const task = (await c.query("SELECT t.key FROM issues i JOIN tasks t ON t.id = i.task_id WHERE i.id = $1", [issue.id])).rows[0]?.key as string | undefined;
+      return { task, issue: issue.key, queued: false };
     });
     await this.advance(projectId);
     return r;

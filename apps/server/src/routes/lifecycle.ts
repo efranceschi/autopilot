@@ -98,7 +98,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
                   m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
                   m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
                   t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
-                  t.acceptance, t.depends_on AS "dependsOn"
+                  t.summary, (t.origin ? 'instruction') AS "instruction", t.acceptance, t.depends_on AS "dependsOn"
              FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
             WHERE r.project_id = $1 ORDER BY r.seq, m.seq, t.priority DESC, t.seq`,
           [projectId],
@@ -631,6 +631,16 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
     if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "descreva o ajuste" });
     let out: unknown;
     if (!(await run(reply, async () => (out = await engine.adjustTask(req.params.projectId, req.params.key, req.user!.id, body.data.note))))) return;
+    return reply.code(201).send(out);
+  });
+
+  /** "Diga ao Claude o que fazer": a person's own request, built as a task like any other. */
+  app.post<Params>(`${P}/instructions`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    const body = z.object({ text: z.string().trim().min(3).max(20_000) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "diga ao Claude o que fazer" });
+    let out: unknown;
+    if (!(await run(reply, async () => (out = await engine.instruct(req.params.projectId, req.user!.id, body.data.text))))) return;
     return reply.code(201).send(out);
   });
 

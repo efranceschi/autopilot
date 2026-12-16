@@ -1389,13 +1389,18 @@ function dialogHead(d, { eyebrow, title, id }) {
   x.classList.add("dialog-x");
   return { x, head: h("div", { class: "dialog-head" }, h("div", {}, eyebrow ? h("span", { class: "xs muted mono", text: eyebrow }) : null, h("h2", { id, text: title })), x) };
 }
+/** The person's own words of a request to Claude, without the note the server adds for Claude. */
+function instructionText(desc) {
+  const lines = String(desc || "").split("\n");
+  return lines.slice(2, lines.length - 2).join("\n").trim() || desc;
+}
 function taskDialog(t, l) {
   let d = $("taskDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "taskDialog", "aria-labelledby": "taskDialogTitle" }); document.body.append(d); }
   const rows = [
     ["Estado", badge(t.status, TASK[t.status] || t.status)],
     ["Marco", h("span", { text: `${t.label || ""} ${t.milestone}`.trim() })],
-    ["Classe · estimativa", h("span", { text: `${t.class} · ${t.estimate || "–"}` })],
+    t.instruction ? null : ["Classe · estimativa", h("span", { text: `${t.class} · ${t.estimate || "–"}` })],
     (t.dependsOn || []).length ? ["Depende de", h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
     t.blockedReason ? ["Por que parou", h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
@@ -1404,9 +1409,11 @@ function taskDialog(t, l) {
   ].filter(Boolean);
   const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: "Critérios de aceite" }),
     h("ul", { class: "md" }, ...t.acceptance.map((a) => h("li", {}, mdInline(typeof a === "string" ? a : a.text || a.criterion || JSON.stringify(a)))))) : null;
+  const asked = t.instruction && instructionText(t.description) !== t.title ? h("div", { class: "stack-sm" }, h("h3", { text: "Pedido" }), h("p", { class: "prose", text: instructionText(t.description) })) : null;
+  const result = t.summary ? h("div", { class: "stack-sm" }, h("h3", { text: t.instruction ? "Resposta" : "Resultado" }), h("div", { class: "md-box" }, mdView(t.summary))) : null;
   const { x, head } = dialogHead(d, { eyebrow: t.key, title: t.title, id: "taskDialogTitle" });
   d.replaceChildren(head, h("div", { class: "dialog-body" },
-    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), acc, taskControls(t, d)),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), asked, result, acc, taskControls(t, d)),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, "Ver no backlog"),
       t.status !== "todo" ? btn("Ver execução", () => { d.close(); stepsDialog({ title: `${t.key}: ${t.title}`, query: { task: t.key } }); }, { ic: "activity" }) : null,
       t.commit ? btn("Ver mudanças", () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
@@ -1789,7 +1796,7 @@ function boardCard(t, l) {
     "aria-label": `${t.key}: ${t.title}${blocked ? " (bloqueada)" : ""}. Ver detalhes` },
     h("span", { class: "bcard-title", text: t.title }),
     h("span", { class: "bcard-meta" }, h("span", { class: "mono", text: t.key }),
-      t.kind === "fix" ? h("span", { class: "bcard-tag", text: "correção" }) : null,
+      t.kind === "fix" ? h("span", { class: "bcard-tag", text: "correção" }) : t.instruction ? h("span", { class: "bcard-tag", text: "pedido" }) : null,
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), "bloqueada") : null,
       t.status === "doing" ? h("span", { class: "spinner", "aria-hidden": "true" }) : null)));
 }
@@ -1913,6 +1920,21 @@ function startFormFor(pid, ws, ask = false) {
 }
 
 // ── Tab: overview ──
+/** "Diga ao Claude o que fazer": a request of the person's own, built as a task like the others. */
+function instructionBox(l) {
+  const pid = state.project.id, pr = l.project;
+  if (!canRunSteps() || !["construction", "stable"].includes(pr.phase)) return null;
+  const text = h("textarea", { class: "textarea", rows: 2, id: "instructionText", placeholder: "Ex.: documente no README como instalar o serviço" });
+  const send = btn("Enviar", () => act(send, async () => {
+    if (text.value.trim().length < 3) throw new Error("Diga ao Claude o que fazer.");
+    const r = await api("POST", `/api/projects/${pid}/instructions`, { text: text.value });
+    text.value = "";
+    toast(r.queued ? `Na fila como ${r.issue}: começa depois da release atual.` : `Virou a tarefa ${r.task}.`);
+    await refreshLifecycle();
+  }), { variant: "primary", ic: "sparkle" });
+  text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); } });
+  return card({}, cardHead("Diga ao Claude o que fazer"), h("div", { class: "stack-sm" }, text, h("div", { class: "row", style: "justify-content:flex-end" }, send)));
+}
 function tabOverview(l) {
   const pid = state.project.id, pr = l.project;
   // What runs right now comes first, also before the lifecycle starts (a diagnostic step).
@@ -1930,6 +1952,8 @@ function tabOverview(l) {
   // In construction the board comes first: the moment of the project at a glance.
   const board = constructionBoard(l);
   if (board) out.push(board);
+  const ask = instructionBox(l);
+  if (ask) out.push(ask);
   if (queue) out.push(queue);
   if (now) out.push(now);
   // Stage tracks: current phase open, others behind a disclosure.
