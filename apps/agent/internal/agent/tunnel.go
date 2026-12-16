@@ -14,6 +14,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"regexp"
+	"runtime"
 	"sync"
 	"time"
 
@@ -33,6 +35,10 @@ type TunnelOptions struct {
 	AuditFile  string
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
+	// Installs the agent binary with this sha256 from the server, for the
+	// server's "agent_update" call. Nil: this agent cannot update itself.
+	// After it succeeds, Run returns and Restarting reports true.
+	Update func(ctx context.Context, sha256 string) error
 }
 
 type Tunnel struct {
@@ -47,6 +53,10 @@ type Tunnel struct {
 	outbox      []resultMsg
 	running     map[string]context.CancelFunc
 	seen        map[string]float64
+	// Stops Run (after an update); restarting says why.
+	stop       context.CancelFunc
+	updating   bool
+	restarting bool
 }
 
 func NewTunnel(cfg *Config, opts TunnelOptions) *Tunnel {
@@ -69,8 +79,22 @@ func (t *Tunnel) Connected() bool {
 	return t.authed
 }
 
-// Run keeps the connection up until ctx ends (nil) or the server key changes.
-func (t *Tunnel) Run(ctx context.Context) error {
+// Restarting reports that Run returned because the agent updated itself: the
+// caller starts the new binary.
+func (t *Tunnel) Restarting() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.restarting
+}
+
+// Run keeps the connection up until ctx ends (nil), the server key changes or
+// the agent updated itself (Restarting).
+func (t *Tunnel) Run(parent context.Context) error {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	t.mu.Lock()
+	t.stop = stop
+	t.mu.Unlock()
 	backoff := t.opts.MinBackoff
 	defer func() {
 		t.mu.Lock()
@@ -232,7 +256,7 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 				return wasUp, err
 			}
 			host, _ := os.Hostname()
-			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps))}}); err != nil {
+			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps))}}); err != nil {
 				return wasUp, err
 			}
 			if err := t.send(sctx, c, authMsg{Type: "auth", Signature: b64(ed25519.Sign(key, []byte(f.Nonce)))}); err != nil {
@@ -364,6 +388,10 @@ func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
 		delete(t.running, call.CallID)
 		t.mu.Unlock()
 	}()
+	if call.Op == "agent_update" {
+		t.runUpdate(cctx, call)
+		return
+	}
 	out := &outputBatch{t: t, callID: call.CallID}
 	result, err := t.Ops.Run(cctx, call.Op, call.Args, call.StepID, out.add)
 	out.flush() // all output goes before the result
@@ -390,4 +418,93 @@ func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
 		return
 	}
 	t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: true, Result: result})
+}
+
+var sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// UpdateResult answers the server's "agent_update" call.
+type UpdateResult struct {
+	Updated bool   `json:"updated"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+}
+
+// busyWith reports what still runs here besides the call callID.
+func (t *Tunnel) busyWith(callID string) int {
+	t.mu.Lock()
+	n := len(t.running)
+	if _, ok := t.running[callID]; ok {
+		n--
+	}
+	t.mu.Unlock()
+	return n + len(t.Ops.RunningJobs())
+}
+
+// runUpdate installs the version the server asked for and restarts the agent,
+// once nothing else runs here. The machine can refuse it (policy --updates manual).
+func (t *Tunnel) runUpdate(ctx context.Context, call *callPayload) {
+	fail := func(err error) {
+		msg := err.Error()
+		t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: false, Denied: IsDenied(err), Error: msg[:min(len(msg), 4000)]})
+	}
+	var a struct {
+		Version string `json:"version"`
+		Sha256  string `json:"sha256"`
+	}
+	if err := json.Unmarshal(call.Args, &a); err != nil || a.Version == "" || len(a.Version) > 128 || !sha256Re.MatchString(a.Sha256) {
+		fail(errors.New("invalid arguments for agent_update"))
+		return
+	}
+	ok := false
+	defer func() { t.Ops.audit(call.StepID, "agent_update", Version+" -> "+a.Version, ok) }()
+	if t.cfg.Updates == "manual" {
+		fail(deny("updates from the server are off on this machine (autopilot-agent policy --updates server turns them on)"))
+		return
+	}
+	if t.opts.Update == nil {
+		fail(fmt.Errorf("unknown operation %q", "agent_update"))
+		return
+	}
+	if a.Version == Version {
+		ok = true
+		t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: true, Result: UpdateResult{Updated: false, From: Version, To: Version}})
+		return
+	}
+	if n := t.busyWith(call.CallID); n > 0 {
+		fail(fmt.Errorf("busy: %d operation(s) still running here", n))
+		return
+	}
+	t.mu.Lock()
+	if t.updating {
+		t.mu.Unlock()
+		fail(errors.New("busy: an update is already running"))
+		return
+	}
+	t.updating = true
+	t.mu.Unlock()
+	t.opts.Log(fmt.Sprintf("updating to %s", a.Version))
+	if err := t.opts.Update(ctx, a.Sha256); err != nil {
+		t.mu.Lock()
+		t.updating = false
+		t.mu.Unlock()
+		t.opts.Log("update failed: " + err.Error())
+		fail(err)
+		return
+	}
+	ok = true
+	t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: true, Result: UpdateResult{Updated: true, From: Version, To: a.Version}})
+	// Whatever started meanwhile ends first: a restart would lose it.
+	go func() {
+		for t.busyWith(call.CallID) > 0 {
+			time.Sleep(time.Second)
+		}
+		t.opts.Log("restarting on the new version")
+		t.mu.Lock()
+		t.restarting = true
+		stop := t.stop
+		t.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+	}()
 }

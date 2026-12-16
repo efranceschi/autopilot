@@ -104,3 +104,49 @@ func TestReplaceFile(t *testing.T) {
 		t.Fatal("perdeu a permissão de execução")
 	}
 }
+
+// An update from the server goes over the running binary when its folder is
+// writable, else into ~/.autopilot-agent/bin, which the system copy hands over
+// to only while it is the copy the update replaced.
+func TestUpdateFromServerPlacesTheBinary(t *testing.T) {
+	t.Setenv("AUTOPILOT_AGENT_HOME", t.TempDir())
+	dir := t.TempDir()
+	me := filepath.Join(dir, "autopilot-agent")
+	os.WriteFile(me, []byte("versão velha"), 0o755)
+	newBin := []byte("versão nova")
+	sum := sha256.Sum256(newBin)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(newBin) }))
+	defer srv.Close()
+
+	if _, err := downloadAgent(srv.URL, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("accepted a binary with another hash")
+	}
+	body, err := downloadAgent(srv.URL, hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Writable: replaced in place.
+	got, err := place(body, me, true)
+	if b, _ := os.ReadFile(me); err != nil || got != me || string(b) != "versão nova" {
+		t.Fatalf("in place: %v %s %q", err, got, b)
+	}
+
+	// Not writable (the service's copy): an override, and the system copy hands over to it.
+	os.WriteFile(me, []byte("versão velha"), 0o755)
+	got, err = place(body, me, false)
+	if err != nil || got != overridePath() {
+		t.Fatalf("override: %v %s", err, got)
+	}
+	if handOverTarget(me) != overridePath() {
+		t.Fatal("the system copy did not hand over")
+	}
+	if handOverTarget(overridePath()) != "" {
+		t.Fatal("the override handed over to itself")
+	}
+	// Updated on the machine afterwards: the system copy wins, the override goes.
+	os.WriteFile(me, []byte("versão ainda mais nova"), 0o755)
+	if handOverTarget(me) != "" || fileExists(overridePath()) {
+		t.Fatal("a stale override took over")
+	}
+}

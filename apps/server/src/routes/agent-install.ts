@@ -266,13 +266,17 @@ export function installCommands(serverUrl: string, code: string) {
   };
 }
 
-export function registerAgentInstallRoutes({ app, opts }: AppContext) {
-  const serverUrl = () => opts.publicUrl.replace(/\/+$/, "");
-  const bins = new AgentBinaries({
+/** The agent binaries as the environment configures them (AUTOPILOT_AGENT_DIST, _BUILD_DIR, _RELEASES_URL). */
+export function agentBinariesFromEnv() {
+  return new AgentBinaries({
     distDir: process.env.AUTOPILOT_AGENT_DIST ? resolve(process.env.AUTOPILOT_AGENT_DIST) : undefined,
     buildDir: resolve(process.env.AUTOPILOT_AGENT_BUILD_DIR ?? "data/agent-bin"),
     releasesUrl: process.env.AUTOPILOT_AGENT_RELEASES_URL === "off" ? null : (process.env.AUTOPILOT_AGENT_RELEASES_URL ?? DEFAULT_RELEASES_URL),
   });
+}
+
+export function registerAgentInstallRoutes({ app, opts, agentBins: bins }: AppContext) {
+  const serverUrl = () => opts.publicUrl.replace(/\/+$/, "");
   // Prepares the most common binary at startup, so the first install does not wait (and a problem shows in the log early).
   if (opts.warmAgent ?? process.env.NODE_ENV !== "test") {
     bins.get("linux", "amd64").then(

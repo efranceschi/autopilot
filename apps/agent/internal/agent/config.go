@@ -34,6 +34,10 @@ type Config struct {
 	RiskyCommands string `json:"riskyCommands,omitempty"`
 	// "bwrap": commands run in bubblewrap, writing only inside the allowed folders and /tmp.
 	Sandbox string `json:"sandbox,omitempty"`
+	// "manual": the server cannot update this agent; "" or "server": it can
+	// (the agent downloads the binary from the paired server, checks the hash
+	// in the signed call and restarts itself).
+	Updates string `json:"updates,omitempty"`
 	// Deploys per project key, set only on this machine.
 	Deploy map[string]DeployTarget `json:"deploy,omitempty"`
 }

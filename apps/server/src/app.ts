@@ -18,7 +18,8 @@ import { registerAdminRoutes } from "./routes/admin.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerLifecycleRoutes } from "./routes/lifecycle.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
-import { registerAgentInstallRoutes } from "./routes/agent-install.js";
+import { AgentBinaries, agentBinariesFromEnv, registerAgentInstallRoutes } from "./routes/agent-install.js";
+import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
@@ -33,6 +34,10 @@ export interface ServerOptions {
   publicUrl: string;
   /** Prepares the agent binary at startup (default: outside tests). */
   warmAgent?: boolean;
+  /** The agent binaries this server hands out (default: from AUTOPILOT_AGENT_* variables). */
+  agentBinaries?: AgentBinaries;
+  /** How often pending agent updates are moved forward (default 5 s). */
+  agentUpdateEveryMs?: number;
   /**
    * Who may get a new account through OIDC without an invite. "first-user"
    * (default): only the very first account. Password sign-up no longer exists.
@@ -204,8 +209,20 @@ export async function buildServer(opts: ServerOptions) {
       })
     : undefined;
 
+  const agentBins = opts.agentBinaries ?? agentBinariesFromEnv();
+  // The Agentes page of administrators reloads when an update moves.
+  const agentUpdates = new AgentUpdates(db, relay, agentBins, {
+    everyMs: opts.agentUpdateEveryMs,
+    changed: () => {
+      const text = JSON.stringify({ type: "machines" });
+      for (const t of ui) if (t.user.isAdmin) t.ws.send(text);
+    },
+    log: (m) => app.log.info(m),
+  });
+  agentUpdates.start();
+
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries };
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -254,9 +271,10 @@ export async function buildServer(opts: ServerOptions) {
 
   app.addHook("onClose", async () => {
     clearTimeout(checkTimer);
+    agentUpdates.stop();
     await relay.close();
   });
-  return { app, relay, engine, updater, credentials };
+  return { app, relay, engine, updater, credentials, agentUpdates };
 }
 
 export type AppContext = {
@@ -268,6 +286,8 @@ export type AppContext = {
   publicOrigin: string;
   updater?: Updater;
   credentials: AnthropicCredentials;
+  agentBins: AgentBinaries;
+  agentUpdates: AgentUpdates;
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
 };

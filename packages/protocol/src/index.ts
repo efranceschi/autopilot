@@ -70,6 +70,8 @@ export const AgentHello = z.object({
     hostname: z.string(),
     platform: z.string(),
     agentVersion: z.string(),
+    /** CPU architecture in Go's names (amd64, arm64); agents that update themselves send it. */
+    arch: z.string().max(32).optional(),
     maxParallelSteps: z.number().int().min(1).max(16),
   }),
 });

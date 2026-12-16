@@ -678,14 +678,21 @@ async function renderMachines() {
         codeBlock(c.install.unix),
         disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
         disclosure("Já tem o agente instalado?", [codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`)]),
-        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez. Para atualizar o agente depois, rode autopilot-agent update na máquina." }),
+        h("p", { class: "small muted", text: "O código vale 10 minutos e só pode ser usado uma vez." }),
         pairStatus, h("div", { class: "row-between" }, h("span"), done)));
       watchPairing(new Set(ms.map((m) => m.id)), Date.parse(c.expiresAt) || Date.now() + 600_000);
     });
   }, { variant: "primary", ic: "plus" }) : null;
   const online = ms.filter((m) => m.online && !m.revoked_at).length;
+  // Agents not on the version this server hands out update themselves when asked (when nothing runs there).
+  const stale = ms.filter((m) => !m.revoked_at && m.outdated && !(m.update && m.update.state === "pending"));
+  const updateAll = isAdmin() && stale.length > 1 ? btn(`Atualizar todos (${stale.length})`, async () => {
+    await act(updateAll, () => api("POST", "/api/machines/update", {}), "Os agentes se atualizam quando estiverem livres.");
+    renderMachines();
+  }, { ic: "refresh" }) : null;
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Agentes" }),
-    h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })), pairBtn);
+    h("p", { class: "muted small", text: `${online} de ${ms.filter((m) => !m.revoked_at).length} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.` })),
+    h("div", { class: "row" }, updateAll, pairBtn));
   if (!ms.length) return setView(head, pairOut, card({}, empty("server", "Nenhum agente pareado",
     isAdmin() ? "Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída." : "Peça a um administrador para parear um agente.",
     pairBtn ? btn("Gerar código de pareamento", () => pairBtn.click(), { variant: "secondary" }) : null)));
@@ -698,7 +705,16 @@ async function renderMachines() {
       ? h("div", { class: "row xs" }, ...mine.map((p) => h("a", { class: "badge badge-muted", href: `#/p/${p.id}/settings`, title: `${p.name}: abrir as configurações do projeto` },
           h("span", { class: "mono", text: p.key }), h("span", { class: "muted", text: ` · pasta ${p.path || p.key}` }))))
       : h("div", { class: "xs muted", text: "Nenhum projeto usa este agente. Escolha-o nas Configurações de um projeto." });
-    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm" }, h("strong", { text: m.hostname }), projectsLine), st);
+    const up = m.revoked_at ? null : m.update;
+    const updateBtn = isAdmin() && !m.revoked_at && m.outdated && !(up && up.state === "pending") ? btn("", async () => {
+      await act(updateBtn, () => api("POST", `/api/machines/${m.id}/update`, {}), m.online ? "O agente se atualiza assim que estiver livre." : "O agente se atualiza quando conectar.");
+      renderMachines();
+    }, { variant: "ghost", size: "sm", ic: "refresh", title: up ? "Tentar de novo" : "Atualizar agente", ariaLabel: up ? "Tentar atualizar de novo" : "Atualizar agente" }) : null;
+    const version = !up && m.outdated && !m.revoked_at ? badge("pending", "Versão antiga")
+      : up && up.state === "pending" ? badge("running", m.online ? "Atualizando" : "Atualiza ao conectar")
+      : up && up.state === "failed" ? badge("failed", "Atualização falhou") : null;
+    const why = up && up.state === "failed" ? h("div", { class: "xs muted", text: up.error }) : null;
+    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, version, updateBtn, st));
     const removeBtn = isAdmin() ? btn("Remover", async () => {
       if (!(await confirmDialog({ title: `Remover ${m.hostname}?`, text: "O agente sai da lista, é desconectado e deixa os projetos que o usavam. O histórico dos passos que ele rodou continua. Para usá-lo de novo, será preciso instalar o agente com um novo código.", ok: "Remover agente" }))) return;
       if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), "Agente removido.")) renderMachines();
@@ -3026,6 +3042,7 @@ function connectWs() {
     }
     if (m.type === "step_event" && state.project && m.projectId === state.project.id) onStepEvent(m.stepId, m.event);
     if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) refreshLifecycle();
+    if (m.type === "machines" && state.route.page === "machines") renderMachines();
     if (m.type === "agent") {
       const p = state.projects.find((x) => x.id === m.projectId);
       if (p && p.agent && p.agent.id === m.machineId) {

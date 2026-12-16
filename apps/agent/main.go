@@ -24,8 +24,9 @@ const usage = `autopilot-agent <comando>
   deploy <projeto> --command "<cmd>" [--health <url>] [--rollback "<cmd>"]
                              como esta máquina faz o deploy de um projeto (o servidor não define isso)
   deploy <projeto> --remove
-  policy [--risky ask|deny] [--sandbox none|bwrap]
-                             comandos arriscados (sudo, git push, ssh...) e isolamento dos comandos
+  policy [--risky ask|deny] [--sandbox none|bwrap] [--updates server|manual]
+                             comandos arriscados (sudo, git push, ssh...), isolamento dos comandos
+                             e se o servidor pode atualizar este agente
   run                        conecta ao servidor e executa o que ele pede, dentro da política desta máquina
   update [--check] [--force]  baixa do servidor a versão atual do agente, confere o hash, instala e reinicia o serviço
   status                     mostra a configuração desta máquina
@@ -84,7 +85,7 @@ func run(args []string) error {
 			return err
 		}
 		if old, _ := agent.LoadConfig(); old != nil {
-			cfg.AllowedRoots, cfg.Deploy, cfg.DenyRead, cfg.RiskyCommands, cfg.Sandbox = old.AllowedRoots, old.Deploy, old.DenyRead, old.RiskyCommands, old.Sandbox
+			cfg.AllowedRoots, cfg.Deploy, cfg.DenyRead, cfg.RiskyCommands, cfg.Sandbox, cfg.Updates = old.AllowedRoots, old.Deploy, old.DenyRead, old.RiskyCommands, old.Sandbox, old.Updates
 		}
 		if err := agent.SaveConfig(cfg); err != nil {
 			return err
@@ -135,9 +136,12 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		risky, sandbox := flag(args, "--risky"), flag(args, "--sandbox")
-		if risky != "" && risky != "ask" && risky != "deny" || sandbox != "" && sandbox != "none" && sandbox != "bwrap" {
+		risky, sandbox, updates := flag(args, "--risky"), flag(args, "--sandbox"), flag(args, "--updates")
+		if risky != "" && risky != "ask" && risky != "deny" || sandbox != "" && sandbox != "none" && sandbox != "bwrap" || updates != "" && updates != "server" && updates != "manual" {
 			return errors.New(usage)
+		}
+		if updates != "" {
+			cfg.Updates = updates
 		}
 		if risky != "" {
 			cfg.RiskyCommands = risky
@@ -148,14 +152,17 @@ func run(args []string) error {
 		if err := agent.SaveConfig(cfg); err != nil {
 			return err
 		}
-		r, s := cfg.RiskyCommands, cfg.Sandbox
+		r, s, u := cfg.RiskyCommands, cfg.Sandbox, cfg.Updates
 		if r == "" {
 			r = "ask"
 		}
 		if s == "" {
 			s = "none"
 		}
-		return printJSON(map[string]string{"riskyCommands": r, "sandbox": s})
+		if u == "" {
+			u = "server"
+		}
+		return printJSON(map[string]string{"riskyCommands": r, "sandbox": s, "updates": u})
 	case "status":
 		cfg, err := agent.LoadConfig()
 		if err != nil {
@@ -175,17 +182,30 @@ func run(args []string) error {
 	case "version", "--version", "-v":
 		fmt.Println(agent.Version)
 	case "run":
+		// A version the server installed for this user takes over from this one.
+		if err := handOver(append([]string{cmd}, args...)); err != nil {
+			fmt.Fprintf(os.Stderr, "[agent] não foi possível iniciar a versão atualizada: %v\n", err)
+		}
 		cfg, err := mustConfig()
 		if err != nil {
 			return err
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		next := ""
 		t := agent.NewTunnel(cfg, agent.TunnelOptions{
 			AuditFile: filepath.Join(agent.Home(), "audit.jsonl"),
 			OnPin:     func(c *agent.Config) { _ = agent.SaveConfig(c) },
+			Update: func(_ context.Context, sum string) (err error) {
+				next, err = installFromServer(cfg.ServerURL, sum)
+				return err
+			},
 		})
 		err = t.Run(ctx)
+		if t.Restarting() && next != "" {
+			stop()
+			return restartInto(next, append([]string{cmd}, args...))
+		}
 		if errors.Is(err, agent.ErrKeyChanged) {
 			// Under a service manager: wait instead of restarting in a loop.
 			<-ctx.Done()
