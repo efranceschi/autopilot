@@ -185,6 +185,36 @@ export const FoldersResult = z.object({
   truncated: z.boolean().optional(),
 });
 
+/** A ref and a path inside the repository, for reading a branch the folder does not have checked out. */
+const GitRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/).refine((r) => !r.includes(".."));
+const RepoPath = z.string().max(4096).refine((p) => p === "" || (!p.startsWith("/") && !p.includes("\\") && p.split("/").every((x) => x && x !== "." && x !== "..")));
+
+/**
+ * A folder's entries for the file viewer (git's and Auto Pilot's own folders
+ * left out). With ref, the tree of that git ref inside the repository at path.
+ */
+export const ListDirArgs = z.object({
+  path: Path,
+  ref: GitRef.optional(),
+  sub: RepoPath.optional(),
+  limit: z.number().int().min(1).max(10_000).default(2000),
+});
+export const DirEntry = z.object({
+  name: z.string(),
+  type: z.enum(["file", "dir", "link", "other"]),
+  size: z.number().optional(),
+  /** Named like a secret on this machine: listed, never read. */
+  denied: z.boolean().optional(),
+});
+export const ListDirResult = z.object({ entries: z.array(DirEntry), truncated: z.boolean() });
+
+/** One file of a git ref (read only; same unreadable names as read_file). */
+export const ReadRefArgs = z.object({ path: Path, ref: GitRef, sub: RepoPath.refine((p) => p !== ""), maxBytes: z.number().int().min(1).max(50 * 1024 * 1024).default(1 << 20) });
+export const ReadRefResult = z.object({ content: z.string(), size: z.number(), binary: z.boolean().optional(), tooLarge: z.boolean().optional() });
+
+/** git grep -E in a ref: lines "path:line:text", paths relative to the repository. */
+export const GrepRefArgs = z.object({ path: Path, ref: GitRef, pattern: z.string().min(1).max(1000), limit: z.number().int().min(1).max(1000).default(50) });
+
 /** Runs the deploy configured on this machine for the project; the server only names the version. */
 export const DeployArgs = z.object({
   projectKey: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
@@ -228,6 +258,9 @@ export const TOOL_OPS = {
   remove: { args: RemoveArgs, result: z.object({}) },
   workspace: { args: WorkspaceArgs, result: WorkspaceResult },
   folders: { args: FoldersArgs, result: FoldersResult },
+  list_dir: { args: ListDirArgs, result: ListDirResult },
+  read_ref: { args: ReadRefArgs, result: ReadRefResult },
+  grep_ref: { args: GrepRefArgs, result: GrepResult },
   deploy: { args: DeployArgs, result: DeployResult },
   agent_update: { args: AgentUpdateArgs, result: AgentUpdateResult },
 } as const;

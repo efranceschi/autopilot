@@ -212,6 +212,30 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 		}
 		what = a.Path
 		return o.folders(&a)
+	case "list_dir":
+		var a ListDirArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Path
+		if a.Ref != "" {
+			what += " " + a.Ref + ":" + a.Sub
+		}
+		return o.listDir(ctx, &a)
+	case "read_ref":
+		var a ReadRefArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Path + " " + a.Ref + ":" + a.Sub
+		return o.readRef(ctx, &a)
+	case "grep_ref":
+		var a GrepRefArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Path + " " + a.Ref
+		return o.grepRef(ctx, &a)
 	case "deploy":
 		var a DeployArgs
 		if err = parse(&a); err != nil {

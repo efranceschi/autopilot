@@ -1,0 +1,110 @@
+/**
+ * The file viewer: a project's folder, an open release's branch and a task's
+ * copy, read through the real agent with its policy (secrets listed, never read).
+ */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
+import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+import { bestDefinition } from "../src/routes/files.js";
+
+const pgUp = await postgresAvailable();
+
+describe("bestDefinition", () => {
+  it("prefers the line that defines the id, in a Markdown document", () => {
+    expect(
+      bestDefinition(["src/a.py:10:# fixes BL-02", "docs/backlog.md:3:see BL-02 below", "docs/backlog.md:7:## BL-02 Backup", "x:y"], "BL-02"),
+    ).toEqual({ path: "docs/backlog.md", line: 7 });
+    expect(bestDefinition(["docs/b.md:4:| BL-02 | Backup |"], "BL-02")).toEqual({ path: "docs/b.md", line: 4 });
+    expect(bestDefinition([""], "BL-02")).toBeNull();
+  });
+});
+
+describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
+  let env: Awaited<ReturnType<typeof freshDatabase>>;
+  let srv: Awaited<ReturnType<typeof startServer>>;
+  let owner: Client, outsider: Client;
+  let root: string, base: string, id: string;
+  const tunnels: AgentHandle[] = [];
+
+  beforeAll(async () => {
+    env = await freshDatabase();
+    srv = await startServer(env.db);
+    owner = srv.client();
+    await owner.signup("dono@example.com");
+    outsider = srv.client();
+    await outsider.signup("fora@example.com");
+    root = mkdtempSync(join(tmpdir(), "ap-files-"));
+    const code = (await owner.post(`/api/pairing-codes`)).body.code;
+    const agent = await pairAgent(srv.base, code, root);
+    tunnels.push(agent);
+    agent.start();
+    await until(() => srv.relay.isOnline(agent.agentId));
+    id = (await owner.post(`/api/projects`, { key: "app", name: "App" })).body.id;
+    base = `/api/projects/${id}/files`;
+    await owner.put(`/api/machines/${agent.agentId}/projects`, { projectIds: [id] });
+
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: root, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "docs", "backlog.md"), "# Backlog\n\n## BL-01 Login\n");
+    writeFileSync(join(root, "app.py"), "print('oi')\n");
+    git("add", "-A");
+    git("commit", "-qm", "1");
+    git("checkout", "-qb", "release/R1");
+    writeFileSync(join(root, "docs", "backlog.md"), "# Backlog\n\n## BL-01 Login\n\n## BL-02 Backup\n");
+    git("commit", "-qam", "2");
+    git("checkout", "-q", "main");
+    writeFileSync(join(root, ".env"), "SECRET=1\n");
+    writeFileSync(join(root, "logo.bin"), Buffer.from([0, 1, 2, 3]));
+    writeFileSync(join(root, "big.txt"), "x".repeat(1024 * 1024 + 10));
+    mkdirSync(join(root, ".autopilot", "worktrees", "T-001"), { recursive: true });
+    writeFileSync(join(root, ".autopilot", "worktrees", "T-001", "novo.ts"), "export const a = 1;\n");
+  });
+  afterAll(async () => {
+    for (const t of tunnels) t.stop();
+    await srv?.app.close();
+    await env?.drop();
+  });
+
+  it("lists and reads the project's folder, never a secret", async () => {
+    const list = await owner.get(base);
+    expect(list.status).toBe(200);
+    const names = list.body.entries.map((e: any) => `${e.name}:${e.type}${e.denied ? "!" : ""}`);
+    expect(names).toEqual(["docs:dir", ".env:file!", "app.py:file", "big.txt:file", "logo.bin:file"]);
+    expect((await owner.get(`${base}?path=docs`)).body.entries.map((e: any) => e.name)).toEqual(["backlog.md"]);
+    expect((await owner.get(`${base}/content?path=app.py`)).body).toMatchObject({ content: "print('oi')\n", size: 12 });
+    expect((await owner.get(`${base}/content?path=.env`)).body).toEqual({ path: ".env", denied: true });
+    expect((await owner.get(`${base}/content?path=logo.bin`)).body).toMatchObject({ binary: true });
+    expect((await owner.get(`${base}/content?path=big.txt`)).body).toMatchObject({ tooLarge: true });
+    expect((await owner.get(`${base}/content?path=nada.txt`)).status).toBe(404);
+    for (const bad of ["../etc/passwd", "/etc/passwd", "docs/../../x", "a\\b"]) {
+      expect((await owner.get(`${base}/content?path=${encodeURIComponent(bad)}`)).status).toBe(400);
+    }
+    expect((await outsider.get(base)).status).toBe(404);
+  });
+
+  it("offers an open release's branch and a task's copy", async () => {
+    await env.db.tx(id, async (c) => {
+      const rel = (await c.query("INSERT INTO releases(project_id, seq, title, plan_version, status) VALUES ($1, 1, 'MVP', 1, 'building') RETURNING id", [id])).rows[0].id;
+      const ms = (await c.query("INSERT INTO milestones(project_id, release_id, seq, title) VALUES ($1, $2, 1, 'Base') RETURNING id", [id, rel])).rows[0].id;
+      await c.query("INSERT INTO tasks(project_id, milestone_id, key, seq, title, status) VALUES ($1, $2, 'T-001', 1, 'Backup', 'doing'), ($1, $2, 'T-002', 2, 'Feito', 'done')", [id, ms]);
+    });
+    const s = await owner.get(`${base}/sources?prefer=task:T-002`);
+    expect(s.body.sources.map((x: any) => x.id)).toEqual(["folder", "release:1", "task:T-001"]);
+    expect(s.body.selected).toBe("release:1"); // T-002's copy is gone: its release has its code
+    expect((await owner.get(`${base}/sources?prefer=task:T-001`)).body.selected).toBe("task:T-001");
+
+    expect((await owner.get(`${base}/content?source=release:1&path=docs/backlog.md`)).body.content).toContain("BL-02 Backup");
+    expect((await owner.get(`${base}?source=task:T-001`)).body.entries.map((e: any) => e.name)).toEqual(["novo.ts"]);
+    expect((await owner.get(`${base}/content?source=release:9&path=a`)).status).toBe(404);
+
+    // An id from the project's documents: found where it is defined.
+    expect((await owner.get(`${base}/find?ref=BL-02&source=release:1`)).body).toEqual({ source: "release:1", path: "docs/backlog.md", line: 5 });
+    expect((await owner.get(`${base}/find?ref=BL-01`)).body).toEqual({ source: "folder", path: "docs/backlog.md", line: 3 });
+    expect((await owner.get(`${base}/find?ref=BL-02`)).status).toBe(404);
+  });
+});
