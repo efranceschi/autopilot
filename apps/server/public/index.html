@@ -88,8 +88,9 @@
           <span class="xs muted" id="menuEmail"></span>
           <span class="badge badge-muted" id="adminBadge" title="Cria organizações, pareia agentes e gerencia pessoas" hidden>Administrador</span>
         </div>
-        <div class="menu-group" role="group" aria-label="Administração" data-admin>
-          <a href="#/settings" role="menuitem" data-nav="settings" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-settings"/></svg>Configurações</a>
+        <div class="menu-group" role="group" aria-label="Administração" data-orgs hidden>
+          <a href="#/orgs" role="menuitem" data-nav="orgs" data-orgs hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg>Organizações</a>
+          <a href="#/settings" role="menuitem" data-nav="settings" data-admin tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-settings"/></svg>Configurações</a>
         </div>
         <div class="menu-group" role="group" aria-labelledby="menuThemeLabel">
           <span class="menu-label" id="menuThemeLabel">Tema</span>
@@ -108,7 +109,6 @@
     <a href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
     <a href="#/orgs" data-nav="orgs" data-orgs hidden title="Organizações"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-users"/></svg><span class="nav-label">Organizações</span></a>
     <a href="#/machines" data-nav="machines" data-admin title="Agentes"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Agentes</span></a>
-    <a href="#/settings" data-nav="settings" data-admin title="Configurações"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-settings"/></svg><span class="nav-label">Configurações</span></a>
     <span class="grow"></span>
     <button class="nav-toggle" id="navToggle" aria-controls="sidenav" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sidebar"/></svg><span class="nav-label" id="navToggleLabel">Recolher menu</span></button>
   </nav>
