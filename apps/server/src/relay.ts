@@ -46,6 +46,8 @@ export type StepFinalHook = (projectId: string, stepId: string) => void;
 export interface RelayOptions {
   heartbeatSec?: number;
   onFinal?: StepFinalHook;
+  /** Explains a permission request in plain words (a small model with the task's context); null when it cannot. */
+  explainPermission?: (projectId: string, step: { stepId: string; type: string; input: unknown }, ask: { tool: string; detail: string; risk?: PermissionRisk }) => Promise<string | null>;
   /** Called once a step started waiting for a person (after it was stored): other work may go on meanwhile. */
   onWaiting?: StepFinalHook;
   onEvent?: StepEventNotifier;
@@ -676,7 +678,10 @@ export class Relay {
             },
             { once: true },
           );
-          void record(() => this.recordAsk(projectId, s.stepId, askId, kind, extra)).then(() => this.opts.onWaiting?.(projectId, s.stepId));
+          void record(() => this.recordAsk(projectId, s.stepId, askId, kind, extra)).then(() => {
+            this.opts.onWaiting?.(projectId, s.stepId);
+            if (kind === "permission" && this.opts.explainPermission) void this.explainAsk(projectId, s, askId, extra);
+          });
         });
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
@@ -744,6 +749,23 @@ export class Relay {
     if (at) this.opts.onEvent?.(projectId, stepId, { seq, kind, text, at: new Date(at).toISOString() });
   }
 
+  /** Adds the plain-words explanation to a pending permission request ("" when there is none, so the page stops waiting for it). */
+  private async explainAsk(projectId: string, s: { stepId: string; type: string; input?: unknown }, askId: string, extra: { tool?: string; detail?: string; risk?: PermissionRisk }) {
+    let text: string | null = null;
+    try {
+      text = await this.opts.explainPermission!(projectId, { stepId: s.stepId, type: s.type, input: s.input ?? {} }, { tool: extra.tool ?? "", detail: extra.detail ?? "", risk: extra.risk });
+    } catch {
+      text = null;
+    }
+    await this.write(projectId, s.stepId, (c) =>
+      c.query(`UPDATE step_asks SET payload = payload || jsonb_build_object('explain', $3::text) WHERE step_id = $1 AND ask_id = $2 AND answered_at IS NULL`, [
+        s.stepId,
+        askId,
+        text ?? "",
+      ]),
+    ).catch(() => {});
+  }
+
   private recordAsk(projectId: string, stepId: string, askId: string, kind: string, extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) {
     return this.write(projectId, stepId, async (c) => {
       await c.query("INSERT INTO step_asks(project_id, step_id, ask_id, kind, payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [
@@ -751,7 +773,14 @@ export class Relay {
         stepId,
         askId,
         kind,
-        JSON.stringify({ questions: extra.questions ?? [], tool: extra.tool, detail: extra.detail, risk: extra.risk }),
+        JSON.stringify({
+          questions: extra.questions ?? [],
+          tool: extra.tool,
+          detail: extra.detail,
+          risk: extra.risk,
+          // null: an explanation is being written (the page shows a placeholder until it arrives)
+          ...(kind === "permission" && this.opts.explainPermission ? { explain: null } : {}),
+        }),
       ]);
       await c.query("UPDATE steps SET state = 'waiting' WHERE id = $1", [stepId]);
     });

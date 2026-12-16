@@ -30,6 +30,8 @@ export async function loadStep(c: Client, stepId: string) {
     tool: a.payload.tool,
     detail: a.payload.detail,
     risk: a.payload.risk ?? null,
+    /** Plain-words explanation by a small model: null while it is written, "" when there is none. */
+    explain: a.payload.explain,
   }));
   return {
     stepId: s.id as string,

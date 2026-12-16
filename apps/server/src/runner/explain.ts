@@ -1,0 +1,62 @@
+/**
+ * A short explanation of a permission request, written by a small model with
+ * the task's own context, so the person can decide without reading the whole
+ * command. Best effort: no credential, a timeout or an error just means no
+ * explanation; the card works without it.
+ */
+import { query } from "@anthropic-ai/claude-agent-sdk";
+
+export const EXPLAIN_MODEL = "claude-haiku-5-5";
+const TIMEOUT_MS = 60_000;
+
+export interface ExplainInput {
+  /** What the step is doing, e.g. "Implementar T-006: Conferir amostra do AC-02". */
+  task: string;
+  /** The task's description, when there is one. */
+  description?: string;
+  /** What Claude said just before asking, most recent last. */
+  recent: string[];
+  tool: string;
+  detail: string;
+  risk?: { title: string; command?: string };
+  language?: string;
+}
+
+export function explainPrompt(i: ExplainInput) {
+  return [
+    `A coding agent paused and is asking a person to allow a tool call. Explain the request to that person so they can decide.`,
+    `Write in ${i.language ?? "pt-BR"}, plain words, at most 3 short sentences and 60 words, no Markdown headings or lists, no preamble:`,
+    `1) what the call does, in practice; 2) why the agent most likely needs it for this task; 3) what could go wrong if allowed, and say so plainly if it looks harmless.`,
+    `Do not tell the person what to choose. Do not repeat the command.`,
+    ``,
+    `<task>${i.task}${i.description ? `\n${i.description.slice(0, 1500)}` : ""}</task>`,
+    i.recent.length ? `<agent_notes>\n${i.recent.join("\n").slice(-3000)}\n</agent_notes>` : "",
+    i.risk ? `<flagged_risk>${i.risk.title}${i.risk.command ? `: ${i.risk.command}` : ""}</flagged_risk>` : "",
+    `<request tool="${i.tool}">\n${i.detail.slice(0, 6000)}\n</request>`,
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+}
+
+/** One turn of Claude Code with no tools. Returns null when it cannot answer. */
+export async function explainPermission(env: Record<string, string> | undefined, input: ExplainInput): Promise<string | null> {
+  const abortController = new AbortController();
+  const timer = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+  try {
+    for await (const m of query({
+      prompt: explainPrompt(input),
+      options: { env, model: EXPLAIN_MODEL, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
+    })) {
+      if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {
+        abortController.abort();
+        return null;
+      }
+      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, 800) : null;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}

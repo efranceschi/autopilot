@@ -1251,6 +1251,9 @@ function renderAsk(step, ask) {
       risk ? h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"),
         h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: risk.title }),
           risk.command && at < 0 ? h("code", { class: "mono small", text: risk.command }) : null)) : null,
+      // What it is asking, in plain words, written by a small model with the task's context (comes a few seconds later).
+      ask.explain ? h("div", { class: "ask-explain" }, icon("sparkle"), h("p", { class: "prose", text: ask.explain }))
+        : ask.explain === null ? h("div", { class: "ask-explain", role: "status", "aria-busy": "true" }, icon("sparkle"), h("span", { class: "skeleton sk-line", style: "width:70%" })) : null,
       h("p", { class: "small muted", text: `Pedido por ${stepLabel(step)}.` }),
       code);
     if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." })); return c; }
