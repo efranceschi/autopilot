@@ -66,43 +66,25 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     id: string; key: string; name: string; my_roles: ProjectRole[]; org_admin: boolean;
   }[];
   let queuedSteps = 0;
+  // Every project's sources in one call (not a transaction per project).
+  const rows = new Map(
+    (await db.pool.query("SELECT * FROM user_notification_sources($1, $2, $3)", [user.id, WINDOW_DAYS, Object.keys(EVENT_SEVERITY)])).rows.map((x) => [x.id as string, x]),
+  );
   for (const p of mine) {
     // Server and organization administrators may do everything in the project.
     const admin = user.isAdmin || p.org_admin;
     if (!canProject(admin, p.my_roles, "view")) continue;
     const ref = { projectId: p.id, projectKey: p.key, projectName: p.name };
-    const r = await db.tx(p.id, async (c) => {
-      const head = (await c.query("SELECT engine, engine_note AS note, settings FROM projects WHERE id = $1", [p.id])).rows[0];
-      const cp = (await c.query("SELECT id, kind, stage, created_at FROM checkpoints WHERE project_id = $1 AND status = 'open' ORDER BY created_at DESC LIMIT 1", [p.id])).rows[0] ?? null;
-      const asks = (
-        await c.query(
-          `SELECT a.step_id, a.kind, a.created_at, s.type
-             FROM step_asks a JOIN steps s ON s.id = a.step_id
-            WHERE a.project_id = $1 AND a.answered_at IS NULL AND s.state IN ('queued', 'dispatched', 'waiting')
-            ORDER BY a.created_at`,
-          [p.id],
-        )
-      ).rows;
-      const failed = (
-        await c.query(
-          `SELECT id, type, stage, error, finished_at FROM steps
-            WHERE project_id = $1 AND state = 'failed' AND finished_at > now() - make_interval(days => $2)
-            ORDER BY finished_at DESC LIMIT 20`,
-          [p.id, WINDOW_DAYS],
-        )
-      ).rows;
-      const events = (
-        await c.query(
-          `SELECT id, action, target, detail, at FROM audit_log
-            WHERE project_id = $1 AND action = ANY($2) AND at > now() - make_interval(days => $3)
-              AND actor_user_id IS DISTINCT FROM $4
-            ORDER BY at DESC LIMIT 30`,
-          [p.id, Object.keys(EVENT_SEVERITY), WINDOW_DAYS, user.id],
-        )
-      ).rows;
-      const queued = (await c.query("SELECT count(*)::int AS n FROM steps WHERE project_id = $1 AND state = 'queued'", [p.id])).rows[0].n as number;
-      return { head, cp, asks, failed, events, queued };
-    });
+    const x = rows.get(p.id);
+    if (!x) continue;
+    const r = {
+      head: { engine: x.engine as string, note: x.note as string | null, settings: x.settings },
+      cp: x.checkpoint as { id: string; kind: string; stage: string; created_at: string } | null,
+      asks: x.asks as { step_id: string; kind: string; created_at: string; type: string }[],
+      failed: x.failed as { id: string; type: string; stage: string | null; error: string | null; finished_at: string }[],
+      events: x.events as { id: number; action: string; target: string | null; detail: Record<string, unknown> | null; at: string }[],
+      queued: x.queued as number,
+    };
     queuedSteps += r.queued;
 
     // A decision goes to whoever may take it: releases need approve_release, the rest confirm_checkpoints.
@@ -139,7 +121,7 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     for (const f of r.failed) {
       out.push({
         key: `failed:${f.id}`, type: "step_failed", severity: "warning", pending: false, at: iso(f.finished_at), ...ref,
-        data: { stepId: f.id, stepType: f.type, stage: f.stage, error: typeof f.error === "string" ? f.error.split("\n")[0].slice(0, 300) : null },
+        data: { stepId: f.id, stepType: f.type, stage: f.stage, error: typeof f.error === "string" ? (f.error.split("\n")[0] ?? "").slice(0, 300) : null },
       });
     }
     for (const e of r.events) {
@@ -195,9 +177,29 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
   return [...pending, ...news];
 }
 
+/**
+ * Every open page asks again after each change on the server: pages of the same person
+ * asking at the same time share the reading in flight. A change starts a fresh one.
+ */
+const inFlight = new Map<string, Promise<Omit<Notification, "read">[]>>();
+/** Something changed on the server: the next reading is a fresh one. */
+export function forgetNotifications() {
+  inFlight.clear();
+}
+function collectShared(src: Sources, user: SessionUser) {
+  const key = `${user.id}:${user.isAdmin}`;
+  const hit = inFlight.get(key);
+  if (hit) return hit;
+  const items = collect(src, user);
+  inFlight.set(key, items);
+  const done = () => { if (inFlight.get(key) === items) inFlight.delete(key); };
+  items.then(done, done);
+  return items;
+}
+
 /** The user's notifications with their read state, and the counts the bell shows. */
 export async function notificationsFor(src: Sources, user: SessionUser) {
-  const items = await collect(src, user);
+  const items = await collectShared(src, user);
   const keys = items.map((n) => n.key);
   const read = new Set(
     (await src.db.pool.query("SELECT key FROM notification_reads WHERE user_id = $1 AND key = ANY($2)", [user.id, keys])).rows.map((r) => r.key as string),
