@@ -44,6 +44,8 @@ const fakes: Record<string, Executor> = {
     if (askOn === t.key) {
       asked.set(t.key, c.step.stepId);
       c.emit("assistant_text", "Preciso publicar o branch para o CI rodar.");
+      c.emit("tool_use", "bash[Confere o branch]: cd /w && git status --short\ngit log -1 --oneline");
+      c.emit("tool_result", "ok");
       const allowed = await c.askPermission("bash", "git push origin main", { title: "Envia código para o repositório remoto", command: "git push origin main" });
       events.push(`${allowed ? "allowed" : "denied"} ${t.key}`);
     }
@@ -280,6 +282,15 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(prompts.at(-1)).toContain("git push origin main");
     expect(prompts.at(-1)).toContain("Preciso publicar o branch para o CI rodar.");
     expect((await owner.get(`${base}/summary/ask?detail=1&ref=x/y`)).body).toEqual({ text: null });
+    // "Me explique" on a command of the step: the whole command, its lines and what the agent said before.
+    const cmd = (await owner.get(stepPath)).body.events.find((e: any) => e.kind === "tool_use" && e.text.startsWith("bash["));
+    const what = await owner.get(`${base}/summary/command?detail=1&ref=${asked.get("T-001")}/${cmd.seq}`);
+    expect(what.body.text).toMatch(/^RESUMO /);
+    expect(prompts.at(-1)).toContain("cd /w && git status --short\ngit log -1 --oneline");
+    expect(prompts.at(-1)).toContain("Confere o branch");
+    expect(prompts.at(-1)).toContain("Preciso publicar o branch para o CI rodar.");
+    expect(prompts.at(-1)).toContain("Do not repeat the whole command");
+    expect((await owner.get(`${base}/summary/command?detail=1&ref=${asked.get("T-001")}/${cmd.seq + 1}`)).body).toEqual({ text: null }); // not a command
     expect((await owner.post(stepPath + "/answers", { askId: ask.askId, allow: true })).status).toBe(200);
 
     // No release approval by a person: every milestone passed its gate.
