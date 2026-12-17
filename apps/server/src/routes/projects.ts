@@ -7,6 +7,7 @@ import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
 import { canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { EVENT_TAIL_LIST, FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
+import { PEOPLE_PAGE, likeAny } from "./search.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["manager", "product_owner", "approver", "developer", "viewer"]);
@@ -88,7 +89,15 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const heads = new Map(
       (await db.pool.query("SELECT * FROM user_project_heads($1)", [req.user.id])).rows.map((h) => [
         h.id as string,
-        { phase: h.phase as string, engine: h.engine as string, engineNote: h.engine_note as string | null, decision: h.decision as string | null },
+        {
+          phase: h.phase as string,
+          engine: h.engine as string,
+          engineNote: h.engine_note as string | null,
+          decision: h.decision as string | null,
+          running: h.running as number,
+          queued: h.queued as number,
+          lastActivity: h.last_activity as Date,
+        },
       ]),
     );
     return projects.map((p) => ({ ...p, ...(heads.get(p.id) ?? {}), agent: byProject.get(p.id) ?? null }));
@@ -181,15 +190,18 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
    * The server's people that can be given access to this project (accounts that are not disabled), for the
    * "add a person" picker. Only who manages the project sees it; the e-mail helps tell namesakes apart.
    */
-  app.get<{ Params: { projectId: string } }>(`${P}/:projectId/people`, async (req, reply) => {
+  app.get<{ Params: { projectId: string }; Querystring: { q?: string } }>(`${P}/:projectId/people`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "manage_people"))) return;
+    // Searched as the person types (by name or e-mail), a few at a time: servers can have thousands of accounts.
     return db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
-          `SELECT u.id, u.name, u.email, EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id = $1 AND pm.user_id = u.id) AS member
-             FROM users u WHERE u.disabled_at IS NULL ORDER BY u.name, u.email`,
-          [req.params.projectId],
+          `SELECT * FROM (
+             SELECT u.id, u.name, u.email, EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id = $1 AND pm.user_id = u.id) AS member
+               FROM users u WHERE u.disabled_at IS NULL AND (u.name ILIKE $2 OR u.email ILIKE $2)) x
+            ORDER BY member, name, email LIMIT ${PEOPLE_PAGE}`,
+          [req.params.projectId, likeAny(String(req.query.q ?? "").trim().slice(0, 120))],
         )
       ).rows,
     );

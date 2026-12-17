@@ -10,6 +10,7 @@ import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
 import { projectAccess, type Req } from "./projects.js";
+import { likeAny } from "./search.js";
 
 /** A task as the board, the backlog and the task dialog show it. */
 export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
@@ -59,9 +60,6 @@ const QualityQuery = z.object({
   offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
 });
 const RoundsQuery = z.union([z.object({ target: z.string().min(1).max(80) }), z.object({ milestone: z.string().uuid() })]);
-
-/** A LIKE pattern that matches the text anywhere, with its wildcards taken literally. */
-const likeAny = (text: string) => `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 
 export function registerProjectDataRoutes({ app, db }: AppContext) {
   const P = "/api/projects/:projectId";

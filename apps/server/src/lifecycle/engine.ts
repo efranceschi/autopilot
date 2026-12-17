@@ -568,7 +568,7 @@ export class Engine {
     // A spending limit (settings.budget.limitUsd): no new step past it; the project waits for a person.
     const limit = Number((await c.query("SELECT settings->'budget'->>'limitUsd' AS l FROM projects WHERE id = $1", [projectId])).rows[0]?.l ?? 0);
     if (limit > 0) {
-      const spent = Number((await c.query("SELECT coalesce(sum((usage->>'costUsd')::numeric), 0) AS n FROM steps WHERE project_id = $1", [projectId])).rows[0].n);
+      const spent = Number((await c.query("SELECT coalesce(sum(cost_usd), 0) AS n FROM step_costs WHERE project_id = $1", [projectId])).rows[0].n);
       if (spent >= limit) {
         const brl = (n: number) => `US$ ${n.toFixed(2).replace(".", ",")}`;
         await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [

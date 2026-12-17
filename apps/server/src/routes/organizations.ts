@@ -5,6 +5,7 @@ import { OAUTH_TOKEN } from "../anthropic-credential.js";
 import type { Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import type { Req } from "./projects.js";
+import { PEOPLE_PAGE, likeAny } from "./search.js";
 
 const Uuid = z.string().uuid();
 const Name = z.object({ name: z.string().trim().min(1, "informe o nome").max(80) });
@@ -108,15 +109,17 @@ export function registerOrganizationRoutes({ app, db, credentials }: AppContext)
 
   // ---- administrators ----
   /** The server's people, for the "add an administrator" picker. */
-  app.get<{ Params: { orgId: string } }>(`${O}/:orgId/people`, async (req, reply) => {
+  app.get<{ Params: { orgId: string }; Querystring: { q?: string } }>(`${O}/:orgId/people`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     if (!(await orgAccess(req, reply, req.params.orgId))) return;
     return (
       await db.pool.query(
-        `SELECT u.id, u.name, u.email,
-                EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = $1 AND oa.user_id = u.id) AS member
-           FROM users u WHERE u.disabled_at IS NULL ORDER BY u.name, u.email`,
-        [req.params.orgId],
+        `SELECT * FROM (
+           SELECT u.id, u.name, u.email,
+                  EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = $1 AND oa.user_id = u.id) AS member
+             FROM users u WHERE u.disabled_at IS NULL AND (u.name ILIKE $2 OR u.email ILIKE $2)) x
+          ORDER BY member, name, email LIMIT ${PEOPLE_PAGE}`,
+        [req.params.orgId, likeAny(String(req.query.q ?? "").trim().slice(0, 120))],
       )
     ).rows;
   });
