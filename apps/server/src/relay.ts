@@ -1,4 +1,5 @@
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
+import { modelForStep } from "./tuning.js";
 import type { WebSocket } from "ws";
 import {
   AgentMessage,
@@ -757,6 +758,7 @@ export class Relay {
         askQuestions: (questions) => ask("question", { questions }),
         askPermission: async (tool, detail, risk) => (await ask("permission", { tool, detail, risk })).allow === true,
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
+        claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);

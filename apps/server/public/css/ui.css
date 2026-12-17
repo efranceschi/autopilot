@@ -823,3 +823,8 @@ td.num, .num { white-space: nowrap; }
 .toolbar form { display: flex; align-items: center; gap: var(--space-1); }
 /* Search forms that apply on Enter have their own clear button; the browser's one would only empty the field. */
 form[role="search"] .input[type="search"]::-webkit-search-cancel-button { display: none; }
+
+/* Administração › Modelos e notas: a value that differs from the original number. */
+.input.is-changed, .select.is-changed { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.tuning-sub { margin-top: var(--space-4); margin-bottom: var(--space-2); }
+@media (max-width: 767px) { .tuning-cuts .input-num { width: 72px; } }

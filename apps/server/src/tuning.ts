@@ -1,0 +1,101 @@
+/**
+ * Global tuning that a server administrator may change on the Administração
+ * page: which Claude model each kind of work uses, when work escalates (a
+ * stronger model for corrections, how many rounds before a person decides)
+ * and the review cut-offs. Kept in one row of server_settings and in memory,
+ * so the engine and the runner read it without a query. The defaults are the
+ * original numbers (dev-kit 3.x); "reset" deletes the row.
+ */
+import { z } from "zod";
+import type { StepEnvelope } from "@auto-pilot/protocol";
+import type { Db } from "./db/db.js";
+
+/** Models offered on the page; "" is the model Claude Code picks by itself. */
+export const MODELS = ["", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] as const;
+const Model = z.string().trim().max(64).regex(/^[a-z0-9][a-z0-9.\-]*(\[1m\])?$|^$/, "modelo inválido");
+const Score = z.number().int().min(0).max(100);
+const Rounds = z.number().int().min(1).max(10);
+const Cut = z.object({ gate: Score, review: Score }).strict();
+
+export const DIMENSIONS = ["security", "spec", "tests", "testability", "a11y"] as const;
+
+export const Tuning = z
+  .object({
+    models: z.object({ docs: Model, build: Model, review: Model, summary: Model }).strict(),
+    escalation: z.object({ model: Model, reviewRounds: Rounds, conflictRounds: Rounds }).strict(),
+    cutoffs: z.object({ prototype: Cut, standard: Cut, premium: Cut }).strict(),
+    minimums: z.object({ default: Score, security: Score, spec: Score, tests: Score, testability: Score, a11y: Score }).strict(),
+  })
+  .strict();
+export type Tuning = z.infer<typeof Tuning>;
+
+export const DEFAULT_TUNING: Tuning = Object.freeze({
+  models: { docs: "", build: "", review: "", summary: "claude-haiku-5-5" },
+  escalation: { model: "", reviewRounds: 3, conflictRounds: 3 },
+  cutoffs: { prototype: { gate: 70, review: 70 }, standard: { gate: 85, review: 80 }, premium: { gate: 92, review: 88 } },
+  minimums: { default: 70, security: 90, spec: 85, tests: 80, testability: 80, a11y: 80 },
+}) as Tuning;
+
+let current: Tuning = structuredClone(DEFAULT_TUNING);
+
+/** The tuning in force. */
+export function tuning(): Tuning {
+  return current;
+}
+
+/** Saved values over the defaults, section by section, so a field added later starts at its default. */
+function merge(saved: unknown): Tuning {
+  const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, any>;
+  const out: any = {};
+  for (const k of Object.keys(DEFAULT_TUNING) as (keyof Tuning)[]) out[k] = { ...DEFAULT_TUNING[k], ...(s[k] ?? {}) };
+  const r = Tuning.safeParse(out);
+  return r.success ? r.data : structuredClone(DEFAULT_TUNING);
+}
+
+export async function loadTuning(db: Db) {
+  const row = await db.one<{ value: unknown }>("SELECT value FROM server_settings WHERE key = 'tuning'");
+  current = merge(row?.value);
+  return current;
+}
+
+export async function saveTuning(db: Db, value: Tuning, userId: string) {
+  const t = Tuning.parse(value);
+  await db.pool.query(
+    `INSERT INTO server_settings(key, value, updated_by, updated_at) VALUES ('tuning', $1, $2, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [JSON.stringify(t), userId],
+  );
+  current = t;
+  return t;
+}
+
+export async function resetTuning(db: Db) {
+  await db.pool.query("DELETE FROM server_settings WHERE key = 'tuning'");
+  current = structuredClone(DEFAULT_TUNING);
+  return current;
+}
+
+/** The minimum score of a review dimension. */
+export function dimensionMin(dimension: string) {
+  const m = current.minimums as Record<string, number>;
+  return dimension !== "default" && dimension in m ? m[dimension]! : m.default!;
+}
+
+const DOC_STEPS = new Set(["interview", "write_artifact", "write_plan", "write_prd"]);
+const REVIEW_STEPS = new Set(["review_artifact", "qa_gate", "release_review"]);
+
+/** Whether a step redoes work that fell short: a retry, a document revised after a review, a gate's fix task. */
+export function isCorrection(step: Pick<StepEnvelope, "type" | "attempt" | "input">) {
+  if (step.attempt > 1) return true;
+  const input = step.input as Record<string, any>;
+  if ((step.type === "write_artifact" || step.type === "write_plan") && Array.isArray(input.findings) && input.findings.length > 0) return true;
+  return step.type === "implement_task" && input.task?.kind === "fix";
+}
+
+/** The model a step's Claude runs with; undefined leaves the choice to Claude Code. */
+export function modelForStep(step: Pick<StepEnvelope, "type" | "attempt" | "input">): string | undefined {
+  const t = current;
+  if (t.escalation.model && isCorrection(step)) return t.escalation.model;
+  const m = DOC_STEPS.has(step.type) ? t.models.docs : REVIEW_STEPS.has(step.type) ? t.models.review : t.models.build;
+  return m || undefined;
+}

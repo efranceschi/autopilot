@@ -14,11 +14,10 @@ import type { z } from "zod";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { autonomyPolicy } from "./autonomy.js";
-import { MAX_REVIEW_ROUNDS } from "./flow.js";
-import { CUTOFFS, DIMENSION_MIN, scoreReview, type Preset } from "./scoring.js";
+import { cutoffs, dimensionMin, scoreReview, type Preset } from "./scoring.js";
+import { tuning } from "../tuning.js";
 
 export const CONSTRUCTION_STAGES = ["implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
-export const MAX_FIX_ROUNDS = MAX_REVIEW_ROUNDS;
 
 export interface ConstructionProject {
   id: string;
@@ -591,7 +590,7 @@ export class Construction {
     const round = s.stage_meta.round ?? ms.fix_round + 1;
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
     const dims = await this.gateDimensions(c, p.id);
-    const result = scoreReview(dims, findings, CUTOFFS[p.quality_preset].gate);
+    const result = scoreReview(dims, findings, cutoffs(p.quality_preset).gate);
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
     if (!o.hard_floor.tests_ok) floor.push("os testes falharam");
@@ -616,7 +615,7 @@ export class Construction {
       return true;
     }
     const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
-    if (round < MAX_FIX_ROUNDS + ms.extra_rounds) {
+    if (round < tuning().escalation.reviewRounds + ms.extra_rounds) {
       await this.createFixTasks(c, p.id, msId, gate);
       return true;
     }
@@ -625,7 +624,7 @@ export class Construction {
     const safe =
       !findings.some((f) => f.severity === "critical" || f.severity === "high") &&
       floor.length === 0 &&
-      (result.scores.security ?? 100) >= (DIMENSION_MIN.security ?? 90);
+      (result.scores.security ?? 100) >= dimensionMin("security");
     if (autonomyPolicy(p.autonomy).gateRounds && safe) {
       await this.host.openCheckpoint(c, p.id, `gate:${msId}`, "rounds_exhausted", text, { decision: "accept", note: "decidido pela política (modo autônomo)" });
       await this.decide(c, p, `gate:${msId}`, "accept");
