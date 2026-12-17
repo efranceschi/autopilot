@@ -820,3 +820,10 @@ td.num, .num { white-space: nowrap; }
 .release-line { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
 .release-line .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-wrap + .pager { border-bottom: 0; border-top: 1px solid var(--border); }
+/* Earlier rounds of a review or gate, shown under the last one. */
+.row-muted > td { background: var(--surface-sunken); }
+/* A list's search and filters on one line (they wrap on small screens). */
+.toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.toolbar .input, .toolbar .select { width: auto; }
+.toolbar .input[type="search"] { width: 18rem; max-width: 100%; }
+.toolbar form { display: flex; align-items: center; gap: var(--space-1); }

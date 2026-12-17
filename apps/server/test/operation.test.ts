@@ -223,5 +223,35 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(found.map((i: any) => i.title)).toEqual(["Erro de digitação no rodapé"]);
     expect((await owner.get(`${base}/issues?status=done&q=I-001`)).body.items.map((i: any) => i.key)).toEqual(["I-001"]);
     expect((await owner.get(`${base}/issues?status=nope`)).status).toBe(400);
+    // Most urgent first: critical and high before the rest.
+    const SEV = ["critical", "high", "medium", "low", null];
+    const urgent = (await owner.get(`${base}/issues?status=done&sort=severity`)).body.items.filter((i: any) => i.class !== "expedite");
+    const ranks = urgent.map((i: any) => SEV.indexOf(i.severity ?? null));
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+
+    // Tasks of the whole backlog: by key or title, by state, a page at a time, with counts per state.
+    const all = (await owner.get(`${base}/backlog/tasks?limit=2`)).body;
+    expect(all.items.length).toBe(2);
+    expect(all.total).toBe(backlog.releases.reduce((n: number, r: any) => n + r.tasks, 0));
+    expect(all.counts.done).toBeGreaterThan(0);
+    const one = all.items[1];
+    const byKey = (await owner.get(`${base}/backlog/tasks?q=${one.key}`)).body;
+    expect(byKey.items.map((t: any) => t.key)).toEqual([one.key]);
+    expect(byKey.items[0]).toMatchObject({ releaseSeq: one.releaseSeq, milestoneSeq: one.milestoneSeq });
+    expect((await owner.get(`${base}/backlog/tasks?status=blocked`)).body).toMatchObject({ items: [], total: 0 });
+    expect((await owner.get(`${base}/backlog/tasks?status=done&offset=1&limit=1`)).body.items[0].key).toBe(all.items[1].key);
+    expect((await owner.get(`${base}/backlog/tasks?status=nope`)).status).toBe(400);
+
+    // Quality: the last round of each gate, newest first, earlier rounds on demand.
+    const quality = (await owner.get(`${base}/quality`)).body;
+    expect(quality.gates.total).toBe(quality.gates.counts.total);
+    expect(quality.gates.items.length).toBe(Math.min(quality.gates.total, quality.gates.limit));
+    const g = quality.gates.items[0];
+    expect(g).toMatchObject({ releaseSeq: 5 });
+    const rounds = (await owner.get(`${base}/quality/rounds?milestone=${g.milestoneId}`)).body.rounds;
+    expect(rounds.length).toBe(g.rounds);
+    expect(rounds[rounds.length - 1].round).toBe(g.round);
+    expect((await owner.get(`${base}/quality?failed=1`)).body.gates.items.every((x: any) => !x.passed)).toBe(true);
+    expect((await owner.get(`${base}/quality/rounds?milestone=nope`)).status).toBe(400);
   });
 });
