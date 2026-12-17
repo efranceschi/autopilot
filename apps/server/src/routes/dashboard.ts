@@ -38,7 +38,7 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       const x = rows.get(p.id);
       if (!x) continue;
       const r = {
-        head: { phase: x.phase, engine: x.engine, note: x.note, settings: x.settings },
+        head: { phase: x.phase, engine: x.engine, note: x.note, settings: x.settings, paused: Boolean(x.settings?.paused) },
         cp: x.checkpoint as { id: string; kind: string; stage: string; summary: string; createdAt: string } | null,
         asks: x.asks as { stepId: string; kind: string; createdAt: string; type: string }[],
         counts: { queued: x.queued, running: x.running, failed7d: x.failed7d, succeeded7d: x.succeeded7d, cost7d: x.cost7d, lastActivity: x.last_activity },
@@ -54,13 +54,15 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       const policy = policyOf(r.head.settings);
       const may = (a: { kind: string }) => canProject(admin, p.my_roles, a.kind === "permission" ? "authorize_sensitive" : "answer_questions", policy);
       for (const a of r.asks) if (may(a)) needsYou.push({ ...ref, kind: a.kind === "permission" ? "permission" : "question", stepId: a.stepId, stepType: a.type, createdAt: a.createdAt });
-      for (const s of r.active) inFlight.push({ ...ref, ...s });
+      // A step waiting for a person is not the agent working: it shows in "Precisa de você", not here.
+      const waitingOn = new Set(x.asks.map((a: { stepId: string }) => a.stepId));
+      for (const s of r.active) if (!waitingOn.has(s.stepId as string)) inFlight.push({ ...ref, ...s });
       for (const f of r.failed) failures.push({ ...ref, ...f });
       projects.push({
         id: p.id, key: p.key, name: p.name, roles: p.my_roles,
         phase: r.head.phase, engine: r.head.engine, note: r.head.note, canResume: canProject(admin, p.my_roles, "resume", policy),
         decision: r.cp ? { kind: r.cp.kind, stage: r.cp.stage, mine: mayDecide } : null,
-        questions: r.asks.length, openIssues: r.issues, ...r.counts,
+        questions: r.asks.length, openIssues: r.issues, paused: r.head.paused, ...r.counts,
       });
     }
     needsYou.sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));

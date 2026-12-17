@@ -23,7 +23,7 @@ const TABS = [
 const TONE = {
   done: ["success", "check-circle"], succeeded: ["success", "check-circle"], released: ["success", "check-circle"], closed: ["success", "check-circle"], passed: ["success", "check-circle"],
   running: ["info", "pulse"], doing: ["info", "pulse"], building: ["info", "pulse"], active: ["info", "pulse"], finalizing: ["info", "pulse"], dispatched: ["info", "pulse"],
-  waiting: ["accent", "hand"], awaiting_approval: ["accent", "hand"], review: ["warning", "clock"], reviewing: ["warning", "clock"], qa: ["warning", "gauge"],
+  waiting: ["attention", "hand"], awaiting_approval: ["attention", "hand"], paused: ["muted", "pause"], review: ["warning", "clock"], reviewing: ["warning", "clock"], qa: ["warning", "gauge"],
   failed: ["danger", "x-circle"], blocked: ["danger", "alert"], notpassed: ["danger", "x-circle"], rejected: ["muted", "minus-circle"],
   skipped: ["skip", "minus-circle"], pending: ["muted", "circle"], todo: ["muted", "circle"], planned: ["muted", "circle"], idle: ["muted", "circle"], queued: ["muted", "clock"],
   open: ["muted", "circle"], scheduled: ["info", "clock"], cancelled: ["muted", "minus-circle"], timed_out: ["warning", "clock"],
@@ -651,6 +651,37 @@ async function openRef(ref, button) {
 }
 // ── Router ──
 window.addEventListener("hashchange", () => route());
+
+// ── Page title and favicon ──
+// The tab says where the person is ("Backlog · Loja Virtual") and, first, how many things need them.
+const pageTitle = { needs: 0, last: "", icon: null };
+function applyTitle() {
+  const main = $("main");
+  const h1 = main && !$("appView").hidden ? main.querySelector("h1") : null;
+  const proj = state.route && state.route.name === "project" && state.project ? state.project.name : "";
+  const section = state.route && state.route.name === "project" ? (($("localnav") && $("localnav").querySelector("[aria-current=page]")) || {}).textContent : "";
+  const where = [section && section.trim(), proj || (h1 && h1.textContent.trim())].filter(Boolean).join(" · ");
+  const t = `${pageTitle.needs ? `(${pageTitle.needs}) ` : ""}${where ? `${where} · ` : ""}Auto Pilot`;
+  if (document.title !== t) document.title = t;
+  drawFavicon(pageTitle.needs > 0);
+}
+/** The favicon gets a dot while something needs the person. */
+function drawFavicon(dot) {
+  if (pageTitle.icon === dot) return;
+  pageTitle.icon = dot;
+  const link = document.querySelector('link[rel=icon][type="image/svg+xml"]');
+  if (!link) return;
+  if (!dot) { link.type = "image/svg+xml"; link.href = "/brand/favicon.svg"; return; }
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0, 64, 64);
+    g.beginPath(); g.arc(50, 14, 12, 0, Math.PI * 2); g.fillStyle = "#D92D20"; g.fill(); g.lineWidth = 4; g.strokeStyle = "#FFFFFF"; g.stroke();
+    if (pageTitle.icon) { link.type = "image/png"; link.href = c.toDataURL("image/png"); }
+  };
+  img.src = "/brand/favicon.svg";
+}
+new MutationObserver(() => { clearTimeout(pageTitle.t); pageTitle.t = setTimeout(applyTitle, 50); }).observe(document.getElementById("main") || document.body, { childList: true, subtree: false });
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   // #/p/<id>/step/<stepId> opens the project with that step's execution on top (links from the panel and the bell).
@@ -662,6 +693,8 @@ function parseRoute() {
   // #/p/<id>/backlog/<seq> shows one release of the backlog; #/p/<id>/backlog/releases all of them.
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null,
     release: parts[2] === "backlog" && /^\d+$/.test(parts[3] || "") ? Number(parts[3]) : null, allReleases: parts[2] === "backlog" && parts[3] === "releases" };
+  // #/inbox/<project>/<kind>[/<step>]: the Painel with that pending item open (links from the bell and e-mails).
+  if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
   if (parts[0] === "projects") return { page: "projects" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines" };
   if (parts[0] === "orgs") return parts[1] ? { page: "org", id: parts[1] } : { page: "orgs" };
@@ -766,6 +799,7 @@ async function loadDashboard() {
 }
 async function renderDashboard(again) {
   stopDashboard();
+  if (state.route.sel) dash.sel = state.route.sel;
   if (!again || !dash.data) setView(h("div", { class: "page-head" }, h("h1", { text: "Painel" })), h("div", { class: "tiles" }, ...Array.from({ length: 4 }, () => card({}, skeleton(1)))), card({}, skeleton(4)));
   await loadDashboard();
   dash.timer = setInterval(loadDashboard, 30_000);
@@ -778,70 +812,134 @@ function tile({ label, value, hint, tone, ic, href }) {
   return href ? h("a", { class: `card tile tile-${tone || "plain"} card-interactive`, href }, ...inner) : h("div", { class: `card tile tile-${tone || "plain"}` }, ...inner);
 }
 const NEED = {
-  decision: (n) => ({ ic: "hand", title: { release: "Aprovar a release", rounds_exhausted: "Decidir após as rodadas de revisão", confirm: "Confirmar documento" }[n.checkpointKind] || "Decisão pendente", href: `#/p/${n.projectId}/overview` }),
-  question: (n) => ({ ic: "hand", title: `Responder perguntas do passo ${STEP_TYPE[n.stepType] || n.stepType}`, href: `#/p/${n.projectId}/overview` }),
-  permission: (n) => ({ ic: "shield", title: `Autorizar um comando em ${STEP_TYPE[n.stepType] || n.stepType}`, href: `#/p/${n.projectId}/overview` }),
+  decision: (n) => ({ ic: "hand", title: { release: "Aprovar a release", rounds_exhausted: "Decidir após as rodadas de revisão", confirm: "Confirmar documento" }[n.checkpointKind] || "Decisão pendente" }),
+  question: (n) => ({ ic: "hand", title: `Responder perguntas: ${STEP_TYPE[n.stepType] || n.stepType}` }),
+  permission: (n) => ({ ic: "shield", title: "Autorizar um comando" }),
 };
+/** The address of one pending item: the Painel with it open. */
+const needKey = (n) => `${n.projectId}/${n.kind}/${n.stepId || ""}`;
+const needHref = (n) => `#/inbox/${needKey(n)}`;
 /** An empty state directly under the page title: its heading is a second-level one. */
 function topEmpty(...args) { const e = empty(...args); const h3 = e.querySelector("h3"); if (h3) h3.replaceWith(h("h2", { class: "h-empty", text: h3.textContent })); return e; }
+
+/**
+ * The open item of the inbox: its project's data is loaded into the page's state, so the same cards as in the
+ * project (permission, questions, decision) answer it right here.
+ */
+const inbox = { key: null, node: null, loading: null };
+async function loadInboxItem(n) {
+  const key = needKey(n);
+  if (inbox.key === key && inbox.node) return inbox.node;
+  inbox.key = key; inbox.node = null;
+  const job = (async () => {
+    const pid = n.projectId;
+    const [p, l, step] = await Promise.all([api("GET", `/api/projects/${pid}`), api("GET", `/api/projects/${pid}/lifecycle`),
+      n.stepId ? api("GET", `/api/projects/${pid}/steps/${n.stepId}`) : null]);
+    if (inbox.key !== key) return null;
+    if (!state.project || state.project.id !== pid) { tabCache.clear(); state.steps = new Map(); }
+    state.project = p; state.lifecycle = l;
+    if (step) keepStep(step);
+    return inboxCard(n);
+  })();
+  inbox.loading = job;
+  try { inbox.node = await job; } catch (e) { inbox.node = errorCard(e, () => { inbox.key = null; drawDashboard(); }); }
+  return inbox.node;
+}
+function inboxCard(n) {
+  const pid = n.projectId;
+  if (n.kind === "decision") {
+    const cp = state.lifecycle && state.lifecycle.openCheckpoint;
+    return cp ? renderCheckpoint(pid, cp) : card({}, empty("check-circle", "Já decidido", "Esta decisão não está mais pendente."));
+  }
+  const step = state.steps.get(n.stepId);
+  const ask = step && step.asks.find((a) => !a.answered && (a.kind === "permission") === (n.kind === "permission"));
+  return ask ? renderAsk(step, ask) : card({}, empty("check-circle", "Já respondido", "Este pedido não está mais pendente."));
+}
+/** j/k walk the inbox; Enter opens the project of the open item. */
+document.addEventListener("keydown", (e) => {
+  if (!state.route || state.route.page !== "dashboard" || !dash.data || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+  if (document.querySelector("dialog[open]")) return;
+  const list = dash.data.needsYou;
+  if (!list.length || (e.key !== "j" && e.key !== "k")) return;
+  const i = Math.max(0, list.findIndex((n) => needKey(n) === dash.sel));
+  const next = list[Math.min(list.length - 1, Math.max(0, i + (e.key === "j" ? 1 : -1)))];
+  e.preventDefault();
+  location.hash = needHref(next);
+});
+
 function drawDashboard() {
   const d = dash.data;
   if (!d) return setView(h("div", { class: "page-head" }, h("h1", { text: "Painel" })), errorCard(dash.error, () => loadDashboard()));
   const t = d.totals;
+  // One line of numbers; failures and agents away only when they happen.
+  const facts = [t.running ? `${t.running} executando${t.queued ? ` · ${t.queued} na fila` : ""}` : "Nada executando", `${money(t.cost7d)} em 7 dias`];
+  const alerts = [
+    t.failed7d ? h("a", { class: "badge badge-danger", href: d.failures[0] ? `#/p/${d.failures[0].projectId}/step/${d.failures[0].stepId}` : "#/" }, icon("x-circle"), `${t.failed7d} ${t.failed7d === 1 ? "falha" : "falhas"} em 7 dias`) : null,
+    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? `${t.machines - t.machinesOnline} agente(s) offline`.replace("agente(s)", t.machines - t.machinesOnline === 1 ? "agente" : "agentes") : "Nenhum agente online") : null,
+  ].filter(Boolean);
   const head = h("div", { class: "page-head" },
-    h("div", {}, h("h1", { text: "Painel" }), h("p", { class: "muted small", text: `Visão geral de ${t.projects} ${t.projects === 1 ? "projeto" : "projetos"} · atualizado ${fmtDate(d.at)}` })),
-    btn("Atualizar", (e) => act(e.currentTarget, loadDashboard), { variant: "secondary", ic: "refresh" }));
+    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: "Painel" }),
+      h("div", { class: "row" }, h("span", { class: "muted small num", text: facts.join(" · ") }), ...alerts)));
   if (!t.projects) return setView(head, card({}, topEmpty("folder", "Nenhum projeto ainda",
-    isAdmin() ? "Crie o primeiro projeto para o painel começar a mostrar o andamento." : "Quando alguém adicionar você a um projeto, o andamento aparece aqui.",
-    h("a", { class: "btn btn-primary", href: "#/projects" }, icon("folder"), "Ir para Projetos"))));
-  const tiles = h("div", { class: "tiles" },
-    tile({ label: "Precisa de você", value: t.needsYou, ic: "hand", tone: t.needsYou ? "attention" : "plain", hint: t.needsYou ? "decisões e perguntas" : "nada pendente" }),
-    tile({ label: "Executando", value: t.running, ic: "activity", tone: t.running ? "live" : "plain", hint: t.queued ? `${t.queued} na fila` : "fila vazia" }),
-    tile({ label: "Falhas (7 dias)", value: t.failed7d, ic: "x-circle", tone: t.failed7d ? "danger" : "plain", hint: `${t.succeeded7d} ${t.succeeded7d === 1 ? "passo concluído" : "passos concluídos"}` }),
-    t.machines !== null ? tile({ label: "Agentes", value: `${t.machinesOnline}/${t.machines}`, ic: "server", tone: t.machines && !t.machinesOnline ? "danger" : "plain", hint: t.machines ? (t.machinesOnline ? "online agora" : "nenhum online") : "nenhum pareado", href: "#/machines" }) : null,
-    tile({ label: "Custo (7 dias)", value: money(t.cost7d), ic: "gauge", hint: t.openIssues ? `${t.openIssues} ${t.openIssues === 1 ? "issue aberta" : "issues abertas"}` : "sem issues abertas" }));
+    isAdmin() ? "Comece pelo que você quer construir." : "Quando alguém adicionar você a um projeto, o andamento aparece aqui.",
+    isAdmin() ? h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), "Novo projeto") : null)));
 
-  const needs = card({ class: "card-flush" + (d.needsYou.length ? " card-attention" : "") }, cardHead("Precisa de você"),
-    d.needsYou.length ? h("ul", { class: "dash-list" }, ...d.needsYou.map((n) => {
-      const x = NEED[n.kind](n);
-      return h("li", {}, h("a", { class: "dash-row", href: x.href }, icon(x.ic), h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: x.title }), h("span", { class: "xs muted", text: `${n.projectName} · ${ago(n.createdAt)}` })), icon("chevron-right", "icon-sm")));
-    })) : h("div", { class: "dash-empty" }, icon("check-circle"), h("span", { class: "small muted", text: "Nada esperando por você." })));
+  // The inbox: what needs the person, answered right here (list on the left, the item itself on the right).
+  let inboxEl;
+  if (d.needsYou.length) {
+    if (!d.needsYou.some((n) => needKey(n) === dash.sel)) dash.sel = needKey(d.needsYou[0]);
+    const current = d.needsYou.find((n) => needKey(n) === dash.sel);
+    const list = h("ul", { class: "dash-list inbox-list", "aria-label": "Precisa de você" }, ...d.needsYou.map((n) => {
+      const x = NEED[n.kind](n), on = needKey(n) === dash.sel;
+      return h("li", {}, h("a", { class: "dash-row", href: needHref(n), "aria-current": on ? "true" : null },
+        icon(x.ic), h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: x.title }), h("span", { class: "xs muted", text: `${n.projectName} · ${ago(n.createdAt)}` }))));
+    }));
+    const pane = h("div", { class: "inbox-pane", "aria-live": "polite" });
+    const fresh = inbox.key === needKey(current) && inbox.node;
+    if (fresh) pane.append(inbox.node);
+    else {
+      pane.append(card({}, skeleton(3)));
+      loadInboxItem(current).then((node) => { if (node && pane.isConnected && inbox.key === needKey(current)) pane.replaceChildren(node); });
+    }
+    inboxEl = h("section", { class: "inbox", "aria-labelledby": "inboxTitle" },
+      h("div", { class: "card card-flush card-attention inbox-side" }, cardHead(h("h2", { id: "inboxTitle" }, "Precisa de você ", h("span", { class: "count-pill num", text: String(t.needsYou) }))), list,
+        h("p", { class: "xs muted inbox-keys", text: "j / k para andar pela lista" })),
+      pane);
+  } else {
+    inbox.key = null; inbox.node = null;
+    inboxEl = h("div", { class: "card dash-calm" }, icon("check-circle"), h("div", {}, h("h2", { text: "Nada esperando por você" }), h("p", { class: "small muted", text: "O que precisar de uma decisão aparece aqui." })));
+  }
 
-  const flight = card({ class: "card-flush" }, cardHead("Em andamento", h("span", { class: "xs muted", text: `${t.running} executando · ${t.queued} na fila` })),
-    d.inFlight.length ? h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/step/${s.stepId}` },
+  const flight = d.inFlight.length ? card({ class: "card-flush" }, cardHead("Em andamento"),
+    h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/step/${s.stepId}` },
       s.state === "queued" ? icon("clock") : h("span", { class: "spinner", "aria-hidden": "true" }),
-      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: s.taskKey ? `Implementar ${s.taskKey}: ${s.taskTitle || ""}` : STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? "na fila" : "executando"} · ${ago(s.createdAt)}` })),
-      icon("chevron-right", "icon-sm"))))) : h("div", { class: "dash-empty" }, icon("circle"), h("span", { class: "small muted", text: "Nenhum passo rodando agora." })));
-
-  const rows = d.projects.map((p) => h("tr", {},
-    td("Projeto", h("a", { href: `#/p/${p.id}/overview`, class: "dash-proj" }, h("strong", { text: p.name }), h("span", { class: "xs muted mono", text: p.key }))),
-    td("Fase", p.engine === "idle" ? badge("idle", "Ciclo não iniciado") : h("div", { class: "row" }, badge("pending", PHASES[p.phase] || p.phase), engineBadge(p.engine))),
-    td("Atenção", h("div", { class: "row" },
-      p.decision ? badge("waiting", p.decision.mine ? "Sua decisão" : "Decisão pendente") : null,
-      p.questions ? badge("waiting", `${p.questions} ${p.questions === 1 ? "pergunta" : "perguntas"}`) : null,
-      p.failed7d ? badge("failed", `${p.failed7d} ${p.failed7d === 1 ? "falha" : "falhas"}`) : null,
-      p.openIssues ? badge("pending", `${p.openIssues} ${p.openIssues === 1 ? "issue" : "issues"}`) : null,
-      !p.decision && !p.questions && !p.failed7d && !p.openIssues ? h("span", { class: "xs muted", text: "–" }) : null)),
-    td("Agora", h("span", { class: "small num", text: p.running || p.queued ? `${p.running} rodando · ${p.queued} na fila` : "parado" })),
-    td("Custo 7 dias", h("span", { class: "small num", text: money(p.cost7d) }), "num"),
-    td("Última atividade", h("span", { class: "xs muted", text: ago(p.lastActivity) }))));
-  // Only projects with something going on; the projects page has them all.
-  const projects = card({ class: "card-flush" }, cardHead("Projetos em movimento", iconLink("#/projects", "chevron-right", "Ver todos os projetos")),
-    rows.length ? table(["Projeto", "Fase", "Atenção", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows)
-      : h("div", { class: "dash-empty" }, icon("check-circle"), h("span", { class: "small muted", text: "Nenhum projeto rodando, parado ou esperando decisão." })));
-
-  const fails = d.failures.length ? card({ class: "card-flush" }, cardHead("Falhas recentes", h("span", { class: "xs muted", text: "últimos 7 dias" })),
-    h("ul", { class: "dash-list" }, ...d.failures.map((f) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${f.projectId}/step/${f.stepId}` }, icon("x-circle"),
-      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: `${STEP_TYPE[f.type] || f.type} · ${f.projectName}` }),
-        f.error ? h("span", { class: "xs muted dash-err", text: f.error }) : null, h("span", { class: "xs muted", text: ago(f.finishedAt) })),
+      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: s.taskKey ? (s.taskTitle || s.taskKey) : STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? "na fila" : "executando"} · ${ago(s.createdAt)}` })),
       icon("chevron-right", "icon-sm")))))) : null;
-  // Administrators: only the agents that are away (the tile has the count).
-  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Agentes desconectados", iconLink("#/machines", "settings", "Gerenciar agentes")),
-    h("ul", { class: "dash-list" }, ...d.machines.map((m) => h("li", {}, h("div", { class: "dash-row" },
-      h("span", { class: `dot ${m.online ? "dot-on" : "dot-off"}`, "aria-hidden": "true" }),
-      h("span", { class: "dash-row-main" }, h("strong", { class: "small mono", text: m.hostname }), h("span", { class: "xs muted", text: m.online ? "online" : `offline · visto ${ago(m.lastSeen)}` }))))))) : null;
-  setView(head, tiles, h("div", { class: "dash-grid" }, needs, flight), projects, fails || machines ? h("div", { class: "dash-grid" }, fails, machines) : null);
+
+  const rows = d.projects.map((p) => h("tr", { class: "row-link", onclick: (e) => { if (!e.target.closest("a")) location.hash = `#/p/${p.id}/overview`; } },
+    td("Projeto", h("a", { href: `#/p/${p.id}/overview`, class: "dash-proj" }, h("strong", { text: p.name }))),
+    td("Estado", projectState(p)),
+    td("Agora", h("span", { class: "small num", text: p.running || p.queued ? `${p.running} executando${p.queued ? ` · ${p.queued} na fila` : ""}` : "–" })),
+    td("Custo 7 dias", h("span", { class: "small num", text: money(p.cost7d) }), "num"),
+    td("Última atividade", h("span", { class: "xs muted", title: p.lastActivity ? fmtDate(p.lastActivity) : "", text: ago(p.lastActivity) }))));
+  // Only projects with something going on; the projects page has them all.
+  const projects = rows.length ? card({ class: "card-flush" }, cardHead("Projetos em movimento", iconLink("#/projects", "chevron-right", "Ver todos os projetos")),
+    table(["Projeto", "Estado", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows)) : null;
+  setView(head, inboxEl, flight, projects);
 }
+
+/** One state per project, in the same words everywhere: Construindo, Esperando você, Pausado, Parado, Pronto. */
+function projectState(p) {
+  if (!p.engine || p.engine === "idle") return badge("idle", "Não iniciado");
+  if (p.paused) return badge("paused", "Pausado");
+  if (p.decision || p.questions) return badge("waiting", p.decision && !p.decision.mine ? "Esperando decisão" : "Esperando você");
+  if (p.engine === "blocked") return badge("blocked", "Parado");
+  if (p.engine === "done" || p.phase === "stable") return badge("done", "Pronto");
+  return badge("running", `${PHASE_VERB[p.phase] || "Construindo"}`);
+}
+const PHASE_VERB = { conception: "Concebendo", planning: "Planejando", construction: "Construindo", stable: "Pronto", operate: "Mantendo" };
 
 // ── Projects ──
 // The projects page can show a list, small cards or medium cards; the choice is kept in this browser.
@@ -1654,6 +1752,8 @@ function renderWhenFree() {
     return;
   }
   if (state.route && state.route.page === "project") renderProject(true);
+  // The inbox shows one project's card: after an answer, the Painel reloads and moves to the next item.
+  else if (state.route && state.route.page === "dashboard") { inbox.key = null; loadDashboard(); }
 }
 
 function engineBadge(engine) {
@@ -4237,15 +4337,15 @@ function tabSettings(l) {
 // The top bar shows an activity icon with how many steps are running now, across the person's projects; a click opens the Painel.
 const live = { on: false, running: 0, queued: 0, timer: null };
 function drawLive() {
+  // A pulse while something runs, red while the connection is down; nothing when all is quiet. No number: the Painel has it.
   const el = $("liveDot");
   el.dataset.state = !live.on ? "off" : live.running ? "busy" : "idle";
-  const text = !live.on ? "Sem conexão; tentando de novo" : live.running ? `${live.running} em execução` : "Nada em execução";
+  el.hidden = live.on && !live.running;
+  const text = !live.on ? "Reconectando…" : live.running ? `${live.running} em execução` : "Nada em execução";
   const full = live.on && live.queued ? `${text}, ${live.queued} na fila` : text;
   if ($("liveText").textContent !== text) $("liveText").textContent = text;
   el.title = full; el.setAttribute("aria-label", full);
-  const count = $("liveCount");
-  count.hidden = !(live.on && live.running);
-  count.textContent = live.running > 99 ? "99+" : String(live.running || "");
+  $("liveCount").hidden = true;
 }
 function liveCounts(d) {
   if (!d || !d.totals) return;

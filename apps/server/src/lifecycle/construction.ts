@@ -36,6 +36,8 @@ export interface ProjectSettings {
   baseBranch?: string;
   /** Releases go to GitHub as pull requests and are published by merging them (gh on the machine). */
   github?: { enabled?: boolean };
+  /** Paused by a person: no new step starts until someone resumes it. */
+  paused?: { by: string; at: string; now: boolean };
 }
 
 /** The base branch for step inputs, when the project knows it (the agent detects it otherwise). */

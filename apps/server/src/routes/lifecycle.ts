@@ -799,6 +799,21 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     return { ok: true };
   });
 
+  // Pause: nothing new starts. now: the steps running are stopped too.
+  app.post<Params>(`${P}/lifecycle/pause`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const now = z.object({ now: z.boolean().default(false) }).safeParse(req.body ?? {});
+    if (!now.success) return reply.code(400).send({ error: "dados inválidos" });
+    const active = await engine.pause(req.params.projectId, req.user!.id, now.data.now);
+    if (now.data.now) for (const id of active) await relay.cancel(req.params.projectId, id, `${req.user!.name || req.user!.email} (pausa)`);
+    return { ok: true, stopped: now.data.now ? active.length : 0 };
+  });
+  app.post<Params>(`${P}/lifecycle/unpause`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    if (!(await run(reply, () => engine.unpause(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
+  });
+
   app.post<{ Params: { projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/decide`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional() }).safeParse(req.body);
