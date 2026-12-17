@@ -1116,6 +1116,26 @@ function newProjectForm() {
 }
 
 // ── Machines ──
+// Executions in progress on each agent: shows whether it is in use right now. Kept current as steps move.
+const machineActivitySlots = new Map();
+function machineActivity(m) {
+  if (m.revoked_at || (!m.running && !m.waiting)) return null;
+  const line = m.waiting ? ` (+${m.waiting} na fila)` : "";
+  return m.running
+    ? badge("running", `${m.running} em andamento${line}`, { title: "Execuções em andamento neste agente agora" })
+    : badge("queued", `${m.waiting} na fila`, { title: "Execuções esperando a vez no servidor" });
+}
+let machineActivityTimer = null;
+function machineActivityPoke() {
+  if (state.route.page !== "machines" || machineActivityTimer) return;
+  machineActivityTimer = setTimeout(async () => {
+    machineActivityTimer = null;
+    let ms;
+    try { ms = await api("GET", "/api/machines"); } catch { return; }
+    if (state.route.page !== "machines") return;
+    for (const m of ms) machineActivitySlots.get(m.id)?.replaceChildren(...[machineActivity(m)].filter(Boolean));
+  }, 800);
+}
 async function renderMachines() {
   setView(h("div", { class: "page-head" }, h("h1", { text: "Agentes" })), card({}, skeleton(4)));
   let ms;
@@ -1175,6 +1195,7 @@ async function renderMachines() {
     pairBtn ? btn("Gerar código de pareamento", () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
   const entries = [];
+  machineActivitySlots.clear();
   for (const m of ms) {
     const st = m.revoked_at ? badge("rejected", "Revogado") : m.online ? badge("done", "Online") : badge("failed", "Offline");
     // Projects choose their agent (Configurações of the project); here they are only listed, with their folder.
@@ -1197,7 +1218,9 @@ async function renderMachines() {
     const updating = up && up.state === "pending" ? badge("running", m.online ? "Atualizando" : "Atualiza ao conectar")
       : up && up.state === "failed" ? badge("failed", "Atualização falhou") : null;
     const why = up && up.state === "failed" ? h("div", { class: "xs muted", text: up.error }) : null;
-    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, version, updateBtn, updating, st));
+    const use = h("span", { style: "display:contents" }, machineActivity(m));
+    machineActivitySlots.set(m.id, use);
+    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, use, version, updateBtn, updating, st));
     const removeBtn = isAdmin() ? btn("Remover", async () => {
       if (!(await confirmDialog({ title: `Remover ${m.hostname}?`, text: "O agente sai da lista, é desconectado e deixa os projetos que o usavam. O histórico dos passos que ele rodou continua. Para usá-lo de novo, será preciso instalar o agente com um novo código.", ok: "Remover agente" }))) return;
       if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), "Agente removido.")) renderMachines();
@@ -1216,8 +1239,8 @@ async function renderMachines() {
   }
   // Many agents: search by name and filter by state.
   const ui = state.machinesUi || (state.machinesUi = { q: "", filter: "" });
-  const FILTERS = [["", "Todos"], ["online", "Conectados"], ["offline", "Desconectados"], ["outdated", "Desatualizados"], ["revoked", "Revogados"]];
-  const match = { "": () => true, online: (m) => m.online && !m.revoked_at, offline: (m) => !m.online && !m.revoked_at, outdated: (m) => !m.revoked_at && m.outdated, revoked: (m) => !!m.revoked_at };
+  const FILTERS = [["", "Todos"], ["busy", "Em uso"], ["online", "Conectados"], ["offline", "Desconectados"], ["outdated", "Desatualizados"], ["revoked", "Revogados"]];
+  const match = { "": () => true, busy: (m) => !m.revoked_at && (m.running > 0 || m.waiting > 0), online: (m) => m.online && !m.revoked_at, offline: (m) => !m.online && !m.revoked_at, outdated: (m) => !m.revoked_at && m.outdated, revoked: (m) => !!m.revoked_at };
   const norm = (t) => (t || "").toLowerCase();
   const draw = () => {
     const shown = entries.filter(({ m }) => (match[ui.filter] || match[""])(m) && (!ui.q || norm(m.hostname).includes(norm(ui.q)) || (m.projects || []).some((p) => norm(p.key).includes(norm(ui.q)))));
@@ -4464,6 +4487,7 @@ function connectWs() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
+    if (m.type === "step") machineActivityPoke();
     bellPoke(m);
     planPoke(m);
     // Pages that show the project get the step's header; the others only learn that it moved.
