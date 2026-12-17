@@ -6,9 +6,12 @@ import { installCommands } from "./agent-install.js";
 import { audit } from "../steps-repo.js";
 import { MachineError } from "../runner/machine.js";
 import type { FastifyReply } from "fastify";
+import { likeAny } from "./search.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const Uuid = z.string().uuid();
+/** Accounts per page on the people page. */
+const USERS_PAGE = 50;
 
 /**
  * Server administration: people, machines and the audit log. Only server
@@ -16,14 +19,36 @@ const Uuid = z.string().uuid();
  */
 export function registerAdminRoutes({ app, db, relay, opts, agentUpdates }: AppContext) {
   // ---- people ----
-  app.get("/api/users", async (req, reply) => {
+  /** The server's accounts, a page at a time: by name or e-mail, and only administrators or only disabled ones. */
+  app.get<{ Querystring: Record<string, string> }>("/api/users", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    return (
+    const q = z
+      .object({
+        q: z.string().trim().max(120).optional(),
+        filter: z.enum(["admins", "disabled"]).optional(),
+        offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+      })
+      .safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
+    const { q: text = "", filter, offset = 0 } = q.data;
+    const where = `(name ILIKE $1 OR email ILIKE $1)${filter === "admins" ? " AND is_admin" : filter === "disabled" ? " AND disabled_at IS NOT NULL" : ""}`;
+    const args = [likeAny(text)];
+    const items = (
       await db.pool.query(
         `SELECT id, email, name, is_admin AS "isAdmin", disabled_at IS NOT NULL AS disabled, created_at
-           FROM users ORDER BY name`,
+           FROM users WHERE ${where} ORDER BY name, email LIMIT ${USERS_PAGE} OFFSET $2`,
+        [...args, offset],
       )
     ).rows;
+    const counts = (
+      await db.pool.query(
+        `SELECT count(*)::int AS "all", count(*) FILTER (WHERE is_admin)::int AS admins, count(*) FILTER (WHERE disabled_at IS NOT NULL)::int AS disabled
+           FROM users WHERE name ILIKE $1 OR email ILIKE $1`,
+        args,
+      )
+    ).rows[0] as { all: number; admins: number; disabled: number };
+    const total = filter === "admins" ? counts.admins : filter === "disabled" ? counts.disabled : counts.all;
+    return { items, total, offset, limit: USERS_PAGE, counts };
   });
 
   app.patch<{ Params: { userId: string } }>("/api/users/:userId", async (req, reply) => {

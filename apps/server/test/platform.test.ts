@@ -244,8 +244,14 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
     });
 
     it("promotes and demotes administrators, but never leaves the server without one", async () => {
-      const people = (await owner.get("/api/users")).body as { email: string; isAdmin: boolean }[];
+      const page = (await owner.get("/api/users")).body;
+      const people = page.items as { email: string; isAdmin: boolean }[];
       expect(people.find((p) => p.email === "dev@example.com")?.isAdmin).toBe(false);
+      expect(page.total).toBe(page.counts.all);
+      // Searched by name or e-mail, and only the administrators.
+      expect((await owner.get("/api/users?q=dev%40")).body.items.map((p: any) => p.email)).toEqual(["dev@example.com"]);
+      expect((await owner.get("/api/users?filter=admins")).body.items.every((p: any) => p.isAdmin)).toBe(true);
+      expect((await owner.get("/api/users?filter=nope")).status).toBe(400);
       expect((await owner.patch(`/api/users/${ownerId}`, { isAdmin: false })).status).toBe(409);
       expect((await owner.patch(`/api/users/${users.approver!.id}`, { isAdmin: true })).status).toBe(200);
       expect((await users.approver!.c.get("/api/me")).body.user.isAdmin).toBe(true);

@@ -199,7 +199,7 @@ const BaseBranch = { baseBranch: GitRef.optional() };
 export const MAX_DIFF = 400_000;
 
 export const TaskSpec = z.object({
-  key: z.string().regex(/^T-[0-9]{3,5}$/),
+  key: z.string().regex(/^T-[0-9]{3,7}$/),
   title: z.string().min(1).max(300),
   description: z.string().max(8000).default(""),
   acceptance: z.array(z.string().max(1000)).max(30).default([]),

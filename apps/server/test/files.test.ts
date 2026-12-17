@@ -85,6 +85,12 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
       expect((await owner.get(`${base}/content?path=${encodeURIComponent(bad)}`)).status).toBe(400);
     }
     expect((await outsider.get(base)).status).toBe(404);
+    // A file by name, anywhere in the folder and in any case; hidden folders stay out.
+    expect((await owner.get(`${base}/search?q=BACK`)).body).toEqual({ files: ["docs/backlog.md"], truncated: false });
+    expect((await owner.get(`${base}/search?q=.py`)).body.files).toEqual(["app.py"]);
+    expect((await owner.get(`${base}/search?q=novo`)).body.files).toEqual([]);
+    expect((await owner.get(`${base}/search?q=`)).status).toBe(400);
+    expect((await outsider.get(`${base}/search?q=app`)).status).toBe(404);
   });
 
   it("offers an open release's branch and a task's copy", async () => {
@@ -100,6 +106,8 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
 
     expect((await owner.get(`${base}/content?source=release:1&path=docs/backlog.md`)).body.content).toContain("BL-02 Backup");
     expect((await owner.get(`${base}?source=task:T-001`)).body.entries.map((e: any) => e.name)).toEqual(["novo.ts"]);
+    expect((await owner.get(`${base}/search?source=task:T-001&q=novo`)).body.files).toEqual(["novo.ts"]);
+    expect((await owner.get(`${base}/search?source=release:1&q=backlog`)).status).toBe(400);
     expect((await owner.get(`${base}/content?source=release:9&path=a`)).status).toBe(404);
 
     // An id from the project's documents: found where it is defined.

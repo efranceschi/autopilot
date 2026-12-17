@@ -827,3 +827,5 @@ td.num, .num { white-space: nowrap; }
 .toolbar .input, .toolbar .select { width: auto; }
 .toolbar .input[type="search"] { width: 18rem; max-width: 100%; }
 .toolbar form { display: flex; align-items: center; gap: var(--space-1); }
+/* Search forms that apply on Enter have their own clear button; the browser's one would only empty the field. */
+form[role="search"] .input[type="search"]::-webkit-search-cancel-button { display: none; }

@@ -59,6 +59,7 @@ export async function start() {
     signingKeyPem: signingKeyPem(),
     secretKey: secretKey(),
     maxConcurrentSteps: Number(process.env.AUTOPILOT_MAX_STEPS ?? 4),
+    logRetentionDays: Number(process.env.AUTOPILOT_LOG_RETENTION_DAYS ?? 90),
     updates: {
       repoDir: serverRepoDir(),
       remote: process.env.AUTOPILOT_UPDATE_REMOTE || "origin",
