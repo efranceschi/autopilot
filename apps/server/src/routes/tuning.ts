@@ -13,7 +13,7 @@ export function registerTuningRoutes({ app, db }: AppContext) {
     if (!requireAdmin(req, reply)) return;
     const body = Tuning.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: `valor inválido em ${body.error.issues[0]?.path.join(".") ?? "?"}` });
-    const value = await saveTuning(db, body.data, req.user.id);
+    const value = await saveTuning(db, body.data);
     await db.tx(null, (c) => audit(c, null, "tuning.changed", { userId: req.user.id, detail: value }));
     return { value, defaults: DEFAULT_TUNING, models: MODELS };
   });

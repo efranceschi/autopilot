@@ -46,6 +46,8 @@ export interface Host {
   sources(c: Client, projectId: string): Promise<{ kind: string; version: number; content: string }[]>;
   openCheckpoint(c: Client, projectId: string, stage: string, kind: "rounds_exhausted" | "release", summary: string, decided?: { decision: string; note: string }): Promise<void>;
   setEngine(c: Client, projectId: string, engine: "running" | "waiting" | "blocked" | "done", note: string | null): Promise<void>;
+  /** Most tasks a project may run together: the server's limit caps the project's own choice. */
+  maxParallel(): number;
 }
 
 export type ActResult = { dispatch: string[]; stop: boolean };
@@ -159,7 +161,7 @@ export class Construction {
         [p.id, tasks.filter((t) => t.status === "doing").map((t) => String(t.id))],
       )
     ).rows[0].n as number;
-    const slots = Math.max(0, Math.min(6, p.settings.parallel ?? 2) - (running - paused));
+    const slots = Math.max(0, Math.min(this.host.maxParallel(), p.settings.parallel ?? 2) - (running - paused));
     const runnable = tasks.filter((t) => t.status === "todo" && (t.depends_on as string[]).every((k) => doneKeys.has(k))).slice(0, slots);
     const dispatch: string[] = [];
     const sources = runnable.length ? await this.host.sources(c, p.id) : [];

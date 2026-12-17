@@ -31,6 +31,7 @@ import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
+import { ServerSettings } from "./server-settings.js";
 import { compactStepLogs, type PublicStep } from "./steps-repo.js";
 
 export interface ServerOptions {
@@ -193,7 +194,10 @@ export async function buildServer(opts: ServerOptions) {
     isOnline: (id) => relay.isOnline(id),
     dispatch: (projectId, stepId) => relay.dispatch(projectId, stepId),
     changed: (projectId) => void notifyProject(projectId).catch(() => {}),
+    maxParallel: () => serverSettings.maxParallel,
   });
+  const serverSettings = new ServerSettings(db, relay.slots.capacity, (n) => relay.setMaxConcurrent(n));
+  await serverSettings.load();
   const interrupted = await relay.failInterrupted();
   if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
 
@@ -271,7 +275,7 @@ export async function buildServer(opts: ServerOptions) {
   agentUpdates.start();
 
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates };
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates, serverSettings };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -364,6 +368,7 @@ export type AppContext = {
   credentials: AnthropicCredentials;
   agentBins: AgentBinaries;
   agentUpdates: AgentUpdates;
+  serverSettings: ServerSettings;
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
 };

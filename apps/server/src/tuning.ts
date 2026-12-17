@@ -58,12 +58,12 @@ export async function loadTuning(db: Db) {
   return current;
 }
 
-export async function saveTuning(db: Db, value: Tuning, userId: string) {
+export async function saveTuning(db: Db, value: Tuning) {
   const t = Tuning.parse(value);
   await db.pool.query(
-    `INSERT INTO server_settings(key, value, updated_by, updated_at) VALUES ('tuning', $1, $2, now())
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-    [JSON.stringify(t), userId],
+    `INSERT INTO server_settings(key, value) VALUES ('tuning', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [JSON.stringify(t)],
   );
   current = t;
   return t;
