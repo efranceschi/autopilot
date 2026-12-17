@@ -1,3 +1,4 @@
+import { AllowRule } from "../allow-rules.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { z } from "zod";
@@ -313,6 +314,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
         oncall: z.boolean().optional(),
         // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
         github: z.object({ enabled: z.boolean() }).optional(),
+        // "Permitir sempre" rules; the page sends the list without the ones removed.
+        allowRules: z.array(AllowRule).max(100).optional(),
         baseBranch: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-")).optional(),
       })
       .safeParse(req.body);

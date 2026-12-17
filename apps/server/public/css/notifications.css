@@ -6,7 +6,7 @@
 .notif-count[data-tone="important"] { background: var(--danger); color: var(--surface); }
 .notif-count[hidden] { display: none; }
 
-.notif-panel { position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 30; width: 400px; max-width: calc(100vw - var(--space-4)); max-height: min(560px, calc(100vh - var(--topbar-h) - var(--space-5))); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-3); overflow: hidden; }
+.notif-panel { position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 30; width: 400px; max-width: calc(100vw - var(--space-4)); max-height: min(560px, calc(100vh - var(--topbar-h) - var(--space-5))); display: flex; flex-direction: column; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-3); overflow: hidden; }
 .notif-panel[hidden] { display: none; }
 .notif-panel:focus { outline: none; }
 .notif-panel:focus-visible { box-shadow: var(--shadow-3), 0 0 0 2px var(--focus-ring); }

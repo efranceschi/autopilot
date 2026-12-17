@@ -131,7 +131,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       const escaped = (await dirtyFiles(ctx, ws).catch(() => [])).filter((f) => !dirtyBefore.has(f));
       if (escaped.length) ctx.emit("log", `aviso: a pasta do projeto ganhou alterações fora de commit durante ${task.key}: ${escaped.slice(0, 10).join(", ")}`);
       await withLock(ctx, ws, () => commitWorktree(ctx, dir, `${task.key}: ${task.title}`));
-      let usage = r.usage;
+      let usage: Usage = r.usage;
       // Tasks run side by side: when the release moved on and touched the same
       // lines, the task brings the release into its own worktree and Claude, who
       // knows what the task is for, resolves the conflict there. Only what it
@@ -152,9 +152,10 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             return { release, conflicted, error: e };
           }
         });
-        if ("merged" in step) {
-          ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${step.merged.slice(0, 10)} (${step.files.length} file(s))`);
-          return { output: { ...out, commit: step.merged, files: step.files, diff: step.patch, baseBranch: base }, usage };
+        if ("merged" in step && step.merged !== undefined) {
+          const files = step.files ?? [];
+          ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${step.merged.slice(0, 10)} (${files.length} file(s))`);
+          return { output: { ...out, commit: step.merged, files, diff: step.patch, baseBranch: base }, usage };
         }
         from = step.release;
         if (!step.conflicted.length) continue; // merged cleanly in the worktree: try again

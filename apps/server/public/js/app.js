@@ -87,7 +87,7 @@ const AUTONOMY = [
 ];
 const autonomyOf = (pr) => pr.autonomy || (pr.presence === "unattended" ? 3 : 1);
 /** The autonomy slider: four stops, the chosen one named and explained below. */
-function autonomySlider(level) {
+function autonomySlider(level, { onChange } = {}) {
   const input = h("input", { type: "range", class: "range", min: 1, max: 4, step: 1, value: level, "aria-label": "Nível de autonomia" });
   const name = h("strong");
   const desc = h("span", { class: "muted" });
@@ -99,6 +99,7 @@ function autonomySlider(level) {
     input.style.setProperty("--fill", `${((Number(input.value) - 1) / 3) * 100}%`);
   };
   input.addEventListener("input", sync);
+  if (onChange) input.addEventListener("change", () => onChange(Number(input.value)));
   sync();
   const el = h("div", { class: "autonomy stack-sm" },
     h("div", { class: "autonomy-head" }, h("span", { class: "label", text: "Autonomia" }), name),
@@ -1904,9 +1905,9 @@ function roundReview(cp) {
 }
 
 function renderAsk(step, ask) {
-  const send = (b, answers, allow) => act(b, async () => {
+  const send = (b, answers, allow, remember) => act(b, async () => {
     try {
-      const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow });
+      const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow, remember });
       keepStep(s); scheduleRender();
     } catch (e) {
       // A request that is no longer pending leaves the screen with the step as it is now.
@@ -1915,27 +1916,30 @@ function renderAsk(step, ask) {
     }
   }, "Resposta enviada.");
   if (ask.kind === "permission") {
-    const title = ask.tool === "bash" ? "Rodar este comando?" : ask.tool === "write" || ask.tool === "edit" ? "Alterar um arquivo fora do projeto?" : "Permitir esta ação?";
-    const what = ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`;
+    const what = (ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`).trim();
     const risk = ask.risk;
-    // The risk comes first and stands out: it is what the person decides on. The part of the command that triggered it is marked.
+    // Red only where the worst case cannot be undone; an older request without a level is treated as high.
+    const high = Boolean(risk) && (risk.level || "high") === "high";
+    // The title says what can happen, in plain words; without a flagged risk it asks the plain question.
+    const title = risk ? risk.title : ask.tool === "bash" ? "Rodar este comando?" : ask.tool === "write" || ask.tool === "edit" ? "Alterar um arquivo fora do projeto?" : "Permitir esta ação?";
+    // Only the part of the command that triggered the request is marked: that is what a person must not miss.
     const code = codeBlock(what, { copy: false });
     const at = risk && risk.command ? what.indexOf(risk.command) : -1;
     if (at >= 0) code.replaceChildren(what.slice(0, at), h("mark", { class: "risk-mark", text: risk.command }), what.slice(at + risk.command.length));
-    const c = card({ class: risk ? "card-attention card-risk" : "card-attention" }, h("div", { class: "attention-head" }, icon(risk ? "alert" : "shield"), h("h2", { text: title })),
-      risk ? h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"),
-        h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: risk.title }),
-          risk.command && at < 0 ? h("code", { class: "mono small", text: risk.command }) : null)) : null,
+    const c = card({ class: high ? "card-attention card-risk ask-card" : "card-attention ask-card" },
+      h("div", { class: "attention-head" }, icon(high ? "alert" : "shield"), h("h2", { text: title })),
       // What it is asking, in plain words, written by a small model with the task's context (comes a few seconds later).
-      ask.explain ? h("div", { class: "ask-explain" }, icon("sparkle"), h("p", { class: "prose", text: ask.explain }))
+      ask.explain ? h("div", { class: "ask-explain" }, icon("sparkle"), h("p", { class: "prose" }, mdInline(ask.explain)))
         : ask.explain === null ? h("div", { class: "ask-explain", role: "status", "aria-busy": "true" }, icon("sparkle"), h("span", { class: "skeleton sk-line", style: "width:70%" })) : null,
-      h("p", { class: "small muted", text: `Pedido por ${stepLabel(step)}.` }),
-      code);
+      code,
+      h("p", { class: "small muted", text: `Pedido por ${stepLabel(step)}` }));
     const explain = explainButton("ask", `${step.stepId}/${ask.askId}`);
     if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: "Aguardando quem pode autorizar comandos neste projeto." }), h("div", {}, explain)); return c; }
-    const allow = btn("Permitir", () => send(allow, {}, true), { variant: risk ? "danger" : "primary", ic: "check" });
+    const allow = btn("Permitir", () => send(allow, {}, true), { variant: high ? "danger" : "primary", ic: "check" });
     const deny = btn("Negar", () => send(deny, {}, false), { variant: "secondary", ic: "x" });
-    c.append(h("div", { class: "btn-group" }, allow, deny, explain));
+    const always = alwaysAllowButton(step, ask, high, send);
+    // On a phone the answer stays under the thumb while the command scrolls.
+    c.append(h("div", { class: "btn-group ask-actions" }, allow, deny, always, explain));
     return c;
   }
   if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
@@ -1963,6 +1967,31 @@ function renderAsk(step, ask) {
   return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: "O Claude tem perguntas" })),
     h("p", { class: "small muted", text: `${stepLabel(step)}. Escolha uma opção ou escreva a resposta.` }), ...qs,
     h("div", { class: "btn-group" }, submit, explainButton("ask", `${step.stepId}/${ask.askId}`)));
+}
+
+/**
+ * "Permitir sempre…": allows this request and leaves a rule on the project, so the same kind stops asking.
+ * Never offered for a high risk. A command's rule covers its first two words ("npm install") or the exact text.
+ */
+function alwaysAllowButton(step, ask, high, send) {
+  if (high || !ask.detail) return null;
+  const b = btn("", () => {
+    let d = $("alwaysDialog");
+    if (!d) { d = h("dialog", { class: "dialog", id: "alwaysDialog", "aria-labelledby": "alwaysTitle" }); document.body.append(d); }
+    const { head } = dialogHead(d, { title: "Permitir sempre neste projeto", id: "alwaysTitle" });
+    const detail = ask.detail.trim();
+    const prefix = detail.split(/\s+/).slice(0, 2).join(" ");
+    const pick = (match) => { d.close(); send(b, {}, true, match); };
+    const opt = (label, sub, match) => h("button", { type: "button", class: "move-opt", onclick: () => pick(match) },
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label" }, label), sub ? h("span", { class: "opt-desc", text: sub }) : null));
+    const opts = ask.tool === "bash" && prefix !== detail
+      ? [opt(h("span", {}, "Comandos que começam com ", h("code", { text: prefix })), "Qualquer variação deste comando", "prefix"), opt("Só este comando exato", null, "exact")]
+      : [opt("Só este pedido exato", null, "exact")];
+    d.replaceChildren(head, h("div", { class: "dialog-body stack-sm" }, ...opts,
+      h("p", { class: "small muted", text: "Você remove a regra em Configurações do projeto." })));
+    d.showModal();
+  }, { variant: "ghost", ic: "check-circle", title: "Permitir sempre…", ariaLabel: "Permitir sempre…" });
+  return b;
 }
 
 // ── Construction board ──
@@ -2751,7 +2780,7 @@ function backlogBoard(l) {
     dropZone(fresh, { newRelease: true });
     cols.push(fresh);
   }
-  return [tools, h("div", { class: "plan" }, ...cols)];
+  return [tools, h("div", { class: "relplan" }, ...cols)];
 }
 /** A release that has not started: its milestones as drop zones, "A organizar" first. */
 function plannedColumn(r, p, manage) {
@@ -3954,7 +3983,7 @@ function folderPicker(agentOf, initial) {
   const clean = (v) => v.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   const split = (v) => { const i = v.lastIndexOf("/"); return i < 0 ? ["", v] : [v.slice(0, i + 1), v.slice(i + 1)]; };
   const norm = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const defaultHint = () => "Vazio: a própria pasta liberada no agente. Ou uma subpasta dela (relativa ou caminho absoluto). Digite para ver as pastas que já existem.";
+  const defaultHint = () => "";
 
   function listing(agent, parent) {
     const k = `${agent.id}|${parent}`;
@@ -4020,6 +4049,7 @@ function folderPicker(agentOf, initial) {
   });
   hint.textContent = defaultHint();
   return {
+    input,
     field: h("div", { class: "field" }, h("label", { for: inputId, text: "Pasta do projeto no agente" }), h("div", { class: "combo" }, input, list), hint),
     value: () => clean(input.value),
     agentChanged() { cache.clear(); seq++; open(false); hint.textContent = defaultHint(); },
@@ -4063,21 +4093,28 @@ function agentCard(pid) {
       ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : " (offline)"}`, selected: cur && cur.id === a.id })));
     const picker = folderPicker(() => agents.find((a) => a.id === sel.value), (cur && cur.path) || "");
     sel.addEventListener("change", () => picker.agentChanged());
-    const save = btn("Salvar agente", null, { variant: "primary", type: "submit" });
-    const form = h("form", { class: "stack", onsubmit: async (e) => {
-      e.preventDefault();
-      const path = picker.value();
-      await act(save, async () => {
+    // Saves on change. Moving the project to another agent or folder changes where the agent writes, so it asks first.
+    let saved = { machineId: (cur && cur.id) || "", path: (cur && cur.path) || "" };
+    const save = async () => {
+      const next = { machineId: sel.value, path: picker.value() };
+      if (next.machineId === saved.machineId && next.path === saved.path) return;
+      if (saved.machineId && !(await confirmDialog({ title: "Mudar onde o projeto roda?", text: "Os próximos passos passam a escrever no novo agente ou pasta. Os passos que estão rodando terminam onde começaram.", ok: "Mudar", danger: false }))) {
+        sel.value = saved.machineId; return;
+      }
+      await act(null, async () => {
         // A folder the agent does not have yet is created only after the person confirms it.
-        if (sel.value && path && !(await picker.ensure(path))) return false;
-        await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value || null, path: path || null });
-        toast("Agente do projeto salvo.");
-      });
-    } },
-      h("p", { class: "small muted", text: "O projeto roda em um agente; um agente pode rodar vários projetos. Os passos só mexem na pasta do projeto, que o próprio agente confere: ela precisa estar dentro da pasta liberada na instalação." }),
+        if (next.machineId && next.path && !(await picker.ensure(next.path))) return;
+        await api("PUT", `/api/projects/${pid}/agent`, { machineId: next.machineId || null, path: next.path || null });
+        saved = next;
+      }, "Salvo.");
+    };
+    sel.addEventListener("change", save);
+    picker.input.addEventListener("change", save);
+    // With one agent there is nothing to choose: it is picked and only the folder shows.
+    const one = agents.length === 1 && cur && cur.id === agents[0].id;
+    const form = h("div", { class: "stack" },
       agents.length ? null : h("p", { class: "small row" }, "Nenhum agente pareado ainda.", iconLink("#/machines", "plus", "Adicionar agente")),
-      h("div", { class: "form-grid" }, field("Agente", sel), picker.field),
-      h("div", {}, save));
+      h("div", { class: "form-grid" }, one ? null : field("Agente", sel), picker.field));
     box.lastChild.replaceWith(form);
   })();
   return box;
@@ -4116,7 +4153,11 @@ function tabSettings(l) {
       } catch (e) { peopleCard.lastChild.replaceWith(h("div", { style: "padding:var(--space-4)" }, errorCard(e, () => renderProject(true)))); }
     })();
     const acts = h("input", { type: "checkbox" });
-    out.push(card({ class: "stack" }, cardHead("Dar acesso"), peoplePicker({
+    // Shown only when there is someone left to add.
+    const giveCard = card({ class: "stack", hidden: true });
+    out.push(giveCard);
+    api("GET", `/api/projects/${pid}/people?q=`).then((r) => { if (r.some((x) => !x.member)) giveCard.hidden = false; }, () => {});
+    giveCard.append(cardHead("Dar acesso"), peoplePicker({
       load: (q) => api("GET", `/api/projects/${pid}/people?${new URLSearchParams({ q })}`),
       extra: h("label", { class: "check" }, acts, "Pode executar ações no projeto"),
       submitLabel: "Dar acesso",
@@ -4125,48 +4166,49 @@ function tabSettings(l) {
         toast(`${p.name} agora tem acesso ao projeto.`);
         renderProject(true);
       },
-    })));
+    }));
   }
 
-  // Construction
+  // Construction and repository: each field saves on its own (no Salvar buttons); a short "Salvo" confirms it.
   const st = pr.settings || {};
   const parMax = l.maxParallel || 6;
-  const par = h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) });
-  const build = h("input", { class: "input mono", placeholder: "pnpm build", value: (st.commands && st.commands.build) || "" });
-  const test = h("input", { class: "input mono", placeholder: "pnpm test", value: (st.commands && st.commands.test) || "" });
-  const deploy = h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
-  const oncall = h("input", { type: "checkbox", checked: !!st.oncall });
-  const autonomy = autonomySlider(autonomyOf(pr));
-  const budget = h("input", { class: "input input-num", type: "number", min: 0, step: 1, value: (st.budget && st.budget.limitUsd) || "" });
-  const save = btn("Salvar construção", null, { variant: "primary", type: "submit" });
-  out.push(h("form", { class: "card stack", onsubmit: async (e) => {
-    e.preventDefault();
-    await act(save, async () => { await api("PATCH", `/api/projects/${pid}/settings`, { parallel: Number(par.value), commands: { build: build.value, test: test.value }, deploy: { enabled: deploy.checked }, oncall: oncall.checked, autonomy: autonomy.value(), budget: { limitUsd: Number(budget.value) || 0 } }); await refreshLifecycle(); await reloadProjectHeader(); }, "Configuração salva.");
-  } }, cardHead("Construção"),
+  const patch = (body, after) => act(null, async () => { await api("PATCH", `/api/projects/${pid}/settings`, body); if (after) await after(); }, "Salvo.");
+  const onChange = (el, fn) => { let last = el.type === "checkbox" ? el.checked : el.value; el.addEventListener("change", () => { const v = el.type === "checkbox" ? el.checked : el.value; if (v === last) return; last = v; fn(v); }); return el; };
+  const par = onChange(h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) }), (v) => patch({ parallel: Math.min(parMax, Math.max(1, Number(v) || 1)) }));
+  const cmds = () => ({ commands: { build: build.value, test: test.value } });
+  const build = onChange(h("input", { class: "input mono", placeholder: "Descobre sozinho", value: (st.commands && st.commands.build) || "" }), () => patch(cmds()));
+  const test = onChange(h("input", { class: "input mono", placeholder: "Descobre sozinho", value: (st.commands && st.commands.test) || "" }), () => patch(cmds()));
+  const deployCmd = h("div", { class: "stack-sm", hidden: !(st.deploy && st.deploy.enabled) },
+    h("p", { class: "small muted", text: "O comando de deploy fica só no agente. Rode lá:" }),
+    codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`));
+  const deploy = onChange(h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) }), (v) => { deployCmd.hidden = !v; patch({ deploy: { enabled: v } }); });
+  const oncall = onChange(h("input", { type: "checkbox", checked: !!st.oncall }), (v) => patch({ oncall: v }));
+  const autonomy = autonomySlider(autonomyOf(pr), { onChange: (v) => patch({ autonomy: v }, async () => { await refreshLifecycle(); await reloadProjectHeader(); }) });
+  const budget = onChange(h("input", { class: "input input-num", type: "number", min: 0, step: 1, placeholder: "Sem limite", value: (st.budget && st.budget.limitUsd) || "" }), (v) => patch({ budget: { limitUsd: Number(v) || 0 } }, refreshLifecycle));
+  out.push(card({ class: "stack" }, cardHead("Construção"),
     autonomy.el,
-    h("div", { class: "form-grid" }, field("Orçamento (US$)", budget, "Vazio: sem limite. Ao atingir, o projeto para."),
-      field("Tarefas ao mesmo tempo", par, `De 1 a ${parMax}.`), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
+    h("div", { class: "form-grid" }, field("Orçamento (US$)", budget), field("Tarefas ao mesmo tempo", par),
+      field("Comando de build", build), field("Comando de testes", test)),
+    h("label", { class: "check" }, oncall, "Outros desenvolvedores também podem autorizar comandos e continuar o projeto"),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
-    h("label", { class: "check" }, oncall, "Plantão: desenvolvedores também autorizam comandos e clicam em Continuar"),
-    h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),
-    codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`),
-    h("div", {}, save)));
+    deployCmd));
 
-  // Repository: base branch and GitHub
-  const baseIn = h("input", { class: "input mono", placeholder: "main", value: st.baseBranch || "" });
-  const gh = h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) });
-  const saveRepo = btn("Salvar repositório", null, { variant: "primary", type: "submit" });
-  out.push(h("form", { class: "card stack", onsubmit: async (e) => {
-    e.preventDefault();
-    await act(saveRepo, async () => {
-      await api("PATCH", `/api/projects/${pid}/settings`, { ...(baseIn.value.trim() ? { baseBranch: baseIn.value.trim() } : {}), github: { enabled: gh.checked } });
-      await refreshLifecycle();
-    }, "Repositório salvo.");
-  } }, cardHead("Repositório"),
-    h("div", { class: "form-grid" }, field("Branch base", baseIn, "Vazio: a branch padrão do repositório.")),
-    h("label", { class: "check" }, gh, "Publicar as releases por pull request no GitHub"),
-    h("p", { class: "small muted", text: "Precisa do GitHub CLI (gh) autenticado na máquina do agente." }),
-    h("div", {}, saveRepo)));
+  // "Permitir sempre" rules left on permission requests.
+  const rules = Array.isArray(st.allowRules) ? st.allowRules : [];
+  if (rules.length) {
+    const ruleRows = rules.map((r, i) => h("li", { class: "row-between rule-row" },
+      h("span", { class: "row" }, icon("check-circle"), h("code", { text: r.match === "prefix" ? `${r.text} …` : r.text })),
+      btn("", async () => {
+        if (await patch({ allowRules: rules.filter((_, j) => j !== i) }, refreshLifecycle)) renderProject(true);
+      }, { variant: "ghost", size: "sm", ic: "trash", title: "Remover regra", ariaLabel: `Remover a regra ${r.text}` })));
+    out.push(card({ class: "stack" }, cardHead("Sempre permitido"), h("ul", { class: "plain-list stack-sm" }, ...ruleRows)));
+  }
+
+  const baseIn = onChange(h("input", { class: "input mono", placeholder: "A branch padrão", value: st.baseBranch || "" }), (v) => { if (v.trim()) patch({ baseBranch: v.trim() }, refreshLifecycle); });
+  const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
+  out.push(card({ class: "stack" }, cardHead("Repositório"),
+    h("div", { class: "form-grid" }, field("Branch base", baseIn)),
+    h("label", { class: "check" }, gh, "Publicar as releases por pull request no GitHub (precisa do gh no agente)")));
 
   // Diagnostic: ad-hoc step
   const type = h("select", { class: "select" }, h("option", { value: "echo", text: "echo (teste de conexão)" }), h("option", { value: "write_prd", text: "write_prd" }));

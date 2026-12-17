@@ -16,6 +16,8 @@ export interface CommandRisk {
   title: string;
   /** The part of the command that triggered it. */
   command: string;
+  /** How bad it can get: high = can destroy the machine or run code from the internet; medium = reaches outside. */
+  level: "high" | "medium";
 }
 
 const TITLES: Record<string, string> = {
@@ -32,6 +34,10 @@ const TITLES: Record<string, string> = {
   dd: "Escreve direto num disco",
 };
 
+/** Rules whose worst case cannot be undone on the machine. The others reach outside it (remote, registry). */
+const HIGH = new Set(["sudo", "rm_root", "curl_sh", "chmod_777", "mkfs", "dd"]);
+const levelOf = (id: string): CommandRisk["level"] => (HIGH.has(id) ? "high" : "medium");
+
 const FALLBACK: [string, RegExp][] = [
   ["sudo", /\b(sudo|doas)\b/],
   ["git_push", /\bgit\s+push\b/],
@@ -46,7 +52,7 @@ const FALLBACK: [string, RegExp][] = [
   ["dd", /\bdd\s+if=/],
 ];
 
-const risk = (id: string, words: string[]): CommandRisk => ({ id, title: TITLES[id]!, command: words.join(" ").slice(0, 300) });
+const risk = (id: string, words: string[]): CommandRisk => ({ id, title: TITLES[id]!, command: words.join(" ").slice(0, 300), level: levelOf(id) });
 
 export function isRiskyCommand(cmd: string) {
   return commandRisk(cmd) !== null;
@@ -58,7 +64,7 @@ export function commandRisk(cmd: string): CommandRisk | null {
   if (!parsed) {
     for (const [id, re] of FALLBACK) {
       const m = re.exec(code);
-      if (m) return { id, title: TITLES[id]!, command: m[0] };
+      if (m) return { id, title: TITLES[id]!, command: m[0], level: levelOf(id) };
     }
     return null;
   }
@@ -162,7 +168,7 @@ function nested(src: string, depth: number): CommandRisk | null {
   if (depth > 4) return risk("sudo", [src]); // too deep to read: treat as risky
   const parsed = parseShell(src, depth + 1);
   if (!parsed) {
-    for (const [id, re] of FALLBACK) if (re.test(src)) return { id, title: TITLES[id]!, command: src.slice(0, 300) };
+    for (const [id, re] of FALLBACK) if (re.test(src)) return { id, title: TITLES[id]!, command: src.slice(0, 300), level: levelOf(id) };
     return null;
   }
   for (const pipeline of parsed) {

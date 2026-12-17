@@ -1,3 +1,4 @@
+import { allowedByRule } from "./allow-rules.js";
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { modelForStep } from "./tuning.js";
 import type { WebSocket } from "ws";
@@ -772,7 +773,16 @@ export class Relay {
           put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
-        askPermission: async (tool, detail, risk) => (await ask("permission", { tool, detail, risk })).allow === true,
+        askPermission: async (tool, detail, risk) => {
+          // A rule the project's people left ("Permitir sempre") answers it, never for a high risk.
+          const rules = await this.db.tx(projectId, async (c) => (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1", [projectId])).rows[0]?.r);
+          const rule = allowedByRule(rules, tool, detail, risk?.level);
+          if (rule) {
+            put("log", `permitido pela regra do projeto: ${rule.match === "prefix" ? `${rule.text} …` : rule.text}`);
+            return true;
+          }
+          return (await ask("permission", { tool, detail, risk })).allow === true;
+        },
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
         claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
       };

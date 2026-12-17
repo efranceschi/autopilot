@@ -44,9 +44,10 @@ async function loadPlan() {
 
 function drawPlan() {
   const orgs = plan.data ? plan.data.organizations : [];
-  $("plan").hidden = !orgs.length;
-  if (!orgs.length) return;
-  const peak = planPeak(orgs);
+  const peak = orgs.length ? planPeak(orgs) : null;
+  // No reading yet: the ring would only say "–", so it stays out of the bar until there is one.
+  $("plan").hidden = !peak;
+  if (!peak) { closePlan(false); return; }
   const btn = $("planBtn");
   const pct = peak ? Math.round(peak.p) : null;
   $("planPct").textContent = pct === null ? "–" : `${pct}%`;
