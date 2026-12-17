@@ -16,7 +16,7 @@ const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "b
 const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", timed_out: "tempo esgotado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
   ["overview", "Visão geral", "layers"], ["backlog", "Backlog", "list"], ["quality", "Qualidade", "gauge"],
-  ["issues", "Issues", "bug"], ["docs", "Documentos", "file"], ["files", "Arquivos", "folder"], ["settings", "Configurações", "settings"],
+  ["issues", "Issues", "bug"], ["docs", "Documentos", "file"], ["diagrams", "Diagramas", "diagram"], ["files", "Arquivos", "folder"], ["settings", "Configurações", "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -695,7 +695,7 @@ function parseRoute() {
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null,
     task: parts[2] === "task" && /^T-\d{3,7}$/.test(parts[3] || "") ? parts[3] : null,
     release: parts[2] === "backlog" && /^\d+$/.test(parts[3] || "") ? Number(parts[3]) : null, allReleases: parts[2] === "backlog" && parts[3] === "releases",
-    doc: parts[2] === "docs" && parts[3] ? (() => { try { return decodeURIComponent(parts[3]); } catch { return parts[3]; } })() : null,
+    doc: (parts[2] === "docs" || parts[2] === "diagrams") && parts[3] ? (() => { try { return decodeURIComponent(parts[3]); } catch { return parts[3]; } })() : null,
     section: parts[2] === "settings" && parts[3] ? parts[3] : null };
   // #/inbox/<project>/<kind>[/<step>]: the Painel with that pending item open (links from the bell and e-mails).
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
@@ -1828,7 +1828,7 @@ function renderProject(keepScroll) {
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
     const attention = tab === "overview" ? renderAttention(l) : null;
-    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, files: () => tabFiles(), settings: tabSettings }[tab];
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
     setView(head, attention, panel);
   }
@@ -2935,24 +2935,28 @@ function diagramDialog(pid, d) {
   dlg.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "drawio-fill" }, drawioView(pid, d, { height: "100%" }))));
   dlg.showModal(); x.focus();
 }
-// ── Tab: documents ──
-// The project's own documents (Brief … Plano) and diagrams, apart from the folder browser:
-// a short list on the left, the chosen one on the right. #/p/<id>/docs/<kind> or …/docs/diagram:<kind>.
+// ── Tabs: documents and diagrams ──
+// The project's own documents (Brief … Plano) and, on their own tab, its diagrams, apart from the folder browser:
+// a short list on the left, the chosen one on the right. #/p/<id>/docs/<kind> and #/p/<id>/diagrams/<kind>.
+function pickList(tab, items, label, view) {
+  const pid = state.project.id, memo = `${tab}Sel`;
+  const sel = items.find((x) => x.key === state.route.doc) || items.find((x) => x.key === state[memo]) || items[0];
+  state[memo] = sel.key;
+  const row = (x) => h("li", {}, h("a", { class: `ft-row${x === sel ? " is-active" : ""}`, href: `#/p/${pid}/${tab}/${encodeURIComponent(x.key)}`, "aria-current": x === sel ? "page" : null },
+    icon(x.ic, "icon-sm"), h("span", { class: "ft-name", text: x.label })));
+  const nav = h("nav", { class: "files-tree docs-list", "aria-label": label }, h("ul", { class: "ft-list" }, ...items.map(row)));
+  return h("div", { class: "files" }, nav, view(sel));
+}
 function tabDocs(l) {
   const pid = state.project.id, order = Object.keys(DOCS);
   const docs = l.artifacts.slice().sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
-  const diagrams = l.diagrams || [];
-  const items = [...docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })),
-    ...diagrams.map((d) => ({ key: `diagram:${d.kind}`, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d }))];
-  if (!items.length) return card({}, empty("file", "Nenhum documento ainda", "Os documentos aparecem aqui assim que o Claude os escreve."));
-  const sel = items.find((x) => x.key === state.route.doc) || items.find((x) => x.key === state.docSel) || items[0];
-  state.docSel = sel.key;
-  const row = (x) => h("li", {}, h("a", { class: `ft-row${x === sel ? " is-active" : ""}`, href: `#/p/${pid}/docs/${encodeURIComponent(x.key)}`, "aria-current": x === sel ? "page" : null },
-    icon(x.ic, "icon-sm"), h("span", { class: "ft-name", text: x.label })));
-  const group = (title, list) => list.length ? [h("li", { class: "docs-group", "aria-hidden": "true", text: title }), ...list.map(row)] : [];
-  const nav = h("nav", { class: "files-tree docs-list", "aria-label": "Documentos do projeto" },
-    h("ul", { class: "ft-list" }, ...group("Documentos", items.filter((x) => x.doc)), ...group("Diagramas", items.filter((x) => x.diagram))));
-  return h("div", { class: "files" }, nav, sel.doc ? docView(pid, sel.doc) : diagramView(pid, sel.diagram));
+  if (!docs.length) return card({}, empty("file", "Nenhum documento ainda", "Os documentos aparecem aqui assim que o Claude os escreve."));
+  return pickList("docs", docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })), "Documentos do projeto", (x) => docView(pid, x.doc));
+}
+function tabDiagrams(l) {
+  const pid = state.project.id, diagrams = l.diagrams || [];
+  if (!diagrams.length) return card({}, empty("diagram", "Nenhum diagrama ainda", "Os diagramas aparecem aqui junto com a arquitetura do projeto."));
+  return pickList("diagrams", diagrams.map((d) => ({ key: d.kind, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d })), "Diagramas do projeto", (x) => diagramView(pid, x.diagram));
 }
 /** One document, rendered; kept between live re-renders while it is the same version (an edit in progress survives). */
 function docView(pid, a) {

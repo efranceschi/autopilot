@@ -844,8 +844,6 @@ td.num, .num { white-space: nowrap; }
 .cv-code code { font: inherit; background: none; border: 0; padding: 0; }
 .cv-mark { position: absolute; left: 0; right: 0; height: 20px; background: var(--warning-soft); box-shadow: inset 3px 0 0 var(--warning); pointer-events: none; z-index: 0; }
 a.ft-row { text-decoration: none; }
-.docs-group { padding: var(--space-2) var(--space-2) var(--space-1); font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
-.docs-group:not(:first-child) { margin-top: var(--space-2); border-top: 1px solid var(--border); }
 .file-view > .drawio-host { border: 0; border-radius: 0; }
 @media (max-width: 767px) {
   .files { grid-template-columns: 1fr; }
