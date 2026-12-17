@@ -64,12 +64,18 @@ export function producerOf(doc: DocKind) {
   return STAGES.find((s) => s.kind === "produce" && s.doc === doc)!;
 }
 
-/** Step limits per step type (turns and seconds). */
+/**
+ * Step limits per step type: turns of one round and seconds of the whole step.
+ * A run that uses all its turns while working goes on in the same conversation
+ * for a few more rounds (runner/claude.ts), so the clock is the real bound.
+ */
 export const STEP_LIMITS: Record<string, { maxTurns: number; timeoutSec: number }> = {
   interview: { maxTurns: 120, timeoutSec: 4 * 3600 },
   write_artifact: { maxTurns: 40, timeoutSec: 3600 },
   review_artifact: { maxTurns: 30, timeoutSec: 3600 },
   write_plan: { maxTurns: 50, timeoutSec: 3600 },
+  // Code tasks edit many files and run tests: each tool call is a turn.
+  implement_task: { maxTurns: 80, timeoutSec: 2 * 3600 },
   // Each auditor of the gate gets these turns; they run side by side, a few at a time.
   qa_gate: { maxTurns: 60, timeoutSec: 3 * 3600 },
 };

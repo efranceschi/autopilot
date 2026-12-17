@@ -22,7 +22,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (orig) => {
   };
 });
 
-const { runClaude, planLimitReached } = await import("../src/runner/claude.js");
+const { runClaude, planLimitReached, MAX_TURN_EXTENSIONS } = await import("../src/runner/claude.js");
 import type { StepContext } from "../src/runner/executor.js";
 
 const init = { type: "system", subtype: "init", session_id: "sess-1", mcp_servers: [], claude_code_version: "x", model: "m", apiKeySource: "none" };
@@ -92,10 +92,32 @@ describe("the plan's limit during a run", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("other failures still fail the step", async () => {
-    rounds = [[init, result({ subtype: "error_max_turns", errors: ["max turns"] })]];
+  it("out of turns while working, the same conversation gets more turns", async () => {
+    rounds = [
+      [init, result({ subtype: "error_max_turns", is_error: true, num_turns: 5 })],
+      [init, result({ subtype: "success", structured_output: { ok: true } })],
+    ];
+    const { ctx, statuses, idled } = makeCtx();
+    const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
+    expect(out.usage).toEqual({ costUsd: 1, durationMs: 2000, turns: 7 });
+    expect(calls).toEqual([{ prompt: "faça", resume: undefined }, { prompt: expect.stringMatching(/usou todos os passos/), resume: "sess-1" }]);
+    expect(statuses).toContain(`Limite de 5 passos atingido: continuando a mesma conversa (prorrogação 1 de ${MAX_TURN_EXTENSIONS})`);
+    expect(idled).toHaveLength(0);
+  });
+
+  it("after the extra rounds, running out of turns fails the step with a plain reason", async () => {
+    rounds = Array.from({ length: MAX_TURN_EXTENSIONS + 1 }, () => [init, result({ subtype: "error_max_turns", is_error: true, num_turns: 5 })]);
     const { ctx, idled } = makeCtx();
-    await expect(runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true })).rejects.toThrow(/error_max_turns/);
+    await expect(runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true })).rejects.toThrow(/usou 20 passos \(4 rodadas de 5\).*error_max_turns/);
+    expect(calls).toHaveLength(MAX_TURN_EXTENSIONS + 1);
+    expect(idled).toHaveLength(0);
+  });
+
+  it("other failures still fail the step", async () => {
+    rounds = [[init, result({ subtype: "error_during_execution", is_error: true, errors: ["boom"] })]];
+    const { ctx, idled } = makeCtx();
+    await expect(runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true })).rejects.toThrow(/error_during_execution/);
+    expect(calls).toHaveLength(1);
     expect(idled).toHaveLength(0);
   });
 });
