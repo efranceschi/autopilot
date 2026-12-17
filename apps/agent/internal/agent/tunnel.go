@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"regexp"
 	"runtime"
@@ -30,7 +31,7 @@ var ErrKeyChanged = errors.New("the server key changed: refusing to connect (pai
 
 type TunnelOptions struct {
 	Log func(string)
-	// Called when the server key is pinned for the first time; save the config.
+	// Called when the server key is pinned for the first time, or a TLS pin is learned; save the config.
 	OnPin      func(*Config)
 	AuditFile  string
 	MinBackoff time.Duration
@@ -222,8 +223,24 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	// permessage-deflate, if the server takes it: JSON frames, file contents and
 	// command output shrink several times. A server without it connects as before.
-	c, _, err := websocket.Dial(dctx, t.cfg.WsURL, &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
+	c, _, err := websocket.Dial(dctx, t.cfg.WsURL, &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover, HTTPClient: &http.Client{Transport: Transport()}})
 	cancel()
+	var untrusted *UntrustedCertError
+	if errors.As(err, &untrusted) {
+		// The server may have changed its certificate: ask it, and take the
+		// answer only with the signature of the server pinned at pairing.
+		pin, rerr := RefreshTLSTrust(ctx, t.cfg)
+		if rerr != nil {
+			return false, fmt.Errorf("%w; não foi possível confirmar o certificado novo com o servidor: %v", err, rerr)
+		}
+		if t.opts.OnPin != nil {
+			t.opts.OnPin(t.cfg)
+		}
+		t.opts.Log("trusting the server's new TLS certificate (key " + pin + ")")
+		dctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		c, _, err = websocket.Dial(dctx, t.cfg.WsURL, &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover, HTTPClient: &http.Client{Transport: Transport()}})
+		cancel()
+	}
 	if err != nil {
 		return false, err
 	}
@@ -256,7 +273,7 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 				return wasUp, err
 			}
 			host, _ := os.Hostname()
-			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps))}}); err != nil {
+			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps)), TLSTrust: true}}); err != nil {
 				return wasUp, err
 			}
 			if err := t.send(sctx, c, authMsg{Type: "auth", Signature: b64(ed25519.Sign(key, []byte(f.Nonce)))}); err != nil {
