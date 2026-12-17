@@ -689,6 +689,7 @@ async function route() {
   if (r.page === "machines") return renderMachines();
   if (r.page === "people") return renderPeople();
   if (r.page === "updates") return renderUpdates();
+  if (r.page === "execution") return renderExecution();
   if (r.page === "orgs") return renderOrgs();
   if (r.page === "org") return renderOrg(r.id);
   if (sameProject) { renderProject(true); return openRouteStep(r); }
@@ -731,6 +732,7 @@ function setLocalNav(spec) {
 // Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
 const SETTINGS = [
   { id: "people", label: "Pessoas", ic: "users" },
+  { id: "execution", label: "Execução", ic: "gauge" },
   { id: "updates", label: "Atualizações", ic: "refresh" },
 ];
 function settingsFrame(nodes) {
@@ -1171,6 +1173,26 @@ function commitList(commits, more) {
   return ul;
 }
 let updatePoll = null;
+// ── Execução: how many tasks the server runs at once ──
+async function renderExecution() {
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Execução" })), card({}, skeleton(2)));
+  let s;
+  try { s = await api("GET", "/api/admin/execution"); } catch (e) { fail(e); return setView(errorCard(e, () => renderExecution())); }
+  if (state.route.page !== "execution") return;
+  const max = h("input", { class: "input input-num", type: "number", min: 1, max: s.limit, required: true, value: s.maxParallel });
+  const save = btn("Salvar", null, { variant: "primary", type: "submit" });
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Execução" })),
+    h("form", { class: "card stack", onsubmit: async (e) => {
+      e.preventDefault();
+      await act(save, async () => {
+        const r = await api("PUT", "/api/admin/execution", { maxParallel: Number(max.value) });
+        max.value = r.maxParallel;
+      }, "Paralelismo salvo.");
+    } }, cardHead("Paralelismo"),
+      h("div", { class: "form-grid" }, field("Tarefas ao mesmo tempo", max, `Vale para o servidor inteiro, de 1 a ${s.limit}. As demais esperam na fila.`)),
+      h("div", { class: "row" }, save)));
+}
+
 async function renderUpdates(check) {
   clearTimeout(updatePoll);
   setView(h("div", { class: "page-head" }, h("h1", { text: "Atualizações" })), card({}, skeleton(4)));
@@ -3848,7 +3870,8 @@ function tabSettings(l) {
 
   // Construction
   const st = pr.settings || {};
-  const par = h("input", { class: "input input-num", type: "number", min: 1, max: 6, value: st.parallel || 2 });
+  const parMax = l.maxParallel || 6;
+  const par = h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) });
   const build = h("input", { class: "input mono", placeholder: "pnpm build", value: (st.commands && st.commands.build) || "" });
   const test = h("input", { class: "input mono", placeholder: "pnpm test", value: (st.commands && st.commands.test) || "" });
   const deploy = h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
@@ -3862,7 +3885,7 @@ function tabSettings(l) {
   } }, cardHead("Construção"),
     autonomy.el,
     h("div", { class: "form-grid" }, field("Orçamento (US$)", budget, "Vazio: sem limite. Ao atingir, o projeto para."),
-      field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
+      field("Tarefas ao mesmo tempo", par, `De 1 a ${parMax}.`), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
     h("label", { class: "check" }, oncall, "Plantão: desenvolvedores também autorizam comandos e clicam em Continuar"),
     h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),
