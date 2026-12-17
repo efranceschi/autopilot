@@ -418,7 +418,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
       });
     }
     // conflict: ref is the task key
-    if (!/^T-[0-9]{3,5}$/.test(ref)) return null;
+    if (!/^T-[0-9]{3,7}$/.test(ref)) return null;
     const t = await conflictBranches(projectId, ref);
     if (!t) return null;
     const info = await db.tx(projectId, async (c) => (await c.query("SELECT title, description FROM tasks WHERE project_id = $1 AND key = $2", [projectId, ref])).rows[0]);
@@ -446,7 +446,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
   // ---- changes: what a task or a release changed in the code ----
   app.get<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/changes`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
-    if (!/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(404).send({ error: "tarefa não encontrada" });
+    if (!/^T-[0-9]{3,7}$/.test(req.params.key)) return reply.code(404).send({ error: "tarefa não encontrada" });
     const t = await db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
@@ -501,7 +501,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
         acceptance: z.array(z.string().trim().min(1).max(1000)).max(30).optional(),
       })
       .safeParse(req.body);
-    if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
+    if (!body.success || !/^T-[0-9]{3,7}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
     if (!(await run(reply, () => engine.taskAction(req.params.projectId, req.params.key, req.user!.id, body.data)))) return;
     return { ok: true };
   });
@@ -525,7 +525,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
    */
   app.get<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/conflict`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
-    if (!/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(404).send({ error: "tarefa não encontrada" });
+    if (!/^T-[0-9]{3,7}$/.test(req.params.key)) return reply.code(404).send({ error: "tarefa não encontrada" });
     const t = await conflictBranches(req.params.projectId, req.params.key);
     if (!t) return reply.code(404).send({ error: "tarefa não encontrada" });
     const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
@@ -553,7 +553,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
           .max(200),
       })
       .safeParse(req.body);
-    if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
+    if (!body.success || !/^T-[0-9]{3,7}$/.test(req.params.key)) return reply.code(400).send({ error: "dados inválidos" });
     const key = req.params.key;
     const t = await conflictBranches(req.params.projectId, key);
     if (!t) return reply.code(404).send({ error: "tarefa não encontrada" });
@@ -656,7 +656,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
   app.post<{ Params: { projectId: string; key: string } }>(`${P}/tasks/:key/adjust`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "run_steps"))) return;
     const body = z.object({ note: z.string().trim().min(3).max(20_000) }).safeParse(req.body);
-    if (!body.success || !/^T-[0-9]{3,5}$/.test(req.params.key)) return reply.code(400).send({ error: "descreva o ajuste" });
+    if (!body.success || !/^T-[0-9]{3,7}$/.test(req.params.key)) return reply.code(400).send({ error: "descreva o ajuste" });
     let out: unknown;
     if (!(await run(reply, async () => (out = await engine.adjustTask(req.params.projectId, req.params.key, req.user!.id, body.data.note))))) return;
     return reply.code(201).send(out);

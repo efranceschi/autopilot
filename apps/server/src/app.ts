@@ -29,10 +29,12 @@ import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
-import type { PublicStep } from "./steps-repo.js";
+import { compactStepLogs, type PublicStep } from "./steps-repo.js";
 
 export interface ServerOptions {
   db: Db;
+  /** Days an execution keeps its whole log; older ones keep their last lines and errors. Unset or 0 keeps everything (the server's start sets 90). */
+  logRetentionDays?: number;
   /** Base URL users and machines reach, e.g. https://autopilot.example.com */
   publicUrl: string;
   /** Prepares the agent binary at startup (default: outside tests). */
@@ -318,7 +320,21 @@ export async function buildServer(opts: ServerOptions) {
     checkTimer.unref();
   }
 
+  // Old executions' logs are compacted now and then (a batch at a time, so the database never stalls).
+  const retention = opts.logRetentionDays ?? 0;
+  let compactTimer: NodeJS.Timeout | undefined;
+  if (retention > 0) {
+    const compact = async () => {
+      for (let i = 0; i < 50; i++) if ((await compactStepLogs(db, retention)) === 0) break;
+    };
+    compactTimer = setTimeout(function tick() {
+      void compact().catch((e) => app.log.error(e, "log compaction failed")).finally(() => { compactTimer = setTimeout(tick, 3_600_000); compactTimer.unref(); });
+    }, 60_000);
+    compactTimer.unref();
+  }
+
   app.addHook("onClose", async () => {
+    clearTimeout(compactTimer);
     clearTimeout(checkTimer);
     agentUpdates.stop();
     await relay.close();

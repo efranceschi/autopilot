@@ -17,6 +17,8 @@ type Params = { Params: { projectId: string }; Querystring: Record<string, strin
 
 /** Largest file the viewer shows. */
 export const MAX_VIEW_BYTES = 1024 * 1024;
+/** Files a search by name lists at most. */
+const FILE_HITS = 100;
 const OPEN_RELEASE = ["building", "reviewing", "awaiting_approval", "finalizing"];
 
 const RelPath = z
@@ -24,7 +26,7 @@ const RelPath = z
   .max(4096)
   .default("")
   .refine((p) => p === "" || (!p.startsWith("/") && !p.includes("\\") && p.split("/").every((x) => x && x !== "." && x !== "..")));
-const SourceId = z.string().regex(/^(folder|task:T-[0-9]{3,5}|release:[0-9]{1,6})$/).default("folder");
+const SourceId = z.string().regex(/^(folder|task:T-[0-9]{3,7}|release:[0-9]{1,6})$/).default("folder");
 
 export interface FileSource {
   id: string;
@@ -203,6 +205,31 @@ export function registerFileRoutes({ app, db, relay }: AppContext) {
         if (e instanceof MachineError && e.denied && !/outside/i.test(e.message)) return { path: path.data, denied: true };
         throw e;
       }
+    });
+  });
+
+  /**
+   * Files whose name has the text (any case), anywhere in the project: folders with thousands of
+   * entries show only the first ones. Works where the files are on the machine (the project's
+   * folder and a task's copy), not on a release's branch.
+   */
+  app.get<Params>(`${P}/search`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const q = z.string().trim().min(1).max(100).safeParse(req.query.q);
+    const source = SourceId.safeParse(req.query.source);
+    if (!q.success || !source.success) return reply.code(400).send({ error: "busca inválida" });
+    return handle(reply, async () => {
+      const remote = await remoteOf(req.params.projectId);
+      const at = await locate(req.params.projectId, remote, source.data);
+      if (at.ref) throw new FilesError(400, "A busca por nome funciona na pasta do projeto e nas cópias das tarefas.");
+      // Each letter as [aA]; glob's own symbols are taken out of the text.
+      const text = q.data.replace(/[*?[\]{}\\!]/g, "");
+      if (!text) return { files: [], truncated: false };
+      const anyCase = [...text].map((ch) => (ch.toLowerCase() !== ch.toUpperCase() ? `[${ch.toLowerCase()}${ch.toUpperCase()}]` : ch)).join("");
+      const r = await remote.machine.call("glob", { path: at.dir, pattern: `**/*${anyCase}*`, limit: FILE_HITS, skipHidden: true });
+      const prefix = at.dir.endsWith(remote.path.sep) ? at.dir : at.dir + remote.path.sep;
+      const files = r.files.map((f) => (f.startsWith(prefix) ? f.slice(prefix.length) : f).split(remote.path.sep).join("/")).sort();
+      return { files, truncated: r.truncated };
     });
   });
 

@@ -12,11 +12,21 @@ export const EVENT_TAIL_LIST = 30;
  * A step as the API and the web page see it, with the last `tail` lines of its log
  * (a long run has tens of thousands). Caller must be inside the step's project.
  */
+/**
+ * Executions that finished more than `days` ago keep only their last `keep` log lines and the
+ * lines that show an error. Works through `limit` steps per call; returns the lines dropped.
+ */
+export async function compactStepLogs(db: { pool: { query: (q: string, a: unknown[]) => Promise<{ rows: any[] }> } }, days: number, keep = LOG_KEEP, limit = 200) {
+  return Number((await db.pool.query("SELECT compact_step_logs($1, $2, $3) AS n", [days, keep, limit])).rows[0].n);
+}
+/** Lines an old execution keeps (besides its errors). */
+export const LOG_KEEP = 200;
+
 export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
   const s = (
     await c.query(
       `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.stage_meta, s.attempt, s.input, s.state,
-              s.output, s.error, s.usage, s.traffic, s.created_by, s.created_at, s.finished_at, s.priority,
+              s.output, s.error, s.usage, s.traffic, s.created_by, s.created_at, s.finished_at, s.priority, s.events_dropped,
               m.hostname AS machine_hostname, m.last_seen AS machine_last_seen, m.revoked_at IS NOT NULL AS machine_revoked
          FROM steps s JOIN projects p ON p.id = s.project_id LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = $1`,
       [stepId],
@@ -72,6 +82,8 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     events,
     /** Lines in the whole log; more than `events` holds when only the latest came. */
     eventCount,
+    /** Lines removed when the old log was compacted (its last lines and its errors stay). */
+    eventsDropped: (s.events_dropped as number) ?? 0,
     asks,
   };
 }

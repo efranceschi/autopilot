@@ -121,6 +121,18 @@ function disclosure(summary, body, { open = false, onopen } = {}) {
   if (onopen) d.addEventListener("toggle", () => { if (d.open) onopen(d.querySelector(".disclosure-body")); });
   return d;
 }
+/**
+ * A search field over a list already on screen, for lists longer than `min` items (shorter ones get none):
+ * it hides the items (children of `list`, or rows of its table) whose text does not have what was typed.
+ */
+function listFilter(list, { min = 20, placeholder = "Buscar", label = placeholder } = {}) {
+  const items = () => [...(list.querySelector("tbody") || list).children];
+  if (items().length <= min) return null;
+  const norm = (t) => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const input = h("input", { class: "input", type: "search", placeholder, "aria-label": label });
+  input.addEventListener("input", () => { const q = norm(input.value.trim()); for (const el of items()) el.hidden = !!q && !norm(el.textContent).includes(q); });
+  return h("div", { class: "toolbar" }, input);
+}
 function codeBlock(text, { copy = true, log = false } = {}) {
   const pre = h("pre", { class: `code${log || !copy ? " log" : ""}` }, text);
   if (copy) {
@@ -463,7 +475,25 @@ function tabFiles() {
   const picker = h("div", { class: "files-source" });
   const tree = h("div", { class: "files-tree", role: "navigation", "aria-label": "Pastas e arquivos" });
   const viewer = fileViewer();
-  f.el = card({ class: "files-card" }, picker, h("div", { class: "files" }, tree, viewer.el));
+  // Find a file by name anywhere in the project (big folders show only their first entries).
+  const findInput = h("input", { class: "input", type: "search", placeholder: "Buscar arquivo pelo nome", "aria-label": "Buscar arquivo pelo nome" });
+  let findSeq = 0, findTimer = 0;
+  async function find(text) {
+    const n = ++findSeq;
+    if (text.length < 2) { if (f.root) tree.replaceChildren(f.root); return; }
+    tree.replaceChildren(h("div", { class: "ft-wait" }, h("span", { class: "spinner" })));
+    try {
+      const r = await api("GET", `/api/projects/${pid}/files/search?${new URLSearchParams({ source: f.source, q: text })}`);
+      if (n !== findSeq) return;
+      tree.replaceChildren(h("ul", { class: "ft-list ft-root", "aria-label": "Arquivos encontrados" },
+        ...(r.files.length ? r.files.map((path) => h("li", {}, h("button", { type: "button", class: "ft-row", title: path, onclick: () => openFile(path) },
+          h("span", { class: "ft-chev" }), icon("file", "icon-sm"), h("span", { class: "ft-name", text: path }))))
+          : [h("li", { class: "ft-wait xs muted", text: "Nenhum arquivo com esse nome." })]),
+        r.truncated ? h("li", { class: "ft-wait xs muted", text: "Há mais: escreva mais do nome." }) : null));
+    } catch (e) { if (n === findSeq) tree.replaceChildren(h("div", { class: "ft-wait xs muted", text: humanError(e)[0] })); }
+  }
+  findInput.addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(() => find(findInput.value.trim()), 300); });
+  f.el = card({ class: "files-card" }, h("div", { class: "toolbar" }, picker, findInput), h("div", { class: "files" }, tree, viewer.el));
 
   const url = () => history.replaceState(null, "", filesHash(pid, f.source === "folder" ? (f.path ? "folder" : null) : f.source, f.path));
   const mark = () => { for (const [p, n] of f.nodes) if (n.file) n.btn.classList.toggle("is-active", p === f.path); };
@@ -527,6 +557,7 @@ function tabFiles() {
     const select = picker.querySelector("select");
     if (select) select.value = source;
     const root = h("ul", { class: "ft-list ft-root" });
+    f.root = root; findInput.value = ""; findSeq++;
     tree.replaceChildren(root);
     viewer.blank(); f.path = null;
     if (await load("", root, 0) && path) await reveal(path, line);
@@ -587,8 +618,17 @@ function refLink(ref) {
 }
 async function openRef(ref, button) {
   const l = state.lifecycle, pid = state.project.id;
-  const task = /^T-\d{3,5}$/.test(ref) && l && (l.plan || []).find((t) => t.key === ref);
+  const isTask = /^T-\d{3,7}$/.test(ref);
+  const task = isTask && l && (l.plan || []).find((t) => t.key === ref);
   if (task) return taskDialog(task, l);
+  // A task of another release (the page keeps only the current one).
+  if (isTask) {
+    try {
+      const r = await api("GET", `/api/projects/${pid}/backlog/tasks?${new URLSearchParams({ q: ref, limit: "5" })}`);
+      const hit = r.items.find((t) => t.key === ref);
+      if (hit) return taskDialog(hit, l);
+    } catch { /* look in the files below */ }
+  }
   // Where the text came from says where to look first: the task of the open dialog, or the source on screen.
   const v = state.stepsDialog, td = $("taskDialog");
   const ctxTask = td && td.open ? td.dataset.task : v && v.query && v.query.task;
@@ -1015,14 +1055,16 @@ async function renderMachines() {
     isAdmin() ? "Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída." : "Peça a um administrador para parear um agente.",
     pairBtn ? btn("Gerar código de pareamento", () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
+  const entries = [];
   for (const m of ms) {
     const st = m.revoked_at ? badge("rejected", "Revogado") : m.online ? badge("done", "Online") : badge("failed", "Offline");
     // Projects choose their agent (Configurações of the project); here they are only listed, with their folder.
     const mine = m.projects || [];
-    const projectsLine = mine.length
-      ? h("div", { class: "row xs" }, ...mine.map((p) => h("a", { class: "badge badge-muted", href: `#/p/${p.id}/settings`, title: `${p.name}: abrir as configurações do projeto` },
-          h("span", { class: "mono", text: p.key }), h("span", { class: "muted", text: ` · pasta ${p.path || p.key}` }))))
-      : h("div", { class: "xs muted", text: "Nenhum projeto usa este agente. Escolha-o nas Configurações de um projeto." });
+    const badges = () => h("div", { class: "row xs" }, ...mine.map((p) => h("a", { class: "badge badge-muted", href: `#/p/${p.id}/settings`, title: `${p.name}: abrir as configurações do projeto` },
+      h("span", { class: "mono", text: p.key }), h("span", { class: "muted", text: ` · pasta ${p.path || p.key}` }))));
+    // A busy agent serves many projects: their count, opened on demand.
+    const projectsLine = !mine.length ? h("div", { class: "xs muted", text: "Nenhum projeto usa este agente. Escolha-o nas Configurações de um projeto." })
+      : mine.length <= 4 ? badges() : disclosure(`${mine.length} projetos`, h("div"), { onopen: (box) => { if (!box.dataset.loaded) { box.dataset.loaded = "1"; box.replaceChildren(badges()); } } });
     const up = m.revoked_at ? null : m.update;
     const updateBtn = isAdmin() && !m.revoked_at && m.outdated && !(up && up.state === "pending") ? btn("", async () => {
       await act(updateBtn, () => api("POST", `/api/machines/${m.id}/update`, {}), m.online ? "O agente se atualiza assim que estiver livre." : "O agente se atualiza quando conectar.");
@@ -1051,17 +1093,47 @@ async function renderMachines() {
         h("p", { class: "small muted", text: "Revogar desconecta o agente e o mantém na lista; remover também o tira da lista." }),
         h("div", { class: "row" }, revoke, removeBtn)])));
     }
-    list.append(li);
+    entries.push({ m, li });
   }
-  setView(head, pairOut, card({ class: "card-flush" }, list));
+  // Many agents: search by name and filter by state.
+  const ui = state.machinesUi || (state.machinesUi = { q: "", filter: "" });
+  const FILTERS = [["", "Todos"], ["online", "Conectados"], ["offline", "Desconectados"], ["outdated", "Desatualizados"], ["revoked", "Revogados"]];
+  const match = { "": () => true, online: (m) => m.online && !m.revoked_at, offline: (m) => !m.online && !m.revoked_at, outdated: (m) => !m.revoked_at && m.outdated, revoked: (m) => !!m.revoked_at };
+  const norm = (t) => (t || "").toLowerCase();
+  const draw = () => {
+    const shown = entries.filter(({ m }) => (match[ui.filter] || match[""])(m) && (!ui.q || norm(m.hostname).includes(norm(ui.q)) || (m.projects || []).some((p) => norm(p.key).includes(norm(ui.q)))));
+    list.replaceChildren(...(shown.length ? shown.map((x) => x.li) : [h("li", { class: "small muted", text: "Nenhum agente com esse filtro." })]));
+  };
+  let tools = null;
+  if (ms.length > 8) {
+    const search = h("input", { class: "input", type: "search", value: ui.q, placeholder: "Nome do agente ou projeto", "aria-label": "Buscar agentes" });
+    search.addEventListener("input", () => { ui.q = search.value.trim(); draw(); });
+    const filter = h("select", { class: "select", "aria-label": "Mostrar agentes", onchange: () => { ui.filter = filter.value; draw(); } },
+      ...FILTERS.map(([v, t]) => h("option", { value: v, text: t, selected: ui.filter === v })));
+    tools = h("div", { class: "toolbar", role: "search" }, search, filter);
+  } else Object.assign(ui, { q: "", filter: "" });
+  draw();
+  setView(head, pairOut, tools, card({ class: "card-flush" }, list));
 }
 
 // ── People (server administrators) ──
-async function renderPeople() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: "Pessoas" })), card({}, skeleton(4)));
-  try { state.people = await api("GET", "/api/users"); } catch (e) { fail(e); return setView(errorCard(e, renderPeople)); }
+async function renderPeople(again) {
+  // Searched and paged on the server: a server can have thousands of accounts.
+  const ui = state.peopleUi || (state.peopleUi = { q: "", filter: "", offset: 0 });
+  if (!again) setView(h("div", { class: "page-head" }, h("h1", { text: "Pessoas" })), card({}, skeleton(4)));
+  let page;
+  const qs = new URLSearchParams({ offset: String(ui.offset), ...(ui.q ? { q: ui.q } : {}), ...(ui.filter ? { filter: ui.filter } : {}) });
+  try { page = await api("GET", `/api/users?${qs}`); } catch (e) { fail(e); return setView(errorCard(e, renderPeople)); }
   if (state.route.page !== "people") return;
+  state.people = page.items;
   const me = state.me.user.id;
+  const set = (patch) => { Object.assign(ui, patch); renderPeople(true); };
+  const search = h("input", { class: "input", type: "search", value: ui.q, placeholder: "Nome ou e-mail", "aria-label": "Buscar pessoas" });
+  const searchForm = h("form", { role: "search", onsubmit: (e) => { e.preventDefault(); set({ q: search.value.trim(), offset: 0 }); } }, search,
+    ui.q ? btn("", () => set({ q: "", offset: 0 }), { size: "sm", variant: "ghost", ic: "x", title: "Limpar busca", ariaLabel: "Limpar busca" }) : null);
+  const filter = h("select", { class: "select", "aria-label": "Mostrar", onchange: () => set({ filter: filter.value, offset: 0 }) },
+    ...[["", `Todas (${page.counts.all})`], ["admins", `Administradores (${page.counts.admins})`], ["disabled", `Desativadas (${page.counts.disabled})`]]
+      .map(([v, t]) => h("option", { value: v, text: t, selected: ui.filter === v })));
   const rows = state.people.map((u) => {
     const admin = h("input", { type: "checkbox", checked: u.isAdmin, disabled: u.id === me });
     admin.addEventListener("change", async () => {
@@ -1069,7 +1141,7 @@ async function renderPeople() {
     });
     const access = u.id === me ? null : btn(u.disabled ? "Reativar" : "Desativar", async () => {
       if (!u.disabled && !(await confirmDialog({ title: `Desativar ${u.name}?`, text: "A pessoa sai na hora de todas as sessões e não consegue entrar de novo até ser reativada. Os papéis nos projetos ficam guardados.", ok: "Desativar" }))) return;
-      if (await act(access, () => api("PATCH", `/api/users/${u.id}`, { disabled: !u.disabled }), u.disabled ? "Acesso reativado." : "Acesso desativado.")) renderPeople();
+      if (await act(access, () => api("PATCH", `/api/users/${u.id}`, { disabled: !u.disabled }), u.disabled ? "Acesso reativado." : "Acesso desativado.")) renderPeople(true);
     }, { variant: u.disabled ? "secondary" : "danger", size: "sm" });
     return h("tr", {},
       td("Nome", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }), h("span", { text: u.name }))),
@@ -1079,7 +1151,10 @@ async function renderPeople() {
   });
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
     h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam organizações, pareiam agentes e veem a auditoria. Quem acessa cada projeto é decidido pelos administradores da organização." }))),
-    card({ class: "card-flush" }, table(["Nome", "E-mail", "Administrador", "Acesso"], rows)));
+    h("div", { class: "toolbar" }, searchForm, filter),
+    card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Administrador", "Acesso"], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
+      pager({ offset: page.offset, limit: page.limit, total: page.total, label: "pessoas", onpage: (o) => set({ offset: o }) })));
+  if (again && ui.q && document.activeElement === document.body) search.focus();
 }
 
 // ── Updates (server administrators) ──
@@ -1293,7 +1368,7 @@ async function renderOrgs() {
     h("div", { class: "row" }, o.claudeReady ? badge("done", "Claude configurado") : badge("failed", "Sem credencial do Claude"),
       h("span", { class: "xs muted", text: o.projects === 1 ? "1 projeto" : `${o.projects} projetos` })))))
     : isAdmin() ? null : card({}, topEmpty("users", "Nenhuma organização", "Você não administra nenhuma organização."));
-  setView(head, form, list);
+  setView(head, form, list ? listFilter(list, { placeholder: "Nome da organização", label: "Buscar organizações" }) : null, list);
 }
 
 async function renderOrg(id, lastTest) {
@@ -1321,8 +1396,9 @@ async function renderOrg(id, lastTest) {
     return h("li", {}, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }),
       h("div", { class: "grow" }, h("strong", { text: u.name }), h("div", { class: "xs muted", text: u.email })), remove);
   });
+  const adminList = rows.length ? h("ul", { class: "list" }, ...rows) : null;
   const admins = card({ class: "stack" }, cardHead("Administradores"),
-    rows.length ? h("ul", { class: "list" }, ...rows) : null,
+    adminList ? listFilter(adminList, { placeholder: "Nome ou e-mail", label: "Buscar administradores" }) : null, adminList,
     peoplePicker({
       load: (q) => api("GET", `/api/organizations/${id}/people?${new URLSearchParams({ q })}`),
       submitLabel: "Adicionar",
@@ -3319,7 +3395,9 @@ function loadFullStep(s) {
 /** "The last N of M lines" with a button for the lines before them. */
 function olderLines(s) {
   const total = s.eventCount || 0;
-  if (total <= s.events.length) return null;
+  // An old execution's log was compacted: its last lines and its errors are what is left.
+  const compacted = s.eventsDropped ? h("p", { class: "xs muted", text: "Execução antiga: o registro guarda só as últimas linhas e os erros." }) : null;
+  if (total <= s.events.length) return compacted;
   const b = btn("", () => act(b, async () => {
     const cur = state.steps.get(s.stepId) || s;
     const first = cur.events.length ? cur.events[0].seq : 2147483647;
@@ -3329,7 +3407,7 @@ function olderLines(s) {
     if (!r.events.length) cur.eventCount = cur.events.length;
     refreshStepsDialog();
   }), { size: "sm", variant: "ghost", ic: "plus", title: "Carregar linhas anteriores", ariaLabel: "Carregar linhas anteriores" });
-  return h("div", { class: "row xs muted" }, h("span", { text: `Mostrando as últimas ${s.events.length} de ${total} linhas do registro.` }), b);
+  return h("div", { class: "stack-sm" }, compacted, h("div", { class: "row xs muted" }, h("span", { text: `Mostrando as últimas ${s.events.length} de ${total} linhas do registro.` }), b));
 }
 function stepEntry(s, { open: openDefault } = {}) {
   const out = outputView(s.output);
@@ -3711,7 +3789,10 @@ function tabSettings(l) {
             td("Pode executar ações", h("label", { class: "check" }, acts, h("span", { class: "visually-hidden", text: `${u.name} pode executar ações` }))),
             td("", remove));
         });
-        peopleCard.lastChild.replaceWith(rows.length ? table(["Pessoa", "Pode executar ações", ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: "Ninguém tem acesso ainda." }));
+        const members = rows.length ? table(["Pessoa", "Pode executar ações", ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: "Ninguém tem acesso ainda." });
+        const find = rows.length ? listFilter(members, { placeholder: "Nome da pessoa", label: "Buscar pessoas do projeto" }) : null;
+        if (find) find.style.padding = "0 var(--space-4) var(--space-3)";
+        peopleCard.lastChild.replaceWith(...[find, members].filter(Boolean));
       } catch (e) { peopleCard.lastChild.replaceWith(h("div", { style: "padding:var(--space-4)" }, errorCard(e, () => renderProject(true)))); }
     })();
     const acts = h("input", { type: "checkbox" });
