@@ -181,7 +181,14 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
   });
 
   it("serves a large project in parts: the board's release, release summaries, closed milestones on demand, issues by page", async () => {
-    const light = (await owner.get(`${base}/lifecycle`)).body;
+    const first = await owner.raw("GET", `${base}/lifecycle`);
+    const light = await first.json();
+    // Asked again with nothing changed: "not modified", no body.
+    const tag = first.headers.get("etag")!;
+    expect(tag).toMatch(/^W\//);
+    const again = await fetch(`${srv.base}${base}/lifecycle`, { headers: { cookie: owner.cookie, "if-none-match": tag } });
+    expect(again.status).toBe(304);
+    expect(await again.text()).toBe("");
     // All five releases are out: the lifecycle carries the last one's tasks, not the whole plan.
     expect(light.currentReleaseSeq).toBe(5);
     expect(new Set(light.plan.map((t: any) => t.releaseSeq))).toEqual(new Set([5]));
