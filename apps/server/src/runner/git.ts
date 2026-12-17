@@ -10,6 +10,7 @@
  */
 import type { posix } from "node:path";
 import { MAX_DIFF } from "@auto-pilot/protocol";
+import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import type { Machine } from "./machine.js";
 
 export class GitError extends Error {}
@@ -144,7 +145,7 @@ export const currentBranch = (r: Remote, ws: string) => tryGit(r, ws, "symbolic-
 /** Files the lifecycle exports to the workspace. Nothing else in the person's checkout is ever committed. */
 export const OWN_DOCS = [
   ...["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`),
-  ...["architecture", "data-model", "deployment"].map((d) => `docs/diagrams/${d}.drawio`),
+  ...Object.values(DIAGRAM_STEMS).map((d) => `docs/diagrams/${d}.drawio`),
 ];
 
 /**

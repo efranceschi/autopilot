@@ -19,7 +19,7 @@ export const MAX_EDGES = 80;
 export const MAX_FIELDS = 12;
 
 /** The file name of each kind, in docs/diagrams/ and on download. */
-export const DIAGRAM_STEMS: Record<DiagramKind, string> = { architecture: "architecture", data: "data-model", deploy: "deployment" };
+export const DIAGRAM_STEMS: Record<DiagramKind, string> = { architecture: "architecture", data: "data-model", deploy: "deployment", flow: "user-flow", states: "states" };
 
 // fill, stroke and the shape of each kind (draw.io's own palette)
 const KINDS: Record<NodeKind, [fill: string, stroke: string, shape: string]> = {
@@ -35,19 +35,26 @@ const KINDS: Record<NodeKind, [fill: string, stroke: string, shape: string]> = {
   network: ["#b1ddf0", "#10739e", "rounded"],
   component: ["#ffffff", "#36393d", "rounded"],
   entity: ["#dae8fc", "#6c8ebf", "entity"],
+  screen: ["#dae8fc", "#6c8ebf", "rounded"],
+  action: ["#d5e8d4", "#82b366", "rounded"],
+  decision: ["#fff2cc", "#d6b656", "rhombus"],
+  state: ["#e1d5e7", "#9673a6", "state"],
+  terminal: ["#f5f5f5", "#36393d", "ellipse"],
 };
-const EDGE_STYLES: readonly EdgeStyle[] = ["sync", "async", "data", "relation"];
+const EDGE_STYLES: readonly EdgeStyle[] = ["sync", "async", "data", "relation", "transition"];
 
 const LEGEND: Record<"pt" | "en", Record<string, string>> = {
   pt: {
     actor: "Pessoa", client: "Cliente", service: "Serviço", worker: "Tarefa em segundo plano", database: "Banco de dados", storage: "Armazenamento",
     queue: "Fila / eventos", cache: "Cache", external: "Serviço externo", network: "Rede / borda", component: "Componente", entity: "Entidade",
-    sync: "Chamada", async: "Mensagem / evento", data: "Lê / grava", relation: "Relacionamento",
+    screen: "Tela", action: "Ação do sistema", decision: "Decisão", state: "Estado", terminal: "Início / fim",
+    sync: "Chamada", async: "Mensagem / evento", data: "Lê / grava", relation: "Relacionamento", transition: "Transição",
   },
   en: {
     actor: "User", client: "Client", service: "Service", worker: "Worker / job", database: "Database", storage: "Storage",
     queue: "Queue / events", cache: "Cache", external: "External service", network: "Network / edge", component: "Component", entity: "Entity",
-    sync: "Call", async: "Message / event", data: "Reads / writes", relation: "Relationship",
+    screen: "Screen", action: "System action", decision: "Decision", state: "State", terminal: "Start / end",
+    sync: "Call", async: "Message / event", data: "Reads / writes", relation: "Relationship", transition: "Transition",
   },
 };
 
@@ -290,6 +297,9 @@ const SHAPE: Record<string, string> = {
   external: "rounded=1;arcSize=12;dashed=1;",
   umlActor: "shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;outlineConnect=0;",
   entity: "rounded=0;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;",
+  rhombus: "rhombus;",
+  state: "rounded=1;arcSize=40;",
+  ellipse: "ellipse;",
 };
 const dashOf = (s: EdgeStyle) => (s === "async" ? "dashed=1;dashPattern=6 4;" : s === "data" ? "dashed=1;dashPattern=2 3;" : "");
 

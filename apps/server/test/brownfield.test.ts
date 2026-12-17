@@ -90,11 +90,18 @@ describe("brownfield interview", () => {
     ctx.step.input = { kind: "architecture", language: "pt-BR", sources: [] };
     await lifecycleExecutors.write_artifact(ctx);
     expect(runs[0]!.prompt).toMatch(/## Diagrams/);
-    expect(runs[0]!.prompt).toMatch(/as the architecture document describes it/);
+    expect(runs[0]!.prompt).toMatch(/as the documents describe it/);
     expect(Object.keys(written).sort()).toEqual(["/ws/loja/docs/architecture.md", "/ws/loja/docs/diagrams/architecture.drawio"]);
     ctx.step.input = { kind: "prd", language: "pt-BR", sources: [] };
     await lifecycleExecutors.write_artifact(ctx);
     expect(runs[1]!.prompt).not.toMatch(/## Diagrams/);
+    // The architecture draws everything but the user's flow; the UX draws only the flow.
+    expect(runs[0]!.prompt).toMatch(/`states` \(only when/);
+    expect(runs[0]!.prompt).not.toMatch(/`flow` \(only when/);
+    ctx.step.input = { kind: "ux", language: "pt-BR", sources: [] };
+    await lifecycleExecutors.write_artifact(ctx);
+    expect(runs[2]!.prompt).toMatch(/`flow` \(only when people use the product\)/);
+    expect(runs[2]!.prompt).not.toMatch(/`architecture` \(always\)/);
   });
 
   it("draws only the diagrams a person asked for, from the code when there is code", async () => {

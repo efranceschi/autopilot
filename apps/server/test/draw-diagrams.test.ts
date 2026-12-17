@@ -65,22 +65,22 @@ describe.skipIf(!pgUp || !agentBuilt())("diagrams on demand", () => {
     expect((await owner.post(`${base}/diagrams/draw`, { kinds: ["nope"] })).status).toBe(400);
 
     expect((await owner.post(`${base}/diagrams/draw`, {})).status).toBe(202);
-    let l = await until(async () => { const x = await lifecycle(); return x.diagrams.length && x; }, 15000);
-    expect(asked[0]).toEqual(["architecture", "data", "deploy"]);
+    let l = await until(async () => { const x = await lifecycle(); return x.diagrams.length === 4 && x; }, 15000);
+    expect(asked[0]).toEqual(["architecture", "data", "deploy", "flow", "states"]);
     expect(l.diagramsStep.state).toBe("succeeded");
-    expect(l.diagrams.map((d: any) => [d.kind, d.version, d.basis])).toEqual([["architecture", 1, "built"], ["data", 1, "built"]]);
+    expect(l.diagrams.map((d: any) => [d.kind, d.version, d.basis])).toEqual([["architecture", 1, "built"], ["flow", 1, "built"], ["data", 1, "built"], ["states", 1, "built"]]);
     expect(l.project.engine).toBe("idle");
     expect(await (await owner.raw("GET", `${base}/diagrams/data`)).text()).toMatch(/Loja data 1/);
 
     expect((await owner.post(`${base}/diagrams/draw`, { kinds: ["data"] })).status).toBe(202);
     l = await until(async () => { const x = await lifecycle(); return x.diagrams.find((d: any) => d.kind === "data")?.version === 2 && x; }, 15000);
     expect(asked[1]).toEqual(["data"]);
-    expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["data", 2]]);
+    expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["flow", 1], ["data", 2], ["states", 1]]);
 
     fail = true;
     expect((await owner.post(`${base}/diagrams/draw`, { kinds: ["architecture"] })).status).toBe(202);
     l = await settled();
     expect(l.diagramsStep.state).toBe("failed");
-    expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["data", 2]]);
+    expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["flow", 1], ["data", 2], ["states", 1]]);
   }, 40000);
 });

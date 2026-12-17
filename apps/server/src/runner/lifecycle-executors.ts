@@ -4,8 +4,9 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
-import { DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
+import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
+import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
 import { diagramsGuide, exportDiagrams } from "./diagrams.js";
 import type { Executor, StepContext } from "./executor.js";
@@ -187,7 +188,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         EXISTING_CODE,
         `The document: ${MARKDOWN_DOC}`,
         MARKDOWN_SUMMARY,
-        kind === "architecture" ? diagramsGuide("planned") : "",
+        DIAGRAMS_OF[kind as keyof typeof DIAGRAMS_OF] ? diagramsGuide("planned", DIAGRAMS_OF[kind as keyof typeof DIAGRAMS_OF]) : "",
         LANGUAGE(input.language),
         ...revising,
         type === "write_plan" && input.delivered
@@ -228,7 +229,7 @@ async function exportDoc(ctx: StepContext, name: string, content: string) {
 /** Files Auto Pilot itself writes into a new workspace: they do not make a project "existing". */
 const OWN_FILES = new Set([
   ...["brief", "codebase", "prd", "architecture", "ux", "ui", "plan"].map((d) => `docs/${d}.md`),
-  ...["architecture", "data-model", "deployment"].map((d) => `docs/diagrams/${d}.drawio`),
+  ...Object.values(DIAGRAM_STEMS).map((d) => `docs/diagrams/${d}.drawio`),
 ]);
 
 /** Hidden files and folders (.cache, .venv, .DS_Store...) and caches are not the project's code. */
@@ -278,7 +279,8 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
       if (input.existing) await exportDiagrams(ctx, o.diagrams, input.language);
     }
     if (type === "write_artifact") await exportDoc(ctx, input.kind, o.content_markdown);
-    if (type === "write_artifact" && input.kind === "architecture") await exportDiagrams(ctx, o.diagrams, input.language);
+    const drawn = type === "write_artifact" ? DIAGRAMS_OF[input.kind as keyof typeof DIAGRAMS_OF] : undefined;
+    if (drawn) await exportDiagrams(ctx, o.diagrams, input.language, drawn);
     if (type === "write_plan") await exportDoc(ctx, "plan", o.plan_markdown);
     return r;
   };

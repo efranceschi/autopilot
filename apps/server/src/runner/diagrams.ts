@@ -16,18 +16,21 @@ export function diagramsGuide(basis: "planned" | "built", kinds: readonly Diagra
     "Also return `diagrams`: the models of the system's diagrams (the server draws them as draw.io files; never write them yourself).",
     basis === "built"
       ? "Draw the system AS IT IS in the code you studied: what is built, not what is wished."
-      : "Draw the system as the architecture document describes it; where code already exists, it is part of the picture.",
+      : "Draw the system as the documents describe it; where code already exists, it is part of the picture.",
     only("architecture", "- `architecture` (always): the high-level view. Deployable units and stores, not classes, modules or endpoints. Layers top to bottom in the order a request travels: people (`actor`), clients (`client`: web, mobile, CLI), edge and services (`network`, `service`, `worker` for jobs and schedulers), then data (`database`, `storage`, `cache`, `queue`) and outside services (`external`). Inside a layer, put next to each other the nodes that talk the most. Group what is alike."),
     only("data", `- \`data\` (only when there are entities): one \`entity\` node per entity with \`fields\`: the primary key first (\`PK id uuid\`), then the foreign keys (\`FK order_id\`), then the few fields that explain it (${MAX_FIELDS} at most). Layers group entities by area. One \`relation\` edge per relationship, labelled with its cardinality (\`1 — N\`).`),
     only("deploy", "- `deploy` (only when it is known where it runs): layers from the outside in: the Internet (`actor`), the edge (`network`), each host or platform where code runs (its label says the environment), then managed and outside services. Nodes are what is deployed, with their `tech` (`Docker`, `systemd`). Production only. Never secrets or hostnames."),
+    only("flow", "- `flow` (only when people use the product): the main journey of its main user, start to finish, as the UX describes it (or the screens and routes of the code). A `terminal` node where it starts and one where it ends; `screen` nodes for what the person sees, `action` nodes for what the system does on its own (sends the e-mail, charges the card), `decision` nodes for a branch (each way out labelled: `sim`, `não`, `pago`). Layers are the stages of the journey, in order. `transition` edges labelled with what the person does (`clica em Comprar`). The happy path plus the one or two branches that matter; not every screen."),
+    only("states", "- `states` (only when an entity has a status that changes, such as an order or a subscription): one layer per entity with a lifecycle, its `state` nodes in the order they happen, a `terminal` node where it starts, and `transition` edges labelled with the event or action that moves it (`pagamento aprovado`, `cancelar`). Only states the code or the documents name."),
     `Every model: at most ${MAX_LAYERS} layers, ${MAX_PER_LAYER} nodes per layer, ${MAX_NODES} nodes and ${MAX_EDGES} edges. ids are lower-case letters, digits, - and _, unique in the model. Every node has a short \`label\` (its role) and \`tech\` (product and major version) when known. Every edge has a 1-3 word \`label\` (\`HTTPS / JSON\`, \`SQL\`, \`publish\`) and a \`style\`: \`sync\` call, \`async\` message or event, \`data\` reads and writes a store, \`relation\` only between entities; \`both: true\` only for a real two-way exchange; one edge per pair of nodes. \`title\`: the product's name and the diagram's name; \`subtitle\`: what it shows, as planned or as built. Texts in the documents' language.`,
   ].filter(Boolean).join("\n");
 }
 
 /** Writes docs/diagrams/<stem>.drawio in the workspace, on the machine, one per kind. */
-export async function exportDiagrams(ctx: StepContext, diagrams: DiagramModel[] | undefined, language: string) {
+export async function exportDiagrams(ctx: StepContext, diagrams: DiagramModel[] | undefined, language: string, scope: readonly DiagramKind[] = DIAGRAM_KINDS) {
   const done = new Set<string>();
   for (const d of diagrams ?? []) {
+    if (!scope.includes(d.kind)) continue;
     if (done.has(d.kind)) continue;
     done.add(d.kind);
     const path = ctx.path.join(ctx.cwd, "docs", "diagrams", `${DIAGRAM_STEMS[d.kind]}.drawio`);

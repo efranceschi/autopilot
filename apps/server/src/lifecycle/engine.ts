@@ -5,6 +5,7 @@
  * decision runs in one transaction holding the project row lock.
  */
 import {
+  DIAGRAMS_OF,
   DrawDiagramsOutput,
   InterviewOutput,
   ReviewOutput,
@@ -771,7 +772,8 @@ export class Engine {
           kind = (s.stage_meta.revise ?? (stage.kind === "produce" ? stage.doc : undefined)) as DocKind;
           await insertArtifact(c, projectId, kind, { title: o.title, content: o.content_markdown, summary: o.summary, data: o.has_ui === undefined ? {} : { has_ui: o.has_ui } }, s.id);
           if (kind === "prd" && o.has_ui !== undefined) await setUi(c, projectId, o.has_ui);
-          if (kind === "architecture") await storeDiagrams(c, projectId, s.id, "planned", o.diagrams);
+          const drawn = DIAGRAMS_OF[kind];
+          if (drawn) await storeDiagrams(c, projectId, s.id, "planned", o.diagrams, drawn);
         }
         if (stage.kind === "review") {
           const rest = (row.data.revise ?? []).filter((k) => k !== kind);
