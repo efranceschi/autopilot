@@ -31,6 +31,7 @@ import {
   type ProjectSettings,
   type StepRow,
 } from "./construction.js";
+import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
 
 export interface EngineDeps {
   db: Db;
@@ -334,6 +335,73 @@ export class Engine {
     await this.advance(projectId);
   }
 
+  // ---- planning by hand (the Backlog board) ----------------------------------------
+
+  private async planning<T>(projectId: string, fn: (c: Client, p: ProjectRow) => Promise<T>): Promise<T> {
+    const out = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      try {
+        const r = await fn(c, p);
+        if (p.engine === "done") await notePlanned(c, projectId);
+        return r;
+      } catch (e) {
+        if (e instanceof PlanningError) throw new EngineError(e.message, e.status);
+        throw e;
+      }
+    });
+    this.deps.changed(projectId);
+    return out;
+  }
+
+  /** Drags an item (T-012 or I-034) to the pool, to a release that has not started or to a new release. */
+  async moveBacklogItem(projectId: string, userId: string, key: string, to: MoveTarget) {
+    return this.planning(projectId, (c) => moveItem(c, projectId, userId, key, to));
+  }
+
+  async renameRelease(projectId: string, userId: string, seq: number, title: string) {
+    return this.planning(projectId, (c) => renameRelease(c, projectId, userId, seq, title));
+  }
+
+  /** Removes a release that has not started; its items go back to the pool. */
+  async deleteRelease(projectId: string, userId: string, seq: number) {
+    return this.planning(projectId, (c) => deleteRelease(c, projectId, userId, seq));
+  }
+
+  /** A person asks Claude to group a planned release's loose items into milestones now (it happens anyway when the release starts). */
+  async organizeRelease(projectId: string, userId: string, seq: number) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      const r = (await c.query("SELECT id, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
+      if (!r) throw new EngineError("release não encontrada", 404);
+      if (r.status !== "planned" || r.kind === "hotfix") throw new EngineError("a release já começou");
+      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Claude já está organizando esta release");
+      const input = await organizeInput(c, projectId, r.id, p.language, await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]));
+      if (!input) throw new EngineError("não há itens a organizar nesta release");
+      // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+      const step = await this.createStep(c, projectId, "organize_release", "organize_release", input, { releaseId: r.id });
+      if (!step) throw new EngineError("Não foi possível chamar o Claude agora: verifique o agente e o orçamento do projeto.");
+      await audit(c, projectId, "release.organize_requested", { userId, target: r.id, detail: { seq } });
+      return step;
+    });
+    await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+  }
+
+  /** A finished project with releases planned on the board starts building them. */
+  async startPlanned(projectId: string, userId: string) {
+    await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine !== "done") throw new EngineError("o projeto já está trabalhando");
+      const n = (await c.query("SELECT count(*)::int AS n FROM releases WHERE project_id = $1 AND status = 'planned'", [projectId])).rows[0].n as number;
+      if (!n) throw new EngineError("não há releases planejadas");
+      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
+      await audit(c, projectId, "backlog.started", { userId, target: projectId });
+    });
+    await this.advance(projectId);
+  }
+
   /** After an issue is routed: a change reopens conception; work wakes a finished project. */
   private async afterRouting(c: Client, p: ProjectRow, issue: IssueRow) {
     if (issue.class === "change") await this.reopenForChange(c, p.id, issue);
@@ -343,7 +411,7 @@ export class Engine {
       if (autonomyPolicy(p.autonomy).maintenance) await c.query("UPDATE projects SET engine = 'running' WHERE id = $1", [p.id]);
       else {
         const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
-        await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} issue(s) na fila: abra uma release de manutenção.`]);
+        await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
       }
     }
     const wakes = issue.class === "expedite" || issue.class === "change";
@@ -871,7 +939,8 @@ export function planMarkdown(rows: { rseq: number; release: string; mseq: number
  * new release, so they close when it ships.
  */
 async function writePlan(c: Client, projectId: string, version: number, plan: z.infer<typeof WritePlanOutput>) {
-  await c.query("DELETE FROM releases WHERE project_id = $1 AND status = 'planned' AND kind = 'normal'", [projectId]);
+  // What a person placed on the Backlog board stays (pinned releases, tasks in the pool).
+  await c.query("DELETE FROM releases WHERE project_id = $1 AND status = 'planned' AND kind = 'normal' AND NOT pinned", [projectId]);
   const offset = (await c.query("SELECT coalesce(max(seq), 0) AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
   let n = (await c.query("SELECT coalesce(max(seq), 0) AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
   let firstNew: string | undefined;
@@ -914,17 +983,32 @@ async function writePlan(c: Client, projectId: string, version: number, plan: z.
   }
 }
 
+/** A finished project tells where its planned releases start. */
+async function notePlanned(c: Client, projectId: string) {
+  const n = (await c.query("SELECT count(*)::int AS n FROM releases WHERE project_id = $1 AND status = 'planned'", [projectId])).rows[0].n as number;
+  if (n) await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [projectId, `${n} release(s) planejada(s): comece pelo Backlog.`]);
+}
+
 /** What a replan must keep: releases already started or delivered, with their milestones and tasks. */
 async function deliveredSummary(c: Client, projectId: string) {
   const rows = (
     await c.query(
       `SELECT r.seq, r.title, r.status, r.version, m.title AS milestone, string_agg(t.key || ' ' || t.title, '; ' ORDER BY t.seq) AS tasks
          FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
-        WHERE r.project_id = $1 AND (r.status <> 'planned' OR r.kind <> 'normal')
+        WHERE r.project_id = $1 AND (r.status <> 'planned' OR r.kind <> 'normal' OR r.pinned)
         GROUP BY r.seq, r.title, r.status, r.version, m.seq, m.title ORDER BY r.seq, m.seq`,
       [projectId],
     )
   ).rows;
-  if (!rows.length) return undefined;
-  return rows.map((r) => `R${r.seq} ${r.title} (${r.status}${r.version ? ` ${r.version}` : ""}) — ${r.milestone}: ${r.tasks ?? ""}`).join("\n");
+  const pool = (
+    await c.query("SELECT key, title FROM tasks WHERE project_id = $1 AND milestone_id IS NULL ORDER BY seq LIMIT 500", [projectId])
+  ).rows;
+  const queued = (
+    await c.query("SELECT key, title FROM issues WHERE project_id = $1 AND status = 'open' AND class IN ('standard','intangible','current') ORDER BY seq LIMIT 500", [projectId])
+  ).rows;
+  if (!rows.length && !pool.length && !queued.length) return undefined;
+  const lines = rows.map((r) => `R${r.seq} ${r.title} (${r.status}${r.version ? ` ${r.version}` : ""}) — ${r.milestone}: ${r.tasks ?? ""}`);
+  const waiting = [...pool, ...queued].map((t) => `${t.key} ${t.title}`);
+  if (waiting.length) lines.push(`Backlog sem release (o Product Owner decide quando entram): ${waiting.join("; ")}`);
+  return lines.join("\n");
 }

@@ -313,10 +313,44 @@ export const DeployOutput = z.object({
   log: z.string().max(20_000).default(""),
 });
 
+// ---- planning by hand ----------------------------------------------------------------
+/**
+ * A release a person filled by dragging items into it: Claude groups the loose items
+ * into milestones (goal and exit check each) and sets their dependencies, before the
+ * release is built or when the person asks.
+ */
+export const OrganizeInput = z.object({
+  ...Common,
+  release: z.object({ seq: z.number().int(), title: z.string().max(200), goal: z.string().max(2000).default("") }),
+  /** Milestones the release already has, which the new ones follow. */
+  milestones: z.array(z.object({ title: z.string().max(200), goal: z.string().max(2000).default("") })).max(50).default([]),
+  tasks: z
+    .array(z.object({ key: z.string().regex(/^T-[0-9]{3,7}$/), title: z.string().max(300), description: z.string().max(8000).default(""), estimate: z.string().max(4).nullish() }))
+    .min(1)
+    .max(300),
+  sources: z.array(SourceDoc).max(10),
+});
+export const OrganizeOutput = z.object({
+  milestones: z
+    .array(
+      z.object({
+        title: z.string().min(1).max(200),
+        goal: z.string().max(2000).default(""),
+        exit_check: z.string().max(2000).default(""),
+        tasks: z.array(z.string().max(20)).max(300),
+      }),
+    )
+    .min(1)
+    .max(20),
+  /** Task key -> keys of the tasks it needs first (only keys of this release). */
+  depends_on: z.array(z.object({ key: z.string().max(20), on: z.array(z.string().max(20)).max(50) })).max(300).default([]),
+});
+
 export const CONSTRUCTION_IO = {
   implement_task: { input: ImplementInput, output: ImplementOutput },
   qa_gate: { input: GateInput, output: GateOutput },
   release_review: { input: ReleaseReviewInput, output: ReleaseReviewOutput },
   finalize_release: { input: FinalizeInput, output: FinalizeOutput },
   deploy_release: { input: DeployInput, output: DeployOutput },
+  organize_release: { input: OrganizeInput, output: OrganizeOutput },
 } as const;

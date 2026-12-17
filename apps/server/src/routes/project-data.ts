@@ -53,6 +53,20 @@ const TaskQuery = z.object({
   offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
+/** Planning board: items without a release per page, and how many releases that have not started it shows. */
+export const PLAN_POOL_PAGE = 100;
+export const PLAN_RELEASES = 20;
+const PlanQuery = z.object({
+  q: z.string().trim().max(200).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+});
+/** What a task is on the board: a request to Claude, a fix (shown as a bug) or a task of the plan. */
+const ITEM_TYPE = `CASE WHEN t.origin ? 'instruction' THEN 'instruction' WHEN t.kind = 'fix' THEN 'bug' ELSE 'task' END`;
+/** A task as a card: the issue's key and title when it came from one. */
+const ITEM_ROW = `coalesce(i.key, t.key) AS key, t.key AS task, coalesce(i.title, t.title) AS title,
+  CASE WHEN i.id IS NOT NULL THEN (CASE WHEN i.kind = 'bug' THEN 'bug' ELSE 'improvement' END) ELSE ${ITEM_TYPE} END AS type,
+  t.estimate, t.status`;
+const ITEM_ROW_POOL = ITEM_ROW.replace(", t.status", "");
 /** Gates per page in the quality tab. */
 export const GATE_PAGE = 20;
 const QualityQuery = z.object({
@@ -97,6 +111,118 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
       ).rows;
       const current = (await c.query(CURRENT_RELEASE, [projectId])).rows[0]?.seq ?? null;
       return { releases, current };
+    });
+  });
+
+  /**
+   * The planning board: the items without a release (queued issues and pool tasks,
+   * searchable, a page at a time), the release being built (a glimpse) and the
+   * releases that have not started, with their milestones and items.
+   */
+  app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/backlog/plan`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const q = PlanQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
+    const { q: text, offset = 0 } = q.data;
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      const args: unknown[] = [projectId];
+      const like = text ? `$${args.push(likeAny(text))}` : null;
+      // One list for both kinds of item, in the order they came in (keys grow with time).
+      const poolSql = `
+        SELECT i.key, NULL AS task, i.title, CASE WHEN i.kind = 'bug' THEN 'bug' ELSE 'improvement' END AS type, NULL AS estimate, i.id AS "issueId", i.created_at AS at
+          FROM issues i WHERE i.project_id = $1 AND i.status = 'open' AND i.class IN ('standard', 'intangible', 'current')
+           ${like ? `AND (i.key ILIKE ${like} OR i.title ILIKE ${like})` : ""}
+        UNION ALL
+        SELECT ${ITEM_ROW_POOL}, i.id AS "issueId", coalesce(i.created_at, now()) AS at
+          FROM tasks t LEFT JOIN issues i ON i.id = t.issue_id WHERE t.project_id = $1 AND t.milestone_id IS NULL
+           ${like ? `AND (t.key ILIKE ${like} OR t.title ILIKE ${like} OR i.key ILIKE ${like})` : ""}`;
+      const pool = (
+        await c.query(`SELECT * FROM (${poolSql}) x ORDER BY x.at, x.key LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, PLAN_POOL_PAGE, offset])
+      ).rows;
+      const poolTotal = (await c.query(`SELECT count(*)::int AS n FROM (${poolSql}) x`, args)).rows[0].n as number;
+
+      const cur = (await c.query(CURRENT_RELEASE, [projectId])).rows[0];
+      let current = null;
+      if (cur) {
+        const r = (
+          await c.query(
+            `SELECT r.seq, r.title, r.status, r.kind, count(t.id)::int AS tasks, count(t.id) FILTER (WHERE t.status IN ('done', 'skipped'))::int AS done
+               FROM releases r LEFT JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
+              WHERE r.id = $1 GROUP BY r.id`,
+            [cur.id],
+          )
+        ).rows[0];
+        if (r && !["planned", "released"].includes(r.status)) {
+          const ms = (
+            await c.query("SELECT id, seq, label, title FROM milestones WHERE release_id = $1 AND status <> 'closed' ORDER BY seq LIMIT 1", [cur.id])
+          ).rows[0];
+          const items = ms
+            ? (
+                await c.query(
+                  `SELECT ${ITEM_ROW} FROM tasks t LEFT JOIN issues i ON i.id = t.issue_id WHERE t.milestone_id = $1 ORDER BY t.priority DESC, t.seq LIMIT 8`,
+                  [ms.id],
+                )
+              ).rows
+            : [];
+          current = { ...r, milestone: ms ? { label: ms.label || `M${r.seq}.${ms.seq}`, title: ms.title, items } : null };
+        }
+      }
+
+      const planned = (
+        await c.query(
+          `SELECT id, seq, title, goal, kind, count(*) OVER ()::int AS total FROM releases
+            WHERE project_id = $1 AND status = 'planned' AND kind <> 'hotfix' ORDER BY seq LIMIT ${PLAN_RELEASES}`,
+          [projectId],
+        )
+      ).rows;
+      const ids = planned.map((r) => r.id as string);
+      const milestones = ids.length
+        ? (await c.query("SELECT id, release_id, seq, title, kind FROM milestones WHERE release_id = ANY($1::uuid[]) ORDER BY (kind = 'loose') DESC, seq", [ids])).rows
+        : [];
+      const items = milestones.length
+        ? (
+            await c.query(
+              `SELECT t.milestone_id, ${ITEM_ROW} FROM tasks t LEFT JOIN issues i ON i.id = t.issue_id
+                WHERE t.milestone_id = ANY($1::uuid[]) ORDER BY t.priority DESC, t.seq`,
+              [milestones.map((m) => m.id)],
+            )
+          ).rows
+        : [];
+      const organizing = new Set(
+        ids.length
+          ? (
+              await c.query(
+                `SELECT stage_meta->>'releaseId' AS id FROM steps WHERE project_id = $1 AND stage = 'organize_release'
+                    AND state IN ('queued','dispatched','waiting') AND stage_meta->>'releaseId' = ANY($2)`,
+                [projectId, ids],
+              )
+            ).rows.map((r) => r.id as string)
+          : [],
+      );
+      const releases = planned.map((r) => ({
+        seq: r.seq,
+        title: r.title,
+        goal: r.goal,
+        kind: r.kind,
+        organizing: organizing.has(r.id),
+        milestones: milestones
+          .filter((m) => m.release_id === r.id)
+          .map((m) => ({
+            seq: m.seq,
+            title: m.title,
+            loose: m.kind === "loose",
+            items: items.filter((t) => t.milestone_id === m.id).map(({ milestone_id: _, ...t }) => t),
+          })),
+      }));
+      const engine = (await c.query("SELECT engine FROM projects WHERE id = $1", [projectId])).rows[0]?.engine as string;
+      return {
+        pool: { items: pool.map(({ at: _, ...x }) => x), total: poolTotal, offset, limit: PLAN_POOL_PAGE },
+        current,
+        releases,
+        releasesTotal: planned[0]?.total ?? 0,
+        canStart: engine === "done" && releases.length > 0,
+      };
     });
   });
 
@@ -222,9 +348,9 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
       const items = (
         await c.query(
           `SELECT ${TASK_ROW}
-             FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+             FROM tasks t LEFT JOIN milestones m ON m.id = t.milestone_id LEFT JOIN releases r ON r.id = m.release_id
             WHERE ${filtered}
-            ORDER BY r.seq, m.seq, t.priority DESC, t.seq LIMIT $${fargs.length + 1} OFFSET $${fargs.length + 2}`,
+            ORDER BY r.seq NULLS LAST, m.seq, t.priority DESC, t.seq LIMIT $${fargs.length + 1} OFFSET $${fargs.length + 2}`,
           [...fargs, limit, offset],
         )
       ).rows;

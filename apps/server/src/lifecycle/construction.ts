@@ -9,15 +9,16 @@
  * Everything here runs inside the engine's transaction, with the project row
  * locked; nothing is kept in memory.
  */
-import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, ReleaseReviewOutput, type Finding } from "@auto-pilot/protocol";
+import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, OrganizeOutput, ReleaseReviewOutput, type Finding } from "@auto-pilot/protocol";
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { autonomyPolicy } from "./autonomy.js";
 import { MAX_REVIEW_ROUNDS } from "./flow.js";
+import { applyOrganize, organizeInput } from "./planning.js";
 import { CUTOFFS, DIMENSION_MIN, scoreReview, type Preset } from "./scoring.js";
 
-export const CONSTRUCTION_STAGES = ["implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
+export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 export const MAX_FIX_ROUNDS = MAX_REVIEW_ROUNDS;
 
 export interface ConstructionProject {
@@ -74,17 +75,37 @@ export class Construction {
       await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [p.id]);
       const any = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 LIMIT 1", [p.id])).rowCount;
       const head = any ? "Todas as releases foram entregues." : "Pronto para issues e hotfixes.";
-      await this.host.setEngine(c, p.id, "done", queued.length ? `${head} ${queued.length} issue(s) na fila: abra uma release de manutenção.` : head);
+      await this.host.setEngine(c, p.id, "done", queued.length ? `${head} ${queued.length} item(ns) sem release: arraste para uma release no Backlog.` : head);
       await audit(c, p.id, "lifecycle.construction_done", { target: p.id });
       return { dispatch: [], stop: true };
     }
     const branch = releaseBranch(release.seq);
 
     switch (release.status) {
-      case "planned":
+      case "planned": {
+        // Items a person dropped in the release: Claude groups them into milestones first.
+        const loose = (await c.query("SELECT 1 FROM milestones WHERE release_id = $1 AND kind = 'loose' LIMIT 1", [release.id])).rowCount;
+        if (loose) {
+          if (await this.hasRunning(c, p.id, "organize_release", "releaseId", release.id)) return { dispatch: [], stop: true };
+          const input = await organizeInput(c, p.id, release.id, p.language, await this.host.sources(c, p.id));
+          if (input) {
+            const id = await this.host.createStep(c, p.id, "organize_release", "organize_release", input, { releaseId: release.id });
+            if (id) await this.host.setEngine(c, p.id, "running", `R${release.seq}: organizando os itens em marcos`);
+            return this.started(id);
+          }
+        }
+        // A release emptied on the board is not built.
+        await c.query("DELETE FROM milestones m WHERE m.release_id = $1 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.milestone_id = m.id)", [release.id]);
+        if (!(await c.query("SELECT 1 FROM milestones WHERE release_id = $1 LIMIT 1", [release.id])).rowCount) {
+          await c.query("UPDATE issues SET release_id = NULL WHERE release_id = $1", [release.id]);
+          await c.query("DELETE FROM releases WHERE id = $1", [release.id]);
+          await audit(c, p.id, "release.dropped_empty", { target: release.id, detail: { seq: release.seq } });
+          return { dispatch: [], stop: false };
+        }
         await c.query("UPDATE releases SET status = 'building', started_at = now() WHERE id = $1", [release.id]);
         await audit(c, p.id, "release.started", { target: release.id, detail: { seq: release.seq } });
         return { dispatch: [], stop: false };
+      }
       case "awaiting_approval":
         await this.host.setEngine(c, p.id, "waiting", `Aguardando aprovação da release R${release.seq}`);
         return { dispatch: [], stop: true };
@@ -204,6 +225,12 @@ export class Construction {
     const ok = s.state === "succeeded";
     const err = s.error ?? (s.state === "cancelled" ? "passo cancelado" : "passo falhou");
     switch (s.stage) {
+      case "organize_release": {
+        // Without Claude's grouping the loose items become one milestone: the release is never held up.
+        const o = ok ? OrganizeOutput.safeParse(s.output) : null;
+        await applyOrganize(c, p.id, s.stage_meta.releaseId!, o?.success ? o.data : null);
+        return true;
+      }
       case "implement": {
         if (!ok) {
           await c.query("UPDATE tasks SET status = 'blocked', blocked_reason = $2 WHERE id = $1", [s.stage_meta.taskId, err.slice(0, 500)]);
@@ -706,7 +733,7 @@ export class Construction {
     };
   }
 
-  private async hasRunning(c: Client, projectId: string, stage: string, metaKey: string, id: string) {
+  async hasRunning(c: Client, projectId: string, stage: string, metaKey: string, id: string) {
     return !!(
       await c.query(
         "SELECT 1 FROM steps WHERE project_id = $1 AND stage = $2 AND stage_meta->>$3 = $4 AND state IN ('queued','dispatched','waiting') LIMIT 1",
@@ -728,7 +755,9 @@ export class Construction {
         ? (await c.query("SELECT status FROM tasks WHERE id = $1", [id])).rows[0]?.status === "doing"
         : s.stage === "qa_gate"
           ? (await c.query("SELECT status FROM milestones WHERE id = $1", [id])).rows[0]?.status === "qa"
-          : ["reviewing", "finalizing", "deploying"].includes((await c.query("SELECT status FROM releases WHERE id = $1", [id])).rows[0]?.status);
+          : s.stage === "organize_release"
+            ? (await c.query("SELECT status FROM releases WHERE id = $1", [id])).rows[0]?.status === "planned"
+            : ["reviewing", "finalizing", "deploying"].includes((await c.query("SELECT status FROM releases WHERE id = $1", [id])).rows[0]?.status);
     return status;
   }
 
