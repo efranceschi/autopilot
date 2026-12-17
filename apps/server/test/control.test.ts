@@ -111,6 +111,25 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     expect(h.releases[0]).toMatchObject({ kind: "hotfix", status: "awaiting_approval" });
   });
 
+  it("pauses a project: nothing new starts until it is resumed; quality preset changes in settings", async () => {
+    const { base } = await project("pausa");
+    expect((await dev.post(`${base}/lifecycle/pause`, {})).status).toBe(403);
+    expect((await owner.post(`${base}/lifecycle/pause`, {})).status).toBe(200);
+    expect((await owner.post(`${base}/lifecycle/start`, { mode: "operate", presence: "supervised" })).status).toBe(201);
+    await new Promise((r) => setTimeout(r, 1500));
+    let l = await projectView(owner, base);
+    expect(l.project.settings.paused).toBeTruthy();
+    expect(l.project.engine).not.toBe("done");
+    expect((await owner.post(`${base}/lifecycle/unpause`)).status).toBe(200);
+    l = await until(async () => {
+      const x = await projectView(owner, base);
+      return x.project.engine === "done" && x;
+    }, 15000);
+    expect(l.project.settings.paused).toBeUndefined();
+    expect((await owner.patch(`${base}/settings`, { preset: "premium" })).status).toBe(200);
+    expect((await projectView(owner, base)).project.quality_preset).toBe("premium");
+  });
+
   it("lets a developer steer blocked tasks, and on call unblock the project", async () => {
     const { id, base } = await project("steer");
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended" })).status).toBe(201);

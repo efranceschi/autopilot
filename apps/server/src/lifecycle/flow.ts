@@ -14,7 +14,7 @@ export type Stage =
 
 export const STAGES: readonly Stage[] = [
   { key: "interview", phase: "conception", kind: "produce", doc: "brief", sources: [], label: "Entrevista" },
-  { key: "prd", phase: "conception", kind: "produce", doc: "prd", sources: ["brief"], label: "PRD" },
+  { key: "prd", phase: "conception", kind: "produce", doc: "prd", sources: ["brief"], label: "Requisitos" },
   {
     key: "prd_review",
     phase: "conception",
@@ -23,9 +23,9 @@ export const STAGES: readonly Stage[] = [
     docs: ["prd"],
     sources: ["brief"],
     dimensions: ["spec", "clarity", "testability", "scope", "consistency"],
-    label: "Revisão do PRD",
+    label: "Revisão dos requisitos",
   },
-  { key: "prd_checkpoint", phase: "conception", kind: "checkpoint", doc: "prd", reopen: ["prd", "prd_review"], label: "Confirmar PRD" },
+  { key: "prd_checkpoint", phase: "conception", kind: "checkpoint", doc: "prd", reopen: ["prd", "prd_review"], label: "Confirmar requisitos" },
   { key: "architecture", phase: "conception", kind: "produce", doc: "architecture", sources: ["brief", "prd"], label: "Arquitetura" },
   { key: "ux", phase: "conception", kind: "produce", doc: "ux", sources: ["prd", "architecture"], uiOnly: true, label: "UX" },
   { key: "ui", phase: "conception", kind: "produce", doc: "ui", sources: ["prd", "ux"], uiOnly: true, label: "UI" },

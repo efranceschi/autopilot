@@ -889,6 +889,10 @@ export class Relay {
     r: { status: FinalState; output?: unknown; error?: string; usage?: unknown; traffic?: unknown },
   ) {
     const step = await this.write(projectId, stepId, async (c) => {
+      // Lock order: the project before the stage's cost row. The usage below updates step_costs (a trigger) and the
+      // audit row then needs the project (its foreign key); the engine holds the project and adds steps (the same
+      // cost row). Taking the project first here keeps parallel tasks from deadlocking each other.
+      await c.query("SELECT 1 FROM projects WHERE id = $1 FOR KEY SHARE", [projectId]);
       await closeOpenAsks(c, stepId);
       await c.query("UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, traffic = $6, finished_at = now() WHERE id = $1", [
         stepId,

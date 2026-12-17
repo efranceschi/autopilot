@@ -87,12 +87,12 @@ export const CHECKPOINT_OPTIONS = {
   ],
   rounds_exhausted: [
     { id: "accept", label: "Aceitar como está" },
-    { id: "another_round", label: "Mais uma rodada" },
+    { id: "another_round", label: "Tentar mais uma vez" },
     { id: "stop", label: "Parar" },
   ],
   release: [
-    { id: "approve", label: "Aprovar a release" },
-    { id: "reject", label: "Rejeitar com mudanças" },
+    { id: "approve", label: "Aprovar" },
+    { id: "reject", label: "Pedir mudanças" },
   ],
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
@@ -180,7 +180,7 @@ export class Engine {
       const paused = { by: userId, at: new Date().toISOString(), now };
       await c.query("UPDATE projects SET settings = jsonb_set(settings, '{paused}', $2::jsonb) WHERE id = $1", [projectId, JSON.stringify(paused)]);
       await audit(c, projectId, "lifecycle.paused", { userId, target: projectId, detail: { now } });
-      return (await c.query("SELECT id FROM steps WHERE project_id = $1 AND state IN ('queued','dispatched','running')", [projectId])).rows.map((r) => r.id as string);
+      return (await c.query("SELECT id FROM steps WHERE project_id = $1 AND state IN ('queued', 'dispatched', 'waiting')", [projectId])).rows.map((r) => r.id as string);
     });
   }
 
@@ -782,7 +782,7 @@ export class Engine {
           return;
         }
         await setStage(c, projectId, stage.key, { status: "waiting", round, data: { ...row.data, revise, findings } });
-        const text = `${stage.label}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${result.reasons.join("\n")}`;
+        const text = `${stage.label}: não passou em ${round} ${round === 1 ? "tentativa" : "tentativas"}. Nota ${result.overall} de ${result.cutoff} necessários.\n\n${result.reasons.join("\n")}`;
         if (autonomyPolicy(p.autonomy).documents) {
           const critical = findings.some((f) => f.severity === "critical");
           const decision = critical ? "stop" : "accept";

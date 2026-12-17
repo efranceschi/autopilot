@@ -130,6 +130,15 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
           [projectId],
         )
       ).rows[0];
+      // Quality shows in the menu only while a milestone's latest tests did not pass.
+      counts.failedGates = (
+        await c.query(
+          `SELECT count(*)::int AS n FROM milestones m
+            WHERE m.project_id = $1 AND m.status <> 'closed'
+              AND (SELECT g.passed FROM gates g WHERE g.milestone_id = m.id ORDER BY g.round DESC LIMIT 1) = false`,
+          [projectId],
+        )
+      ).rows[0].n;
       // Cost and time per stage, from what the machines reported.
       const costs = (
         await c.query(
@@ -310,6 +319,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
         // How much the project decides by itself (1 to 4); presence is the older two-way form.
         autonomy: z.number().int().min(AUTONOMY_MIN).max(AUTONOMY_MAX).optional(),
         presence: z.enum(["supervised", "unattended"]).optional(),
+        // How demanding the reviews and tests are.
+        preset: z.enum(["prototype", "standard", "premium"]).optional(),
         // On call: developers may also authorize risky commands and unblock the project.
         oncall: z.boolean().optional(),
         // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
@@ -320,10 +331,11 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const { presence, autonomy, ...rest } = body.data;
+    const { presence, autonomy, preset, ...rest } = body.data;
     const level = autonomy ?? (presence ? autonomyFromPresence(presence) : undefined);
     const settings = await db.tx(req.params.projectId, async (c) => {
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
+      if (preset) await c.query("UPDATE projects SET quality_preset = $2 WHERE id = $1", [req.params.projectId, preset]);
       const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
         req.params.projectId,
         JSON.stringify(rest),
