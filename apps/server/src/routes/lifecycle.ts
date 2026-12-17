@@ -2,7 +2,7 @@ import { AllowRule } from "../allow-rules.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { z } from "zod";
-import { DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
+import { DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
@@ -158,9 +158,22 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
           [projectId],
         )
       ).rows;
+      // The last time a person asked for the diagrams: still running, or how it ended.
+      const diagramsStep =
+        (await c.query("SELECT id, state FROM steps WHERE project_id = $1 AND stage = 'draw_diagrams' ORDER BY created_at DESC LIMIT 1", [projectId])).rows[0] ?? null;
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, maxParallel: serverSettings.maxParallel };
+      return { project: p, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, maxParallel: serverSettings.maxParallel };
     });
+  });
+
+  /** Claude draws the diagrams again (or for the first time): every kind, or the ones asked for. */
+  app.post<{ Params: { projectId: string }; Body: { kinds?: unknown } }>(`${P}/diagrams/draw`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const kinds = z.array(DiagramKind).min(1).max(3).optional().safeParse(req.body?.kinds);
+    if (!kinds.success) return reply.code(400).send({ error: "tipo de diagrama inválido" });
+    const list = kinds.data ? [...new Set(kinds.data)] : [...DIAGRAM_KINDS];
+    if (!(await run(reply, () => engine.drawDiagrams(req.params.projectId, req.user!.id, list)))) return;
+    return reply.code(202).send({ ok: true });
   });
 
   /** A diagram as a draw.io file: shown by the page's viewer, or downloaded (?download=1). */

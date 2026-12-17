@@ -1800,7 +1800,7 @@ function engineBadge(engine) {
   return badge(key, ENGINE[engine] || engine);
 }
 
-const CONSTRUCTION_STAGE = { organize_release: "Organização das releases", implement: "Implementação", qa_gate: "Testes de cada etapa", release_review: "Revisão da release", finalize_release: "Publicação", deploy_release: "Deploy", avulso: "Passos avulsos" };
+const CONSTRUCTION_STAGE = { organize_release: "Organização das releases", implement: "Implementação", qa_gate: "Testes de cada etapa", release_review: "Revisão da release", finalize_release: "Publicação", deploy_release: "Deploy", draw_diagrams: "Diagramas", avulso: "Passos avulsos" };
 /** A stage's name for people (never its key). */
 function stageName(l, key) {
   if (!key) return "–";
@@ -2955,8 +2955,32 @@ function tabDocs(l) {
 }
 function tabDiagrams(l) {
   const pid = state.project.id, diagrams = l.diagrams || [];
-  if (!diagrams.length) return card({}, empty("diagram", "Nenhum diagrama ainda", "Os diagramas aparecem aqui junto com a arquitetura do projeto."));
-  return pickList("diagrams", diagrams.map((d) => ({ key: d.kind, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d })), "Diagramas do projeto", (x) => diagramView(pid, x.diagram));
+  const run = l.diagramsStep, running = !!(run && ["queued", "dispatched", "waiting"].includes(run.state));
+  const failed = !!(run && (run.state === "failed" || run.state === "timed_out"));
+  const exec = run ? execButton({ title: "Geração dos diagramas", query: { stage: "draw_diagrams" } }) : null;
+  if (!diagrams.length) {
+    const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: "O Claude está gerando os diagramas." }), exec)
+      : canManage() ? h("div", { class: "row" }, drawDiagramsButton(pid, { label: "Gerar diagramas" }), failed ? h("span", { class: "small text-danger", text: "A última tentativa falhou." }) : null, failed ? exec : null)
+      : null;
+    return card({}, empty("diagram", "Nenhum diagrama ainda", "O Claude desenha o sistema, os dados e a implantação a partir do código e dos documentos.", action));
+  }
+  const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: "O Claude está gerando os diagramas", "aria-label": "Gerando os diagramas" }), exec)
+    : canManage() ? h("span", { class: "row", style: "gap:0" }, failed ? h("span", { class: "chip chip-fail", title: "A última geração falhou", text: "Falhou" }) : null, failed ? exec : null, drawDiagramsButton(pid))
+    : null;
+  return pickList("diagrams", diagrams.map((d) => ({ key: d.kind, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d })), "Diagramas do projeto",
+    (x) => diagramView(pid, x.diagram, tools));
+}
+/** Asks Claude for the diagrams: all of them (the first choice) or one kind. Without a label, an icon button. */
+function drawDiagramsButton(pid, { label } = {}) {
+  const b = btn(label || "", async () => {
+    const kind = await choiceDialog({ title: "Quais diagramas gerar?", options: [
+      { id: "all", ic: "layers", label: "Todos" },
+      ...Object.entries(DIAGRAM_KINDS).map(([id, name]) => ({ id, ic: "diagram", label: name })),
+    ] });
+    if (!kind) return;
+    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, kind === "all" ? {} : { kinds: [kind] }); await refreshLifecycle(); }, "O Claude está gerando os diagramas.");
+  }, label ? { variant: "primary", ic: "sparkle" } : { variant: "ghost", size: "sm", ic: "refresh", title: "Gerar de novo", ariaLabel: "Gerar os diagramas de novo" });
+  return b;
 }
 /** One document, rendered; kept between live re-renders while it is the same version (an edit in progress survives). */
 function docView(pid, a) {
@@ -2985,11 +3009,12 @@ function docView(pid, a) {
   return box;
 }
 /** One diagram in the draw.io viewer, with enlarge and download. */
-function diagramView(pid, d) {
+function diagramView(pid, d, tools) {
   const key = `${pid}:${d.kind}:${d.version}`;
-  if (state.diagramBox && state.diagramBox.dataset.key === key) return state.diagramBox;
+  if (state.diagramBox && state.diagramBox.dataset.key === key) { state.diagramBox.querySelector(".diagram-tools").replaceChildren(...(tools ? [tools] : [])); return state.diagramBox; }
   const box = h("section", { class: "file-view", "data-key": key, "aria-label": d.title },
     h("div", { class: "file-head" }, h("strong", { class: "grow", text: DIAGRAM_KINDS[d.kind] || d.title }),
+      h("span", { class: "diagram-tools row", style: "gap:0" }, tools || null),
       btn("", () => diagramDialog(pid, d), { variant: "ghost", size: "sm", ic: "maximize", title: "Ampliar", ariaLabel: "Ampliar o diagrama" }),
       iconLink(diagramUrl(pid, d, true), "download", "Baixar arquivo .drawio")),
     drawioView(pid, d, { height: "calc(100vh - 260px)" }));
@@ -3498,7 +3523,7 @@ const isActive = (s) => ACTIVE.has(s.state);
 /** Waiting to start: its machine is away, or this server has no free place yet. */
 const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line));
 const STUCK_MS = 5 * 60 * 1000;
-const STEP_TYPE = { echo: "Teste de conexão", write_prd: "Escrever requisitos", interview: "Entrevista", write_artifact: "Escrever documento", review_artifact: "Revisar documento", write_plan: "Escrever plano", implement_task: "Implementar tarefa", qa_gate: "Testes do marco", release_review: "Revisão da release", finalize_release: "Publicar release", deploy_release: "Deploy", organize_release: "Organizar release" };
+const STEP_TYPE = { echo: "Teste de conexão", write_prd: "Escrever requisitos", interview: "Entrevista", write_artifact: "Escrever documento", review_artifact: "Revisar documento", write_plan: "Escrever plano", implement_task: "Implementar tarefa", qa_gate: "Testes do marco", release_review: "Revisão da release", finalize_release: "Publicar release", deploy_release: "Deploy", organize_release: "Organizar release", draw_diagrams: "Gerar diagramas" };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};
