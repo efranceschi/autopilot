@@ -2920,7 +2920,7 @@ function stagesDialog(l) {
   d.showModal();
 }
 // ── Diagrams of the system (draw.io) ──
-const DIAGRAM_KINDS = { architecture: "Sistema", data: "Dados", deploy: "Implantação" };
+const DIAGRAM_KINDS = { architecture: "Sistema", flow: "Fluxo do usuário", data: "Dados", states: "Estados", deploy: "Implantação" };
 const diagramUrl = (pid, d, download) => `/api/projects/${pid}/diagrams/${d.kind}?v=${d.version}${download ? "&download=1" : ""}`;
 /** A diagram in draw.io's own viewer (zoom, pan, fit; never editable here), in a frame so its code stays apart from the page's. */
 function drawioView(pid, d, { height } = {}) {
@@ -2962,7 +2962,7 @@ function tabDiagrams(l) {
     const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: "O Claude está gerando os diagramas." }), exec)
       : canManage() ? h("div", { class: "row" }, drawDiagramsButton(pid, { label: "Gerar diagramas" }), failed ? h("span", { class: "small text-danger", text: "A última tentativa falhou." }) : null, failed ? exec : null)
       : null;
-    return card({}, empty("diagram", "Nenhum diagrama ainda", "O Claude desenha o sistema, os dados e a implantação a partir do código e dos documentos.", action));
+    return card({}, empty("diagram", "Nenhum diagrama ainda", "O Claude desenha o sistema a partir do código e dos documentos.", action));
   }
   const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: "O Claude está gerando os diagramas", "aria-label": "Gerando os diagramas" }), exec)
     : canManage() ? h("span", { class: "row", style: "gap:0" }, failed ? h("span", { class: "chip chip-fail", title: "A última geração falhou", text: "Falhou" }) : null, failed ? exec : null, drawDiagramsButton(pid))

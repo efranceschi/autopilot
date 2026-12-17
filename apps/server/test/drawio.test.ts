@@ -59,4 +59,23 @@ describe("draw.io diagrams", () => {
     expect(x).toContain("PK id &amp;lt;uuid&amp;gt;");
     expect(x).not.toMatch(/<b>T/);
   });
+
+  it("draws a user's flow and a lifecycle: screens, decisions, states and transitions in their own shapes", () => {
+    const flow = DiagramModel.parse({
+      kind: "flow", title: "Loja — fluxo de compra", subtitle: "como planejado",
+      layers: [
+        { id: "start", label: "Entrar", nodes: [{ id: "in", label: "Início", kind: "terminal" }, { id: "home", label: "Vitrine", kind: "screen" }] },
+        { id: "buy", label: "Comprar", nodes: [{ id: "paid", label: "Pagou?", kind: "decision" }, { id: "mail", label: "Envia o recibo", kind: "action" }] },
+        { id: "life", label: "Pedido", nodes: [{ id: "new", label: "Novo", kind: "state" }] },
+      ],
+      edges: [{ from: "in", to: "home", style: "transition" }, { from: "home", to: "paid", label: "clica em Comprar", style: "transition" }, { from: "paid", to: "mail", label: "sim", style: "transition" }, { from: "mail", to: "new", style: "transition" }],
+    });
+    const x = toDrawio(flow);
+    expect(x).toMatch(/<diagram id="flow"/);
+    expect(x).toMatch(/id="paid" value="[^"]*" style="rhombus;/);
+    expect(x).toMatch(/id="in" value="[^"]*" style="ellipse;/);
+    expect(x).toMatch(/id="new" value="[^"]*" style="rounded=1;arcSize=40;/);
+    for (const word of ["Tela", "Decisão", "Ação do sistema", "Estado", "Início / fim", "Transição"]) expect(x).toContain(`value="${word}"`);
+  });
 });
+

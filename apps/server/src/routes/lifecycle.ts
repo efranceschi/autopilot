@@ -154,7 +154,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       const diagrams = (
         await c.query(
           `SELECT kind, version, title, basis, updated_at AS "updatedAt" FROM diagrams WHERE project_id = $1
-            ORDER BY array_position(ARRAY['architecture','data','deploy'], kind)`,
+            ORDER BY array_position(ARRAY['architecture','flow','data','states','deploy'], kind)`,
           [projectId],
         )
       ).rows;

@@ -49,13 +49,14 @@ const Common = {
  * author of the architecture (or of the study of existing code) also writes what
  * the system is made of; the server draws it, always the same way, as a draw.io
  * file. architecture: users, clients, services, stores and outside
- * services; data: entities and relationships; deploy: where it runs.
+ * services; data: entities and relationships; deploy: where it runs; flow: the
+ * user's main journey (screens, decisions); states: the lifecycle of the entities that have one.
  */
-export const DIAGRAM_KINDS = ["architecture", "data", "deploy"] as const;
+export const DIAGRAM_KINDS = ["architecture", "data", "deploy", "flow", "states"] as const;
 export const DiagramKind = z.enum(DIAGRAM_KINDS);
 export type DiagramKind = z.infer<typeof DiagramKind>;
-export const NODE_KINDS = ["actor", "client", "service", "worker", "database", "storage", "queue", "cache", "external", "network", "component", "entity"] as const;
-export const EDGE_STYLES = ["sync", "async", "data", "relation"] as const;
+export const NODE_KINDS = ["actor", "client", "service", "worker", "database", "storage", "queue", "cache", "external", "network", "component", "entity", "screen", "action", "decision", "state", "terminal"] as const;
+export const EDGE_STYLES = ["sync", "async", "data", "relation", "transition"] as const;
 
 const DiagramId = z.string().min(1).max(41);
 export const DiagramNode = z.object({
@@ -84,8 +85,11 @@ export const DiagramModel = z.object({
 });
 export type DiagramModel = z.infer<typeof DiagramModel>;
 
+/** Which document draws which diagrams (the study of existing code draws them all). */
+export const DIAGRAMS_OF: Partial<Record<DocKind, readonly DiagramKind[]>> = { architecture: ["architecture", "data", "states", "deploy"], ux: ["flow"] };
+
 /** Up to one model per kind; only the architecture and the study of existing code carry them. */
-const Diagrams = { diagrams: z.array(DiagramModel).max(3).optional() };
+const Diagrams = { diagrams: z.array(DiagramModel).max(DIAGRAM_KINDS.length).optional() };
 
 /**
  * draw_diagrams: a person asks for the diagrams again (or for the first time, when
@@ -94,13 +98,13 @@ const Diagrams = { diagrams: z.array(DiagramModel).max(3).optional() };
  */
 export const DrawDiagramsInput = z.object({
   ...Common,
-  kinds: z.array(DiagramKind).min(1).max(3),
+  kinds: z.array(DiagramKind).min(1).max(DIAGRAM_KINDS.length),
   /** The folder has code: draw what is built; otherwise what the documents plan. */
   existing: z.boolean().default(false),
   sources: z.array(SourceDoc).max(10).default([]),
 });
 export const DrawDiagramsOutput = z.object({
-  diagrams: z.array(DiagramModel).max(3).default([]),
+  diagrams: z.array(DiagramModel).max(DIAGRAM_KINDS.length).default([]),
   /** Set by the executor (never by Claude): whether it drew the code as built or the plan. */
   basis: z.enum(["planned", "built"]).default("planned"),
 });
@@ -144,7 +148,7 @@ export const WriteArtifactOutput = z.object({
   summary: z.string().max(4000).default(""),
   /** PRD only: whether the product has a user interface (decides if UX/UI run). */
   has_ui: z.boolean().optional(),
-  /** Architecture only: the diagrams of the system it describes. */
+  /** Architecture and UX only (DIAGRAMS_OF): the diagrams of the system they describe. */
   ...Diagrams,
 });
 
