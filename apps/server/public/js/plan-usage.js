@@ -51,12 +51,18 @@ function drawPlan() {
   const btn = $("planBtn");
   const pct = peak ? Math.round(peak.p) : null;
   $("planPct").textContent = pct === null ? "–" : `${pct}%`;
-  $("planRing").setAttribute("stroke-dasharray", `${pct ?? 0} 100`);
+  // Outer ring: the 5-hour session; inner ring: the week. Both start at the top.
+  const one = orgs.length === 1 ? orgs[0].usage : null;
+  const win = (k) => (one ? one[k] : orgs.reduce((best, o) => (o.usage && o.usage[k] && (!best || o.usage[k].utilization > best.utilization) ? o.usage[k] : best), null));
+  for (const [id, k] of [["planRing", "fiveHour"], ["planRingWeek", "sevenDay"]]) {
+    const w = win(k);
+    const ring = $(id);
+    ring.setAttribute("stroke-dasharray", `${w ? Math.round(w.utilization) : 0} 100`);
+    ring.dataset.tone = w && Math.round(w.utilization) > 0 ? planTone(w.utilization, w.utilization >= 100) : "none";
+  }
   btn.dataset.tone = peak ? planTone(peak.p, peak.limited) : "none";
   const parts = [];
-  if (orgs.length === 1 && orgs[0].usage) {
-    for (const [k, label] of PLAN_WINDOWS) if (orgs[0].usage[k]) parts.push(`${label.toLowerCase()} ${Math.round(orgs[0].usage[k].utilization)}%`);
-  }
+  for (const [k, label] of PLAN_WINDOWS) if (win(k)) parts.push(`${label.toLowerCase()} ${Math.round(win(k).utilization)}%`);
   const label = peak && peak.limited ? "Plano Claude no limite" : parts.length ? `Plano Claude: ${parts.join(", ")}` : pct === null ? "Uso do plano Claude" : `Plano Claude: ${pct}% usado`;
   btn.title = label; btn.setAttribute("aria-label", label);
 }
