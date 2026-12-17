@@ -240,6 +240,12 @@ export async function buildServer(opts: ServerOptions) {
   const updater = opts.updates
     ? new Updater({
         ...opts.updates,
+        drain: {
+          running: () => relay.runningCount,
+          hold: () => relay.hold(),
+          release: () => relay.release(),
+          idle: (signal) => relay.whenIdle(signal),
+        },
         // Closes the listener and the machines' connections first, so the new process can take the port.
         restart: async () => {
           await app.close();

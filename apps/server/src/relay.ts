@@ -237,6 +237,47 @@ export class Relay {
   }
 
   private closed = false;
+  /** While the server waits to restart for an update, no new step starts; the ones already started finish. */
+  private holding = false;
+  private readonly idleWaiters = new Set<() => void>();
+
+  /** Steps among the running ones that wait for a person's answer (they may take long). */
+  get waitingOnPeople() {
+    let n = 0;
+    for (const r of this.running.values()) if (r.asks.size > 0) n++;
+    return n;
+  }
+
+  /** Stops starting new steps: they stay queued and start once released (or on the next server). */
+  hold() {
+    this.holding = true;
+  }
+
+  /** Starts again the steps queued while held. */
+  async release() {
+    if (!this.holding) return;
+    this.holding = false;
+    for (const machineId of this.live.keys()) await this.flushQueue(machineId).catch(() => {});
+  }
+
+  /** Resolves once no step runs here; rejects if the signal aborts first. */
+  whenIdle(signal?: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      if (this.running.size === 0) return resolve();
+      const done = () => {
+        this.idleWaiters.delete(done);
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        this.idleWaiters.delete(done);
+        reject(signal!.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.idleWaiters.add(done);
+    });
+  }
 
   close() {
     this.closed = true;
@@ -568,6 +609,7 @@ export class Relay {
 
   /** Starts a queued step if its machine is online. The step runs on the server. */
   async dispatch(projectId: string, stepId: string) {
+    if (this.holding) return false;
     const step = await this.db.tx(projectId, async (c) => {
       const s = await loadStep(c, stepId);
       if (!s || s.state !== "queued" || !this.live.has(s.machineId) || this.running.has(stepId)) return null;
@@ -735,9 +777,17 @@ export class Relay {
     // Background commands do not outlive their step.
     for (const jobId of r.jobs) void this.call(s.machineId, s.stepId, "job_kill", { jobId }).catch(() => {});
     await writes;
-    this.running.delete(s.stepId);
-    if (this.closed) return; // shutting down: the step is failed at the next start
-    await this.recordResult(projectId, s.machineId, s.stepId, { ...result, traffic: r.traffic.empty ? undefined : r.traffic.summary() });
+    if (this.closed) {
+      this.running.delete(s.stepId);
+      return; // shutting down: the step is failed at the next start
+    }
+    try {
+      await this.recordResult(projectId, s.machineId, s.stepId, { ...result, traffic: r.traffic.empty ? undefined : r.traffic.summary() });
+    } finally {
+      // Gone from the running ones only once its result is stored, so a restart waiting for it loses nothing.
+      this.running.delete(s.stepId);
+      if (this.running.size === 0) for (const w of [...this.idleWaiters]) w();
+    }
   }
 
   /** Writes inside the step's project, only while the step is unfinished; then tells the pages. */

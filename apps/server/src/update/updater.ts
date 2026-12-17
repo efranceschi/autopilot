@@ -45,6 +45,19 @@ export interface UpdaterOptions {
   restart: () => Promise<void> | void;
   /** Off when AUTOPILOT_UPDATES=off: the page shows the version but cannot update. */
   enabled?: boolean;
+  /** The steps running here: a graceful update waits for them before it changes anything. */
+  drain?: Drain;
+}
+
+/** What the updater needs from the steps running on this server. */
+export interface Drain {
+  /** Steps running now. */
+  running(): number;
+  /** Starts no new step until released. */
+  hold(): void;
+  release(): void | Promise<void>;
+  /** Resolves once no step runs; rejects when the signal aborts. */
+  idle(signal: AbortSignal): Promise<void>;
 }
 
 export interface Commit {
@@ -54,7 +67,8 @@ export interface Commit {
   date: string;
 }
 
-export type Phase = "idle" | "checking" | "updating" | "restarting" | "failed";
+/** "waiting": a graceful update waits for the running steps to finish before it changes anything. */
+export type Phase = "idle" | "checking" | "waiting" | "updating" | "restarting" | "failed";
 
 export interface UpdateCheck {
   at: string;
@@ -80,6 +94,8 @@ export class Updater {
   private startedAt: string | null = null;
   private lastCheck: UpdateCheck | null = null;
   private readonly install: string[];
+  /** Ends the wait of a graceful update: "force" restarts now, "cancel" gives up. */
+  private wait: AbortController | null = null;
 
   constructor(private readonly o: UpdaterOptions) {
     this.install = o.install ?? installCommand();
@@ -97,7 +113,7 @@ export class Updater {
     return readResult(this.o.stateDir) as UpdateResult | null;
   }
   get busy() {
-    return this.phase === "checking" || this.phase === "updating" || this.phase === "restarting";
+    return this.phase === "checking" || this.phase === "waiting" || this.phase === "updating" || this.phase === "restarting";
   }
 
   private git(...args: string[]) {
@@ -205,9 +221,10 @@ export class Updater {
   /**
    * Validates that the update can apply, then runs it in the background and
    * returns at once; the page follows it through status(). Only a
-   * fast-forward of a clean checkout is applied.
+   * fast-forward of a clean checkout is applied. Unless forced, it first
+   * waits for the running steps to finish, starting no new one meanwhile.
    */
-  async start(by?: string): Promise<{ from: string; to: string; commits: number }> {
+  async start(by?: string, opts: { force?: boolean } = {}): Promise<{ from: string; to: string; commits: number; waiting: number }> {
     if (!this.enabled) throw new UpdateError("as atualizações pela interface estão desligadas neste servidor (AUTOPILOT_UPDATES=off)", "disabled");
     if (this.busy) throw new UpdateError("já há uma atualização em andamento", "busy");
     this.phase = "checking";
@@ -227,9 +244,50 @@ export class Updater {
       this.phase = "idle";
       throw e instanceof UpdateError ? e : new UpdateError(`não foi possível buscar a versão nova: ${gitMessage(e)}`, "git");
     }
+    const drain = this.o.drain;
+    // No new step starts from here on: they would be cut by the restart.
+    drain?.hold();
+    const waiting = opts.force ? 0 : drain?.running() ?? 0;
+    if (waiting > 0) {
+      this.phase = "waiting";
+      this.say(`esperando ${waiting} passo(s) em andamento terminarem; nenhum passo novo começa`);
+      void this.waitThenApply(from, check.target, by);
+    } else {
+      if (opts.force && drain?.running()) this.say(`forçado: ${drain.running()} passo(s) em andamento serão interrompidos`);
+      this.phase = "updating";
+      void this.apply(from, check.target, by);
+    }
+    return { from, to: check.target, commits: check.behind, waiting };
+  }
+
+  private async waitThenApply(from: string, to: string, by?: string) {
+    const wait = (this.wait = new AbortController());
+    try {
+      await this.o.drain!.idle(wait.signal);
+      this.say("os passos em andamento terminaram");
+    } catch {
+      if (wait.signal.reason !== "force") return; // cancelled: cancel() already put things back
+      this.say(`forçado: ${this.o.drain!.running()} passo(s) em andamento serão interrompidos`);
+    } finally {
+      this.wait = null;
+    }
     this.phase = "updating";
-    void this.apply(from, check.target, by);
-    return { from, to: check.target, commits: check.behind };
+    await this.apply(from, to, by);
+  }
+
+  /** Stops waiting for the running steps and updates now; they are interrupted. */
+  force() {
+    if (this.phase !== "waiting" || !this.wait) throw new UpdateError("nenhuma atualização está esperando", "busy");
+    this.wait.abort("force");
+  }
+
+  /** Gives up an update still waiting for the running steps; the queued ones start again. */
+  async cancel() {
+    if (this.phase !== "waiting" || !this.wait) throw new UpdateError("nenhuma atualização está esperando", "busy");
+    this.wait.abort("cancel");
+    this.say("cancelada");
+    this.phase = "idle";
+    await this.o.drain?.release();
   }
 
   private say(line: string) {
@@ -282,6 +340,8 @@ export class Updater {
       } satisfies UpdateResult);
       this.error = msg;
       this.phase = "failed";
+      // The server keeps running this version: the steps held back start.
+      await this.o.drain?.release();
     }
   }
 }
