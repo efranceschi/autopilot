@@ -101,7 +101,7 @@ describe.skipIf(!pgUp)("GET /api/plan-usage", () => {
   });
 
   it("shows the organizations with a token that the user works in", async () => {
-    expect((await admin.get("/api/plan-usage")).body).toEqual({ organizations: [{ id: acme, name: "Acme", usage: null }] });
+    expect((await admin.get("/api/plan-usage")).body).toEqual({ organizations: [{ id: acme, name: "Acme", usage: null, autoResume: true, canManage: true }] });
     expect((await outsider.get("/api/plan-usage")).body).toEqual({ organizations: [] });
 
     // A run of Acme reports the plan's state.
@@ -111,6 +111,17 @@ describe.skipIf(!pgUp)("GET /api/plan-usage", () => {
     expect(seen).toMatchObject({ organizations: [{ id: acme, usage: { fiveHour: { utilization: 37 }, sevenDay: null, limited: false } }] });
     expect(JSON.stringify(seen)).not.toContain(TOKEN);
     expect((await new Client(srv.base).raw("GET", "/api/plan-usage")).status).toBe(401);
+  });
+
+  it("only the organization's administrators switch \"Retomar sozinho\"; runs get the choice", async () => {
+    expect((await member.get("/api/plan-usage")).body.organizations[0]).toMatchObject({ autoResume: true, canManage: false });
+    expect((await member.put(`/api/organizations/${acme}/plan-auto-resume`, { on: false })).status).toBe(404);
+    expect((await admin.put(`/api/organizations/${acme}/plan-auto-resume`, { on: "no" })).status).toBe(400);
+    expect((await admin.put(`/api/organizations/${acme}/plan-auto-resume`, { on: false })).body).toEqual({ autoResume: false });
+    expect((await member.get("/api/plan-usage")).body.organizations[0]).toMatchObject({ autoResume: false });
+    expect((await srv.credentials.forOrganization(acme))!.autoResume).toBe(false);
+    await admin.put(`/api/organizations/${acme}/plan-auto-resume`, { on: true });
+    expect((await srv.credentials.forOrganization(acme))!.autoResume).toBe(true);
   });
 });
 

@@ -25,6 +25,8 @@
 .plan-org { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .plan-empty { margin: 0; }
 .plan-limited { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--danger-soft); color: var(--danger); }
+.plan-switch { justify-content: space-between; width: 100%; padding: var(--space-2) 0 0; border-top: 1px solid var(--border); border-radius: 0; color: var(--text); }
+.plan-switch:disabled { cursor: default; opacity: .7; }
 .plan-meter { display: grid; gap: var(--space-1); }
 .plan-meter-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
 .plan-track { height: 8px; border-radius: var(--radius-pill); background: var(--surface-sunken); overflow: hidden; }

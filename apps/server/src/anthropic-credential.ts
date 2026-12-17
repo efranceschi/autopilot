@@ -82,6 +82,10 @@ export interface RunCredential {
   source: "oauth_token";
   /** Every message of the run: keeps the plan's usage from its rate-limit events. */
   observe?: (msg: SDKMessage) => void;
+  /** While the plan is at its limit: when it takes requests again (epoch ms), null if unknown; 0 when it is not. */
+  limitedUntil?: () => number | null;
+  /** Whether a run that hits the plan's limit waits for the reset and goes on (the organization's choice). */
+  autoResume?: boolean;
   dispose(): Promise<void>;
 }
 
@@ -195,7 +199,8 @@ export class AnthropicCredentials {
     for (const [k, v] of Object.entries(this.env)) if (v !== undefined && !CREDENTIAL_VARS.includes(k)) env[k] = v;
     if (this.opts.baseUrl) env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
     env.CLAUDE_CODE_OAUTH_TOKEN = this.box.open(r.oauth_token_enc);
-    return { source: "oauth_token", env, observe: (m) => this.usage.observe(organizationId, m), dispose: async () => {} };
+    const autoResume = (await this.db.one<{ on: boolean }>("SELECT plan_auto_resume AS on FROM organizations WHERE id = $1", [organizationId]))?.on ?? true;
+    return { source: "oauth_token", env, observe: (m) => this.usage.observe(organizationId, m), limitedUntil: () => this.usage.limitedUntil(organizationId), autoResume, dispose: async () => {} };
   }
 
   /** The credential for one Claude run of a project: its organization's. */

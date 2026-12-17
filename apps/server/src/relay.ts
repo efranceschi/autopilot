@@ -796,6 +796,29 @@ export class Relay {
           return (await ask("permission", { tool, detail, risk })).allow === true;
         },
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
+        // Waiting for the plan's limit to reset: no clock, no place, back in line after.
+        idle: async (ms) => {
+          theClock.pause();
+          const held = acquired && asking === 0;
+          if (held) {
+            acquired = false;
+            this.slots.release();
+            this.notifyLine();
+          }
+          try {
+            await new Promise<void>((resolve, reject) => {
+              if (r.abort.signal.aborted) return reject(new Error(r.stopped?.reason ?? "step cancelled"));
+              const t = setTimeout(resolve, ms);
+              r.abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error(r.stopped?.reason ?? "step cancelled"))), { once: true });
+            });
+            if (held) {
+              await this.slots.acquire(s.stepId, Number.MAX_SAFE_INTEGER, r.abort.signal);
+              acquired = true;
+            }
+          } finally {
+            theClock.resume();
+          }
+        },
         claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);

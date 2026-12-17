@@ -155,94 +155,166 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
-    const run = query({
-      prompt,
-      options: {
-        cwd: scratch,
-        maxTurns: ctx.step.limits.maxTurns,
-        abortController,
-        permissionMode: "default",
-        tools: builtins,
-        disallowedTools: LOCAL_TOOLS,
-        toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).map(([native, short]) => [native, remoteName(short)])),
-        mcpServers: { [server.name]: server },
-        strictMcpConfig: true,
-        canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
-        outputFormat: { type: "json_schema", schema: outputSchema(output) },
-        stderr,
-        env: credential?.env,
-        settingSources: [],
-        model,
-        systemPrompt: systemPrompt(root, platform, await projectInstructions(ctx, root)),
-      },
-    });
-    try {
-      for await (const msg of run) {
-        credential?.observe?.(msg);
-        // What the plan reported, as it came: the top bar's plan usage is read from it.
-        if (msg.type === "rate_limit_event") ctx.emit("log", `plan rate limit: ${JSON.stringify(msg.rate_limit_info).slice(0, 1500)}`);
-        if (msg.type === "system" && msg.subtype === "init") {
-          const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
-          ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);
-          for (const m of msg.mcp_servers) if (m.status !== "connected") ctx.emit("log", `MCP server ${m.name} is ${m.status}: the remote tools may be missing`);
-        } else if (msg.type === "system" && msg.subtype === "api_retry") {
-          const why = msg.no_response ? `no response in ${msg.no_response.waited_ms} ms` : `HTTP ${msg.error_status ?? "?"} ${msg.error ?? ""}`;
-          ctx.emit("log", `API call failed (${why}); retry ${msg.attempt}/${msg.max_retries} in ${Math.round(msg.retry_delay_ms / 1000)} s`);
-          // A refused credential does not get better by retrying: fail now, with the way out.
-          if (msg.error_status === 401) {
-            abortController.abort();
-            throw new Error(`${REJECTED_CREDENTIAL}\n\nHTTP 401 ${msg.error ?? ""}`.trim());
-          }
-        } else if (msg.type === "assistant") {
-          if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
-          // What a subagent does is tagged with the agent's id ("#ab12cd34 read: …"), so the page can group it under that agent.
-          const sub = subTag(msg.parent_tool_use_id);
-          for (const block of msg.message.content) {
-            if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", sub + block.text);
-            if (block.type === "tool_use") {
-              const name = shortName(block.name) ?? block.name;
-              toolNames.set(block.id, name);
-              if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_use", sub + agentSummary(block.id, block.input));
-              else ctx.emit("tool_use", sub + toolSummary(name, block.input));
+    const system = systemPrompt(root, platform, await projectInstructions(ctx, root));
+    /** Claude Code's session, to continue it after the plan's limit resets. */
+    let sessionId: string | undefined;
+    /** What the earlier rounds spent (a round ends at the plan's limit). */
+    const spent = { costUsd: 0, durationMs: 0, turns: 0 };
+    for (let round = 0; ; round++) {
+      // The plan is at its limit already: wait for it before starting (when the organization lets steps go on by themselves).
+      const autoResume = credential?.autoResume !== false;
+      if (autoResume) await waitForPlan(ctx, credential?.limitedUntil?.() ?? 0);
+      const roundAbort = new AbortController();
+      if (abortController.signal.aborted) roundAbort.abort();
+      abortController.signal.addEventListener("abort", () => roundAbort.abort(), { once: true });
+      /** The plan refused this round: when it takes requests again (epoch ms), if it said. */
+      const limit: { hit: boolean; until?: number } = { hit: false };
+      const run = query({
+        prompt: sessionId ? CONTINUE_PROMPT : prompt,
+        options: {
+          cwd: scratch,
+          maxTurns: ctx.step.limits.maxTurns,
+          abortController: roundAbort,
+          ...(sessionId ? { resume: sessionId } : {}),
+          permissionMode: "default",
+          tools: builtins,
+          disallowedTools: LOCAL_TOOLS,
+          toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).map(([native, short]) => [native, remoteName(short)])),
+          mcpServers: { [server.name]: server },
+          strictMcpConfig: true,
+          canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
+          outputFormat: { type: "json_schema", schema: outputSchema(output) },
+          stderr,
+          env: credential?.env,
+          settingSources: [],
+          model,
+          systemPrompt: system,
+        },
+      });
+      try {
+        for await (const msg of run) {
+          credential?.observe?.(msg);
+          // What the plan reported, as it came: the top bar's plan usage is read from it.
+          if (msg.type === "rate_limit_event") {
+            ctx.emit("log", `plan rate limit: ${JSON.stringify(msg.rate_limit_info).slice(0, 1500)}`);
+            if (msg.rate_limit_info?.status === "rejected") {
+              limit.hit = true;
+              if (msg.rate_limit_info.resetsAt) limit.until = msg.rate_limit_info.resetsAt * 1000;
             }
           }
-        } else if (msg.type === "user" && Array.isArray(msg.message.content)) {
-          const sub = subTag(msg.parent_tool_use_id);
-          for (const block of msg.message.content) {
-            if (block.type !== "tool_result") continue;
-            const name = toolNames.get(block.tool_use_id) ?? "";
-            const isError = block.is_error === true;
-            if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_result", `${sub}agent#${shortId(block.tool_use_id)} ${isError ? `falhou: ${resultText(block.content).slice(0, 500)}` : "ok"}`);
-            else ctx.emit("tool_result", sub + resultSummary(name, resultText(block.content), isError));
+          if (msg.type === "system" && msg.subtype === "init") {
+            sessionId = msg.session_id;
+            const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
+            ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);
+            for (const m of msg.mcp_servers) if (m.status !== "connected") ctx.emit("log", `MCP server ${m.name} is ${m.status}: the remote tools may be missing`);
+          } else if (msg.type === "system" && msg.subtype === "api_retry") {
+            const why = msg.no_response ? `no response in ${msg.no_response.waited_ms} ms` : `HTTP ${msg.error_status ?? "?"} ${msg.error ?? ""}`;
+            ctx.emit("log", `API call failed (${why}); retry ${msg.attempt}/${msg.max_retries} in ${Math.round(msg.retry_delay_ms / 1000)} s`);
+            // A refused credential does not get better by retrying: fail now, with the way out.
+            if (msg.error_status === 401) {
+              roundAbort.abort();
+              throw new Error(`${REJECTED_CREDENTIAL}\n\nHTTP 401 ${msg.error ?? ""}`.trim());
+            }
+          } else if (msg.type === "assistant") {
+            if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
+            if (msg.error === "rate_limit" && planLimitReached(msg.message.content.map((b) => (b.type === "text" ? b.text : "")).join(" "))) limit.hit = true;
+            // What a subagent does is tagged with the agent's id ("#ab12cd34 read: …"), so the page can group it under that agent.
+            const sub = subTag(msg.parent_tool_use_id);
+            for (const block of msg.message.content) {
+              if (block.type === "text" && block.text.trim()) ctx.emit("assistant_text", sub + block.text);
+              if (block.type === "tool_use") {
+                const name = shortName(block.name) ?? block.name;
+                toolNames.set(block.id, name);
+                if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_use", sub + agentSummary(block.id, block.input));
+                else ctx.emit("tool_use", sub + toolSummary(name, block.input));
+              }
+            }
+          } else if (msg.type === "user" && Array.isArray(msg.message.content)) {
+            const sub = subTag(msg.parent_tool_use_id);
+            for (const block of msg.message.content) {
+              if (block.type !== "tool_result") continue;
+              const name = toolNames.get(block.tool_use_id) ?? "";
+              const isError = block.is_error === true;
+              if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_result", `${sub}agent#${shortId(block.tool_use_id)} ${isError ? `falhou: ${resultText(block.content).slice(0, 500)}` : "ok"}`);
+              else ctx.emit("tool_result", sub + resultSummary(name, resultText(block.content), isError));
+            }
+          } else if (msg.type === "result") {
+            const usage = { costUsd: spent.costUsd + msg.total_cost_usd, durationMs: spent.durationMs + msg.duration_ms, turns: spent.turns + msg.num_turns };
+            const said = msg.subtype === "success" ? msg.result : (msg.errors ?? []).join("; ");
+            if (limit.hit || (msg.is_error && planLimitReached(said))) {
+              limit.hit = true;
+              Object.assign(spent, usage);
+              break;
+            }
+            ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, US$ ${msg.total_cost_usd.toFixed(4)}`);
+            if (msg.subtype !== "success") {
+              const detail = msg.errors?.length ? `: ${msg.errors.join("; ")}` : "";
+              for (const d of msg.permission_denials ?? []) ctx.emit("log", `permission denied: ${toolSummary(d.tool_name, d.tool_input)}`);
+              throw Object.assign(new Error(`Claude run ended with ${msg.subtype}${detail}`), { usage });
+            }
+            const parsed = output.safeParse(msg.structured_output);
+            if (!parsed.success) {
+              ctx.emit("log", `structured output: ${JSON.stringify(msg.structured_output ?? null).slice(0, 2000)}`);
+              throw Object.assign(new Error(`structured output invalid: ${parsed.error.issues[0]?.message ?? ""}`), { usage });
+            }
+            return { output: parsed.data as Record<string, unknown>, usage };
           }
-        } else if (msg.type === "result") {
-          const usage = { costUsd: msg.total_cost_usd, durationMs: msg.duration_ms, turns: msg.num_turns };
-          ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, US$ ${msg.total_cost_usd.toFixed(4)}`);
-          if (msg.subtype !== "success") {
-            const detail = msg.errors?.length ? `: ${msg.errors.join("; ")}` : "";
-            for (const d of msg.permission_denials ?? []) ctx.emit("log", `permission denied: ${toolSummary(d.tool_name, d.tool_input)}`);
-            throw Object.assign(new Error(`Claude run ended with ${msg.subtype}${detail}`), { usage });
-          }
-          const parsed = output.safeParse(msg.structured_output);
-          if (!parsed.success) {
-            ctx.emit("log", `structured output: ${JSON.stringify(msg.structured_output ?? null).slice(0, 2000)}`);
-            throw Object.assign(new Error(`structured output invalid: ${parsed.error.issues[0]?.message ?? ""}`), { usage });
-          }
-          return { output: parsed.data as Record<string, unknown>, usage };
+        }
+      } catch (e) {
+        const err = e as Error;
+        if (!abortController.signal.aborted && (limit.hit || planLimitReached(err.message))) limit.hit = true;
+        else {
+          // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
+          if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;
+          if (credentialRejected(err.message) && !err.message.startsWith(REJECTED_CREDENTIAL)) err.message = `${REJECTED_CREDENTIAL}\n\n${err.message}`;
+          throw err;
         }
       }
-    } catch (e) {
-      // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
-      const err = e as Error;
-      if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;
-      if (credentialRejected(err.message) && !err.message.startsWith(REJECTED_CREDENTIAL)) err.message = `${REJECTED_CREDENTIAL}\n\n${err.message}`;
-      throw err;
+      if (!limit.hit) throw new Error("Claude run ended without a result");
+      if (!autoResume) throw Object.assign(new Error(PLAN_LIMIT_STOPPED), { usage: { ...spent } });
+      if (round >= MAX_PLAN_WAITS) throw new Error(`O plano Claude continuou no limite depois de ${MAX_PLAN_WAITS} esperas.`);
+      // The plan's limit: wait for the reset and go on with the same conversation.
+      const until = limit.until ?? credential?.limitedUntil?.() ?? null;
+      await waitForPlan(ctx, until && until > Date.now() ? until : Date.now() + UNKNOWN_RESET_WAIT_MS);
+      ctx.emit("status", sessionId ? "Plano Claude renovado: continuando de onde parou" : "Plano Claude renovado: começando de novo");
     }
-    throw new Error("Claude run ended without a result");
   } finally {
     await credential?.dispose();
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+/** What Claude is told when its conversation goes on after the plan's limit reset. */
+const CONTINUE_PROMPT =
+  "O limite de uso do plano interrompeu o trabalho e já foi renovado. Continue exatamente de onde parou, sem refazer o que já está feito, e termine a tarefa com a resposta estruturada pedida.";
+/** The error of a step stopped by the plan's limit when the organization turned "Retomar sozinho" off. */
+export const PLAN_LIMIT_STOPPED = "O limite de uso do plano Claude foi atingido. A retomada automática está desligada: rode o passo de novo depois que o plano renovar.";
+/** How many times one run waits for the plan before giving up. */
+const MAX_PLAN_WAITS = 6;
+/** The wait when the plan said it is at its limit but not until when. */
+const UNKNOWN_RESET_WAIT_MS = 15 * 60_000;
+
+/** Claude Code's ways of saying the subscription's usage limit was reached. */
+export function planLimitReached(message: string) {
+  return /usage limit|hit your (usage )?limit|limit reached|rate_limit_error|out of extra usage|\b5-hour limit|weekly limit/i.test(message ?? "");
+}
+
+/**
+ * Waits for the plan's limit to reset (epoch ms; 0 = not limited). The step's
+ * clock stops and its place goes to other steps meanwhile.
+ */
+export async function waitForPlan(ctx: StepContext, until: number | null) {
+  if (until === 0) return;
+  const at = until ?? Date.now() + UNKNOWN_RESET_WAIT_MS;
+  // A minute past the reset, so the first request after it is not refused again.
+  const ms = Math.max(30_000, at - Date.now() + 60_000);
+  const when = new Date(Date.now() + ms).toLocaleString("pt-BR", { timeZone: process.env.TZ, dateStyle: "short", timeStyle: "short" });
+  ctx.emit("status", `Limite do plano Claude atingido: o passo espera a renovação e continua por volta de ${when}`);
+  if (ctx.idle) return ctx.idle(ms);
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    ctx.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("step cancelled"))), { once: true });
+  });
 }
 
 /** Claude Code's ways of saying the API refused (or never got) a credential. */
