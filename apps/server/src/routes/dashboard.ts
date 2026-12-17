@@ -10,6 +10,13 @@ import { canProject, policyOf, type ProjectRole } from "../permissions.js";
 const DAY = 24 * 60 * 60 * 1000;
 
 export function registerDashboardRoutes({ app, db, relay }: AppContext) {
+  /** The top bar's "N running": steps running and queued over the user's projects, in one cheap query. */
+  app.get("/api/live", async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const t = (await db.pool.query("SELECT * FROM user_step_totals($1)", [req.user.id])).rows[0];
+    return { running: t?.running ?? 0, queued: t?.queued ?? 0 };
+  });
+
   app.get("/api/dashboard", async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const user = req.user;
@@ -20,65 +27,33 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
     const needsYou: Record<string, any>[] = [];
     const inFlight: Record<string, any>[] = [];
     const failures: Record<string, any>[] = [];
+    // Every project's numbers in one call (not a transaction per project).
+    const rows = new Map((await db.pool.query("SELECT * FROM user_dashboard($1)", [user.id])).rows.map((x) => [x.id as string, x]));
     for (const p of mine) {
       // Server and organization administrators may do everything in the project.
       const admin = user.isAdmin || p.org_admin;
       if (!canProject(admin, p.my_roles, "view")) continue;
-      // One project at a time: row-level security scopes each transaction to one project.
-      const r = await db.tx(p.id, async (c) => {
-        const head = (await c.query("SELECT phase, engine, engine_note AS note, settings FROM projects WHERE id = $1", [p.id])).rows[0];
-        const cp = (await c.query("SELECT id, kind, stage, summary, created_at AS \"createdAt\" FROM checkpoints WHERE project_id = $1 AND status = 'open' ORDER BY created_at DESC LIMIT 1", [p.id])).rows[0] ?? null;
-        const asks = (
-          await c.query(
-            `SELECT a.step_id AS "stepId", a.kind, a.created_at AS "createdAt", s.type
-               FROM step_asks a JOIN steps s ON s.id = a.step_id
-              WHERE a.project_id = $1 AND a.answered_at IS NULL AND s.state IN ('queued', 'dispatched', 'waiting')
-              ORDER BY a.created_at`,
-            [p.id],
-          )
-        ).rows;
-        const counts = (
-          await c.query(
-            `SELECT count(*) FILTER (WHERE state = 'queued')::int AS queued,
-                    count(*) FILTER (WHERE state IN ('dispatched', 'waiting'))::int AS running,
-                    count(*) FILTER (WHERE state = 'failed' AND finished_at > now() - interval '7 days')::int AS "failed7d",
-                    count(*) FILTER (WHERE state = 'succeeded' AND finished_at > now() - interval '7 days')::int AS "succeeded7d",
-                    round(coalesce(sum((usage->>'costUsd')::numeric) FILTER (WHERE created_at > now() - interval '7 days'), 0), 4)::float AS "cost7d",
-                    round(coalesce(sum((usage->>'costUsd')::numeric), 0), 4)::float AS "costTotal",
-                    max(created_at) AS "lastActivity"
-               FROM steps WHERE project_id = $1`,
-            [p.id],
-          )
-        ).rows[0];
-        const active = (
-          await c.query(
-            `SELECT id AS "stepId", type, state, stage, created_at AS "createdAt", machine_id AS "machineId",
-                    input->'task'->>'key' AS "taskKey", input->'task'->>'title' AS "taskTitle"
-               FROM steps WHERE project_id = $1 AND state IN ('queued', 'dispatched', 'waiting') ORDER BY created_at DESC LIMIT 20`,
-            [p.id],
-          )
-        ).rows;
-        const failed = (
-          await c.query(
-            `SELECT id AS "stepId", type, stage, error, finished_at AS "finishedAt"
-               FROM steps WHERE project_id = $1 AND state = 'failed' AND finished_at > now() - interval '7 days'
-              ORDER BY finished_at DESC LIMIT 5`,
-            [p.id],
-          )
-        ).rows;
-        const issues = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open'", [p.id])).rows[0].n as number;
-        return { head, cp, asks, counts, active, failed, issues };
-      });
+      const x = rows.get(p.id);
+      if (!x) continue;
+      const r = {
+        head: { phase: x.phase, engine: x.engine, note: x.note, settings: x.settings },
+        cp: x.checkpoint as { id: string; kind: string; stage: string; summary: string; createdAt: string } | null,
+        asks: x.asks as { stepId: string; kind: string; createdAt: string; type: string }[],
+        counts: { queued: x.queued, running: x.running, failed7d: x.failed7d, succeeded7d: x.succeeded7d, cost7d: x.cost7d, lastActivity: x.last_activity },
+        active: x.active as Record<string, unknown>[],
+        failed: x.failed as { error: string | null; finishedAt: string }[],
+        issues: x.open_issues as number,
+      };
       const ref = { projectId: p.id, projectKey: p.key, projectName: p.name };
       // A decision needs this user when they may take it: releases need approve_release, the rest confirm_checkpoints.
       const mayDecide = !!r.cp && canProject(admin, p.my_roles, r.cp.kind === "release" ? "approve_release" : "confirm_checkpoints");
-      if (mayDecide) needsYou.push({ ...ref, kind: "decision", checkpointKind: r.cp.kind, stage: r.cp.stage, createdAt: r.cp.createdAt });
+      if (mayDecide && r.cp) needsYou.push({ ...ref, kind: "decision", checkpointKind: r.cp.kind, stage: r.cp.stage, createdAt: r.cp.createdAt });
       // Only what this person may act on: questions need answer_questions, tool permissions need authorize_sensitive.
       const policy = policyOf(r.head.settings);
       const may = (a: { kind: string }) => canProject(admin, p.my_roles, a.kind === "permission" ? "authorize_sensitive" : "answer_questions", policy);
       for (const a of r.asks) if (may(a)) needsYou.push({ ...ref, kind: a.kind === "permission" ? "permission" : "question", stepId: a.stepId, stepType: a.type, createdAt: a.createdAt });
       for (const s of r.active) inFlight.push({ ...ref, ...s });
-      for (const f of r.failed) failures.push({ ...ref, ...f, error: typeof f.error === "string" ? f.error.split("\n")[0].slice(0, 300) : null });
+      for (const f of r.failed) failures.push({ ...ref, ...f });
       projects.push({
         id: p.id, key: p.key, name: p.name, roles: p.my_roles,
         phase: r.head.phase, engine: r.head.engine, note: r.head.note, canResume: canProject(admin, p.my_roles, "resume", policy),

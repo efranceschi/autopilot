@@ -23,6 +23,7 @@ import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { forgetNotifications } from "./notifications.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
@@ -109,6 +110,7 @@ export async function buildServer(opts: ServerOptions) {
 
   /** Sends a message to every open page whose user may view the project. */
   const broadcast = async (projectId: string, message: unknown) => {
+    forgetNotifications();
     const targets = [...ui];
     if (!targets.length) return;
     const { roles, orgAdmins } = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
@@ -260,6 +262,7 @@ export async function buildServer(opts: ServerOptions) {
       try {
         const c = await updater.check();
         if (c.behind > 0 && c.target !== lastTarget) {
+          forgetNotifications();
           const text = JSON.stringify({ type: "notifications" });
           for (const t of ui) if (t.user.isAdmin) t.ws.send(text);
         }

@@ -66,6 +66,12 @@ describe.skipIf(!pgUp || !agentBuilt())("queued steps", () => {
     // a never connected: its step waits in its queue
     const waiting = await send(0, a.agentId);
     expect(waiting.state).toBe("queued");
+    // The top bar's counter and the dashboard see it in the queue.
+    expect((await owner.get("/api/live")).body).toMatchObject({ queued: 1 });
+    const dash = (await owner.get("/api/dashboard")).body;
+    expect(dash.totals.queued).toBe(1);
+    expect(dash.inFlight.map((x: any) => x.stepId)).toContain(waiting.stepId);
+    expect((await srv.client().get("/api/live")).status).toBe(401);
     expect(waiting.live.machineOnline).toBe(false);
     expect(waiting.machine.hostname).toBeTruthy();
 

@@ -3630,7 +3630,7 @@ function liveCounts(d) {
 }
 async function refreshLive() {
   live.timer = null;
-  try { liveCounts(await api("GET", "/api/dashboard")); } catch {}
+  try { liveCounts({ totals: await api("GET", "/api/live") }); } catch {}
 }
 function livePoke(delay = 1500) { if (!live.timer) live.timer = setTimeout(refreshLive, delay); }
 function setLive(on) {
