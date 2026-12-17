@@ -54,7 +54,7 @@ export class Summaries {
     if (!credential) return null;
     let text: string | null;
     try {
-      text = await this.haiku(credential.env, [ask, detailed ? DETAILED(language) : PLAIN(language), "", "<material>", material, "</material>"].join("\n"));
+      text = await this.haiku(credential.env, [ask, detailed ? DETAILED(language) : PLAIN(language), "", "<material>", material, "</material>"].join("\n"), credential.observe);
     } finally {
       await credential.dispose();
     }

@@ -357,6 +357,7 @@ async function boot() {
   await refreshOrgs();
   connectWs();
   bellStart();
+  planStart();
   route();
 }
 
@@ -3974,6 +3975,7 @@ function connectWs() {
     const m = JSON.parse(ev.data);
     if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
     bellPoke(m);
+    planPoke(m);
     // Pages that show the project get the step's header; the others only learn that it moved.
     if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);

@@ -1,0 +1,152 @@
+/**
+ * How much of each organization's Claude subscription is used: the 5-hour
+ * session window and the weekly window, as the top bar shows them.
+ *
+ * Two sources, both free:
+ * - every Claude Code run the server starts reports the plan's rate-limit
+ *   state (`rate_limit_event`), and the server keeps the latest per window;
+ * - Anthropic's usage endpoint (the one behind Claude Code's /usage), asked
+ *   now and then while someone looks at a page. It answers only for tokens
+ *   with the profile scope; a `claude setup-token` token usually lacks it, so
+ *   after a refusal the endpoint is left alone until the token changes.
+ *
+ * Kept in memory: after a restart the readings come back with the next run.
+ */
+import type { SDKMessage, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
+
+export interface UsageWindow {
+  /** Percentage of the window used, 0-100. */
+  utilization: number;
+  /** When the window starts over (ISO), when known. */
+  resetsAt: string | null;
+}
+
+export interface PlanUsageReading {
+  fiveHour: UsageWindow | null;
+  sevenDay: UsageWindow | null;
+  /** The plan refused requests: a window is at its limit. */
+  limited: boolean;
+  /** When the last reading arrived (ISO). */
+  updatedAt: string;
+}
+
+type Entry = PlanUsageReading & {
+  /** Token the endpoint refused, by hint: not asked again for it. */
+  deniedFor?: string;
+  lastAskAt?: number;
+};
+
+/** How often the usage endpoint is asked, at most, per organization. */
+const ASK_EVERY_MS = 5 * 60_000;
+const ASK_TIMEOUT_MS = 8_000;
+
+/** A window's use as a percentage; rate_limit_event reports it as a fraction. */
+function percent(v: unknown, fraction: boolean) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  const p = fraction && v <= 1 ? v * 100 : v;
+  return Math.max(0, Math.min(100, p));
+}
+function isoFromSeconds(v: unknown) {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? new Date(v * 1000).toISOString() : null;
+}
+
+export class PlanUsage {
+  private readonly byOrg = new Map<string, Entry>();
+  /** Called when an organization's reading changed. */
+  onChange?: (organizationId: string) => void;
+
+  constructor(
+    private readonly opts: {
+      /** Anthropic API base URL (tests point it at a fake). */
+      baseUrl?: string;
+      fetch?: typeof fetch;
+      now?: () => number;
+    } = {},
+  ) {}
+
+  private now() {
+    return this.opts.now ? this.opts.now() : Date.now();
+  }
+
+  get(organizationId: string): PlanUsageReading | null {
+    const e = this.byOrg.get(organizationId);
+    if (!e || (!e.fiveHour && !e.sevenDay && !e.limited)) return null;
+    return { fiveHour: e.fiveHour, sevenDay: e.sevenDay, limited: e.limited, updatedAt: e.updatedAt };
+  }
+
+  private entry(organizationId: string) {
+    let e = this.byOrg.get(organizationId);
+    if (!e) {
+      e = { fiveHour: null, sevenDay: null, limited: false, updatedAt: new Date(this.now()).toISOString() };
+      this.byOrg.set(organizationId, e);
+    }
+    return e;
+  }
+
+  /** A message of a Claude Code run of the organization: keeps the plan's state when it is a rate-limit event. */
+  observe(organizationId: string, msg: SDKMessage) {
+    if (msg.type === "rate_limit_event") this.observeInfo(organizationId, msg.rate_limit_info);
+  }
+
+  observeInfo(organizationId: string, info: SDKRateLimitInfo) {
+    if (!info) return;
+    const e = this.entry(organizationId);
+    const before = JSON.stringify([e.fiveHour, e.sevenDay, e.limited]);
+    const utilization = percent(info.utilization, true);
+    const resetsAt = isoFromSeconds(info.resetsAt);
+    const key = info.rateLimitType === "five_hour" ? "fiveHour" : info.rateLimitType === "seven_day" ? "sevenDay" : null;
+    if (key && utilization !== null) e[key] = { utilization, resetsAt: resetsAt ?? e[key]?.resetsAt ?? null };
+    // A refusal stops at the reset; a later allowed answer clears it.
+    e.limited = info.status === "rejected";
+    if (key && e.limited && e[key]) e[key] = { ...e[key]!, utilization: 100 };
+    e.updatedAt = new Date(this.now()).toISOString();
+    if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(organizationId);
+  }
+
+  /** A body of the usage endpoint (utilization already 0-100). */
+  observeUsageApi(organizationId: string, body: unknown) {
+    const b = body as Record<string, { utilization?: unknown; resets_at?: unknown } | null | undefined>;
+    const win = (w: { utilization?: unknown; resets_at?: unknown } | null | undefined): UsageWindow | null => {
+      const u = percent(w?.utilization, false);
+      return u === null ? null : { utilization: u, resetsAt: typeof w?.resets_at === "string" ? w.resets_at : null };
+    };
+    const fiveHour = win(b?.five_hour);
+    const sevenDay = win(b?.seven_day);
+    if (!fiveHour && !sevenDay) return false;
+    const e = this.entry(organizationId);
+    const before = JSON.stringify([e.fiveHour, e.sevenDay, e.limited]);
+    if (fiveHour) e.fiveHour = fiveHour;
+    if (sevenDay) e.sevenDay = sevenDay;
+    e.limited = [fiveHour, sevenDay].some((w) => w && w.utilization >= 100);
+    e.updatedAt = new Date(this.now()).toISOString();
+    if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(organizationId);
+    return true;
+  }
+
+  /**
+   * Asks the usage endpoint for a fresh reading, at most once every few
+   * minutes, and never again for a token it refused. Errors are swallowed:
+   * the reading from the runs stays.
+   */
+  async refresh(organizationId: string, token: string, tokenHint: string) {
+    const e = this.entry(organizationId);
+    if (e.deniedFor === tokenHint) return;
+    const now = this.now();
+    if (e.lastAskAt && now - e.lastAskAt < ASK_EVERY_MS) return;
+    e.lastAskAt = now;
+    const f = this.opts.fetch ?? fetch;
+    try {
+      const res = await f(`${(this.opts.baseUrl ?? "https://api.anthropic.com").replace(/\/$/, "")}/api/oauth/usage`, {
+        headers: { authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", accept: "application/json" },
+        signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
+      });
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        e.deniedFor = tokenHint;
+        return;
+      }
+      if (res.ok) this.observeUsageApi(organizationId, await res.json());
+    } catch {
+      /* offline or slow: keep what there is */
+    }
+  }
+}
