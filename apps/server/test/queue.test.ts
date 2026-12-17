@@ -103,6 +103,10 @@ describe.skipIf(!pgUp || !agentBuilt())("queued steps", () => {
       return s.live.line?.position === 3 && s;
     });
     expect(line.live.line).toEqual({ position: 3, running: 1, capacity: 1 });
+    // The Agentes page shows what is in progress on each agent, and what waits in line.
+    const ms = (await owner.get("/api/machines")).body;
+    expect(ms.find((m: { id: string }) => m.id === b.agentId)).toMatchObject({ running: 1, waiting: 3 });
+    expect(ms.find((m: { id: string }) => m.id === agents[0]!.agentId)).toMatchObject({ running: 0, waiting: 0 });
 
     // the third goes ahead of the second; the fourth leaves the line
     expect((await owner.post(`/api/projects/${projectId}/steps/${third.stepId}/prioritize`)).status).toBe(200);

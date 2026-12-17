@@ -254,6 +254,18 @@ export class Relay {
     return this.running.size;
   }
 
+  /** Per machine: steps executing now and steps waiting for a place on this server. */
+  activityByMachine() {
+    const by = new Map<string, { running: number; waiting: number }>();
+    for (const r of this.running.values()) {
+      const a = by.get(r.machineId) ?? { running: 0, waiting: 0 };
+      if (r.inLine) a.waiting++;
+      else a.running++;
+      by.set(r.machineId, a);
+    }
+    return by;
+  }
+
   private closed = false;
   /** While the server waits to restart for an update, no new step starts; the ones already started finish. */
   private holding = false;

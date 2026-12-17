@@ -134,9 +134,13 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
       )
     ).rows;
     const latest = agentUpdates.version();
+    const activity = relay.activityByMachine();
     return rows.map(({ update_requested_at, update_error, ...m }) => ({
       ...m,
       online: relay.isOnline(m.id),
+      // Executions in progress there now (and in line for a place on the server).
+      running: activity.get(m.id)?.running ?? 0,
+      waiting: activity.get(m.id)?.waiting ?? 0,
       agentVersion: m.info?.agentVersion ?? null,
       latestVersion: latest,
       // Not on the version this server hands out (unknown until the agent connects once).
