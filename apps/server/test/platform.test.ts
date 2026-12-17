@@ -167,6 +167,9 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const people = (await a.get(`/api/projects/${projB.id}/people`)).body;
       expect(people.find((x: any) => x.id === aId)).toMatchObject({ email: "owner-a@example.com", member: true });
       expect(people.find((x: any) => x.id === bId)).toMatchObject({ member: true });
+      // Searched on the server by name or e-mail.
+      expect((await a.get(`/api/projects/${projB.id}/people?q=owner-a`)).body.map((x: any) => x.id)).toEqual([aId]);
+      expect((await a.get(`/api/projects/${projB.id}/people?q=${encodeURIComponent("%")}`)).body).toEqual([]);
       expect((await b.get(`/api/projects/${projB.id}/people`)).status).toBe(403);
       expect((await b.get(`/api/projects/${projA.id}/people`)).status).toBe(404);
       expect((await b.put(`/api/machines/00000000-0000-0000-0000-000000000000/projects`, { projectIds: [projA.id] })).status).toBe(403);

@@ -101,6 +101,17 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
       if (m.type === "step_event") live.push(m.event);
     });
     await new Promise((r) => page.once("open", r));
+    page.send(JSON.stringify({ type: "watch", projectId }));
+    // A page on another screen (the dashboard) only learns that a step moved: no log lines, no details.
+    const elsewhere = new WebSocket(`${srv.base.replace(/^http/, "ws")}/v1/ui`, { headers: { cookie: owner.cookie } });
+    const seen: any[] = [];
+    elsewhere.on("message", (raw) => seen.push(JSON.parse(raw.toString())));
+    await new Promise((r) => elsewhere.once("open", r));
+    const heads: any[] = [];
+    page.on("message", (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === "step") heads.push(m.data);
+    });
 
     const created = await owner.post(`/api/projects/${projectId}/steps`, { type: "echo", input: { description: "olá" } });
     const path = `/api/projects/${projectId}/steps/${created.body.stepId}`;
@@ -120,6 +131,15 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     expect(stored("stderr")).toBe("aviso\n");
     await until(() => live.some((e) => e.kind === "stderr"));
     expect(live.filter((e) => e.kind === "stdout").map((e) => e.text).join("")).toBe(stored("stdout"));
+    // The watching page gets the step's header with at most its last log line.
+    await until(() => heads.some((x) => x.state === "succeeded"));
+    expect(heads.every((x) => x.events.length <= 1 && x.type === "echo")).toBe(true);
+    expect(heads.find((x) => x.state === "succeeded").eventCount).toBe(done.events.length);
+    expect(seen.some((m) => m.type === "step_event")).toBe(false);
+    const slim = seen.filter((m) => m.type === "step");
+    expect(slim.length).toBeGreaterThan(0);
+    expect(slim.every((m) => Object.keys(m.data).sort().join() === "projectId,state,stepId")).toBe(true);
+    elsewhere.close();
     page.close();
     const audit = readFileSync(join(cfg.home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(audit.map((a) => [a.op, a.ok])).toEqual([["workspace", true], ["write_file", true], ["exec", true], ["read_file", false]]);

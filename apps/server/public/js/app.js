@@ -634,6 +634,7 @@ async function route() {
   if (!state.me) return;
   const r = parseRoute();
   const prev = state.route; state.route = r;
+  sendWatch();
   // A dialog belongs to the page it opened on.
   for (const d of document.querySelectorAll("dialog[open]")) if (d.id !== "confirmDialog") d.close();
   for (const a of document.querySelectorAll("[data-nav]")) {
@@ -778,15 +779,18 @@ function drawDashboard() {
     td("Agora", h("span", { class: "small num", text: p.running || p.queued ? `${p.running} rodando · ${p.queued} na fila` : "parado" })),
     td("Custo 7 dias", h("span", { class: "small num", text: money(p.cost7d) }), "num"),
     td("Última atividade", h("span", { class: "xs muted", text: ago(p.lastActivity) }))));
-  const projects = card({ class: "card-flush" }, cardHead("Projetos", iconLink("#/projects", "chevron-right", "Ver todos os projetos")),
-    table(["Projeto", "Fase", "Atenção", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows));
+  // Only projects with something going on; the projects page has them all.
+  const projects = card({ class: "card-flush" }, cardHead("Projetos em movimento", iconLink("#/projects", "chevron-right", "Ver todos os projetos")),
+    rows.length ? table(["Projeto", "Fase", "Atenção", "Agora", { label: "Custo 7 dias", num: true }, "Última atividade"], rows)
+      : h("div", { class: "dash-empty" }, icon("check-circle"), h("span", { class: "small muted", text: "Nenhum projeto rodando, parado ou esperando decisão." })));
 
   const fails = d.failures.length ? card({ class: "card-flush" }, cardHead("Falhas recentes", h("span", { class: "xs muted", text: "últimos 7 dias" })),
     h("ul", { class: "dash-list" }, ...d.failures.map((f) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${f.projectId}/step/${f.stepId}` }, icon("x-circle"),
       h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: `${STEP_TYPE[f.type] || f.type} · ${f.projectName}` }),
         f.error ? h("span", { class: "xs muted dash-err", text: f.error }) : null, h("span", { class: "xs muted", text: ago(f.finishedAt) })),
       icon("chevron-right", "icon-sm")))))) : null;
-  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Agentes", iconLink("#/machines", "settings", "Gerenciar agentes")),
+  // Administrators: only the agents that are away (the tile has the count).
+  const machines = d.machines && d.machines.length ? card({ class: "card-flush" }, cardHead("Agentes desconectados", iconLink("#/machines", "settings", "Gerenciar agentes")),
     h("ul", { class: "dash-list" }, ...d.machines.map((m) => h("li", {}, h("div", { class: "dash-row" },
       h("span", { class: `dot ${m.online ? "dot-on" : "dot-off"}`, "aria-hidden": "true" }),
       h("span", { class: "dash-row-main" }, h("strong", { class: "small mono", text: m.hostname }), h("span", { class: "xs muted", text: m.online ? "online" : `offline · visto ${ago(m.lastSeen)}` }))))))) : null;
@@ -834,9 +838,9 @@ function updateAgentDots(projectId) {
   }
 }
 const rolesText = (p) => p.my_roles.length ? p.my_roles.map((r) => ROLES[r]).join(", ") : "Administrador";
-function projectsBody(view) {
+function projectsBody(view, list) {
   if (view === "list") {
-    return h("ul", { class: "card card-flush project-list", "aria-label": "Projetos" }, ...state.projects.map((p) => h("li", {},
+    return h("ul", { class: "card card-flush project-list", "aria-label": "Projetos" }, ...list.map((p) => h("li", {},
       h("a", { class: "project-row", href: `#/p/${p.id}` },
         h("span", { class: "project-row-name" }, h("span", { class: "name-line" }, agentDot(p), h("strong", { text: p.name })), p.description ? h("span", { class: "xs muted", text: p.description }) : null),
         h("span", { class: "badge badge-muted mono", text: p.key }),
@@ -844,18 +848,36 @@ function projectsBody(view) {
         h("span", { class: "xs muted project-row-roles", text: rolesText(p) })))));
   }
   if (view === "small") {
-    return h("div", { class: "grid-cards-sm" }, ...state.projects.map((p) => h("a", { class: "card card-interactive card-sm", href: `#/p/${p.id}`, title: p.description || p.name },
+    return h("div", { class: "grid-cards-sm" }, ...list.map((p) => h("a", { class: "card card-interactive card-sm", href: `#/p/${p.id}`, title: p.description || p.name },
       h("div", { class: "card-sm-title" }, h("div", { class: "name-line" }, agentDot(p), h("h2", { class: "h-card-sm", text: p.name })), h("span", { class: "xs muted mono", text: p.key })),
       projectStatus(p))));
   }
-  return h("div", { class: "grid-2" }, ...state.projects.map((p) => h("a", { class: "card card-interactive", href: `#/p/${p.id}` },
+  return h("div", { class: "grid-2" }, ...list.map((p) => h("a", { class: "card card-interactive", href: `#/p/${p.id}` },
     h("div", { class: "row-between" }, h("div", { class: "name-line" }, agentDot(p), h("h2", { text: p.name })), h("span", { class: "badge badge-muted mono", text: p.key })),
     p.description ? h("p", { class: "muted small", text: p.description }) : null,
     projectStatus(p),
     h("p", { class: "xs muted", text: p.my_roles.length ? `Seus papéis: ${rolesText(p)}` : "Você vê como administrador" }))));
 }
+const PROJECT_FILTERS = [["", "Todos"], ["decision", "Precisam de decisão"], ["running", "Em execução"], ["blocked", "Parados por problema"], ["quiet", "Sem atividade agora"]];
+const PROJECTS_PAGE = 48;
+/** The projects that match the search and filter, in the chosen order. */
+function projectsShown(ui) {
+  const norm = (t) => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const q = norm(ui.q.trim());
+  const match = {
+    "": () => true,
+    decision: (p) => !!p.decision,
+    running: (p) => !!(p.running || p.queued),
+    blocked: (p) => p.engine === "blocked",
+    quiet: (p) => !p.decision && !p.running && !p.queued && p.engine !== "blocked",
+  }[ui.filter] || (() => true);
+  const list = state.projects.filter((p) => match(p) && (!ui.org || p.organization_id === ui.org) && (!q || norm(p.name).includes(q) || norm(p.key).includes(q)));
+  return ui.sort === "name" ? list.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
+    : list.sort((a, b) => +new Date(b.lastActivity || b.created_at || 0) - +new Date(a.lastActivity || a.created_at || 0));
+}
 function renderProjects() {
-  // The agents may have come or gone since the list was loaded: refresh their dots.
+  if (!state.projectsUi) state.projectsUi = { q: "", filter: "", org: "", sort: "activity", shown: PROJECTS_PAGE };
+  const ui = state.projectsUi;
   // The agents and the project states may have changed since the list was loaded: refresh them.
   api("GET", "/api/projects").then((list) => {
     let changed = false;
@@ -863,32 +885,56 @@ function renderProjects() {
       const p = state.projects.find((x) => x.id === fresh.id);
       if (!p) continue;
       p.agent = fresh.agent; updateAgentDots(p.id);
-      for (const k of ["phase", "engine", "decision"]) if (p[k] !== fresh[k]) { p[k] = fresh[k]; changed = true; }
+      for (const k of ["phase", "engine", "decision", "running", "queued", "lastActivity"]) if (p[k] !== fresh[k]) { p[k] = fresh[k]; changed = true; }
     }
-    if (changed && state.route.page === "projects") slot.replaceChildren(projectsBody(view));
+    if (changed && state.route.page === "projects") draw();
   }).catch(() => {});
   const canCreate = state.orgs.length > 0;
   const formCard = canCreate ? newProjectForm() : null;
   if (formCard) formCard.hidden = true;
   let view = projectsView();
-  const slot = h("div");
+  const slot = h("div", { class: "stack" });
+  // Search, filters and order show once there are enough projects to need them.
+  const many = state.projects.length > 8;
+  function draw() {
+    const list = projectsShown(ui);
+    const page = list.slice(0, ui.shown);
+    const more = list.length > page.length ? h("div", { class: "row", style: "justify-content:center" },
+      btn("", () => { ui.shown += PROJECTS_PAGE; draw(); }, { variant: "ghost", ic: "chevron-down", title: `Mostrar mais (${list.length - page.length})`, ariaLabel: `Mostrar mais ${list.length - page.length} projetos` })) : null;
+    slot.replaceChildren(...(page.length ? [projectsBody(view, page), more].filter(Boolean) : [card({}, empty("folder", "Nenhum projeto encontrado", ui.q ? "Tente outro nome ou chave." : null))]));
+  }
+  const set = (patch) => { Object.assign(ui, patch, { shown: PROJECTS_PAGE }); draw(); };
+  let tools = null;
+  if (many) {
+    const search = h("input", { class: "input", type: "search", value: ui.q, placeholder: "Nome ou chave", "aria-label": "Buscar projetos" });
+    let t = 0;
+    search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => set({ q: search.value }), 150); });
+    const filter = h("select", { class: "select", "aria-label": "Mostrar projetos", onchange: () => set({ filter: filter.value }) },
+      ...PROJECT_FILTERS.map(([v, label]) => h("option", { value: v, text: label, selected: ui.filter === v })));
+    const orgs = [...new Map(state.projects.map((p) => [p.organization_id, p.organization_name])).entries()];
+    const org = orgs.length > 1 ? h("select", { class: "select", "aria-label": "Organização", onchange: () => set({ org: org.value }) },
+      h("option", { value: "", text: "Todas as organizações" }), ...orgs.sort((a, b) => String(a[1]).localeCompare(String(b[1]), "pt-BR")).map(([id, name]) => h("option", { value: id, text: name, selected: ui.org === id }))) : null;
+    const sort = h("select", { class: "select", "aria-label": "Ordem", onchange: () => set({ sort: sort.value }) },
+      h("option", { value: "activity", text: "Atividade recente", selected: ui.sort === "activity" }), h("option", { value: "name", text: "Nome", selected: ui.sort === "name" }));
+    tools = h("div", { class: "toolbar", role: "search" }, search, filter, org, sort);
+  }
   const picker = state.projects.length ? viewPicker(view, (v) => {
     view = v; localStorage.setItem("autopilot.projectsView", v);
     for (const b of picker.children) b.setAttribute("aria-pressed", String(b.dataset.view === v));
-    slot.replaceChildren(projectsBody(v));
+    draw();
   }) : null;
   const head = h("div", { class: "page-head" },
     h("div", {}, h("h1", { text: "Projetos" }), h("p", { class: "muted small", text: `${state.projects.length} ${state.projects.length === 1 ? "projeto" : "projetos"}` })),
     h("div", { class: "row" }, picker,
       canCreate ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" })
         : isAdmin() ? h("a", { class: "btn btn-primary", href: "#/orgs" }, icon("plus"), "Novo projeto") : null));
-  if (state.projects.length) slot.append(projectsBody(view));
+  if (state.projects.length) draw();
   const body = state.projects.length ? slot : card({}, topEmpty("folder", "Nenhum projeto ainda",
     canCreate ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção."
       : isAdmin() ? "Todo projeto pertence a uma organização. Crie a primeira organização e depois o projeto." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
     canCreate ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" })
       : isAdmin() ? h("a", { class: "btn btn-primary", href: "#/orgs" }, icon("plus"), "Criar organização") : null));
-  setView(head, formCard, body);
+  setView(head, formCard, tools, body);
 }
 function newProjectForm() {
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });
@@ -1278,7 +1324,7 @@ async function renderOrg(id, lastTest) {
   const admins = card({ class: "stack" }, cardHead("Administradores"),
     rows.length ? h("ul", { class: "list" }, ...rows) : null,
     peoplePicker({
-      load: () => api("GET", `/api/organizations/${id}/people`),
+      load: (q) => api("GET", `/api/organizations/${id}/people?${new URLSearchParams({ q })}`),
       submitLabel: "Adicionar",
       add: async (p) => { await api("PUT", `/api/organizations/${id}/admins/${p.id}`, {}); toast(`${p.name} agora administra ${o.name}.`); renderOrg(id); },
     }));
@@ -3426,7 +3472,7 @@ function trafficBlock(t) {
 /**
  * "Add a person": a combobox over the server's people (WAI-ARIA 1.2 pattern: type to filter, arrows to move,
  * Enter to pick, Esc to close). Only people who already signed in are listed; who is already in is left out.
- * load() lists them (with `member`), add(person) gives the access; `extra` sits beside the person.
+ * load(text) searches them on the server (with `member`, a few at a time), add(person) gives the access; `extra` sits beside the person.
  */
 function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
   const listId = "peopleList", inputId = "peopleInput";
@@ -3449,16 +3495,28 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
     chosen = p; input.value = p.name; add.disabled = false; open(false);
     hint.textContent = `${p.name} · ${p.email}`;
   }
+  // The server searches (it may have thousands of accounts); the latest answer wins.
+  let asked = 0, timer = 0;
+  function search(show) {
+    const n = ++asked, q = input.value.trim();
+    load(q).then((r) => {
+      if (n !== asked) return;
+      people = r; input.disabled = false;
+      if (!q && !r.some((p) => !p.member)) hint.textContent = "Todas as pessoas do servidor já estão aqui.";
+      else if (hint.textContent === "Carregando a lista de pessoas…") hint.textContent = "Só aparecem pessoas que já entraram no Auto Pilot.";
+      if (show) draw();
+    }).catch((e) => { if (n === asked) { hint.textContent = "Não foi possível carregar a lista de pessoas."; fail(e); } });
+  }
   function draw() {
     const q = norm(input.value.trim());
-    matches = people.filter((p) => !p.member && (!q || norm(p.name).includes(q) || norm(p.email).includes(q))).slice(0, 50);
+    matches = people.filter((p) => !p.member).slice(0, 20);
     list.replaceChildren(...(matches.length ? matches.map((p, i) => h("li", { id: optionId(i), role: "option", class: "combo-opt", "aria-selected": "false",
       onmousedown: (e) => { e.preventDefault(); pick(p); } },
       h("span", { class: "avatar", "aria-hidden": "true", text: initials(p.name) }), h("span", { class: "combo-text" }, h("span", { text: p.name }), h("span", { class: "xs muted", text: p.email }))))
-      : [h("li", { class: "combo-empty xs muted", role: "presentation", text: people.some((p) => !p.member) ? "Ninguém com esse nome ou e-mail." : "Todas as pessoas do servidor já estão aqui." })]));
+      : [h("li", { class: "combo-empty xs muted", role: "presentation", text: q ? "Ninguém com esse nome ou e-mail." : "Todas as pessoas do servidor já estão aqui." })]));
     open(true); highlight(matches.length && q ? 0 : -1);
   }
-  input.addEventListener("input", () => { chosen = null; add.disabled = true; hint.textContent = "Só aparecem pessoas que já entraram no Auto Pilot."; draw(); });
+  input.addEventListener("input", () => { chosen = null; add.disabled = true; hint.textContent = "Só aparecem pessoas que já entraram no Auto Pilot."; clearTimeout(timer); timer = setTimeout(() => search(true), 200); });
   input.addEventListener("focus", () => { if (people && !chosen) draw(); });
   input.addEventListener("blur", () => setTimeout(() => open(false), 100));
   input.addEventListener("keydown", (e) => {
@@ -3477,10 +3535,7 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
     h("div", { class: "field" }, h("label", { class: "label", for: inputId, text: "Pessoa" }), h("div", { class: "combo" }, input, list), hint),
     extra || null,
     h("div", {}, add));
-  load().then((r) => {
-    people = r; input.disabled = false;
-    hint.textContent = r.some((p) => !p.member) ? "Só aparecem pessoas que já entraram no Auto Pilot." : "Todas as pessoas do servidor já estão aqui.";
-  }).catch((e) => { hint.textContent = "Não foi possível carregar a lista de pessoas."; fail(e); });
+  search(false);
   return form;
 }
 
@@ -3661,7 +3716,7 @@ function tabSettings(l) {
     })();
     const acts = h("input", { type: "checkbox" });
     out.push(card({ class: "stack" }, cardHead("Dar acesso"), peoplePicker({
-      load: () => api("GET", `/api/projects/${pid}/people`),
+      load: (q) => api("GET", `/api/projects/${pid}/people?${new URLSearchParams({ q })}`),
       extra: h("label", { class: "check" }, acts, "Pode executar ações no projeto"),
       submitLabel: "Dar acesso",
       add: async (p) => {
@@ -3758,15 +3813,22 @@ function setLive(on) {
   drawLive();
   if (on) livePoke(0);
 }
+/** Tells the server which project this page shows: only that one sends log lines and step details. */
+function sendWatch() {
+  const r = state.route, ws = state.ws;
+  const projectId = r && r.page === "project" ? r.id : null;
+  if (ws && ws.readyState === 1 && ws.watching !== projectId) { ws.send(JSON.stringify({ type: "watch", projectId })); ws.watching = projectId; }
+}
 function connectWs() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); }
   const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui`);
-  ws.onopen = () => setLive(true);
+  ws.onopen = () => { setLive(true); sendWatch(); };
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
     bellPoke(m);
-    if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
+    // Pages that show the project get the step's header; the others only learn that it moved.
+    if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
       keepStep(m.data);
       if (m.data.asks.some((a) => !a.answered) && !(before && before.asks.some((a) => !a.answered))) announce("Nova pergunta aguardando você.");

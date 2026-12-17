@@ -178,6 +178,17 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(new Set(after).size).toBe(after.length);
     expect(l.issues.find((i: any) => i.title === "Comentários nos posts").status).toBe("done");
     expect(l.costs.length).toBeGreaterThan(0);
+    // The totals per stage, kept as steps report their usage, match adding up every step.
+    const pid = base.split("/").pop()!;
+    const direct = await env.db.tx(pid, async (c) => (
+      await c.query(
+        `SELECT coalesce(stage, 'avulso') AS stage, count(*)::int AS steps, round(sum(coalesce((usage->>'costUsd')::numeric, 0)), 4)::float AS "costUsd"
+           FROM steps WHERE project_id = $1 GROUP BY 1`,
+        [pid],
+      )
+    ).rows);
+    const byStage = (xs: any[]) => Object.fromEntries(xs.map((x) => [x.stage, [x.steps, x.costUsd]]));
+    expect(byStage(l.costs)).toEqual(byStage(direct.filter((x: any) => x.steps > 0)));
   });
 
   it("serves a large project in parts: the board's release, release summaries, closed milestones on demand, issues by page", async () => {

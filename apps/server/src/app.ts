@@ -100,6 +100,8 @@ declare module "fastify" {
 interface UiClient {
   ws: WebSocket;
   user: SessionUser;
+  /** The project the page shows now (it says so over the socket): only it gets the steps' details and log lines. */
+  watching: string | null;
 }
 
 export async function buildServer(opts: ServerOptions) {
@@ -108,19 +110,35 @@ export async function buildServer(opts: ServerOptions) {
   const publicOrigin = new URL(opts.publicUrl).origin;
   const ui = new Set<UiClient>();
 
-  /** Sends a message to every open page whose user may view the project. */
-  const broadcast = async (projectId: string, message: unknown) => {
-    forgetNotifications();
-    const targets = [...ui];
+  /**
+   * Sends a message to every open page whose user may view the project. `watchers` goes instead to the
+   * pages showing that project; the others get `others`, if given.
+   */
+  const broadcast = async (projectId: string, message: unknown, opts: { watchers?: boolean; others?: unknown } = {}) => {
+    if (!opts.watchers || opts.others) forgetNotifications();
+    const targets = opts.watchers && !opts.others ? [...ui].filter((t) => t.watching === projectId) : [...ui];
     if (!targets.length) return;
     const { roles, orgAdmins } = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
     const text = JSON.stringify(message);
+    const other = opts.others ? JSON.stringify(opts.others) : null;
     for (const t of targets) {
-      if (canProject(t.user.isAdmin || orgAdmins.has(t.user.id), roles.get(t.user.id) ?? [], "view")) t.ws.send(text);
+      if (!canProject(t.user.isAdmin || orgAdmins.has(t.user.id), roles.get(t.user.id) ?? [], "view")) continue;
+      if (!opts.watchers || t.watching === projectId) t.ws.send(text);
+      else if (other) t.ws.send(other);
     }
   };
-  /** Pushes a step to the pages that may view its project. */
-  const notify = (step: PublicStep) => broadcast(step.projectId, { type: "step", data: { ...step, live: relay.liveInfo(step.stepId, step.machineId) } });
+  /**
+   * Pushes a step's header (state, asks, its last log line) to the pages showing its project; the log comes
+   * when a page opens the step. Other pages only learn that a step of the project moved (counters, bell).
+   */
+  const notify = (step: PublicStep) => {
+    const { events, ...head } = step;
+    const eventCount = Math.max(step.eventCount ?? 0, events.length);
+    return broadcast(step.projectId, { type: "step", data: { ...head, events: events.slice(-1), eventCount, live: relay.liveInfo(step.stepId, step.machineId) } }, {
+      watchers: true,
+      others: { type: "step", data: { projectId: step.projectId, stepId: step.stepId, state: step.state } },
+    });
+  };
   /** Tells the pages that may view the project to reload its lifecycle. */
   const notifyProject = (projectId: string) => broadcast(projectId, { type: "lifecycle", projectId });
   /** Tells the pages of each project that runs on the machine that its agent came or went. */
@@ -138,7 +156,7 @@ export async function buildServer(opts: ServerOptions) {
   const haiku: Haiku | null = opts.haiku === false ? null : (opts.haiku ?? askHaiku);
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
     heartbeatSec: opts.heartbeatSec,
-    onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }).catch(() => {}),
+    onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }, { watchers: true }).catch(() => {}),
     onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     // A task waiting for a person frees its place: the engine starts the work that does not depend on it.
     onWaiting: (projectId) => void engine.advance(projectId).catch((e) => app.log.error(e, "lifecycle engine failed")),
@@ -261,8 +279,17 @@ export async function buildServer(opts: ServerOptions) {
       socket.close(4001, "unauthorized");
       return;
     }
-    const client = { ws: socket, user: req.user };
+    const client: UiClient = { ws: socket, user: req.user, watching: null };
     ui.add(client);
+    // {"type":"watch","projectId":"<id>"|null}: the project the page shows now.
+    socket.on("message", (raw: Buffer) => {
+      try {
+        const m = JSON.parse(String(raw).slice(0, 512));
+        if (m && m.type === "watch") client.watching = typeof m.projectId === "string" && /^[0-9a-f-]{36}$/i.test(m.projectId) ? m.projectId : null;
+      } catch {
+        /* not ours */
+      }
+    });
     socket.on("close", () => ui.delete(client));
   });
 

@@ -7,6 +7,8 @@
 import { requireUser, type AppContext } from "../app.js";
 import { canProject, policyOf, type ProjectRole } from "../permissions.js";
 
+/** Projects the dashboard table lists at most. */
+const DASH_PROJECTS = 20;
 const DAY = 24 * 60 * 60 * 1000;
 
 export function registerDashboardRoutes({ app, db, relay }: AppContext) {
@@ -64,11 +66,20 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
     needsYou.sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
     inFlight.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
     failures.sort((a, b) => +new Date(b.finishedAt) - +new Date(a.finishedAt));
-    let machines = null;
+    // Administrators see how many agents are connected and which ones are away (not every agent).
+    let machines: { id: string; hostname: string; lastSeen: Date | null; online: boolean }[] | null = null;
+    let machineCount = 0;
     if (user.isAdmin) {
       const rows = (await db.pool.query("SELECT id, hostname, last_seen AS \"lastSeen\" FROM machines WHERE removed_at IS NULL AND revoked_at IS NULL ORDER BY hostname")).rows;
+      machineCount = rows.length;
       machines = rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
     }
+    const away = machines ? machines.filter((m) => !m.online) : null;
+    // The table lists the projects where something is going on (a decision, a question, a run, a failure,
+    // a stop), the most recently active first; the projects page has them all.
+    const busy = (p: Record<string, any>) => !!(p.decision || p.questions || p.running || p.queued || p.failed7d || p.engine === "blocked");
+    const recent = (a: Record<string, any>, b: Record<string, any>) => +new Date(b.lastActivity ?? 0) - +new Date(a.lastActivity ?? 0);
+    const active = projects.filter(busy).sort(recent);
     const sum = (k: "queued" | "running" | "failed7d" | "succeeded7d" | "cost7d" | "openIssues") => projects.reduce((n, p) => n + (Number(p[k]) || 0), 0);
     return {
       at: new Date().toISOString(),
@@ -81,14 +92,15 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
         succeeded7d: sum("succeeded7d"),
         cost7d: Math.round(sum("cost7d") * 100) / 100,
         openIssues: sum("openIssues"),
-        machinesOnline: machines ? machines.filter((m) => m.online).length : null,
-        machines: machines ? machines.length : null,
+        machinesOnline: machines ? machineCount - away!.length : null,
+        machines: machines ? machineCount : null,
+        quietProjects: projects.length - active.length,
       },
       needsYou: needsYou.slice(0, 20),
       inFlight: inFlight.slice(0, 20),
       failures: failures.filter((f) => +new Date() - +new Date(f.finishedAt) < 7 * DAY).slice(0, 10),
-      projects,
-      machines,
+      projects: active.slice(0, DASH_PROJECTS),
+      machines: away ? away.slice(0, 10) : null,
     };
   });
 }
