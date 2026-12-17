@@ -45,6 +45,7 @@ import {
   worktreeDir,
 } from "./git.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
+import { tuning } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 
 type Runner = typeof runClaude;
@@ -60,8 +61,6 @@ function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T
   return r.data;
 }
 
-/** How many times a task catches up with a release that keeps moving before a person is asked. */
-const MAX_CONFLICT_ROUNDS = 3;
 
 type Usage = { costUsd?: number; durationMs?: number; turns?: number } | undefined;
 function addUsage(a: Usage, b: Usage): Usage {
@@ -136,6 +135,8 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       // knows what the task is for, resolves the conflict there. Only what it
       // cannot settle reaches a person.
       let from = start;
+      /** How many times the task catches up with a release that keeps moving before a person is asked. */
+      const maxConflictRounds = tuning().escalation.conflictRounds;
       for (let round = 1; ; round++) {
         const step = await withLock(ctx, ws, async () => {
           try {
@@ -143,7 +144,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             // The task's own changes, from the release it last caught up with: what a person reviews.
             return { merged, files: await changedFiles(ctx, dir, from, "HEAD"), patch: await diff(ctx, dir, `${from}..HEAD`, MAX_DIFF) };
           } catch (e) {
-            if (!(e instanceof GitError) || round > MAX_CONFLICT_ROUNDS) throw e;
+            if (!(e instanceof GitError) || round > maxConflictRounds) throw e;
             const release = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
             const conflicted = await mergeIntoWorktree(ctx, dir, release, `${task.key}: traz ${input.releaseBranch}`);
             return { release, conflicted, error: e };

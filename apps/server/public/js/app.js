@@ -357,6 +357,7 @@ async function boot() {
   await refreshOrgs();
   connectWs();
   bellStart();
+  planStart();
   route();
 }
 
@@ -689,6 +690,8 @@ async function route() {
   if (r.page === "machines") return renderMachines();
   if (r.page === "people") return renderPeople();
   if (r.page === "updates") return renderUpdates();
+  if (r.page === "tuning") return renderTuning();
+  if (r.page === "execution") return renderExecution();
   if (r.page === "orgs") return renderOrgs();
   if (r.page === "org") return renderOrg(r.id);
   if (sameProject) { renderProject(true); return openRouteStep(r); }
@@ -731,6 +734,8 @@ function setLocalNav(spec) {
 // Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
 const SETTINGS = [
   { id: "people", label: "Pessoas", ic: "users" },
+  { id: "tuning", label: "Modelos e notas", ic: "sparkle" },
+  { id: "execution", label: "Execução", ic: "gauge" },
   { id: "updates", label: "Atualizações", ic: "refresh" },
 ];
 function settingsFrame(nodes) {
@@ -1171,6 +1176,108 @@ function commitList(commits, more) {
   return ul;
 }
 let updatePoll = null;
+// ── Administração › Modelos e notas ──
+// Models per kind of work, when work escalates and the review cut-offs, for the whole server (server: tuning.ts).
+const MODEL_NAMES = { "": "Padrão do Claude Code", "claude-fable-5-2": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5" };
+const QUALITY_LEVELS = [["prototype", "Protótipo"], ["standard", "Padrão"], ["premium", "Premium"]];
+const DIMENSION_NAMES = [["security", "Segurança"], ["spec", "Especificação"], ["tests", "Testes"], ["testability", "Testabilidade"], ["a11y", "Acessibilidade"], ["default", "Demais dimensões"]];
+async function renderTuning() {
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Modelos e notas" })), card({}, skeleton(6)));
+  let s;
+  try { s = await api("GET", "/api/admin/tuning"); } catch (e) { fail(e); return setView(errorCard(e, renderTuning)); }
+  if (state.route.page !== "tuning") return;
+  drawTuning(s);
+}
+function drawTuning(s) {
+  const v = structuredClone(s.value), d = s.defaults;
+  const get = (path, o) => path.reduce((x, k) => x[k], o);
+  const put = (path, val) => { path.slice(0, -1).reduce((x, k) => x[k], v)[path.at(-1)] = val; };
+  const controls = [];
+  // A field that differs from the original number is marked, with the original in its tooltip.
+  const mark = (el, path, show) => {
+    const changed = get(path, v) !== get(path, d);
+    el.classList.toggle("is-changed", changed);
+    el.title = changed ? `Original: ${show(get(path, d))}` : "";
+  };
+  const modelSelect = (path, blank) => {
+    const names = { ...MODEL_NAMES, "": blank || MODEL_NAMES[""] };
+    const list = [...new Set([...s.models, get(path, v)])];
+    const el = h("select", { class: "select" }, ...list.map((m) => h("option", { value: m, text: names[m] || m, selected: m === get(path, v) })));
+    const show = (m) => names[m] || m;
+    el.addEventListener("change", () => { put(path, el.value); mark(el, path, show); sync(); });
+    mark(el, path, show); controls.push(el);
+    return el;
+  };
+  const num = (path, min, max, label) => {
+    const el = h("input", { class: "input input-num", type: "number", min, max, step: 1, required: true, value: get(path, v), "aria-label": label });
+    el.addEventListener("input", () => { if (el.value !== "" && el.checkValidity()) put(path, Number(el.value)); mark(el, path, String); sync(); });
+    mark(el, path, String); controls.push(el);
+    return el;
+  };
+
+  const models = card({}, cardHead("Modelos"),
+    h("div", { class: "form-grid" },
+      field("Documentos", modelSelect(["models", "docs"])),
+      field("Código", modelSelect(["models", "build"])),
+      field("Revisões e gates", modelSelect(["models", "review"])),
+      field("Resumos", modelSelect(["models", "summary"]))));
+
+  const escalation = card({}, cardHead("Escaladas"),
+    h("div", { class: "form-grid" },
+      field("Modelo nas correções", modelSelect(["escalation", "model"], "Não trocar"), "Usado quando uma revisão ou gate reprova, ou um passo é repetido."),
+      field("Rodadas antes de pedir decisão", num(["escalation", "reviewRounds"], 1, 10, "Rodadas antes de pedir decisão")),
+      field("Tentativas de resolver conflito", num(["escalation", "conflictRounds"], 1, 10, "Tentativas de resolver conflito"))));
+
+  const cutRows = QUALITY_LEVELS.map(([k, name]) => h("tr", {}, td("Nível", name),
+    td("Documentos", num(["cutoffs", k, "review"], 0, 100, `${name}: corte dos documentos`)),
+    td("Gates", num(["cutoffs", k, "gate"], 0, 100, `${name}: corte dos gates`))));
+  const cuts = card({ class: "tuning-cuts" }, cardHead("Notas de corte"),
+    h("div", { class: "table-wrap" }, h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", { text: "Nível" }), h("th", { text: "Documentos" }), h("th", { text: "Gates" }))),
+      h("tbody", {}, ...cutRows))),
+    h("h3", { class: "tuning-sub", text: "Mínimo por dimensão" }),
+    h("div", { class: "form-grid" }, ...DIMENSION_NAMES.map(([k, name]) => field(name, num(["minimums", k], 0, 100, name)))));
+
+  const save = btn("Salvar", () => act(save, async () => {
+    const bad = controls.find((c) => c.matches("input") && !c.checkValidity());
+    if (bad) { bad.reportValidity(); throw new Error("Corrija o valor marcado."); }
+    s = await api("PUT", "/api/admin/tuning", v);
+    state.me.cutoffs = s.value.cutoffs;
+    drawTuning(s);
+  }, "Salvo. Vale para os próximos passos."), { variant: "primary", ic: "check" });
+  const reset = btn("Restaurar originais", async () => {
+    if (!(await confirmDialog({ title: "Voltar aos números originais?", text: "Modelos, escaladas e notas de corte voltam aos valores de fábrica. Vale para os próximos passos.", ok: "Restaurar", danger: false }))) return;
+    await act(reset, async () => { s = await api("DELETE", "/api/admin/tuning"); state.me.cutoffs = s.value.cutoffs; drawTuning(s); }, "Valores originais restaurados.");
+  }, { variant: "secondary", ic: "undo" });
+  function sync() {
+    save.disabled = JSON.stringify(v) === JSON.stringify(s.value);
+    reset.disabled = JSON.stringify(s.value) === JSON.stringify(d) && JSON.stringify(v) === JSON.stringify(d);
+  }
+  sync();
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Modelos e notas" })),
+    models, escalation, cuts,
+    h("div", { class: "row", style: "justify-content:flex-end" }, reset, save));
+}
+// ── Execução: how many tasks the server runs at once ──
+async function renderExecution() {
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Execução" })), card({}, skeleton(2)));
+  let s;
+  try { s = await api("GET", "/api/admin/execution"); } catch (e) { fail(e); return setView(errorCard(e, () => renderExecution())); }
+  if (state.route.page !== "execution") return;
+  const max = h("input", { class: "input input-num", type: "number", min: 1, max: s.limit, required: true, value: s.maxParallel });
+  const save = btn("Salvar", null, { variant: "primary", type: "submit" });
+  setView(h("div", { class: "page-head" }, h("h1", { text: "Execução" })),
+    h("form", { class: "card stack", onsubmit: async (e) => {
+      e.preventDefault();
+      await act(save, async () => {
+        const r = await api("PUT", "/api/admin/execution", { maxParallel: Number(max.value) });
+        max.value = r.maxParallel;
+      }, "Paralelismo salvo.");
+    } }, cardHead("Paralelismo"),
+      h("div", { class: "form-grid" }, field("Tarefas ao mesmo tempo", max, `Vale para o servidor inteiro, de 1 a ${s.limit}. As demais esperam na fila.`)),
+      h("div", { class: "row" }, save)));
+}
+
 async function renderUpdates(check) {
   clearTimeout(updatePoll);
   setView(h("div", { class: "page-head" }, h("h1", { text: "Atualizações" })), card({}, skeleton(4)));
@@ -2382,7 +2489,8 @@ function startFormFor(pid, ws, ask = false) {
   let mode = existing || ask ? "existing" : "idea";
   const idea = h("textarea", { class: "textarea", rows: 6 });
   const autonomy = autonomySlider(1);
-  const preset = h("select", { class: "select" }, h("option", { value: "standard", text: "Padrão (corte 80)" }), h("option", { value: "prototype", text: "Protótipo (corte 70)" }), h("option", { value: "premium", text: "Premium (corte 88)" }));
+  const cut = (k, d) => (state.me.cutoffs && state.me.cutoffs[k] ? state.me.cutoffs[k].review : d);
+  const preset = h("select", { class: "select" }, h("option", { value: "standard", text: `Padrão (corte ${cut("standard", 80)})` }), h("option", { value: "prototype", text: `Protótipo (corte ${cut("prototype", 70)})` }), h("option", { value: "premium", text: `Premium (corte ${cut("premium", 88)})` }));
   const submit = btn("Iniciar concepção", null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
   const sync = () => {
@@ -4019,7 +4127,8 @@ function tabSettings(l) {
 
   // Construction
   const st = pr.settings || {};
-  const par = h("input", { class: "input input-num", type: "number", min: 1, max: 6, value: st.parallel || 2 });
+  const parMax = l.maxParallel || 6;
+  const par = h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) });
   const build = h("input", { class: "input mono", placeholder: "pnpm build", value: (st.commands && st.commands.build) || "" });
   const test = h("input", { class: "input mono", placeholder: "pnpm test", value: (st.commands && st.commands.test) || "" });
   const deploy = h("input", { type: "checkbox", checked: !!(st.deploy && st.deploy.enabled) });
@@ -4033,7 +4142,7 @@ function tabSettings(l) {
   } }, cardHead("Construção"),
     autonomy.el,
     h("div", { class: "form-grid" }, field("Orçamento (US$)", budget, "Vazio: sem limite. Ao atingir, o projeto para."),
-      field("Tarefas ao mesmo tempo", par, "De 1 a 6."), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
+      field("Tarefas ao mesmo tempo", par, `De 1 a ${parMax}.`), field("Comando de build", build, "Vazio: o gate descobre sozinho."), field("Comando de testes", test)),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
     h("label", { class: "check" }, oncall, "Plantão: desenvolvedores também autorizam comandos e clicam em Continuar"),
     h("p", { class: "small muted", text: "O comando de deploy fica só no agente, nunca no servidor:" }),
@@ -4122,6 +4231,7 @@ function connectWs() {
     const m = JSON.parse(ev.data);
     if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
     bellPoke(m);
+    planPoke(m);
     // Pages that show the project get the step's header; the others only learn that it moved.
     if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);

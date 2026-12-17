@@ -138,6 +138,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const credential = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
   if (credential === null) throw new MissingCredentialError();
   if (credential) ctx.emit("status", "Anthropic credential: the organization's subscription token");
+  const model = ctx.claudeModel?.();
+  if (model) ctx.emit("log", `modelo escolhido na administração: ${model}`);
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
@@ -158,11 +160,13 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         stderr,
         env: credential?.env,
         settingSources: [],
+        model,
         systemPrompt: systemPrompt(root, platform, await projectInstructions(ctx, root)),
       },
     });
     try {
       for await (const msg of run) {
+        credential?.observe?.(msg);
         if (msg.type === "system" && msg.subtype === "init") {
           const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
           ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);

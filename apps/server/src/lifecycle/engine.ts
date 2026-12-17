@@ -17,8 +17,9 @@ import type { z } from "zod";
 import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
-import { MAX_REVIEW_ROUNDS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
-import { CUTOFFS, scoreReview, type Preset } from "./scoring.js";
+import { STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
+import { cutoffs, scoreReview, type Preset } from "./scoring.js";
+import { tuning } from "../tuning.js";
 import { storeDiagrams } from "./diagrams.js";
 import {
   CONSTRUCTION_STAGES,
@@ -39,6 +40,8 @@ export interface EngineDeps {
   dispatch: (projectId: string, stepId: string) => Promise<unknown>;
   /** Tells open pages that the project's lifecycle changed. */
   changed: (projectId: string) => void;
+  /** Most tasks a project may run together (the server's limit, set by administrators). */
+  maxParallel?: () => number;
 }
 
 interface ProjectRow {
@@ -111,6 +114,7 @@ export class Engine {
       createStep: (c, projectId, stage, type, input, meta) => this.createStep(c, projectId, stage, type, input, meta),
       sources: (c, projectId) => latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]),
       openCheckpoint: (c, projectId, stage, kind, summary, decided) => openCheckpoint(c, projectId, stage, kind, summary, decided),
+      maxParallel: () => this.deps.maxParallel?.() ?? 6,
       setEngine: async (c, projectId, engine, note) => {
         await c.query("UPDATE projects SET engine = $2, engine_note = $3 WHERE id = $1", [projectId, engine, note]);
       },
@@ -724,7 +728,7 @@ export class Engine {
         const docs = await latestDocs(c, projectId, stage.docs);
         const findings = o.findings.map((f) => (docs.some((d) => d.kind === f.artifact) ? f : { ...f, artifact: docs[0]!.kind }));
         const round = s.stage_meta.round ?? row.round + 1;
-        const result = scoreReview(stage.dimensions, findings, CUTOFFS[p.quality_preset].review);
+        const result = scoreReview(stage.dimensions, findings, cutoffs(p.quality_preset).review);
         await c.query(
           `INSERT INTO reviews(project_id, target, round, artifact_versions, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
@@ -744,7 +748,7 @@ export class Engine {
         // What to revise: documents with a finding that costs points, in flow order.
         const toFix = stage.docs.filter((k) => findings.some((f) => f.artifact === k && f.severity !== "low") && docs.some((d) => d.kind === k));
         const revise = toFix.length ? toFix : docs.map((d) => d.kind);
-        const limit = MAX_REVIEW_ROUNDS + (row.data.extraRounds ?? 0);
+        const limit = tuning().escalation.reviewRounds + (row.data.extraRounds ?? 0);
         if (round - (row.data.baseRound ?? 0) < limit) {
           await setStage(c, projectId, stage.key, { status: "pending", round, data: { ...row.data, revise, findings } });
           return;

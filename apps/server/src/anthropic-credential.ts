@@ -7,8 +7,9 @@
  * credentials in the server's environment are never used.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { Db } from "./db/db.js";
+import { PlanUsage } from "./plan-usage.js";
 
 /** Variables that pick the credential of a Claude Code process. */
 const CREDENTIAL_VARS = [
@@ -79,6 +80,8 @@ export interface RunCredential {
   /** Replaces the process environment; undefined = inherit the server's. */
   env?: Record<string, string>;
   source: "oauth_token";
+  /** Every message of the run: keeps the plan's usage from its rate-limit events. */
+  observe?: (msg: SDKMessage) => void;
   dispose(): Promise<void>;
 }
 
@@ -90,7 +93,7 @@ export interface CredentialTestResult {
 }
 
 /** Runs Claude Code once with the given environment and says whether the API took the credential. */
-export type CredentialProbe = (env: Record<string, string> | undefined) => Promise<CredentialTestResult>;
+export type CredentialProbe = (env: Record<string, string> | undefined, observe?: (msg: SDKMessage) => void) => Promise<CredentialTestResult>;
 
 type Row = { oauth_token_enc: string; oauth_token_hint: string; updated_at: Date; updated_by: string | null };
 
@@ -102,7 +105,7 @@ export function tokenHint(token: string) {
  * The real test: one tiny turn of Claude Code, no tools, the way a step runs
  * it. Uses a few tokens of the subscription.
  */
-export const claudeCodeProbe: CredentialProbe = async (env) => {
+export const claudeCodeProbe: CredentialProbe = async (env, observe) => {
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), 60_000);
   let stderr = "";
@@ -111,6 +114,7 @@ export const claudeCodeProbe: CredentialProbe = async (env) => {
       prompt: "Responda apenas: ok",
       options: { env, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: (d) => void (stderr = (stderr + d).slice(-2000)) },
     })) {
+      observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {
         abortController.abort();
         return { ok: false, message: "A API da Anthropic recusou o token (401). Gere um novo com claude setup-token.", detail: m.error ?? undefined };
@@ -133,6 +137,8 @@ export const claudeCodeProbe: CredentialProbe = async (env) => {
 };
 
 export class AnthropicCredentials {
+  /** The plan's usage per organization, as the runs and the usage endpoint report it. */
+  readonly usage: PlanUsage;
   constructor(
     private readonly db: Db,
     private readonly box: SecretBox,
@@ -143,8 +149,12 @@ export class AnthropicCredentials {
       env?: NodeJS.ProcessEnv;
       /** How Testar checks the token (default: one turn of Claude Code). */
       probe?: CredentialProbe;
+      /** Where the plan's usage is kept (default: a new one asking the real API). */
+      usage?: PlanUsage;
     } = {},
-  ) {}
+  ) {
+    this.usage = opts.usage ?? new PlanUsage({ baseUrl: opts.baseUrl });
+  }
 
   private get env() {
     return this.opts.env ?? process.env;
@@ -185,7 +195,7 @@ export class AnthropicCredentials {
     for (const [k, v] of Object.entries(this.env)) if (v !== undefined && !CREDENTIAL_VARS.includes(k)) env[k] = v;
     if (this.opts.baseUrl) env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
     env.CLAUDE_CODE_OAUTH_TOKEN = this.box.open(r.oauth_token_enc);
-    return { source: "oauth_token", env, dispose: async () => {} };
+    return { source: "oauth_token", env, observe: (m) => this.usage.observe(organizationId, m), dispose: async () => {} };
   }
 
   /** The credential for one Claude run of a project: its organization's. */
@@ -198,6 +208,12 @@ export class AnthropicCredentials {
   async test(organizationId: string): Promise<CredentialTestResult> {
     const run = await this.forOrganization(organizationId);
     if (!run) return { ok: false, message: "Nenhuma credencial configurada." };
-    return (this.opts.probe ?? claudeCodeProbe)(run.env);
+    return (this.opts.probe ?? claudeCodeProbe)(run.env, run.observe);
+  }
+
+  /** Asks Anthropic for a fresh reading of the organization's plan usage (throttled; see PlanUsage.refresh). */
+  async refreshUsage(organizationId: string) {
+    const r = await this.row(organizationId);
+    if (r) await this.usage.refresh(organizationId, this.box.open(r.oauth_token_enc), r.oauth_token_hint);
   }
 }

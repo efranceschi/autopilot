@@ -42,6 +42,8 @@ export interface StepContext {
   askPermission(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
   /** The Anthropic credential for a Claude run; null when the server has none. Absent: the server's own environment. */
   claudeCredential?: () => Promise<RunCredential | null>;
+  /** The model this step's Claude runs with (Administração › Modelos); undefined: Claude Code's own choice. */
+  claudeModel?: () => string | undefined;
 }
 
 export interface StepOutcome {

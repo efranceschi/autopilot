@@ -21,14 +21,19 @@ import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { AgentBinaries, agentBinariesFromEnv, registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
+import { registerTuningRoutes } from "./routes/tuning.js";
+import { loadTuning } from "./tuning.js";
 import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
 import { forgetNotifications } from "./notifications.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
+import type { PlanUsage } from "./plan-usage.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
+import { ServerSettings } from "./server-settings.js";
 import { compactStepLogs, type PublicStep } from "./steps-repo.js";
 
 export interface ServerOptions {
@@ -78,6 +83,8 @@ export interface ServerOptions {
   secretKey?: Buffer;
   /** Anthropic API base URL for Claude runs (tests point it at a fake). */
   anthropicBaseUrl?: string;
+  /** Where the plan's usage is kept and how it is asked (tests pass one with a fake fetch). */
+  planUsage?: PlanUsage;
   /** The environment credentials fall back to (default process.env). */
   anthropicEnv?: NodeJS.ProcessEnv;
   /** How "Testar" checks the credential (default: one turn of Claude Code). */
@@ -109,6 +116,8 @@ interface UiClient {
 export async function buildServer(opts: ServerOptions) {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 256 * 1024, trustProxy: true });
   const { db } = opts;
+  // Models, escalation and cut-offs chosen on the Administração page, before any step can run.
+  await loadTuning(db);
   const publicOrigin = new URL(opts.publicUrl).origin;
   const ui = new Set<UiClient>();
 
@@ -153,7 +162,19 @@ export async function buildServer(opts: ServerOptions) {
     baseUrl: opts.anthropicBaseUrl,
     env: opts.anthropicEnv,
     probe: opts.credentialProbe,
+    usage: opts.planUsage,
   });
+  // A new plan-usage reading: the pages ask for it again (a few readings in a row make one message).
+  let usagePush: NodeJS.Timeout | undefined;
+  credentials.usage.onChange = () => {
+    if (usagePush) return;
+    usagePush = setTimeout(() => {
+      usagePush = undefined;
+      const text = JSON.stringify({ type: "plan_usage" });
+      for (const t of ui) t.ws.send(text);
+    }, 1000);
+    usagePush.unref();
+  };
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
   const haiku: Haiku | null = opts.haiku === false ? null : (opts.haiku ?? askHaiku);
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
@@ -177,7 +198,7 @@ export async function buildServer(opts: ServerOptions) {
       );
       const task = input.task?.title ? `${input.task.key ?? ""} ${input.task.title}`.trim() : step.type;
       try {
-        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }));
+        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }), credential.observe);
       } finally {
         await credential.dispose();
       }
@@ -189,7 +210,10 @@ export async function buildServer(opts: ServerOptions) {
     isOnline: (id) => relay.isOnline(id),
     dispatch: (projectId, stepId) => relay.dispatch(projectId, stepId),
     changed: (projectId) => void notifyProject(projectId).catch(() => {}),
+    maxParallel: () => serverSettings.maxParallel,
   });
+  const serverSettings = new ServerSettings(db, relay.slots.capacity, (n) => relay.setMaxConcurrent(n));
+  await serverSettings.load();
   const interrupted = await relay.failInterrupted();
   if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
 
@@ -267,7 +291,7 @@ export async function buildServer(opts: ServerOptions) {
   agentUpdates.start();
 
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates };
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates, serverSettings };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -275,8 +299,10 @@ export async function buildServer(opts: ServerOptions) {
   registerDashboardRoutes(ctx);
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
+  registerTuningRoutes(ctx);
   registerOrganizationRoutes(ctx);
   registerNotificationRoutes(ctx);
+  registerPlanUsageRoutes(ctx);
   registerFileRoutes(ctx);
   registerProjectDataRoutes(ctx);
 
@@ -359,6 +385,7 @@ export type AppContext = {
   credentials: AnthropicCredentials;
   agentBins: AgentBinaries;
   agentUpdates: AgentUpdates;
+  serverSettings: ServerSettings;
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
 };
