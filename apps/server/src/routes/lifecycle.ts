@@ -12,7 +12,7 @@ import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit } from "../steps-repo.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
-import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
+import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
@@ -769,7 +769,7 @@ async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows
     : (await c.query("SELECT round, overall, cutoff, scores, findings FROM reviews WHERE project_id = $1 AND target = $2 ORDER BY round DESC LIMIT 1", [projectId, target])).rows[0];
   if (!row) return null;
   const scores = Object.entries((row.scores ?? {}) as Record<string, number>).map(([dimension, score]) => {
-    const min = DIMENSION_MIN[dimension] ?? DEFAULT_MIN;
+    const min = dimensionMin(dimension);
     return { dimension, score, min, ok: score >= min };
   });
   const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string }[])

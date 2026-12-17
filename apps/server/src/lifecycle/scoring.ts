@@ -8,19 +8,19 @@
  * score at the cut-off.
  */
 import type { Finding, Severity } from "@auto-pilot/protocol";
+import { DEFAULT_TUNING, dimensionMin, tuning } from "../tuning.js";
 
 export const PENALTY: Record<Severity, number> = { critical: 40, high: 20, medium: 8, low: 2 };
 export const LOW_CAP = 10;
-export const DEFAULT_MIN = 70;
-export const DIMENSION_MIN: Record<string, number> = { security: 90, spec: 85, tests: 80, testability: 80, a11y: 80 };
+/** The original minimums; the ones in force come from the administration's tuning (dimensionMin). */
+export const DEFAULT_MIN = DEFAULT_TUNING.minimums.default;
 
 export type Preset = "prototype" | "standard" | "premium";
-/** Cut-offs per preset: milestone gates and pre-implementation reviews (documents). */
-export const CUTOFFS: Record<Preset, { gate: number; review: number }> = {
-  prototype: { gate: 70, review: 70 },
-  standard: { gate: 85, review: 80 },
-  premium: { gate: 92, review: 88 },
-};
+/** Cut-offs per preset in force: milestone gates and pre-implementation reviews (documents). */
+export function cutoffs(preset: Preset) {
+  return tuning().cutoffs[preset] ?? tuning().cutoffs.standard;
+}
+export { dimensionMin };
 
 export function scoreDimension(findings: readonly Finding[]) {
   let score = 100;
@@ -54,7 +54,7 @@ export function scoreReview(dimensions: readonly string[], findings: readonly Fi
   const blocking = findings.filter((f) => f.severity === "critical" || f.severity === "high");
   if (blocking.length) reasons.push(`${blocking.length} achado(s) crítico(s) ou alto(s) em aberto`);
   for (const d of dims) {
-    const min = DIMENSION_MIN[d] ?? DEFAULT_MIN;
+    const min = dimensionMin(d);
     if (scores[d]! < min) reasons.push(`${d} ${scores[d]} abaixo do mínimo ${min}`);
   }
   if (overall < cutoff) reasons.push(`nota geral ${overall} abaixo do corte ${cutoff}`);

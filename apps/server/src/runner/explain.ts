@@ -5,8 +5,8 @@
  * explanation; the card works without it.
  */
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { tuning } from "../tuning.js";
 
-export const EXPLAIN_MODEL = "claude-haiku-5-5";
 const TIMEOUT_MS = 60_000;
 
 export interface ExplainInput {
@@ -48,7 +48,7 @@ export const askHaiku: Haiku = async (env, prompt, observe) => {
   try {
     for await (const m of query({
       prompt,
-      options: { env, model: EXPLAIN_MODEL, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
+      options: { env, model: tuning().models.summary || undefined, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
     })) {
       observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {

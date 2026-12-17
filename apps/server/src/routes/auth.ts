@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { tuning } from "../tuning.js";
 import { z } from "zod";
 import { SESSION_COOKIE, SESSION_TTL_MS, hashToken, newToken } from "../auth.js";
 import { requireUser, type AppContext } from "../app.js";
@@ -173,7 +174,8 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
 
   app.get("/api/me", async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    return { user: req.user };
+    // The cut-offs in force name the quality levels on the new-project form.
+    return { user: req.user, cutoffs: tuning().cutoffs };
   });
 
   app.post("/api/invites/accept", async (req, reply) => {

@@ -53,8 +53,6 @@ export const STAGES: readonly Stage[] = [
   { key: "plan_checkpoint", phase: "planning", kind: "checkpoint", doc: "plan", reopen: ["plan", "plan_review"], label: "Confirmar plano" },
 ];
 
-export const MAX_REVIEW_ROUNDS = 3;
-
 export function stageByKey(key: string) {
   const s = STAGES.find((x) => x.key === key);
   if (!s) throw new Error(`unknown stage ${key}`);

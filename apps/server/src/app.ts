@@ -21,6 +21,8 @@ import { registerDashboardRoutes } from "./routes/dashboard.js";
 import { AgentBinaries, agentBinariesFromEnv, registerAgentInstallRoutes } from "./routes/agent-install.js";
 import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
+import { registerTuningRoutes } from "./routes/tuning.js";
+import { loadTuning } from "./tuning.js";
 import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
@@ -114,6 +116,8 @@ interface UiClient {
 export async function buildServer(opts: ServerOptions) {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 256 * 1024, trustProxy: true });
   const { db } = opts;
+  // Models, escalation and cut-offs chosen on the Administração page, before any step can run.
+  await loadTuning(db);
   const publicOrigin = new URL(opts.publicUrl).origin;
   const ui = new Set<UiClient>();
 
@@ -295,6 +299,7 @@ export async function buildServer(opts: ServerOptions) {
   registerDashboardRoutes(ctx);
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
+  registerTuningRoutes(ctx);
   registerOrganizationRoutes(ctx);
   registerNotificationRoutes(ctx);
   registerPlanUsageRoutes(ctx);
