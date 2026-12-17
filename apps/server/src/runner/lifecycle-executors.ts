@@ -190,6 +190,9 @@ function prompt(type: LifecycleStepType, input: any): string {
         kind === "architecture" ? diagramsGuide("planned") : "",
         LANGUAGE(input.language),
         ...revising,
+        type === "write_plan" && input.delivered
+          ? `## Already built, started or placed by the product owner\nKeep these as they are and never plan them again; plan only the work that is missing, numbered after them.\n${input.delivered}`
+          : "",
         docsBlock("Sources", input.sources ?? []),
       ]
         .filter(Boolean)

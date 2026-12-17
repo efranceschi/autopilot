@@ -735,6 +735,61 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     return reply.code(201).send({ ok: true });
   });
 
+  // ---- planning by hand (the Backlog board) ----
+  const Seq = z.coerce.number().int().min(1).max(1_000_000);
+  const MoveBody = z.object({
+    key: z.string().regex(/^[IT]-[0-9]{3,7}$/),
+    to: z.union([
+      z.object({ pool: z.literal(true) }),
+      z.object({ release: Seq, milestone: Seq.optional() }),
+      z.object({ newRelease: z.literal(true), title: z.string().trim().max(200).optional() }),
+    ]),
+  });
+
+  /** Drags an item to "Sem release", to a release that has not started (or one of its milestones) or to a new release. */
+  app.post<Params>(`${P}/backlog/move`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const body = MoveBody.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    let out: unknown;
+    if (!(await run(reply, async () => (out = await engine.moveBacklogItem(req.params.projectId, req.user!.id, body.data.key, body.data.to))))) return;
+    return out;
+  });
+
+  app.patch<{ Params: { projectId: string; seq: string } }>(`${P}/backlog/releases/:seq`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const seq = Seq.safeParse(req.params.seq);
+    const body = z.object({ title: z.string().trim().min(1).max(200) }).safeParse(req.body);
+    if (!seq.success || !body.success) return reply.code(400).send({ error: "dê um nome à release" });
+    if (!(await run(reply, () => engine.renameRelease(req.params.projectId, req.user!.id, seq.data, body.data.title)))) return;
+    return { ok: true };
+  });
+
+  /** Removes a release that has not started; its items go back to "Sem release". */
+  app.delete<{ Params: { projectId: string; seq: string } }>(`${P}/backlog/releases/:seq`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const seq = Seq.safeParse(req.params.seq);
+    if (!seq.success) return reply.code(400).send({ error: "release inválida" });
+    if (!(await run(reply, () => engine.deleteRelease(req.params.projectId, req.user!.id, seq.data)))) return;
+    return { ok: true };
+  });
+
+  /** Claude groups the release's loose items into milestones now (it happens anyway when the release starts). */
+  app.post<{ Params: { projectId: string; seq: string } }>(`${P}/backlog/releases/:seq/organize`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const seq = Seq.safeParse(req.params.seq);
+    if (!seq.success) return reply.code(400).send({ error: "release inválida" });
+    if (!(await run(reply, () => engine.organizeRelease(req.params.projectId, req.user!.id, seq.data)))) return;
+    return reply.code(202).send({ ok: true });
+  });
+
+  /** A finished project starts building the releases planned on the board. */
+  app.post<Params>(`${P}/backlog/start`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!(await run(reply, () => engine.startPlanned(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
+  });
+
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "resume"))) return;
     if (!(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;

@@ -14,6 +14,8 @@ import {
   GateOutput,
   ImplementClaudeOutput,
   ImplementInput,
+  OrganizeInput,
+  OrganizeOutput,
   ReleaseReviewClaudeOutput,
   ReleaseReviewInput,
 } from "@auto-pilot/protocol";
@@ -356,6 +358,31 @@ async function finalizeOnGitHub(ctx: StepContext, input: z.infer<typeof Finalize
   });
 }
 
+/**
+ * Groups the items a person dropped in a release into milestones, like the plan
+ * would: each with a goal and a verifiable exit check, ordered by dependency.
+ */
+export function organizeExecutor(claude: Runner = runClaude): Executor {
+  return async (ctx) => {
+    const input = parseInput(OrganizeInput, ctx);
+    const prompt = [
+      `You organize release R${input.release.seq} (${input.release.title}) of the plan. A person chose the items below for it; do not add, drop or rewrite any.`,
+      "Group them into milestones built one after the other: each milestone delivers something testable, has a goal and an exit_check (a verifiable condition).",
+      "Few milestones: one is fine for a few related items; split only where an order or a different area makes it clearer.",
+      "Put every task key in exactly one milestone, in the order they should be built. depends_on lists, per key, the keys of this release it needs first.",
+      input.milestones.length ? `The release already has these milestones, which yours follow:\n${input.milestones.map((m) => `- ${m.title}: ${m.goal}`).join("\n")}` : "",
+      "You may read the workspace (Read, Glob, Grep) to understand the code; do not create or edit files.",
+      LANGUAGE(input.language),
+      input.release.goal ? `## Release goal\n${input.release.goal}` : "",
+      `## Items\n${input.tasks.map((t) => `- ${t.key}${t.estimate ? ` (${t.estimate})` : ""}: ${t.title}${t.description ? `\n  ${t.description.replace(/\s+/g, " ").slice(0, 600)}` : ""}`).join("\n")}`,
+      docsBlock("Sources", input.sources),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return claude(ctx, prompt, OrganizeOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
+  };
+}
+
 /** Asks the machine to deploy; what runs is configured only on the machine. */
 export const deployExecutor: Executor = async (ctx) => {
   const parsed = DeployInput.safeParse(ctx.step.input);
@@ -371,5 +398,6 @@ export function constructionExecutors(claude: Runner = runClaude) {
     qa_gate: gateExecutor(claude),
     release_review: releaseReviewExecutor(claude),
     finalize_release: finalizeExecutor,
+    organize_release: organizeExecutor(claude),
   };
 }
