@@ -10,7 +10,7 @@ import type { Db } from "./db/db.js";
 import type { AnthropicCredentials } from "./anthropic-credential.js";
 import { DETAILED, PLAIN, type Haiku } from "./runner/explain.js";
 
-export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask";
+export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask" | "command";
 
 export interface SummaryMaterial {
   /** What the model is asked to do with the material. */
@@ -20,6 +20,8 @@ export interface SummaryMaterial {
   language?: string;
   /** The longer explanation ("Me explique") instead of the short summary. */
   detailed?: boolean;
+  /** How to write it, in place of the short summary or the longer explanation. */
+  style?: string;
 }
 
 const MAX_MATERIAL = 24_000;
@@ -35,7 +37,7 @@ export class Summaries {
   /** The summary for this material: kept, or written now. null when there is none. */
   async get(projectId: string, key: string, m: SummaryMaterial): Promise<string | null> {
     const material = m.material.slice(0, MAX_MATERIAL);
-    const hash = createHash("sha256").update(m.ask).update(m.detailed ? "\0detailed\0" : "\0").update(material).digest("hex");
+    const hash = createHash("sha256").update(m.ask).update(m.detailed ? "\0detailed\0" : "\0").update(m.style ?? "").update(material).digest("hex");
     const kept = await this.db.tx(projectId, async (c) =>
       (await c.query<{ text: string }>("SELECT text FROM summaries WHERE project_id = $1 AND key = $2 AND input_hash = $3", [projectId, key, hash])).rows[0]?.text,
     );
@@ -43,18 +45,18 @@ export class Summaries {
     const id = `${projectId}:${key}:${hash}`;
     let job = this.pending.get(id);
     if (!job) {
-      job = this.write(projectId, key, hash, m.ask, material, m.language, m.detailed).finally(() => this.pending.delete(id));
+      job = this.write(projectId, key, hash, m.ask, material, m.style ?? (m.detailed ? DETAILED(m.language) : PLAIN(m.language))).finally(() => this.pending.delete(id));
       this.pending.set(id, job);
     }
     return job;
   }
 
-  private async write(projectId: string, key: string, hash: string, ask: string, material: string, language?: string, detailed?: boolean) {
+  private async write(projectId: string, key: string, hash: string, ask: string, material: string, style: string) {
     const credential = await this.credentials.forRun(projectId);
     if (!credential) return null;
     let text: string | null;
     try {
-      text = await this.haiku(credential.env, [ask, detailed ? DETAILED(language) : PLAIN(language), "", "<material>", material, "</material>"].join("\n"), credential.observe);
+      text = await this.haiku(credential.env, [ask, style, "", "<material>", material, "</material>"].join("\n"), credential.observe);
     } finally {
       await credential.dispose();
     }
@@ -77,6 +79,17 @@ export const SUMMARY_ASK: Record<SummaryKind, string> = {
   checkpoint:
     "An automatic software-development project waits for a person's decision (a document to confirm, a release to approve, or a review that ran out of rounds without reaching the minimum score). Explain to the person who must decide what is being decided, what is still missing or at stake, and what each option on the screen would mean. Do not choose for them.",
   ask: "A coding agent paused its task and asks a person to answer a question or to allow an action. Explain to that person what is being asked and what each answer would lead to.",
+  command:
+    "A coding agent ran a shell command on the project's machine while working on a task. Explain to a person who may not read shell or code what the command does and why the agent most likely ran it for this task.",
   conflict:
     "Two pieces of work changed the same parts of the code and could not be merged automatically. Explain to the person what each side did in the conflicting parts and what each option on the screen would mean. Do not choose for them.",
 };
+
+/** How a command is explained ("Me explique" on a step's command): its purpose, then its parts. */
+export const COMMAND_STYLE = (language = "pt-BR") =>
+  [
+    `Write in ${language}, 60 to 220 words of Markdown, no headings and no preamble.`,
+    `Open with one sentence on what the command is for, in practice. Then a short list that walks through its parts in order (folder changes, each program, each script, what it reads or changes), joining trivial parts; for an inline script, say what it does, not line by line.`,
+    `End with one sentence on whether it changes files or only reads, when the material shows it.`,
+    `Plain words; explain any technical term in a few words the first time. Put names of files and programs in backticks. Do not repeat the whole command. Never invent facts: say so when the material does not tell.`,
+  ].join(" ");

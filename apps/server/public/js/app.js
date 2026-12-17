@@ -3639,7 +3639,7 @@ function onStepEvent(stepId, e) {
 function lastAction(s) {
   for (let i = s.events.length - 1; i >= 0; i--) {
     const e = s.events[i];
-    if (e.kind === "tool_use") { if (state.verbose) return e.text; const d = describeTool(e.text); return `${d.doing}${d.command ? ": " + d.arg : ""}`; }
+    if (e.kind === "tool_use") { if (state.verbose) return oneLine(e.text); const d = describeTool(e.text); return oneLine(`${d.doing}${d.command ? ": " + d.arg : ""}`); }
     if (e.kind === "assistant_text") return e.text.split("\n")[0].slice(0, 160);
     if (e.kind === "status" && state.verbose) return e.text;
   }
@@ -3761,7 +3761,7 @@ function describeTool(text) {
     case "edit": return { group: "change", icon: "file", done: `Editou ${base(arg)}`, doing: `Editando ${base(arg)}`, target: base(arg), arg };
     case "grep": return { group: "search", icon: "list", done: `Buscou “${arg}”`, doing: `Buscando “${arg}”`, target: `“${arg}”`, arg };
     case "glob": return { group: "search", icon: "list", done: `Procurou ${arg}`, doing: `Procurando ${arg}`, target: arg, arg };
-    case "bash": { const d = describeCommand(arg); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
+    case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "bash_output": return { group: "follow", icon: "clock", done: "Acompanhou um comando em segundo plano", doing: "Acompanhando um comando em segundo plano", arg };
     case "kill_shell": return { group: null, icon: "x", done: "Parou um comando em segundo plano", doing: "Parando um comando em segundo plano", arg };
     case "askuserquestion": return { group: null, icon: "hand", done: "Perguntou a você", doing: "Perguntando a você", arg };
@@ -3772,7 +3772,7 @@ const GROUP_DONE = { read: (n) => `Leu ${n} arquivos`, change: (n) => `Alterou $
 
 /** Turns raw events into a short story: actions (grouped), Claude's notes, problems and the totals.
  * Also follows what runs beside the main line: subagents (their events carry "#<id> ") and commands in the background. */
-function summarizeEvents(events) {
+function summarizeEvents(events, stepId = null) {
   const items = [], open = [];
   const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0 };
   const agents = new Map(), jobs = new Map();
@@ -3788,7 +3788,7 @@ function summarizeEvents(events) {
     let m;
     if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text))) {
       a.status = "bg"; a.job = m[1].replace(/\.$/, "");
-      jobs.set(a.job, { id: a.job, cmd: a.arg, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null });
+      jobs.set(a.job, { id: a.job, cmd: a.arg, ref: a.step && a.seq != null ? `${a.step}/${a.seq}` : null, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null });
     } else if (a.followJob && jobs.has(a.followJob)) {
       const j = jobs.get(a.followJob);
       if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; }
@@ -3805,7 +3805,7 @@ function summarizeEvents(events) {
         continue;
       }
       const d = describeTool(text);
-      const a = { type: "action", ...d, status: "running", at: e.at, owner };
+      const a = { type: "action", ...d, status: "running", at: e.at, owner, step: stepId, seq: e.seq };
       if (/^bash_output: /.test(text)) a.followJob = d.arg;
       if (/^kill_shell: /.test(text)) a.killJob = d.arg;
       if (ag) { ag.actions.push(a); ag.open.push(a); if (d.command) stats.commands++; continue; }
@@ -3884,7 +3884,7 @@ function parallelPanel(sum, live) {
   for (const j of sum.jobs) {
     const st = j.status === "running" && !live ? "unknown" : j.status;
     rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
-      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? "Comando" : j.desc.doing }), h("span", { class: "xs muted mono", title: j.cmd, text: j.cmd }),
+      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? "Comando" : j.desc.doing }), commandLine(j.cmd, `job|${j.id}`, "xs muted", j.ref),
         h("span", { class: "xs muted", text: `Segundo plano · ${st === "unknown" ? "sem notícia desde o fim do passo" : JOB_STATE[st]}${j.code && j.code !== "0" ? ` (saída ${j.code})` : ""}` }))));
   }
   if (!rows.length) return null;
@@ -3892,6 +3892,54 @@ function parallelPanel(sum, live) {
   return h("section", { class: "parallel", "aria-label": "Em paralelo" },
     h("p", { class: "eyebrow", text: live && running ? `Em paralelo agora · ${running}` : "Em paralelo neste passo" }), h("ul", { class: "par-list" }, ...rows));
 }
+const oneLine = (t) => String(t || "").replace(/\s+/g, " ").trim();
+/** Commands opened by hand; they stay open while the live page redraws. */
+const openCommands = new Set();
+/**
+ * A command in one line. When it is cut (or has more lines), a chevron opens it whole, lines kept;
+ * a click on the cut line opens it too. Opened, "Me explique" asks Claude what it does (`explainRef`: "<stepId>/<seq>").
+ */
+function commandLine(cmd, key, cls = "tl-meta", explainRef = null) {
+  const full = String(cmd || ""), short = oneLine(full);
+  const wrap = h("div", { class: "cmd" });
+  const render = () => {
+    const open = openCommands.has(key);
+    const toggle = () => { open ? openCommands.delete(key) : openCommands.add(key); render(); };
+    const label = open ? "Recolher o comando" : "Ver o comando inteiro";
+    const chev = h("button", { type: "button", class: "btn btn-ghost btn-sm btn-icon cmd-toggle", "aria-expanded": String(open), title: label, "aria-label": label, onclick: toggle }, icon("chevron-down", "icon-sm"));
+    const text = open ? h("pre", { class: "cmd-full mono", text: full })
+      : h("p", { class: `${cls} mono cmd-line`, title: short, text: short, onclick: () => { if (!chev.hidden) toggle(); } });
+    wrap.classList.toggle("cmd-open", open);
+    wrap.replaceChildren(h("div", { class: "cmd-row" }, text, chev), open && explainRef ? commandExplain(explainRef, render) : null);
+    // A short command that fits needs no chevron; this is known only once it is on the page.
+    if (!open && !full.includes("\n")) { chev.hidden = true; requestAnimationFrame(() => { if (text.scrollWidth > text.clientWidth + 1) { chev.hidden = false; text.classList.add("cmd-cut"); } }); }
+    else if (!open) text.classList.add("cmd-cut");
+  };
+  render();
+  return wrap;
+}
+/** "Me explique" under an opened command: Claude says what it does, in plain words (kept on the server). */
+function commandExplain(ref, rerender) {
+  const pid = state.project.id, key = `${pid}:command:${ref}:detail`;
+  const known = summaryCache.get(key);
+  if (known === undefined) {
+    return h("div", {}, btn("Me explique", () => {
+      const job = api("GET", `/api/projects/${pid}/summary/command?detail=1&ref=${encodeURIComponent(ref)}`).then((r) => r.text || false, () => false);
+      summaryCache.set(key, job);
+      job.then((text) => { summaryCache.set(key, text); for (const f of commandRedraw.get(key) || []) f(); commandRedraw.delete(key); });
+      rerender();
+    }, { variant: "ghost", size: "sm", ic: "sparkle" }));
+  }
+  if (known instanceof Promise) {
+    // The live page may redraw while Claude writes: whichever copy is on the page then gets the answer.
+    commandRedraw.set(key, [...(commandRedraw.get(key) || []), rerender]);
+    return h("div", { class: "ask-explain", "aria-busy": "true" }, icon("sparkle"), h("span", { class: "skeleton sk-line", style: "width:70%" }));
+  }
+  if (!known) return h("div", { class: "row" }, h("span", { class: "small muted grow", text: "Não foi possível explicar agora." }),
+    btn("Tentar de novo", () => { summaryCache.delete(key); rerender(); }, { variant: "ghost", size: "sm", ic: "refresh" }));
+  return h("div", { class: "ask-explain cmd-explain" }, icon("sparkle"), h("div", { class: "md" }, mdBlocks(known)));
+}
+const commandRedraw = new Map();
 function timelineItem(it, live) {
   if (it.type === "agent") return agentItem(it, live);
   if (it.type === "note") return h("li", { class: "tl-item tl-note" }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("sparkle", "icon-sm")),
@@ -3902,7 +3950,7 @@ function timelineItem(it, live) {
   const meta = [];
   if (it.type === "group") meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
     it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
-  else if (it.command) meta.push(h("p", { class: "tl-meta mono", title: it.arg, text: it.arg }));
+  else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`, "tl-meta", it.step && it.seq != null ? `${it.step}/${it.seq}` : null));
   if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
   return h("li", { class: `tl-item tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),
@@ -3931,7 +3979,7 @@ function visualTimeline(s, { tail } = {}) {
   return box;
 }
 function fillTimeline(box, s) {
-  const sum = summarizeEvents(s.events);
+  const sum = summarizeEvents(s.events, s.stepId);
   const live = isActive(s);
   const limit = Number(box.dataset.tail) || 0;
   const items = limit ? sum.items.slice(-limit) : sum.items;

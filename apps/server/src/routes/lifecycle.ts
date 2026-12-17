@@ -7,7 +7,7 @@ import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { STAGES } from "../lifecycle/flow.js";
-import { SUMMARY_ASK, type SummaryKind } from "../summaries.js";
+import { COMMAND_STYLE, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
@@ -373,7 +373,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     const built = await summaryMaterial(projectId, kind, ref);
     if (!built) return { text: null };
     const detailed = req.query.detail === "1";
-    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed }) };
+    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }) };
   });
 
   /** The data each summary is written from, as text; null when there is nothing to summarize. */
@@ -420,6 +420,34 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
               ? `Open findings:\n${findings.map((f) => `- [${f.severity}] ${f.title}${f.detail ? `: ${f.detail.slice(0, 400)}` : ""}`).join("\n")}`
               : "",
             `Options on the screen: ${(cp.options as { label: string }[]).map((o) => `"${o.label}"`).join(", ")}.`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        };
+      });
+    }
+    if (kind === "command") {
+      // ref is "<stepId>/<seq>": the event that called the command.
+      const [stepId, seqText] = ref.split("/");
+      const seq = Number(seqText);
+      if (!stepId || !/^[0-9a-f-]{36}$/.test(stepId) || !Number.isInteger(seq) || seq < 0) return null;
+      return db.tx(projectId, async (c) => {
+        const s = (await c.query("SELECT type, input FROM steps WHERE project_id = $1 AND id = $2", [projectId, stepId])).rows[0];
+        if (!s) return null;
+        const e = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND seq = $2 AND kind = 'tool_use'", [stepId, seq])).rows[0];
+        const m = e ? /^(?:#[A-Za-z0-9]{1,8} )?(?:mcp__\w+__)?bash(?:\[([^\]]*)\])?: ([\s\S]*)$/i.exec(String(e.text)) : null;
+        if (!m) return null;
+        const before = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND seq < $2 AND kind = 'assistant_text' ORDER BY seq DESC LIMIT 4", [stepId, seq])).rows.reverse();
+        const after = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND seq > $2 AND kind IN ('tool_result', 'stderr') ORDER BY seq LIMIT 3", [stepId, seq])).rows;
+        const task = s.input?.task;
+        return {
+          language,
+          material: [
+            `Step: ${s.type}${task ? ` — task ${task.key ?? ""} ${task.title ?? ""}\n${String(task.description ?? "").slice(0, 1500)}` : ""}`,
+            before.length ? `What the agent said just before:\n${before.map((r) => r.text).join("\n").slice(-3000)}` : "",
+            m[1] ? `The agent's own description of the command: ${m[1]}` : "",
+            `The command:\n${(m[2] ?? "").slice(0, 12_000)}`,
+            after.length ? `What came back:\n${after.map((r) => String(r.text).slice(0, 800)).join("\n")}` : "",
           ]
             .filter(Boolean)
             .join("\n\n"),

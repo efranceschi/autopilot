@@ -1017,3 +1017,18 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 @media (max-width: 767px) { .localnav a.nav-sub { padding-left: var(--space-3); } }
 .settings-body { max-width: 960px; }
+
+/* A command on the step page: one line, opened whole by its chevron (or a click on the cut line). */
+.cmd { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.cmd-row { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; }
+.cmd-row > .cmd-line { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-row > .cmd-line.cmd-cut { cursor: pointer; }
+.cmd-row > .cmd-line.cmd-cut:hover { color: var(--text); }
+.cmd-toggle { --h: 20px; flex: none; margin-top: -2px; }
+.cmd-toggle .icon { transition: transform var(--dur-fast) var(--ease); }
+.cmd-open .cmd-toggle .icon { transform: rotate(180deg); }
+.cmd-full { flex: 1; min-width: 0; margin: 0; padding: var(--space-2) var(--space-3); font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text); background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--radius-control); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
+.par-main > .cmd { overflow: visible; white-space: normal; }
+.cmd-explain { max-width: var(--measure); }
+.cmd-explain > .md { font-size: var(--text-sm); line-height: var(--lh-sm); min-width: 0; }
+.cmd-explain > .md > * + * { margin-top: var(--space-1); }
