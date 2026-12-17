@@ -20,6 +20,7 @@ import {
   ReleaseReviewInput,
 } from "@auto-pilot/protocol";
 import { closeIssue, GitHubError, mergePr, openOrUpdatePr, prStatus, pushRef } from "./github.js";
+import { catchUpBase } from "./repo-sync.js";
 import type { z } from "zod";
 import type { Executor, StepContext } from "./executor.js";
 import {
@@ -93,6 +94,10 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     const ws = ctx.cwd;
     const { task } = input;
     const branch = `task/${task.key}`;
+    // A new release starts from the remote's latest base, when getting there is a fast-forward.
+    if ((await git(ctx, ws, "rev-parse", "--verify", "-q", `refs/heads/${input.releaseBranch}`).catch(() => null)) === null) {
+      await catchUpBase(ctx, ws, input.baseBranch, (m) => ctx.emit("log", m));
+    }
     const { dir, base, start, dirtyBefore } = await withLock(ctx, ws, async () => {
       const base = await ensureRepo(ctx, ws, input.baseBranch);
       await commitDocs(ctx, ws, base, "Documentos do projeto (Auto Pilot)");
@@ -280,7 +285,9 @@ export const finalizeExecutor: Executor = async (ctx) => {
       const t = await head(ctx, ws, `refs/heads/${base}`);
       const tree = (
         await git(ctx, ws, "merge-tree", "--write-tree", t, input.releaseBranch).catch(() => {
-          throw new Error(`A release conflita com mudanças feitas em ${base} depois que ela começou. Integre ${base} em ${input.releaseBranch} e continue.`);
+          throw new Error(
+            `A release conflita com mudanças que chegaram em ${base} depois que ela começou. Integre ${base} em ${input.releaseBranch} no terminal da máquina do agente e clique em Continuar.`,
+          );
         })
       ).split("\n")[0]!;
       const commit = await git(ctx, ws, "commit-tree", tree, "-p", t, "-p", await head(ctx, ws, `refs/heads/${input.releaseBranch}`), "-m", message);
@@ -327,7 +334,7 @@ async function finalizeOnGitHub(ctx: StepContext, input: z.infer<typeof Finalize
       if ((await currentBranch(ctx, ws)) !== base) await git(ctx, ws, "update-ref", `refs/heads/${base}`, merged, local);
       else if (!(await dirtyFiles(ctx, ws)).length) await git(ctx, ws, "merge", "--ff-only", "-q", merged);
       else ctx.emit("log", `${base} local não foi atualizado: há alterações não salvas no checkout`);
-    }
+    } else ctx.emit("log", `${base} local não acompanhou o merge do PR: ela tem commits que o remoto não tem (use Juntar na Visão geral)`);
     const tag = `v${input.version}`;
     const message = `Release ${tag}`;
     // A retry keeps the tag it already made (a new tag object could not be pushed over the old one).

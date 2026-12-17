@@ -8,9 +8,12 @@ import (
 	"syscall"
 )
 
-// setProcessGroup puts a command in its own process group, so it can be killed with its children.
+// setProcessGroup puts a command in its own session (and so its own process
+// group), so it can be killed with its children. A new session has no
+// terminal: ssh or git can't stop to ask for a password or a host key on the
+// agent's terminal, they fail at once instead.
 func setProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
 func killTree(cmd *exec.Cmd) {

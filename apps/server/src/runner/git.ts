@@ -328,6 +328,9 @@ export interface Conflict {
 /** A choice for one file: its final text, or one side as it is (that side may have deleted it). */
 export type ConflictChoice = { path: string; content: string } | { path: string; take: "ours" | "theirs" };
 
+/** A branch name, or a full ref (refs/remotes/origin/main) as it is. */
+const refOf = (name: string) => (name.startsWith("refs/") ? name : `refs/heads/${name}`);
+
 const MAX_CONFLICT_FILE = 300_000;
 const MAX_CONFLICT_FILES = 40;
 
@@ -373,8 +376,8 @@ export function parseConflictMarkers(text: string): ConflictSegment[] | null {
  * any checkout. No files: the merge has no conflict (anymore).
  */
 export async function readConflict(r: Remote, ws: string, target: string, source: string): Promise<Conflict> {
-  const t = await head(r, ws, `refs/heads/${target}`);
-  const s = await head(r, ws, `refs/heads/${source}`);
+  const t = await head(r, ws, refOf(target));
+  const s = await head(r, ws, refOf(source));
   const res = await gitRaw(r, ws, "-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "-z", t, s);
   if (res.code === 0) return { target: t, source: s, files: [] };
   if (res.code !== 1) throw new GitError(`git merge-tree: ${(res.stderr || res.stdout).trim().slice(0, 500)}`);
@@ -413,11 +416,20 @@ export async function readConflict(r: Remote, ws: string, target: string, source
 export async function resolveConflict(
   r: Remote,
   ws: string,
-  o: { target: string; source: string; expect: { target: string; source: string }; choices: ConflictChoice[]; message: string; name: string },
+  o: {
+    target: string;
+    source: string;
+    expect: { target: string; source: string };
+    choices: ConflictChoice[];
+    message: string;
+    name: string;
+    /** Moves the target to the merge (default: update-ref, for a branch no checkout has). */
+    advance?: (to: string, from: string) => Promise<void>;
+  },
 ) {
   return withLock(r, ws, async () => {
-    const t = await head(r, ws, `refs/heads/${o.target}`);
-    const s = await head(r, ws, `refs/heads/${o.source}`);
+    const t = await head(r, ws, refOf(o.target));
+    const s = await head(r, ws, refOf(o.source));
     if (t !== o.expect.target || s !== o.expect.source) throw new GitError("o código mudou desde que o conflito foi aberto");
     const dir = await addWorktree(r, ws, o.name, t);
     try {
@@ -443,7 +455,8 @@ export async function resolveConflict(
       }
       await git(r, dir, "commit", "-q", "--no-verify", "-m", o.message);
       const merged = await head(r, dir);
-      await git(r, ws, "update-ref", `refs/heads/${o.target}`, merged, t);
+      if (o.advance) await o.advance(merged, t);
+      else await git(r, ws, "update-ref", `refs/heads/${o.target}`, merged, t);
       const names = await git(r, ws, "diff", "--name-only", `${t}...${s}`);
       return { commit: merged, files: names ? names.split("\n") : [], patch: await diff(r, ws, `${t}...${s}`, MAX_DIFF) };
     } finally {
