@@ -4,7 +4,7 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
-import { LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
+import { DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { runClaude } from "./claude.js";
 import { diagramsGuide, exportDiagrams } from "./diagrams.js";
@@ -308,9 +308,40 @@ export const writePrdExecutor: Executor = async (ctx) => {
   return runClaude(ctx, prdPrompt(description), PRD_OUTPUT, { tools: ["Read", "Glob", "Grep", "AskUserQuestion"], autoAnswer: false });
 };
 
+/**
+ * A person asks for the diagrams (all kinds or one): Claude studies the code, when
+ * there is any, and the project's documents, and describes only the kinds asked for.
+ */
+export const drawDiagramsExecutor: Executor = async (ctx) => {
+  const parsed = DrawDiagramsInput.safeParse(ctx.step.input);
+  if (!parsed.success) throw new Error(`invalid input for draw_diagrams: ${parsed.error.issues[0]?.message ?? ""}`);
+  const input = parsed.data;
+  const existing = input.existing || (await hasExistingCode(ctx));
+  const basis = existing ? "built" : "planned";
+  const prompt = [
+    "You draw the diagrams of the system in Auto Pilot: you only describe them; the server draws them.",
+    existing
+      ? "The workspace has code: study it with Read, Glob and Grep (README, manifests, entry points, migrations or schemas, Docker, CI, deploy scripts) before you describe anything. Do not read every file."
+      : "The workspace has no code yet: describe the system as the documents below plan it.",
+    "Do not create or edit files.",
+    diagramsGuide(basis, input.kinds),
+    `Return only these kinds: ${input.kinds.map((k) => `\`${k}\``).join(", ")}. Leave out a kind that does not apply (no entities, nowhere known to run).`,
+    LANGUAGE(input.language),
+    docsBlock("Sources", input.sources),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const r = await runClaude(ctx, prompt, DrawDiagramsOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
+  const o = r.output as z.infer<typeof DrawDiagramsOutput>;
+  o.diagrams = o.diagrams.filter((d) => input.kinds.includes(d.kind));
+  await exportDiagrams(ctx, o.diagrams, input.language);
+  return { ...r, output: { ...o, basis } };
+};
+
 export const lifecycleExecutors = {
   interview: lifecycleExecutor("interview"),
   write_artifact: lifecycleExecutor("write_artifact"),
   review_artifact: lifecycleExecutor("review_artifact"),
   write_plan: lifecycleExecutor("write_plan"),
+  draw_diagrams: drawDiagramsExecutor,
 };

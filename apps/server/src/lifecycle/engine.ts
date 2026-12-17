@@ -5,10 +5,12 @@
  * decision runs in one transaction holding the project row lock.
  */
 import {
+  DrawDiagramsOutput,
   InterviewOutput,
   ReviewOutput,
   WriteArtifactOutput,
   WritePlanOutput,
+  type DiagramKind,
   type DocKind,
   type Finding,
   type SourceDoc,
@@ -419,6 +421,27 @@ export class Engine {
     this.deps.changed(projectId);
   }
 
+  /** A person asks Claude for the system's diagrams again (or for the first time): every kind or the ones chosen. */
+  async drawDiagrams(projectId: string, userId: string, kinds: DiagramKind[]) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Claude já está gerando os diagramas");
+      const brief = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'brief' ORDER BY version DESC LIMIT 1", [projectId])).rows[0];
+      const input = { language: p.language, autoAnswer: true, kinds, existing: Boolean(brief?.data?.existing), sources: await latestDocs(c, projectId, ["brief", "prd", "architecture"]) };
+      // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+      const step = await this.createStep(c, projectId, "draw_diagrams", "draw_diagrams", input, { kinds });
+      if (!step) throw new EngineError("Não foi possível chamar o Claude agora: verifique o agente e o orçamento do projeto.");
+      await audit(c, projectId, "diagrams.requested", { userId, target: step, detail: { kinds } });
+      return step;
+    });
+    await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+  }
+
+  async diagramsRunning(c: Client, projectId: string) {
+    return !!(await c.query("SELECT 1 FROM steps WHERE project_id = $1 AND stage = 'draw_diagrams' AND state IN ('queued','dispatched','waiting') LIMIT 1", [projectId])).rowCount;
+  }
+
   /** A finished project with releases planned on the board starts building them. */
   async startPlanned(projectId: string, userId: string) {
     await this.deps.db.tx(projectId, async (c) => {
@@ -484,11 +507,19 @@ export class Engine {
 
   /** Called by the relay when a step reaches a final state. */
   async onStepFinal(projectId: string, stepId: string) {
+    let drawn = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
         await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error FROM steps WHERE id = $1", [stepId])
       ).rows[0];
       if (!s?.stage) return null;
+      // Diagrams asked for by a person: stored when they come; the project does not move.
+      if (s.stage === "draw_diagrams") {
+        const o = s.state === "succeeded" ? DrawDiagramsOutput.safeParse(s.output) : null;
+        if (o?.success) await storeDiagrams(c, s.project_id, s.id, o.data.basis, o.data.diagrams, s.stage_meta?.kinds);
+        drawn = true;
+        return null;
+      }
       const p = await lockProject(c, s.project_id);
       if ((CONSTRUCTION_STAGES as readonly string[]).includes(s.stage)) {
         try {
@@ -514,6 +545,7 @@ export class Engine {
       return s.project_id as string;
     });
     if (moved) await this.advance(moved);
+    if (drawn) this.deps.changed(projectId);
   }
 
   /**

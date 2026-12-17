@@ -7,6 +7,10 @@ vi.mock("../src/runner/claude.js", () => ({
     runs.push({ prompt, tools: o.tools });
     const existing = prompt.includes("ALREADY HAS CODE");
     const diagrams = [{ kind: "architecture", title: "Loja", subtitle: "", edges: [], layers: [{ id: "app", label: "App", nodes: [{ id: "api", label: "API", kind: "service", tech: "Node 22", fields: [] }] }] }];
+    if (prompt.startsWith("You draw the diagrams")) {
+      const data = { kind: "data", title: "Loja — dados", subtitle: "", edges: [], layers: [{ id: "d", label: "Vendas", nodes: [{ id: "order", label: "Pedido", kind: "entity", tech: "", fields: ["PK id uuid"] }] }] };
+      return { output: { diagrams: [...diagrams, data], basis: "planned" } };
+    }
     return { output: { title: "Loja", brief_markdown: "# Brief", has_ui: true, codebase_markdown: existing ? "# Código\nNode 22" : "", content_markdown: "# Doc", ...(existing || prompt.includes("## Diagrams") ? { diagrams } : {}) } };
   },
 }));
@@ -86,10 +90,29 @@ describe("brownfield interview", () => {
     ctx.step.input = { kind: "architecture", language: "pt-BR", sources: [] };
     await lifecycleExecutors.write_artifact(ctx);
     expect(runs[0]!.prompt).toMatch(/## Diagrams/);
-    expect(runs[0]!.prompt).toMatch(/as the architecture document you write describes it/);
+    expect(runs[0]!.prompt).toMatch(/as the architecture document describes it/);
     expect(Object.keys(written).sort()).toEqual(["/ws/loja/docs/architecture.md", "/ws/loja/docs/diagrams/architecture.drawio"]);
     ctx.step.input = { kind: "prd", language: "pt-BR", sources: [] };
     await lifecycleExecutors.write_artifact(ctx);
     expect(runs[1]!.prompt).not.toMatch(/## Diagrams/);
   });
+
+  it("draws only the diagrams a person asked for, from the code when there is code", async () => {
+    const { ctx, written } = fakeCtx(["src/server.ts"]);
+    ctx.step.type = "draw_diagrams";
+    ctx.step.input = { kinds: ["data"], language: "pt-BR", sources: [] };
+    const r: any = await lifecycleExecutors.draw_diagrams(ctx);
+    const p = runs[0]!.prompt;
+    expect(p).toMatch(/The workspace has code: study it/);
+    expect(p).toMatch(/AS IT IS in the code/);
+    expect(p).toMatch(/`data` \(only when there are entities\)/);
+    expect(p).not.toMatch(/`architecture` \(always\)/);
+    expect(p).not.toMatch(/`deploy` \(only when/);
+    expect(runs[0]!.tools).toEqual(["Read", "Glob", "Grep"]);
+    // Claude also sent the architecture: only the kind asked for is kept and exported.
+    expect(r.output.diagrams.map((d: any) => d.kind)).toEqual(["data"]);
+    expect(r.output.basis).toBe("built");
+    expect(Object.keys(written)).toEqual(["/ws/loja/docs/diagrams/data-model.drawio"]);
+  });
 });
+

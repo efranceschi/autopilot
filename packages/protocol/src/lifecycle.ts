@@ -87,6 +87,24 @@ export type DiagramModel = z.infer<typeof DiagramModel>;
 /** Up to one model per kind; only the architecture and the study of existing code carry them. */
 const Diagrams = { diagrams: z.array(DiagramModel).max(3).optional() };
 
+/**
+ * draw_diagrams: a person asks for the diagrams again (or for the first time, when
+ * the project has none), one kind or all. Claude studies the code and the documents
+ * and describes the kinds asked for; a kind that does not apply is left out.
+ */
+export const DrawDiagramsInput = z.object({
+  ...Common,
+  kinds: z.array(DiagramKind).min(1).max(3),
+  /** The folder has code: draw what is built; otherwise what the documents plan. */
+  existing: z.boolean().default(false),
+  sources: z.array(SourceDoc).max(10).default([]),
+});
+export const DrawDiagramsOutput = z.object({
+  diagrams: z.array(DiagramModel).max(3).default([]),
+  /** Set by the executor (never by Claude): whether it drew the code as built or the plan. */
+  basis: z.enum(["planned", "built"]).default("planned"),
+});
+
 // ---- interview ---------------------------------------------------------------
 export const InterviewInput = z.object({
   ...Common,
