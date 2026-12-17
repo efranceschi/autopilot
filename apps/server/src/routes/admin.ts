@@ -7,6 +7,7 @@ import { audit } from "../steps-repo.js";
 import { MachineError } from "../runner/machine.js";
 import type { FastifyReply } from "fastify";
 import { likeAny } from "./search.js";
+import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const Uuid = z.string().uuid();
@@ -17,7 +18,24 @@ const USERS_PAGE = 50;
  * Server administration: people, machines and the audit log. Only server
  * administrators reach these routes; projects have their own (routes/projects.ts).
  */
-export function registerAdminRoutes({ app, db, relay, opts, agentUpdates }: AppContext) {
+export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, serverSettings }: AppContext) {
+  // ---- execution ----
+  /** How many tasks run at once on the whole server; each one is a Claude Code run. */
+  app.get("/api/admin/execution", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    return { maxParallel: serverSettings.maxParallel, running: relay.slots.busy, limit: MAX_PARALLEL_LIMIT };
+  });
+
+  app.put("/api/admin/execution", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const body = z.object({ maxParallel: z.number().int().min(1).max(MAX_PARALLEL_LIMIT) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: `informe um número de 1 a ${MAX_PARALLEL_LIMIT}` });
+    const before = serverSettings.maxParallel;
+    await serverSettings.setMaxParallel(body.data.maxParallel);
+    await db.tx(null, (c) => audit(c, null, "server.max_parallel", { userId: req.user!.id, detail: { from: before, to: body.data.maxParallel } }));
+    return { maxParallel: serverSettings.maxParallel, running: relay.slots.busy, limit: MAX_PARALLEL_LIMIT };
+  });
+
   // ---- people ----
   /** The server's accounts, a page at a time: by name or e-mail, and only administrators or only disabled ones. */
   app.get<{ Querystring: Record<string, string> }>("/api/users", async (req, reply) => {

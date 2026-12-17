@@ -147,8 +147,23 @@ export class Slots {
   private free: number;
   private seq = 0;
   private readonly waiting: { stepId: string; priority: number; seq: number; go: () => void }[] = [];
-  constructor(readonly capacity: number) {
-    this.free = capacity;
+  constructor(private cap: number) {
+    this.free = cap;
+  }
+  get capacity() {
+    return this.cap;
+  }
+  /**
+   * Changes how many run at once. More places start the next in line now; fewer
+   * stop nobody: the running ones finish and the line waits until it fits again.
+   */
+  resize(capacity: number) {
+    this.free += capacity - this.cap;
+    this.cap = capacity;
+    while (this.free > 0 && this.waiting.length) {
+      this.free--;
+      this.waiting.shift()!.go();
+    }
   }
   /** Waits for a place. Rejects if the signal aborts first (the step was cancelled in line). */
   async acquire(stepId: string, priority = 0, signal?: AbortSignal) {
@@ -169,7 +184,8 @@ export class Slots {
     });
   }
   release() {
-    const next = this.waiting.shift();
+    // After a shrink the place is not handed on until the running ones fit the new size.
+    const next = this.free >= 0 ? this.waiting.shift() : undefined;
     if (next) next.go();
     else this.free++;
   }
@@ -947,6 +963,12 @@ export class Relay {
         }
       })
       .catch(() => {});
+  }
+
+  /** Changes how many steps run at once on this server; the steps in line learn their new place. */
+  setMaxConcurrent(n: number) {
+    this.slots.resize(n);
+    this.notifyLine();
   }
 
   /** Moves a step ahead: first in this server's line, and first when its machine comes back. */

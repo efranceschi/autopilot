@@ -38,6 +38,8 @@ export interface EngineDeps {
   dispatch: (projectId: string, stepId: string) => Promise<unknown>;
   /** Tells open pages that the project's lifecycle changed. */
   changed: (projectId: string) => void;
+  /** Most tasks a project may run together (the server's limit, set by administrators). */
+  maxParallel?: () => number;
 }
 
 interface ProjectRow {
@@ -110,6 +112,7 @@ export class Engine {
       createStep: (c, projectId, stage, type, input, meta) => this.createStep(c, projectId, stage, type, input, meta),
       sources: (c, projectId) => latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]),
       openCheckpoint: (c, projectId, stage, kind, summary, decided) => openCheckpoint(c, projectId, stage, kind, summary, decided),
+      maxParallel: () => this.deps.maxParallel?.() ?? 6,
       setEngine: async (c, projectId, engine, note) => {
         await c.query("UPDATE projects SET engine = $2, engine_note = $3 WHERE id = $1", [projectId, engine, note]);
       },

@@ -11,6 +11,7 @@ import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit } from "../steps-repo.js";
+import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
 import { DEFAULT_MIN, DIMENSION_MIN } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
@@ -32,7 +33,7 @@ const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 export const TAKE_OVER =
   "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
 
-export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: AppContext) {
+export function registerLifecycleRoutes({ app, db, engine, relay, summaries, serverSettings }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -147,7 +148,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
           [projectId],
         )
       ).rows;
-      return { project: p, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams };
+      // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
+      return { project: p, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, maxParallel: serverSettings.maxParallel };
     });
   });
 
@@ -297,7 +299,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries }: A
     const Cmd = z.string().trim().max(500).optional();
     const body = z
       .object({
-        parallel: z.number().int().min(1).max(6).optional(),
+        parallel: z.number().int().min(1).max(MAX_PARALLEL_LIMIT).optional(),
         commands: z.object({ build: Cmd, test: Cmd }).optional(),
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
