@@ -4674,7 +4674,7 @@ function settingsAdvanced() {
 // The top bar shows an activity icon with how many steps are running now, across the person's projects; a click opens the Painel.
 const live = { on: false, running: 0, queued: 0, timer: null };
 function drawLive() {
-  // A pulse while something runs, red while the connection is down; nothing when all is quiet. No number: the Painel has it.
+  // A pulse with how many run now (even one), red while the connection is down; nothing when all is quiet.
   const el = $("liveDot");
   el.dataset.state = !live.on ? "off" : live.running ? "busy" : "idle";
   el.hidden = live.on && !live.running;
@@ -4682,7 +4682,9 @@ function drawLive() {
   const full = live.on && live.queued ? `${text}, ${live.queued} na fila` : text;
   if ($("liveText").textContent !== text) $("liveText").textContent = text;
   el.title = full; el.setAttribute("aria-label", full);
-  $("liveCount").hidden = true;
+  const count = $("liveCount");
+  count.hidden = !(live.on && live.running);
+  count.textContent = live.running > 99 ? "99+" : String(live.running || "");
   $("stopAll").hidden = !(live.on && live.running);
 }
 /** "Parar tudo": pauses every project with something running and interrupts it. */
