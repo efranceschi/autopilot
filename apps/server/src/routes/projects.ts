@@ -6,7 +6,7 @@ import { EngineError } from "../lifecycle/engine.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
 import { canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
-import { FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
+import { EVENT_TAIL_LIST, FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["manager", "product_owner", "approver", "developer", "viewer"]);
@@ -59,8 +59,8 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
 
 export function registerProjectRoutes({ app, db, relay, engine, opts }: AppContext) {
   /** A step as the pages see it: with where it stands now, if it waits. */
-  const loadStep = async (c: Client, stepId: string) => {
-    const st = await loadStepRow(c, stepId);
+  const loadStep = async (c: Client, stepId: string, tail?: number) => {
+    const st = await loadStepRow(c, stepId, tail);
     return st && { ...st, live: relay.liveInfo(st.stepId, st.machineId) };
   };
   const P = "/api/projects";
@@ -331,7 +331,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
       ).rows;
       // One client runs one query at a time: load the steps in sequence.
       const items = [];
-      for (const r of ids) items.push(await loadStep(c, r.id));
+      for (const r of ids) items.push(await loadStep(c, r.id, EVENT_TAIL_LIST));
       if (!paged) return items;
       const total = (await c.query(`SELECT count(*)::int AS n FROM steps WHERE ${cond}`, args)).rows[0].n as number;
       const active = [];
@@ -342,7 +342,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
             [req.params.projectId, ids.map((r) => r.id)],
           )
         ).rows;
-        for (const r of older) active.push(await loadStep(c, r.id));
+        for (const r of older) active.push(await loadStep(c, r.id, EVENT_TAIL_LIST));
       }
       return { items, active, total, offset, limit };
     });
@@ -363,6 +363,24 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
   app.get<StepParams>(`${P}/:projectId/steps/:stepId`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     return (await stepOf(req, reply, req.params.projectId, req.params.stepId, "view")) ?? undefined;
+  });
+
+  /** Older lines of a step's log, a page at a time: those before line `before`, oldest first. */
+  app.get<StepParams & { Querystring: { before?: string; limit?: string } }>(`${P}/:projectId/steps/:stepId/events`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!(await access(req, reply, req.params.projectId, "view"))) return;
+    const before = Number(req.query.before);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 1000, 1), 5000);
+    if (!Uuid.safeParse(req.params.stepId).success || !Number.isInteger(before)) return reply.code(400).send({ error: "consulta inválida" });
+    return db.tx(req.params.projectId, async (c) => {
+      const events = (
+        await c.query(
+          `SELECT * FROM (SELECT seq, kind, text, at FROM step_events WHERE project_id = $1 AND step_id = $2 AND seq < $3 ORDER BY seq DESC LIMIT $4) e ORDER BY seq`,
+          [req.params.projectId, req.params.stepId, before, limit],
+        )
+      ).rows;
+      return { events };
+    });
   });
 
   app.post<StepParams>(`${P}/:projectId/steps/:stepId/answers`, async (req, reply) => {

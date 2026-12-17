@@ -1302,7 +1302,8 @@ async function openProject(id) {
     const sameProject = state.project && state.project.id === id;
     if (!sameProject) { tabCache.clear(); state.backlogUi = null; state.issuesUi = null; } else invalidateTabData();
     state.project = p; state.lifecycle = l;
-    state.steps = new Map([...page.items, ...page.active].map((s) => [s.stepId, s]));
+    state.steps = new Map();
+    for (const s of [...page.items, ...page.active]) keepStep(s);
   } catch (e) { fail(e); return setView(errorCard(e, () => openProject(id))); }
   renderProject(false);
   focusMain();
@@ -1613,10 +1614,10 @@ function renderAsk(step, ask) {
   const send = (b, answers, allow) => act(b, async () => {
     try {
       const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow });
-      state.steps.set(s.stepId, s); scheduleRender();
+      keepStep(s); scheduleRender();
     } catch (e) {
       // A request that is no longer pending leaves the screen with the step as it is now.
-      if (e.body && e.body.step) { state.steps.set(e.body.step.stepId, e.body.step); scheduleRender(); }
+      if (e.body && e.body.step) { keepStep(e.body.step); scheduleRender(); }
       throw e;
     }
   }, "Resposta enviada.");
@@ -2690,6 +2691,7 @@ function onStepEvent(stepId, e) {
   const s = state.steps.get(stepId);
   if (!s || s.events.some((x) => x.seq === e.seq)) return;
   s.events.push(e);
+  s.eventCount = Math.max((s.eventCount || 0) + 1, s.events.length);
   s.events.sort((a, b) => a.seq - b.seq);
   for (const box of document.querySelectorAll(`[data-console="${stepId}"]`)) {
     if (Number(box.dataset.seq || -1) > e.seq) continue;
@@ -2725,7 +2727,7 @@ function retryButton(s) {
   const b = btn("Rodar de novo", async () => {
     await act(b, async () => {
       const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/retry`);
-      if (r.stepId) { state.steps.set(r.stepId, r); state.openSteps.set(r.stepId, true); scheduleRender(); }
+      if (r.stepId) { keepStep(r); state.openSteps.set(r.stepId, true); scheduleRender(); }
       else await refreshLifecycle();
     }, s.stage ? "Etapa retomada." : "Passo enviado de novo.");
   }, { size: "sm", variant: "secondary", ic: "refresh" });
@@ -3060,7 +3062,7 @@ function queueActions(s) {
   const row = h("div", { class: "row" });
   const prio = btn("Priorizar", () => act(prio, async () => {
     const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/prioritize`);
-    state.steps.set(r.stepId, r); scheduleRender();
+    keepStep(r); scheduleRender();
   }, "Passo movido para o início da fila."), { size: "sm", variant: "secondary", ic: "play" });
   row.append(prio);
   if (s.state === "queued") {
@@ -3078,7 +3080,7 @@ function queueActions(s) {
       if (!ok) { sel.value = ""; return; }
       await act(sel, async () => {
         const r = await api("POST", `/api/projects/${s.projectId}/steps/${s.stepId}/reassign`, { machineId: sel.value });
-        state.steps.set(r.stepId, r); scheduleRender();
+        keepStep(r); scheduleRender();
       }, "Passo movido.");
     });
     row.append(sel);
@@ -3134,6 +3136,50 @@ setInterval(() => {
 // its own executions here, newest first, live while they run.
 const STEPS_LIMIT = 20;
 /** One step: status line, and on open its error, queue reason, timeline or console, result and traffic. */
+// ── Steps in memory ──
+// Lists bring each step with its last few log lines; an opened step loads its latest lines
+// (the server keeps the rest a page at a time). Old finished steps leave memory.
+const STEPS_KEPT = 150;
+/** A step from the server replaces the one in memory, keeping the older log lines already loaded. */
+function keepStep(s) {
+  const before = state.steps.get(s.stepId);
+  if (before && before.events.length) {
+    const seen = new Set(s.events.map((e) => e.seq));
+    const older = before.events.filter((e) => !seen.has(e.seq));
+    if (older.length) s.events = [...older, ...s.events].sort((a, b) => a.seq - b.seq);
+  }
+  if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
+  state.steps.set(s.stepId, s);
+  if (state.steps.size > STEPS_KEPT + 50) pruneSteps();
+  return s;
+}
+function pruneSteps() {
+  const shown = new Set((state.stepsDialog && state.stepsDialog.ids) || []);
+  const done = [...state.steps.values()].filter((s) => !isActive(s) && s.state !== "queued" && !shown.has(s.stepId)).sort(byNewest);
+  for (const s of done.slice(STEPS_KEPT)) state.steps.delete(s.stepId);
+}
+const fullLoads = new Set();
+/** An opened step that came from a list: its latest log lines. */
+function loadFullStep(s) {
+  if (fullLoads.has(s.stepId) || (s.eventCount || 0) <= s.events.length || s.events.length > 30) return;
+  fullLoads.add(s.stepId);
+  api("GET", `/api/projects/${s.projectId}/steps/${s.stepId}`).then((full) => { keepStep(full); refreshStepsDialog(); }, () => {}).finally(() => fullLoads.delete(s.stepId));
+}
+/** "The last N of M lines" with a button for the lines before them. */
+function olderLines(s) {
+  const total = s.eventCount || 0;
+  if (total <= s.events.length) return null;
+  const b = btn("", () => act(b, async () => {
+    const cur = state.steps.get(s.stepId) || s;
+    const first = cur.events.length ? cur.events[0].seq : 2147483647;
+    const r = await api("GET", `/api/projects/${s.projectId}/steps/${s.stepId}/events?before=${first}&limit=1000`);
+    const seen = new Set(cur.events.map((e) => e.seq));
+    cur.events = [...r.events.filter((e) => !seen.has(e.seq)), ...cur.events];
+    if (!r.events.length) cur.eventCount = cur.events.length;
+    refreshStepsDialog();
+  }), { size: "sm", variant: "ghost", ic: "plus", title: "Carregar linhas anteriores", ariaLabel: "Carregar linhas anteriores" });
+  return h("div", { class: "row xs muted" }, h("span", { text: `Mostrando as últimas ${s.events.length} de ${total} linhas do registro.` }), b);
+}
 function stepEntry(s, { open: openDefault } = {}) {
   const out = outputView(s.output);
   const details = [];
@@ -3141,7 +3187,7 @@ function stepEntry(s, { open: openDefault } = {}) {
   if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
   if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
   details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? "Ao vivo" : "Execução" }), inQueue(s) ? null : stopButton(s), retryButton(s)),
-    idleWarning(s), stepActivity(s, { tall: true })));
+    idleWarning(s), olderLines(s), stepActivity(s, { tall: true })));
   if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: "Resultado" }), out));
   const tr = trafficBlock(s.traffic || (s.live && s.live.traffic));
   if (tr) details.push(tr);
@@ -3151,7 +3197,8 @@ function stepEntry(s, { open: openDefault } = {}) {
   // What the reader opens or closes stays so across live updates.
   const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : openDefault || isActive(s) || s.state === "queued";
   const d = disclosure(summary, details, { open });
-  d.addEventListener("toggle", () => state.openSteps.set(s.stepId, d.open));
+  if (open) loadFullStep(s);
+  d.addEventListener("toggle", () => { state.openSteps.set(s.stepId, d.open); if (d.open) loadFullStep(s); });
   return h("li", { style: "display:block" }, d);
 }
 /**
@@ -3176,13 +3223,13 @@ async function stepsDialog({ title, query, stepId }) {
     try {
       if (stepId) {
         const s = await api("GET", `/api/projects/${pid}/steps/${stepId}`);
-        state.steps.set(s.stepId, s);
+        keepStep(s);
         view.ids = [s.stepId]; view.total = 1;
         if (!view.title) view.title = stepLabel(s);
       } else {
         const qs = new URLSearchParams({ ...query, limit: String(STEPS_LIMIT) });
         const r = await api("GET", `/api/projects/${pid}/steps?${qs}`);
-        for (const s of r.items) state.steps.set(s.stepId, s);
+        for (const s of r.items) keepStep(s);
         view.ids = r.items.map((s) => s.stepId); view.total = r.total;
         view.query = query;
       }
@@ -3550,7 +3597,7 @@ function tabSettings(l) {
   const send = btn("Enviar passo", null, { variant: "secondary", type: "submit" });
   out.push(disclosure("Diagnóstico: enviar um passo avulso", h("form", { class: "stack", onsubmit: async (e) => {
     e.preventDefault();
-    await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); state.steps.set(s.stepId, s); stepsDialog({ stepId: s.stepId }); }, "Passo enviado.");
+    await act(send, async () => { const s = await api("POST", `/api/projects/${pid}/steps`, { type: type.value, input: { description: desc.value } }); keepStep(s); stepsDialog({ stepId: s.stepId }); }, "Passo enviado.");
   } }, h("p", { class: "small muted", text: "Útil para testar se o agente atribuído responde. Não altera o ciclo de vida." }),
     h("div", { class: "form-grid" }, field("Tipo", type)), field("Entrada", desc), h("div", {}, send))));
 
@@ -3601,7 +3648,7 @@ function connectWs() {
     bellPoke(m);
     if (m.type === "step" && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
-      state.steps.set(m.data.stepId, m.data);
+      keepStep(m.data);
       if (m.data.asks.some((a) => !a.answered) && !(before && before.asks.some((a) => !a.answered))) announce("Nova pergunta aguardando você.");
       scheduleRender();
     }

@@ -316,6 +316,26 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
         return s.state === "succeeded" && s;
       });
       expect(done.output).toEqual({ description: "tarefas", answer: "Sim" });
+
+      // A long log comes as its latest lines; older ones by page; lists carry only a few.
+      const before = done.eventCount as number;
+      await env.db.tx(projectId, (c) =>
+        c.query(
+          `INSERT INTO step_events(project_id, step_id, seq, kind, text)
+             SELECT $1, $2, $3 + g, 'log', 'linha ' || g FROM generate_series(1, 1000) g`,
+          [projectId, created.body.stepId, 100000],
+        ),
+      );
+      const long = (await users.viewer!.c.get(stepPath)).body;
+      expect(long.eventCount).toBe(before + 1000);
+      expect(long.events.length).toBe(300);
+      expect(long.events.at(-1).text).toBe("linha 1000");
+      const older = (await users.viewer!.c.get(`${stepPath}/events?before=${long.events[0].seq}&limit=500`)).body.events;
+      expect(older.length).toBe(500);
+      expect(older.at(-1).seq).toBe(long.events[0].seq - 1);
+      expect((await users.outsider!.c.get(`${stepPath}/events?before=1`)).status).toBe(404);
+      const inList = (await users.viewer!.c.get(`/api/projects/${projectId}/steps?limit=5`)).body.items.find((x: any) => x.stepId === created.body.stepId);
+      expect(inList.events.length).toBe(30);
       expect(existsSync(join(root, "clientes", "loja"))).toBe(true);
       expect(existsSync(join(root, "todo"))).toBe(false);
 
