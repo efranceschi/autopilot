@@ -3757,12 +3757,12 @@ const corrected = (n) => `corrigido ${n} ${n === 1 ? "vez" : "vezes"}`;
 // By default a step reads as a short list of what it did ("Leu 3 arquivos", "Rodou os testes: falharam"),
 // with no raw output. The "Detalhado" switch shows the full live console instead; the choice is remembered.
 function verboseSwitch() {
-  const b = h("button", { type: "button", class: "switch", role: "switch", "aria-checked": String(state.verbose), title: "Alternar entre o resumo visual e o log completo" },
+  const b = h("button", { type: "button", class: "switch", role: "switch", "data-verbose": "", "aria-checked": String(state.verbose), title: "Alternar entre o resumo visual e o log completo" },
     h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })), h("span", { class: "switch-label", text: "Detalhado" }));
   b.addEventListener("click", () => {
     state.verbose = !state.verbose;
     localStorage.setItem("autopilot.verbose", state.verbose ? "1" : "0");
-    for (const x of document.querySelectorAll(".switch[role=switch]")) x.setAttribute("aria-checked", String(state.verbose));
+    for (const x of document.querySelectorAll(".switch[data-verbose]")) x.setAttribute("aria-checked", String(state.verbose));
     announce(state.verbose ? "Modo detalhado: log completo." : "Modo visual: resumo das ações.");
     if (state.route && state.route.page === "updates") renderUpdates(); else scheduleRender();
   });

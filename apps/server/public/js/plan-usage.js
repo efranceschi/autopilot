@@ -76,6 +76,26 @@ function planMeter(label, w) {
     planReset(w.resetsAt) ? h("span", { class: "xs muted", text: planReset(w.resetsAt) }) : null);
 }
 
+/** "Retomar sozinho": after the plan's limit resets, the steps go on where they stopped. Only the organization's administrators switch it. */
+function planResumeSwitch(o) {
+  const b = h("button", { type: "button", class: "switch plan-switch", role: "switch", "aria-checked": String(!!o.autoResume), disabled: !o.canManage,
+    title: o.canManage ? "Quando o plano renovar, os passos continuam de onde pararam" : "Só um administrador da organização muda" },
+    h("span", { class: "switch-label", text: "Retomar sozinho" }), h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })));
+  b.addEventListener("click", async () => {
+    const on = !o.autoResume;
+    b.disabled = true;
+    try {
+      await api("PUT", `/api/organizations/${o.id}/plan-auto-resume`, { on });
+      o.autoResume = on;
+      announce(on ? "Retomar sozinho ligado." : "Retomar sozinho desligado.");
+    } catch (e) { fail(e); }
+    drawPlanPanel();
+    const again = $("planBody").querySelector(`.plan-org-block:nth-child(${[...plan.data.organizations].indexOf(o) + 1}) .plan-switch`);
+    if (again) again.focus();
+  });
+  return b;
+}
+
 function drawPlanPanel() {
   const orgs = plan.data ? plan.data.organizations : [];
   const many = orgs.length > 1;
@@ -85,10 +105,11 @@ function drawPlanPanel() {
     if (many) kids.push(h("h3", { class: "plan-org", text: o.name }));
     if (!u) kids.push(h("p", { class: "small muted plan-empty", text: "Aparece depois do próximo passo com Claude." }));
     else {
-      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), "Limite atingido. Os passos com Claude esperam a renovação."));
+      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), o.autoResume ? "Limite atingido. Os passos com Claude esperam a renovação." : "Limite atingido. Os passos com Claude param até serem rodados de novo."));
       for (const [k, label] of PLAN_WINDOWS) if (u[k]) kids.push(planMeter(label, u[k]));
       kids.push(h("span", { class: "xs muted", text: `Atualizado ${ago(u.updatedAt)}` }));
     }
+    kids.push(planResumeSwitch(o));
     return h("section", { class: "plan-org-block" }, ...kids);
   }));
 }

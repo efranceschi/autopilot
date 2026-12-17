@@ -31,6 +31,8 @@ export interface PlanUsageReading {
 }
 
 type Entry = PlanUsageReading & {
+  /** When the plan last refused a request (epoch ms). */
+  limitedAt?: number;
   /** Token the endpoint refused, by hint: not asked again for it. */
   deniedFor?: string;
   lastAskAt?: number;
@@ -39,6 +41,8 @@ type Entry = PlanUsageReading & {
 /** How often the usage endpoint is asked, at most, per organization. */
 const ASK_EVERY_MS = 5 * 60_000;
 const ASK_TIMEOUT_MS = 8_000;
+/** A refusal with no known reset time counts for this long. */
+const UNKNOWN_RESET_MS = 15 * 60_000;
 
 /** A window's use as a percentage; rate_limit_event reports it as a fraction (that can pass 1). */
 function percent(v: unknown, fraction: boolean) {
@@ -90,7 +94,25 @@ export class PlanUsage {
   get(organizationId: string): PlanUsageReading | null {
     const e = this.byOrg.get(organizationId);
     if (!e || (!e.fiveHour && !e.sevenDay && !e.limited)) return null;
-    return { fiveHour: e.fiveHour, sevenDay: e.sevenDay, limited: e.limited, updatedAt: e.updatedAt };
+    // A window past its reset time has started over, whether or not a run has said so yet.
+    const now = this.now();
+    const fresh = (w: UsageWindow | null) => (w && w.resetsAt && Date.parse(w.resetsAt) <= now ? { utilization: 0, resetsAt: null } : w);
+    return { fiveHour: fresh(e.fiveHour), sevenDay: fresh(e.sevenDay), limited: e.limited && this.limitedUntil(organizationId) !== 0, updatedAt: e.updatedAt };
+  }
+
+  /**
+   * While the plan refuses requests: when it takes them again (epoch ms), or
+   * null when that time is not known. 0 when the plan is not at its limit.
+   */
+  limitedUntil(organizationId: string): number | null {
+    const e = this.byOrg.get(organizationId);
+    if (!e?.limited) return 0;
+    const now = this.now();
+    const full = [e.fiveHour, e.sevenDay].filter((w): w is UsageWindow => !!w && w.utilization >= 100);
+    const resets = full.map((w) => (w.resetsAt ? Date.parse(w.resetsAt) : NaN)).filter((t) => Number.isFinite(t));
+    if (!resets.length) return e.limitedAt && now - e.limitedAt < UNKNOWN_RESET_MS ? null : 0;
+    const until = Math.max(...resets);
+    return until > now ? until : 0;
   }
 
   private entry(organizationId: string) {
@@ -123,6 +145,7 @@ export class PlanUsage {
     for (const [name, raw] of unifiedWindows(info as unknown as Record<string, unknown>)) keep(windowKey(name), raw);
     // A refusal stops at the reset; a later allowed answer clears it.
     e.limited = info.status === "rejected";
+    if (e.limited) e.limitedAt = this.now();
     const limiting = windowKey(info.rateLimitType);
     if (limiting && e.limited && e[limiting]) e[limiting] = { ...e[limiting]!, utilization: 100 };
     e.updatedAt = new Date(this.now()).toISOString();
@@ -144,6 +167,7 @@ export class PlanUsage {
     if (fiveHour) e.fiveHour = fiveHour;
     if (sevenDay) e.sevenDay = sevenDay;
     e.limited = [fiveHour, sevenDay].some((w) => w && w.utilization >= 100);
+    if (e.limited) e.limitedAt = this.now();
     e.updatedAt = new Date(this.now()).toISOString();
     if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(organizationId);
     return true;
