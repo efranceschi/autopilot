@@ -77,10 +77,16 @@ describe.skipIf(!pgUp || !agentBuilt())("diagrams on demand", () => {
     expect(asked[1]).toEqual(["data"]);
     expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["flow", 1], ["data", 2], ["states", 1]]);
 
+    // Kinds drawn only on demand: picked, several at once; they sit after the main ones.
+    expect((await owner.post(`${base}/diagrams/draw`, { kinds: ["sequence", "integrations"] })).status).toBe(202);
+    l = await until(async () => { const x = await lifecycle(); return x.diagrams.length === 6 && x; }, 15000);
+    expect(asked[2]).toEqual(["sequence", "integrations"]);
+    expect(l.diagrams.map((d: any) => d.kind)).toEqual(["architecture", "flow", "data", "states", "integrations", "sequence"]);
+
     fail = true;
     expect((await owner.post(`${base}/diagrams/draw`, { kinds: ["architecture"] })).status).toBe(202);
     l = await settled();
     expect(l.diagramsStep.state).toBe("failed");
-    expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["flow", 1], ["data", 2], ["states", 1]]);
+    expect(l.diagrams.map((d: any) => [d.kind, d.version])).toEqual([["architecture", 1], ["flow", 1], ["data", 2], ["states", 1], ["integrations", 1], ["sequence", 1]]);
   }, 40000);
 });

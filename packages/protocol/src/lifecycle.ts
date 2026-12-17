@@ -52,11 +52,18 @@ const Common = {
  * services; data: entities and relationships; deploy: where it runs; flow: the
  * user's main journey (screens, decisions); states: the lifecycle of the entities that have one.
  */
-export const DIAGRAM_KINDS = ["architecture", "data", "deploy", "flow", "states"] as const;
+export const DIAGRAM_KINDS = [
+  "architecture", "data", "deploy", "flow", "states",
+  "components", "integrations", "permissions", "events", "sequence", "dataflow",
+] as const;
 export const DiagramKind = z.enum(DIAGRAM_KINDS);
 export type DiagramKind = z.infer<typeof DiagramKind>;
+/** Drawn by the documents and the study of the code, without anyone asking. */
+export const AUTO_DIAGRAM_KINDS = ["architecture", "data", "deploy", "flow", "states"] as const satisfies readonly DiagramKind[];
+/** Drawn only when a person picks them (each costs a run of Claude). */
+export const ON_DEMAND_DIAGRAM_KINDS = ["components", "integrations", "permissions", "events", "sequence", "dataflow"] as const satisfies readonly DiagramKind[];
 export const NODE_KINDS = ["actor", "client", "service", "worker", "database", "storage", "queue", "cache", "external", "network", "component", "entity", "screen", "action", "decision", "state", "terminal"] as const;
-export const EDGE_STYLES = ["sync", "async", "data", "relation", "transition"] as const;
+export const EDGE_STYLES = ["sync", "async", "data", "relation", "transition", "reply"] as const;
 
 const DiagramId = z.string().min(1).max(41);
 export const DiagramNode = z.object({

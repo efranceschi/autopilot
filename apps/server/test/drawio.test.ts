@@ -77,5 +77,28 @@ describe("draw.io diagrams", () => {
     expect(x).toMatch(/id="new" value="[^"]*" style="rounded=1;arcSize=40;/);
     for (const word of ["Tela", "Decisão", "Ação do sistema", "Estado", "Início / fim", "Transição"]) expect(x).toContain(`value="${word}"`);
   });
+
+  it("draws a sequence as lifelines with numbered messages, repeating a pair when it happens again", () => {
+    const seq = DiagramModel.parse({
+      kind: "sequence", title: "Loja — pagamento", subtitle: "como planejado",
+      layers: [{ id: "p", label: "Participantes", nodes: [{ id: "buyer", label: "Cliente", kind: "actor" }, { id: "api", label: "API", kind: "service" }, { id: "pay", label: "Stripe", kind: "external" }] }],
+      edges: [
+        { from: "buyer", to: "api", label: "paga", style: "sync" },
+        { from: "api", to: "pay", label: "cobra", style: "sync" },
+        { from: "pay", to: "api", label: "aprovado", style: "reply" },
+        { from: "api", to: "pay", label: "captura", style: "sync" },
+        { from: "api", to: "buyer", label: "recibo", style: "reply" },
+      ],
+    });
+    const x = toDrawio(seq);
+    expect(x).toMatch(/<diagram id="sequence"/);
+    expect(x.match(/id="life-\d+"/g)).toHaveLength(3);
+    expect(x.match(/id="edge-\d+"/g)).toHaveLength(5);
+    expect(x).toContain('value="4. captura"');
+    expect(x).toMatch(/id="edge-3" value="3. aprovado" style="[^"]*endArrow=open;endFill=0;dashed=1/);
+    expect(x).toContain('value="Resposta"');
+    // Elsewhere a repeated pair is still drawn once.
+    expect(toDrawio({ ...seq, kind: "integrations" }).match(/id="edge-\d+"/g)).toHaveLength(4);
+  });
 });
 

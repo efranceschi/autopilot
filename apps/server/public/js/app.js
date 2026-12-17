@@ -2920,7 +2920,14 @@ function stagesDialog(l) {
   d.showModal();
 }
 // ── Diagrams of the system (draw.io) ──
-const DIAGRAM_KINDS = { architecture: "Sistema", flow: "Fluxo do usuário", data: "Dados", states: "Estados", deploy: "Implantação" };
+const DIAGRAM_KINDS = { architecture: "Sistema", flow: "Fluxo do usuário", data: "Dados", states: "Estados", deploy: "Implantação",
+  components: "Componentes", integrations: "Integrações", permissions: "Permissões", events: "Eventos", sequence: "Sequência", dataflow: "Fluxo de dados" };
+/** One line on each kind, in the dialog that asks which to draw. */
+const DIAGRAM_HINTS = { architecture: "As partes do sistema e como conversam", flow: "A jornada principal de quem usa", data: "Entidades e relacionamentos",
+  states: "O ciclo de vida do que tem status", deploy: "Onde cada parte roda", components: "Os módulos de cada serviço", integrations: "Os serviços de fora e o que trafega",
+  permissions: "O que cada papel pode fazer", events: "Quem publica e quem consome", sequence: "Passo a passo de uma operação crítica", dataflow: "De onde vem e onde fica cada dado" };
+/** Drawn with the documents without asking; the others only when someone picks them. */
+const DIAGRAM_MAIN = ["architecture", "flow", "data", "states", "deploy"];
 const diagramUrl = (pid, d, download) => `/api/projects/${pid}/diagrams/${d.kind}?v=${d.version}${download ? "&download=1" : ""}`;
 /** A diagram in draw.io's own viewer (zoom, pan, fit; never editable here), in a frame so its code stays apart from the page's. */
 function drawioView(pid, d, { height } = {}) {
@@ -2970,17 +2977,39 @@ function tabDiagrams(l) {
   return pickList("diagrams", diagrams.map((d) => ({ key: d.kind, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d })), "Diagramas do projeto",
     (x) => diagramView(pid, x.diagram, tools));
 }
-/** Asks Claude for the diagrams: all of them (the first choice) or one kind. Without a label, an icon button. */
+/** Asks Claude for the diagrams the person picks (the main ones come checked). Without a label, an icon button. */
 function drawDiagramsButton(pid, { label } = {}) {
   const b = btn(label || "", async () => {
-    const kind = await choiceDialog({ title: "Quais diagramas gerar?", options: [
-      { id: "all", ic: "layers", label: "Todos" },
-      ...Object.entries(DIAGRAM_KINDS).map(([id, name]) => ({ id, ic: "diagram", label: name })),
-    ] });
-    if (!kind) return;
-    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, kind === "all" ? {} : { kinds: [kind] }); await refreshLifecycle(); }, "O Claude está gerando os diagramas.");
-  }, label ? { variant: "primary", ic: "sparkle" } : { variant: "ghost", size: "sm", ic: "refresh", title: "Gerar de novo", ariaLabel: "Gerar os diagramas de novo" });
+    const kinds = await pickDiagramKinds();
+    if (!kinds) return;
+    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, { kinds }); await refreshLifecycle(); }, "O Claude está gerando os diagramas.");
+  }, label ? { variant: "primary", ic: "sparkle" } : { variant: "ghost", size: "sm", ic: "refresh", title: "Gerar diagramas", ariaLabel: "Gerar diagramas" });
   return b;
+}
+/** Which kinds to draw, several at once; resolves to the list, or null when closed. */
+function pickDiagramKinds() {
+  let d = $("diagramKindsDialog");
+  if (!d) { d = h("dialog", { class: "dialog", id: "diagramKindsDialog", "aria-labelledby": "diagramKindsTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: "Quais diagramas gerar?", id: "diagramKindsTitle" });
+  const picked = new Set(DIAGRAM_MAIN);
+  return new Promise((resolve) => {
+    let done = null;
+    const go = btn("Gerar", () => { done = [...picked]; d.close(); }, { variant: "primary", ic: "sparkle" });
+    const sync = () => { go.disabled = !picked.size; };
+    const opts = Object.keys(DIAGRAM_KINDS).map((k) => {
+      const o = h("button", { type: "button", class: "option", role: "checkbox", "aria-checked": String(picked.has(k)), onclick: () => {
+        if (picked.has(k)) picked.delete(k); else picked.add(k);
+        o.setAttribute("aria-checked", String(picked.has(k))); sync();
+      } }, h("span", { class: "opt-mark opt-mark-check", "aria-hidden": "true" }, icon("check", "icon-sm")),
+        h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: DIAGRAM_KINDS[k] }), h("span", { class: "opt-desc", text: DIAGRAM_HINTS[k] })));
+      return o;
+    });
+    d.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "options", role: "group", "aria-label": "Diagramas", style: "grid-template-columns:repeat(auto-fill,minmax(260px,1fr))" }, ...opts)),
+      h("div", { class: "dialog-actions" }, btn("Cancelar", () => d.close(), { variant: "ghost" }), go));
+    sync();
+    d.addEventListener("close", () => resolve(done), { once: true });
+    d.showModal(); x.focus();
+  });
 }
 /** One document, rendered; kept between live re-renders while it is the same version (an edit in progress survives). */
 function docView(pid, a) {

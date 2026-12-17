@@ -102,12 +102,14 @@ describe("brownfield interview", () => {
     await lifecycleExecutors.write_artifact(ctx);
     expect(runs[2]!.prompt).toMatch(/`flow` \(only when people use the product\)/);
     expect(runs[2]!.prompt).not.toMatch(/`architecture` \(always\)/);
+    // The kinds drawn only on demand never come with a document.
+    for (const r of runs) expect(r.prompt).not.toMatch(/`sequence`:|`components`:|`dataflow`:/);
   });
 
   it("draws only the diagrams a person asked for, from the code when there is code", async () => {
     const { ctx, written } = fakeCtx(["src/server.ts"]);
     ctx.step.type = "draw_diagrams";
-    ctx.step.input = { kinds: ["data"], language: "pt-BR", sources: [] };
+    ctx.step.input = { kinds: ["data", "sequence"], language: "pt-BR", sources: [] };
     const r: any = await lifecycleExecutors.draw_diagrams(ctx);
     const p = runs[0]!.prompt;
     expect(p).toMatch(/The workspace has code: study it/);
@@ -115,6 +117,8 @@ describe("brownfield interview", () => {
     expect(p).toMatch(/`data` \(only when there are entities\)/);
     expect(p).not.toMatch(/`architecture` \(always\)/);
     expect(p).not.toMatch(/`deploy` \(only when/);
+    expect(p).toMatch(/`sequence`: the most critical operation/);
+    expect(p).toMatch(/Return only these kinds: `data`, `sequence`/);
     expect(runs[0]!.tools).toEqual(["Read", "Glob", "Grep"]);
     // Claude also sent the architecture: only the kind asked for is kept and exported.
     expect(r.output.diagrams.map((d: any) => d.kind)).toEqual(["data"]);
