@@ -2995,9 +2995,19 @@ function pickDiagramKinds() {
   return new Promise((resolve) => {
     let done = null;
     const go = btn("Gerar", () => { done = [...picked]; d.close(); }, { variant: "primary", ic: "sparkle" });
-    const sync = () => { go.disabled = !picked.size; };
-    const opts = Object.keys(DIAGRAM_KINDS).map((k) => {
-      const o = h("button", { type: "button", class: "option", role: "checkbox", "aria-checked": String(picked.has(k)), onclick: () => {
+    const kinds = Object.keys(DIAGRAM_KINDS);
+    // One button marks every kind, or clears them all once every kind is marked.
+    const all = h("button", { type: "button", class: "btn btn-ghost", onclick: () => {
+      if (picked.size === kinds.length) picked.clear(); else kinds.forEach((k) => picked.add(k));
+      opts.forEach((o) => o.setAttribute("aria-checked", String(picked.has(o.dataset.kind)))); sync();
+    } });
+    const sync = () => {
+      go.disabled = !picked.size;
+      const every = picked.size === kinds.length;
+      all.replaceChildren(icon(every ? "x" : "check"), every ? "Desmarcar todos" : "Marcar todos");
+    };
+    const opts = kinds.map((k) => {
+      const o = h("button", { type: "button", class: "option", role: "checkbox", "data-kind": k, "aria-checked": String(picked.has(k)), onclick: () => {
         if (picked.has(k)) picked.delete(k); else picked.add(k);
         o.setAttribute("aria-checked", String(picked.has(k))); sync();
       } }, h("span", { class: "opt-mark opt-mark-check", "aria-hidden": "true" }, icon("check", "icon-sm")),
@@ -3005,7 +3015,7 @@ function pickDiagramKinds() {
       return o;
     });
     d.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "options", role: "group", "aria-label": "Diagramas", style: "grid-template-columns:repeat(auto-fill,minmax(260px,1fr))" }, ...opts)),
-      h("div", { class: "dialog-actions" }, btn("Cancelar", () => d.close(), { variant: "ghost" }), go));
+      h("div", { class: "dialog-actions" }, h("span", { class: "grow" }, all), btn("Cancelar", () => d.close(), { variant: "ghost" }), go));
     sync();
     d.addEventListener("close", () => resolve(done), { once: true });
     d.showModal(); x.focus();
