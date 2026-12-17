@@ -135,7 +135,7 @@ export const ReviewInput = z.object({
   ...Common,
   target: ReviewTarget,
   round: z.number().int().min(1),
-  dimensions: z.array(z.string().min(1).max(40)).min(1).max(12),
+  dimensions: z.array(z.string().min(1).max(40)).min(1).max(40),
   artifacts: z.array(SourceDoc).min(1).max(6),
   sources: z.array(SourceDoc).max(10),
   /** Findings of the previous round, so the reviewer can check they were fixed. */
@@ -244,7 +244,7 @@ export const GateInput = z.object({
   baseCommit: z.string().max(64).optional(),
   milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default(""), exit_check: z.string().max(2000).default("") }),
   round: z.number().int().min(1),
-  dimensions: z.array(z.string().min(1).max(40)).min(1).max(12),
+  dimensions: z.array(z.string().min(1).max(40)).min(1).max(40),
   tasks: z.array(TaskSpec).max(200),
   sources: z.array(SourceDoc).max(10),
   previousFindings: z.array(Finding).max(200).default([]),

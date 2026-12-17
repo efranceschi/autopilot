@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { StepEnvelope } from "@auto-pilot/protocol";
+import { GateInput, ReviewInput, type StepEnvelope } from "@auto-pilot/protocol";
 import { AUDITORS, auditorModel, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { GATE_DIMENSIONS, UI_DIMENSIONS } from "../src/lifecycle/scoring.js";
@@ -44,6 +44,12 @@ describe("QA gate auditors", () => {
     expect(UI_DIMENSIONS).toEqual(UI_FROM_AUDITORS);
     expect(new Set(AUDITORS.map((a) => a.id)).size).toBe(AUDITORS.length);
     for (const a of AUDITORS) expect(a.id).toMatch(/^[A-Za-z0-9]{1,8}$/);
+  });
+
+  it("fits every dimension, interface ones included, in the gate and review inputs", () => {
+    expect(FROM_AUDITORS.length).toBeGreaterThan(12);
+    expect(GateInput.shape.dimensions.safeParse(FROM_AUDITORS).success).toBe(true);
+    expect(ReviewInput.shape.dimensions.safeParse(FROM_AUDITORS).success).toBe(true);
   });
 
   it("always runs the floor, and the others only for their dimensions", () => {
