@@ -1220,7 +1220,9 @@ function drawTuning(s) {
       field("Documentos", modelSelect(["models", "docs"])),
       field("Código", modelSelect(["models", "build"])),
       field("Revisões e gates", modelSelect(["models", "review"])),
-      field("Resumos", modelSelect(["models", "summary"]))));
+      field("Resumos", modelSelect(["models", "summary"])),
+      field("Auditores críticos", modelSelect(["models", "auditDeep"], "Igual às revisões"), "Segurança, rastreabilidade e volumes grandes."),
+      field("Auditores leves", modelSelect(["models", "auditLight"], "Igual às revisões"), "Dependências, documentação e textos.")));
 
   const escalation = card({}, cardHead("Escaladas"),
     h("div", { class: "form-grid" },
@@ -1865,7 +1867,8 @@ function renderCheckpoint(pid, cp) {
 
 const SEV_BADGE = { critical: "danger", high: "danger", medium: "warning", low: "muted" };
 const DIMENSIONS = { spec: "Especificação", sequencing: "Sequência", security: "Segurança", tests: "Testes", testability: "Testabilidade", a11y: "Acessibilidade",
-  clarity: "Clareza", completeness: "Completude", consistency: "Consistência", feasibility: "Viabilidade", scope: "Escopo", ux: "UX", ui: "UI", architecture: "Arquitetura", performance: "Desempenho", quality: "Qualidade", code_quality: "Qualidade do código" };
+  clarity: "Clareza", completeness: "Completude", consistency: "Consistência", feasibility: "Viabilidade", scope: "Escopo", ux: "UX", ui: "UI", architecture: "Arquitetura", performance: "Desempenho", quality: "Qualidade", code_quality: "Qualidade do código",
+  scale: "Volumes grandes", data: "Dados", dependencies: "Dependências", operations: "Operação", docs: "Documentação", copy: "Textos", usability: "Usabilidade", visual: "Visual" };
 const dimLabel = (d) => DIMENSIONS[d] || d;
 
 /** The last round of a review or QA gate, visually: the overall score against the cut-off, each dimension against its minimum, then the findings that block. */

@@ -41,7 +41,7 @@ describe.skipIf(!pgUp)("tuning settings", () => {
   });
 
   const changed = (): Tuning => ({
-    models: { docs: "claude-opus-5-5", build: "claude-sonnet-5-5", review: "claude-fable-5-2", summary: "claude-haiku-5-5" },
+    models: { docs: "claude-opus-5-5", build: "claude-sonnet-5-5", review: "claude-fable-5-2", summary: "claude-haiku-5-5", auditDeep: "claude-fable-5-2", auditLight: "" },
     escalation: { model: "claude-opus-5-5", reviewRounds: 5, conflictRounds: 2 },
     cutoffs: { prototype: { gate: 60, review: 60 }, standard: { gate: 90, review: 75 }, premium: { gate: 95, review: 90 } },
     minimums: { default: 65, security: 95, spec: 85, tests: 70, testability: 80, a11y: 80 },
