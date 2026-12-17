@@ -61,6 +61,7 @@
   <header class="topbar">
     <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="globalnav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
     <a class="brand" href="#/" aria-label="Auto Pilot, início"><img class="brand-mark" src="/brand/logo-mark.svg" alt="" width="28" height="28"><span class="brand-name">Auto Pilot</span></a>
+    <span class="topbar-sep topbar-sep-brand" aria-hidden="true"></span>
     <nav class="globalnav" id="globalnav" aria-label="Principal">
       <a href="#/" data-nav="dashboard"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-dashboard"/></svg><span class="nav-label">Painel</span></a>
       <a href="#/projects" data-nav="projects"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
@@ -68,7 +69,12 @@
       <a href="#/machines" data-nav="machines" data-admin><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-server"/></svg><span class="nav-label">Agentes</span></a>
     </nav>
     <span class="grow"></span>
-    <a class="live-dot" id="liveDot" href="#/" data-state="idle" role="status" aria-live="polite"><span class="live-text" id="liveText">Conectando</span></a>
+    <span class="topbar-sep" aria-hidden="true"></span>
+    <a class="btn btn-ghost btn-icon live-btn" id="liveDot" href="#/" data-state="idle" aria-label="Conectando" title="Conectando">
+      <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-activity"/></svg>
+      <span class="notif-count live-count" id="liveCount" aria-hidden="true" hidden></span>
+    </a>
+    <span class="visually-hidden" id="liveText" role="status" aria-live="polite">Conectando</span>
     <div class="notif" id="notif">
       <button class="btn btn-ghost btn-icon notif-btn" id="bellBtn" aria-expanded="false" aria-controls="notifPanel" aria-label="Notificações">
         <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-bell"/></svg>
@@ -82,11 +88,10 @@
         <div class="notif-body" id="notifBody"></div>
       </section>
     </div>
+    <span class="topbar-sep" aria-hidden="true"></span>
     <div class="user-menu">
-      <button class="user-btn" id="userBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu">
+      <button class="user-btn" id="userBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu" aria-label="Conta">
         <span class="avatar" id="avatar" aria-hidden="true"></span>
-        <span class="small user-name" id="userName"></span>
-        <svg class="icon icon-sm user-caret" aria-hidden="true"><use href="/icons.svg#i-chevron-down"/></svg>
       </button>
       <div class="menu" id="userMenu" role="menu" aria-labelledby="userBtn" hidden>
         <div class="menu-head" role="presentation">
