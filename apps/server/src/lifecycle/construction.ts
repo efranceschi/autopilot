@@ -15,7 +15,7 @@ import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { autonomyPolicy } from "./autonomy.js";
 import { applyOrganize, organizeInput } from "./planning.js";
-import { cutoffs, dimensionMin, scoreReview, type Preset } from "./scoring.js";
+import { cutoffs, dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
 import { tuning } from "../tuning.js";
 
 export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
@@ -618,7 +618,8 @@ export class Construction {
     const ms = (await c.query("SELECT * FROM milestones WHERE id = $1", [msId])).rows[0];
     const round = s.stage_meta.round ?? ms.fix_round + 1;
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
-    const dims = await this.gateDimensions(c, p.id);
+    // A dimension its auditor found nothing to judge in (no data layer, no app to open) stays out of the score.
+    const dims = (await this.gateDimensions(c, p.id)).filter((d) => !o.skipped.includes(d));
     const result = scoreReview(dims, findings, cutoffs(p.quality_preset).gate);
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
@@ -685,7 +686,8 @@ export class Construction {
 
   private async gateDimensions(c: Client, projectId: string) {
     const hasUi = (await c.query("SELECT 1 FROM artifacts WHERE project_id = $1 AND kind = 'ui' LIMIT 1", [projectId])).rowCount;
-    return ["spec", "tests", "security", "code_quality", "performance", ...(hasUi ? ["a11y"] : [])];
+    // One auditor per group of dimensions (runner/auditors.ts); the interface ones only when the product has one.
+    return GATE_DIMENSIONS.filter((d) => hasUi || !UI_DIMENSIONS.includes(d));
   }
 
   private async releaseReviewInput(c: Client, p: ConstructionProject, release: { id: string; seq: number; title: string; goal: string; kind: string }, branch: string) {

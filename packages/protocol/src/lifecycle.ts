@@ -257,6 +257,8 @@ export const GateOutput = z.object({
   summary: z.string().max(4000).default(""),
   /** Commands the gate used, so later rounds and tasks run the same ones. */
   commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+  /** Dimensions whose auditor found nothing to judge (no data layer, no app to open...): left out of the score. */
+  skipped: z.array(z.string().max(40)).max(20).default([]),
 });
 
 export const ReleaseReviewInput = z.object({

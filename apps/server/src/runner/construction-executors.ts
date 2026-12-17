@@ -47,6 +47,7 @@ import {
 import { MAX_DIFF } from "@auto-pilot/protocol";
 import { tuning } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
+import { runAudits } from "./auditors.js";
 
 type Runner = typeof runClaude;
 
@@ -110,6 +111,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         task.kind === "fix" ? findingsBlock(task.findings) : "",
         "Work only in the current folder (a git worktree of the project). Follow the architecture and the existing code style.",
         "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
+        "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
         "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
         commandsBlock(input.commands),
@@ -189,26 +191,8 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
     });
     try {
       const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
-      const prompt = [
-        `You are the QA gate of Auto Pilot for milestone ${input.milestone.label} (${input.milestone.title}), round ${input.round}.`,
-        "The current folder is the release branch as it is now (a detached worktree). Do not edit files; you only judge.",
-        "1. Hard floor: run the build and the whole test suite; report build_ok and tests_ok honestly with the evidence (the commands and the end of their output).",
-        `   Look for secrets (keys, tokens, passwords) in the changes: \`git diff ${base}..HEAD\`. secrets_found is true if any real secret is committed.`,
-        `2. Exit check of the milestone: "${input.milestone.exit_check || "the milestone goal is met"}". Verify it by running or reading; report passed with evidence.`,
-        "3. Review the changes of this milestone for these dimensions and report findings (artifact: \"code\", file with line when you can):",
-        ...input.dimensions.map((d) => `   - ${d}`),
-        "Severity: critical = unsafe or broken core flow; high = wrong or missing behaviour of an acceptance criterion; medium = should fix; low = polish.",
-        input.round > 1 ? "From round 2, report the previous findings that are still there and only new findings of medium or worse." : "",
-        "Return the build and test commands you used in commands. summary is 2-5 Markdown bullet points for the person who follows the project.",
-        commandsBlock(input.commands),
-        LANGUAGE(input.language),
-        `## Tasks of the milestone\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n")}`,
-        input.previousFindings.length ? findingsBlock(input.previousFindings).replace("Findings to address", "Findings of the previous round") : "",
-        docsBlock("Project documents", input.sources),
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      const r = await claude(ctx, prompt, GateOutput, { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true });
+      // A team of auditors, each with its own focus and model, side by side on the same worktree.
+      const r = await runAudits(ctx, claude, input, dir, base);
       return r;
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, `gate-${input.milestone.label}`)));
@@ -232,6 +216,7 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
         `The current folder is the release branch. Read the code, the history (\`git log ${baseBranch}..HEAD\`) and the tests; do not edit files.`,
         "Sections: what the release delivers against the PRD (story by story: delivered, partial, missing); quality (the gates below);",
         "risks and known issues; how to try it (commands); how to roll back.",
+        "Under risks, also list known vulnerabilities of the dependencies: run the ecosystem's audit tool if it is installed (npm audit, pnpm audit, pip-audit, govulncheck...) and say which one you ran, or that none was available.",
         `review_markdown: ${MARKDOWN_DOC} summary is 3-6 Markdown bullet points.`,
         input.previousVersion
           ? `The previous version is ${input.previousVersion}: propose the next semantic version (minor for new features, patch for fixes only).`

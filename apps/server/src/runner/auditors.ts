@@ -1,0 +1,376 @@
+/**
+ * The QA gate as a team of auditors, as dev-kit's qa skill: each auditor is its
+ * own Claude session with one focus, its own dimensions and a model of its tier,
+ * and they run side by side on the same read-only worktree. The floor auditor
+ * always runs: it builds, runs the whole suite, looks for secrets and checks the
+ * milestone's exit condition. The others run when the gate asks for one of their
+ * dimensions. Their answers become one GateOutput.
+ */
+import { Finding, GateInput, GateOutput, HardFloor } from "@auto-pilot/protocol";
+import { z } from "zod";
+import type { StepContext } from "./executor.js";
+import { tuning } from "../tuning.js";
+import { LANGUAGE, docsBlock, findingsBlock } from "./lifecycle-executors.js";
+import type { ClaudeRunOptions, runClaude } from "./claude.js";
+
+type Runner = typeof runClaude;
+export type Tier = "deep" | "standard" | "light";
+
+export interface Auditor {
+  /** Short id, letters only: the tag of its lines in the step log. */
+  id: string;
+  /** Prefix of its finding ids (SEC-1, SEC-2...). */
+  prefix: string;
+  dimensions: string[];
+  tier: Tier;
+  /** Runs on every gate (build, tests, secrets, exit check). */
+  floor?: true;
+  /** Runs only for products with a user interface. */
+  ui?: true;
+  label: { pt: string; en: string };
+  brief: string;
+}
+
+const NO_FULL_RUN =
+  "Another auditor builds the project and runs the whole test suite at the same time: do not run them yourself. Targeted commands are fine; if you start a server, pick a free port and stop it before you answer.";
+
+export const AUDITORS: readonly Auditor[] = [
+  {
+    id: "audfloor",
+    prefix: "TST",
+    dimensions: ["tests"],
+    tier: "standard",
+    floor: true,
+    label: { pt: "Build e testes", en: "Build and tests" },
+    brief: [
+      "You are the test auditor and the hard floor of the gate.",
+      "1. Run the build and the whole test suite; report build_ok and tests_ok honestly, with the commands and the end of their output in evidence.",
+      "2. Look for real secrets (keys, tokens, passwords) committed in the changes of the milestone; secrets_found is true if there is one.",
+      "3. Verify the exit check of the milestone by running or reading, and report exit_check with evidence.",
+      "4. Dimension tests: are the acceptance criteria covered by tests that would fail without the code; are there tests for errors and edges, not only the happy path;",
+      "are tests deterministic (no sleeps, order or clock dependence); do they test behaviour rather than implementation details; flaky or skipped tests.",
+      "Return the build and test commands you used in commands.",
+    ].join(" "),
+  },
+  {
+    id: "audspec",
+    prefix: "SPC",
+    dimensions: ["spec"],
+    tier: "deep",
+    label: { pt: "Rastreabilidade", en: "Traceability" },
+    brief: [
+      "You are the traceability auditor. For each task of the milestone, trace each acceptance criterion and the PRD stories it serves to the code and to a test.",
+      "Report a criterion that is missing, only partly built, built differently from the documents, or built without a test; and behaviour the documents never asked for.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audcode",
+    prefix: "COD",
+    dimensions: ["code_quality"],
+    tier: "standard",
+    label: { pt: "Código", en: "Code" },
+    brief: [
+      "You are the code reviewer. Review the diff of the milestone: correctness bugs, error handling, edge cases, concurrency, dead or duplicated code,",
+      "naming, structure against the architecture document and the existing style, and changes that are larger than the tasks needed.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audsec",
+    prefix: "SEC",
+    dimensions: ["security"],
+    tier: "deep",
+    label: { pt: "Segurança", en: "Security" },
+    brief: [
+      "You are the security auditor. Review the changes against OWASP: injection, authentication and session handling, authorization on every route and object (IDOR),",
+      "input validation, output encoding (XSS), CSRF, SSRF, path traversal, unsafe deserialization, secrets handling, cryptography, security headers and CORS,",
+      "logging of sensitive data, and tenant isolation. Point to the file and line and describe how it could be exploited.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audperf",
+    prefix: "PRF",
+    dimensions: ["performance"],
+    tier: "standard",
+    label: { pt: "Desempenho", en: "Performance" },
+    brief: [
+      "You are the performance auditor. Look for N+1 queries, missing indexes for the queries the code makes, unbounded lists without pagination,",
+      "work in loops that should be batched, blocking calls on hot paths, memory growth, missing caching where the documents ask for it, and heavy front-end bundles or renders.",
+      "Measure with a quick targeted benchmark when a finding depends on it.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audscale",
+    prefix: "VOL",
+    dimensions: ["scale"],
+    tier: "deep",
+    label: { pt: "Volumes grandes", en: "Large volumes" },
+    brief: [
+      "You are the large-volume auditor: you foresee what breaks when the data is absurd. For every screen, API route, job and query the milestone touches,",
+      "imagine each collection a thousand times bigger than the documents expect (100,000 items in a list, 1,000 releases, years of logs, a 50 MB upload, thousands of users at once).",
+      "Look for: responses that return a whole object graph instead of a page; lists, searches and exports without pagination, limits or server-side filtering; queries without an index for their filter and order;",
+      "work repeated per item (N+1, one request per card) or redone on every event or poll; payloads and DOM that grow without bound; logs, events and tables that grow forever without retention;",
+      "ids, counters and columns that overflow; and caches with no bound. For each finding say the volume where it starts to hurt and the fix (pagination, an index, a summary table, a debounce, a retention job...).",
+      "When it is cheap, seed a scratch database (never a real one) with a large volume and time the query or route to back the finding.",
+      "If the milestone touches nothing whose data grows, set applicable to false.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "auddata",
+    prefix: "DAT",
+    dimensions: ["data"],
+    tier: "standard",
+    label: { pt: "Dados", en: "Data" },
+    brief: [
+      "You are the data reviewer. Review the data layer changed in the milestone: schema fit with the architecture's data model, constraints, types, nullability, foreign keys,",
+      "indexes, multi-tenant scoping, transactions, migration safety (locks on big tables, data loss, a way back), privacy, retention and LGPD/GDPR handling of personal data.",
+      "When you can, apply the migrations to a scratch database (a throwaway SQLite file, or a temporary database or container) and roll them back; never touch a real database.",
+      "If the project has no data layer at all, set applicable to false.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "auddeps",
+    prefix: "DEP",
+    dimensions: ["dependencies"],
+    tier: "light",
+    label: { pt: "Dependências", en: "Dependencies" },
+    brief: [
+      "You are the dependency auditor. Check the third-party packages: every import is declared in the manifest and documented when it is new; the lockfile exists and matches the manifest;",
+      "known vulnerabilities, using the ecosystem's audit tool when it is installed (npm audit, pnpm audit, pip-audit, govulncheck, cargo audit, bundle audit...; say which you ran or that none was available);",
+      "abandoned or very outdated critical libraries; licences that conflict with the project's; and supply-chain hygiene (pinned versions, no install scripts from unknown sources).",
+      "If the project has no third-party dependencies, set applicable to false.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audops",
+    prefix: "OPS",
+    dimensions: ["operations"],
+    tier: "standard",
+    label: { pt: "Operação", en: "Operations" },
+    brief: [
+      "You are the operations reviewer, scaled to how the architecture says the product is deployed. Check configuration and environment variables (validated at start, documented, with safe defaults),",
+      "timeouts and retries on outside calls, error handling that does not crash the process, background jobs, structured logging without secrets, health checks,",
+      "graceful shutdown, Docker and CI files, and that a new developer can set up and run the project with one documented command.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "auddocs",
+    prefix: "DOC",
+    dimensions: ["docs"],
+    tier: "light",
+    label: { pt: "Documentação", en: "Docs" },
+    brief: [
+      "You are the documentation reviewer. Check the docs against the product as built: run the setup and run commands of the README and say what failed;",
+      "compare environment variables in the docs with the code; compare API docs with the routes and schemas; check that CHANGELOG.md covers the tasks of the milestone;",
+      "check that the user-facing docs match the real screens and messages. A missing README or CHANGELOG is a finding.",
+      "Do not run the whole test suite.",
+    ].join(" "),
+  },
+  {
+    id: "auda11y",
+    prefix: "A11",
+    dimensions: ["a11y"],
+    tier: "standard",
+    ui: true,
+    label: { pt: "Acessibilidade", en: "Accessibility" },
+    brief: [
+      "You are the accessibility auditor (WCAG 2.2 AA). Check semantics and landmarks, labels of fields and icon buttons, keyboard access and focus order and visibility,",
+      "contrast of text and controls, alt text, error messages tied to their fields, motion, and target sizes.",
+      "When the app can run and a browser tool is installed (Playwright, Puppeteer, axe-core, pa11y, Lighthouse), run an automated check on the changed screens and include what it found.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audcopy",
+    prefix: "CPY",
+    dimensions: ["copy"],
+    tier: "light",
+    ui: true,
+    label: { pt: "Textos", en: "Copy" },
+    brief: [
+      "You are the copy reviewer. Read every user-facing string changed in the milestone (screens, buttons, empty states, error and validation messages, emails, API errors that reach people, CLI output):",
+      "the product's language and locale (dates, numbers, currency), spelling and grammar, a consistent and clear tone, the same term for the same thing, and errors that say what happened and what to do.",
+      NO_FULL_RUN,
+    ].join(" "),
+  },
+  {
+    id: "audux",
+    prefix: "UX",
+    dimensions: ["usability", "visual"],
+    tier: "standard",
+    ui: true,
+    label: { pt: "Usabilidade e visual", en: "Usability and visual" },
+    brief: [
+      "You are the usability and visual reviewer of the rendered interface. Start the app (in the background, on a free port; use the commands of the README or the manifests),",
+      "then take screenshots of the screens the milestone changed with a headless browser that is installed (Playwright, Puppeteer, or Chrome/Chromium with --headless --screenshot),",
+      "at desktop (1440x900) and phone (390x844) sizes, in light and dark mode when the product has both. Save them under .autopilot/screens/ in the current folder and look at each one with Read.",
+      "Dimension visual: layout breaks, overflow and clipped text, alignment and spacing, broken images, colours and typography against the UI specification.",
+      "Dimension usability: the flows of the UX specification can be completed, the main action is obvious, loading, empty, error and success states exist, feedback after actions, nothing confusing.",
+      "Name the screenshot file in each finding. If the app cannot be started or no headless browser is available, say why in summary and set applicable to false. Stop the app before you answer.",
+      "Do not run the whole test suite.",
+    ].join(" "),
+  },
+];
+
+/** Every dimension a gate can ask for, in the order the page shows them. */
+export const GATE_DIMENSIONS = AUDITORS.flatMap((a) => a.dimensions);
+/** The dimensions that only make sense for a product with a user interface. */
+export const UI_DIMENSIONS = AUDITORS.filter((a) => a.ui).flatMap((a) => a.dimensions);
+
+/** What one auditor answers. The floor auditor also fills hard_floor, exit_check and commands. */
+export const AuditOutput = z.object({
+  applicable: z.boolean().default(true),
+  findings: z.array(Finding.omit({ artifact: true })).max(100),
+  summary: z.string().max(1000).default(""),
+  hard_floor: HardFloor.optional(),
+  exit_check: z.object({ passed: z.boolean(), evidence: z.string().max(4000).default("") }).optional(),
+  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).optional(),
+});
+const FloorOutput = AuditOutput.required({ hard_floor: true, exit_check: true });
+
+/** The auditors a gate runs for its dimensions: the floor always, the others when one of their dimensions is asked. */
+export function auditorsFor(dimensions: readonly string[]) {
+  return AUDITORS.filter((a) => a.floor || a.dimensions.some((d) => dimensions.includes(d)));
+}
+
+/** The model of an auditor's tier; a repeated step keeps the model it was given (the escalation one). */
+export function auditorModel(a: Auditor, base: string | undefined, attempt: number) {
+  if (attempt > 1) return base;
+  const m = tuning().models;
+  const tiered = a.tier === "deep" ? m.auditDeep : a.tier === "light" ? m.auditLight : "";
+  return tiered || base;
+}
+
+export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string) {
+  const previous = input.previousFindings.filter((f) => a.dimensions.includes(f.dimension));
+  return [
+    `You audit milestone ${input.milestone.label} (${input.milestone.title}) for the QA gate of Auto Pilot, round ${input.round}. Other auditors cover the other dimensions at the same time.`,
+    "The current folder is the release branch as it is now (a detached worktree). Do not edit or create files of the project; you only judge.",
+    `The changes of this milestone: \`git diff ${base}..HEAD\` (and \`git log ${base}..HEAD\`).`,
+    a.brief,
+    `Report findings only for your dimension(s): ${a.dimensions.join(", ")}. Each finding names its dimension, the file (with line when you can), a short title, what is wrong (detail) and a concrete suggestion. Ids are ${a.prefix}-1, ${a.prefix}-2...`,
+    "Severity: critical = unsafe, loses data or breaks a core flow; high = wrong or missing behaviour of an acceptance criterion, or a real risk; medium = should fix; low = polish.",
+    "Do not invent problems: good work gets few or no findings.",
+    input.round > 1 ? "From round 2, report the previous findings that are still there (keep their ids) and only new findings of medium or worse." : "",
+    "summary is one sentence for the person who follows the project: what you checked and the verdict.",
+    a.floor ? commandsBlock(input.commands) : "",
+    LANGUAGE(input.language),
+    `## Milestone\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || "the milestone goal is met"}`,
+    `## Tasks of the milestone\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n") || "-"}`,
+    previous.length ? findingsBlock(previous).replace("Findings to address", "Findings of the previous round") : "",
+    docsBlock("Project documents", input.sources),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function commandsBlock(c: { build?: string; test?: string }) {
+  const lines = [c.build ? `- build: \`${c.build}\`` : "", c.test ? `- test: \`${c.test}\`` : ""].filter(Boolean);
+  return lines.length ? `Commands the project uses (run these):\n${lines.join("\n")}` : "";
+}
+
+/**
+ * A step context whose Claude lines are tagged as one auditor's ("#audsec read: …"),
+ * so the step page shows each auditor as a member of the team, with its own actions.
+ */
+function auditorContext(ctx: StepContext, a: Auditor): StepContext {
+  const tagged = new Set(["tool_use", "tool_result", "assistant_text"]);
+  return { ...ctx, emit: (kind: string, text: string) => ctx.emit(kind as never, tagged.has(kind) ? `#${a.id} ${text}` : text) } as StepContext;
+}
+
+/** Runs at most `limit` jobs at a time, keeping the order of the results. */
+async function pool<T, R>(items: readonly T[], limit: number, job: (item: T) => Promise<R>): Promise<PromiseSettledResult<R>[]> {
+  const out: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      try {
+        out[i] = { status: "fulfilled", value: await job(items[i]!) };
+      } catch (e) {
+        out[i] = { status: "rejected", reason: e };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+/** Auditors at once in one gate. */
+export const AUDIT_PARALLEL = 4;
+
+/**
+ * Runs the gate's auditors in `dir` and merges their answers. The floor auditor
+ * failing fails the gate step (it is retried as any step); another auditor
+ * failing becomes a high finding of its dimension, so the gate cannot pass
+ * without that review.
+ */
+export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string) {
+  const team = auditorsFor(input.dimensions);
+  const lang = input.language.toLowerCase().startsWith("pt") ? "pt" : "en";
+  const baseModel = ctx.claudeModel?.();
+  const results = await pool(team, AUDIT_PARALLEL, async (a) => {
+    const actx = auditorContext(ctx, a);
+    ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
+    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt) };
+    try {
+      const r = await claude(actx, auditorPrompt(a, input, base), a.floor ? FloorOutput : AuditOutput, opts);
+      ctx.emit("tool_result", `agent#${a.id} ok`);
+      return { output: AuditOutput.parse(r.output), usage: r.usage };
+    } catch (e) {
+      ctx.emit("tool_result", `agent#${a.id} falhou: ${(e as Error).message.slice(0, 500)}`);
+      throw e;
+    }
+  });
+
+  const findings: Finding[] = [];
+  const skipped: string[] = [];
+  const summary: string[] = [];
+  let floor: z.infer<typeof FloorOutput> | undefined;
+  const usage = { costUsd: 0, durationMs: 0, turns: 0 };
+  results.forEach((r, i) => {
+    const a = team[i]!;
+    if (r.status === "rejected") {
+      if (a.floor) throw r.reason;
+      const why = (r.reason as Error)?.message?.split("\n")[0]?.slice(0, 300) ?? "";
+      findings.push({
+        id: `${a.prefix}-0`,
+        dimension: a.dimensions[0]!,
+        severity: "high",
+        artifact: "code",
+        section: "",
+        title: lang === "pt" ? `A auditoria de ${a.label.pt.toLowerCase()} não terminou` : `The ${a.label.en.toLowerCase()} audit did not finish`,
+        detail: why,
+        suggestion: lang === "pt" ? "Rodar o gate de novo." : "Run the gate again.",
+      } as Finding);
+      summary.push(`- **${a.label[lang]}:** ${lang === "pt" ? "não terminou" : "did not finish"}`);
+      return;
+    }
+    const { output: o, usage: u } = r.value;
+    usage.costUsd += u?.costUsd ?? 0;
+    usage.durationMs = Math.max(usage.durationMs, u?.durationMs ?? 0);
+    usage.turns += u?.turns ?? 0;
+    if (a.floor) floor = o as z.infer<typeof FloorOutput>;
+    if (!o.applicable && !a.floor) skipped.push(...a.dimensions);
+    for (const f of o.findings) findings.push({ ...f, dimension: a.dimensions.includes(f.dimension) ? f.dimension : a.dimensions[0]!, artifact: "code" } as Finding);
+    const line = o.summary.replace(/\s+/g, " ").trim();
+    if (line) summary.push(`- **${a.label[lang]}:** ${line}`);
+  });
+  if (!floor?.hard_floor || !floor.exit_check) throw new Error("the floor auditor did not report the build, the tests and the exit check");
+  const output: z.infer<typeof GateOutput> = GateOutput.parse({
+    hard_floor: floor.hard_floor,
+    exit_check: floor.exit_check,
+    findings,
+    summary: summary.join("\n").slice(0, 4000),
+    commands: floor.commands ?? {},
+    skipped,
+  });
+  return { output: output as Record<string, unknown>, usage };
+}

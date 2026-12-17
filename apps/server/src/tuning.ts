@@ -21,7 +21,7 @@ export const DIMENSIONS = ["security", "spec", "tests", "testability", "a11y"] a
 
 export const Tuning = z
   .object({
-    models: z.object({ docs: Model, build: Model, review: Model, summary: Model }).strict(),
+    models: z.object({ docs: Model, build: Model, review: Model, summary: Model, auditDeep: Model, auditLight: Model }).strict(),
     escalation: z.object({ model: Model, reviewRounds: Rounds, conflictRounds: Rounds }).strict(),
     cutoffs: z.object({ prototype: Cut, standard: Cut, premium: Cut }).strict(),
     minimums: z.object({ default: Score, security: Score, spec: Score, tests: Score, testability: Score, a11y: Score }).strict(),
@@ -30,7 +30,7 @@ export const Tuning = z
 export type Tuning = z.infer<typeof Tuning>;
 
 export const DEFAULT_TUNING: Tuning = Object.freeze({
-  models: { docs: "", build: "", review: "", summary: "claude-haiku-5-5" },
+  models: { docs: "", build: "", review: "", summary: "claude-haiku-5-5", auditDeep: "claude-opus-5-5", auditLight: "claude-haiku-5-5" },
   escalation: { model: "", reviewRounds: 3, conflictRounds: 3 },
   cutoffs: { prototype: { gate: 70, review: 70 }, standard: { gate: 85, review: 80 }, premium: { gate: 92, review: 88 } },
   minimums: { default: 70, security: 90, spec: 85, tests: 80, testability: 80, a11y: 80 },

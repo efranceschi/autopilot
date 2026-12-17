@@ -22,6 +22,11 @@ export function cutoffs(preset: Preset) {
 }
 export { dimensionMin };
 
+/** What a milestone's QA gate judges, one auditor per group (runner/auditors.ts), in the order the page shows them. */
+export const GATE_DIMENSIONS = ["tests", "spec", "code_quality", "security", "performance", "scale", "data", "dependencies", "operations", "docs", "a11y", "copy", "usability", "visual"];
+/** Gate dimensions only for a product with a user interface. */
+export const UI_DIMENSIONS = ["a11y", "copy", "usability", "visual"];
+
 export function scoreDimension(findings: readonly Finding[]) {
   let score = 100;
   let lows = 0;

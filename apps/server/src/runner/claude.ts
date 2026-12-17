@@ -22,6 +22,8 @@ export interface ClaudeRunOptions {
   cwd?: string;
   /** Lets Bash run without asking, except risky commands. */
   allowBash?: boolean;
+  /** Model for this run, over the step's own (an auditor's tier). */
+  model?: string;
 }
 
 /** Built-in tools that touch the local disk or shell: never offered. */
@@ -138,7 +140,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const credential = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
   if (credential === null) throw new MissingCredentialError();
   if (credential) ctx.emit("status", "Anthropic credential: the organization's subscription token");
-  const model = ctx.claudeModel?.();
+  const model = o.model ?? ctx.claudeModel?.();
   if (model) ctx.emit("log", `modelo escolhido na administração: ${model}`);
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
