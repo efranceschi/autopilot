@@ -167,6 +167,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     try {
       for await (const msg of run) {
         credential?.observe?.(msg);
+        // What the plan reported, as it came: the top bar's plan usage is read from it.
+        if (msg.type === "rate_limit_event") ctx.emit("log", `plan rate limit: ${JSON.stringify(msg.rate_limit_info).slice(0, 1500)}`);
         if (msg.type === "system" && msg.subtype === "init") {
           const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
           ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);

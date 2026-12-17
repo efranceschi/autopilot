@@ -113,3 +113,14 @@ describe.skipIf(!pgUp)("GET /api/plan-usage", () => {
     expect((await new Client(srv.base).raw("GET", "/api/plan-usage")).status).toBe(401);
   });
 });
+
+describe("Claude Code's per-window readings", () => {
+  it("reads every window of unifiedWindows, keyed or listed, past 100% too", () => {
+    const u = new PlanUsage({ fetch: async () => new Response(null, { status: 500 }) });
+    // The event names no limiting window (nothing near a limit), but carries all of them.
+    u.observe("o", event({ status: "allowed", unifiedWindows: { five_hour: { utilization: 0.18, resetsAt: 1_900_000_000, status: "allowed" }, seven_day: { utilization: 0.6 }, seven_day_opus: { utilization: 0.99 } } }));
+    expect(u.get("o")).toMatchObject({ fiveHour: { utilization: 18, resetsAt: new Date(1_900_000_000_000).toISOString() }, sevenDay: { utilization: 60, resetsAt: null }, limited: false });
+    u.observe("o", event({ status: "allowed", unifiedWindows: [{ rateLimitType: "seven_day", utilization: 1.04, resetsAt: 1_900_100_000 }] }));
+    expect(u.get("o")).toMatchObject({ fiveHour: { utilization: 18 }, sevenDay: { utilization: 100 } });
+  });
+});

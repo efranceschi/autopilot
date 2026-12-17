@@ -40,11 +40,30 @@ type Entry = PlanUsageReading & {
 const ASK_EVERY_MS = 5 * 60_000;
 const ASK_TIMEOUT_MS = 8_000;
 
-/** A window's use as a percentage; rate_limit_event reports it as a fraction. */
+/** A window's use as a percentage; rate_limit_event reports it as a fraction (that can pass 1). */
 function percent(v: unknown, fraction: boolean) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return null;
-  const p = fraction && v <= 1 ? v * 100 : v;
-  return Math.max(0, Math.min(100, p));
+  const n = typeof v === "string" ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, fraction ? n * 100 : n));
+}
+/** Which of our two windows a name of Claude Code's is ("five_hour", "seven_day", "5h", "7d"); per-model weeks are left out. */
+function windowKey(name: unknown): "fiveHour" | "sevenDay" | null {
+  const n = String(name ?? "").toLowerCase();
+  if (n === "five_hour" || n === "5h" || n === "fivehour" || n === "session") return "fiveHour";
+  if (n === "seven_day" || n === "7d" || n === "sevenday" || n === "weekly") return "sevenDay";
+  return null;
+}
+type RawWindow = { utilization?: unknown; resetsAt?: unknown; resets_at?: unknown; status?: unknown };
+/**
+ * The per-window readings of a rate-limit event. Claude Code sends every window
+ * it tracks in `unifiedWindows` (not in the SDK's public types yet), keyed by
+ * window, or as a list of windows that name themselves.
+ */
+function unifiedWindows(info: Record<string, unknown>): [string, RawWindow][] {
+  const w = info.unifiedWindows ?? info.unified_windows ?? info.windows;
+  if (Array.isArray(w)) return w.filter((x) => x && typeof x === "object").map((x) => [String(x.rateLimitType ?? x.type ?? x.window ?? x.name ?? ""), x as RawWindow]);
+  if (w && typeof w === "object") return Object.entries(w as Record<string, RawWindow>).filter(([, x]) => x && typeof x === "object");
+  return [];
 }
 function isoFromSeconds(v: unknown) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? new Date(v * 1000).toISOString() : null;
@@ -89,16 +108,23 @@ export class PlanUsage {
   }
 
   observeInfo(organizationId: string, info: SDKRateLimitInfo) {
-    if (!info) return;
+    if (!info || typeof info !== "object") return;
     const e = this.entry(organizationId);
     const before = JSON.stringify([e.fiveHour, e.sevenDay, e.limited]);
-    const utilization = percent(info.utilization, true);
-    const resetsAt = isoFromSeconds(info.resetsAt);
-    const key = info.rateLimitType === "five_hour" ? "fiveHour" : info.rateLimitType === "seven_day" ? "sevenDay" : null;
-    if (key && utilization !== null) e[key] = { utilization, resetsAt: resetsAt ?? e[key]?.resetsAt ?? null };
+    const keep = (key: "fiveHour" | "sevenDay" | null, raw: RawWindow) => {
+      if (!key) return;
+      const utilization = percent(raw.utilization, true);
+      if (utilization === null) return;
+      const resetsAt = isoFromSeconds(typeof raw.resetsAt === "string" ? Number(raw.resetsAt) : raw.resetsAt) ?? (typeof raw.resets_at === "string" ? raw.resets_at : null);
+      e[key] = { utilization: raw.status === "rejected" ? 100 : utilization, resetsAt: resetsAt ?? e[key]?.resetsAt ?? null };
+    };
+    // The window that limits now, then every window Claude Code tracks (which wins: it is the fuller account).
+    keep(windowKey(info.rateLimitType), info as RawWindow);
+    for (const [name, raw] of unifiedWindows(info as unknown as Record<string, unknown>)) keep(windowKey(name), raw);
     // A refusal stops at the reset; a later allowed answer clears it.
     e.limited = info.status === "rejected";
-    if (key && e.limited && e[key]) e[key] = { ...e[key]!, utilization: 100 };
+    const limiting = windowKey(info.rateLimitType);
+    if (limiting && e.limited && e[limiting]) e[limiting] = { ...e[limiting]!, utilization: 100 };
     e.updatedAt = new Date(this.now()).toISOString();
     if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(organizationId);
   }
