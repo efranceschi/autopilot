@@ -1181,6 +1181,7 @@ async function renderUpdates(check) {
     h("p", { class: "muted small", text: "Busca a versão mais recente do Auto Pilot no repositório git do servidor, instala as dependências e reinicia. As migrações do banco rodam quando o servidor volta; se a versão nova não subir, o servidor volta sozinho para a anterior." })));
   if (!s.available) return setView(head, alertBox("warning", "alert", "Atualização indisponível", h("span", { class: "small", text: "Este servidor não foi iniciado a partir de um checkout git com atualização configurada." })));
   const job = s.job;
+  if (job.phase === "waiting") return renderUpdateWaiting(head, s);
   if (job.phase === "updating" || job.phase === "restarting" || (s.pending && job.phase !== "failed")) return renderUpdateProgress(head, s);
 
   const notes = [];
@@ -1217,19 +1218,22 @@ async function renderUpdates(check) {
     out.replaceChildren(...[
       h("div", { class: "row-between" }, h("div", { class: "row" }, badge("waiting", `${c.behind} ${c.behind === 1 ? "commit novo" : "commits novos"}`),
         h("span", { class: "small" }, "até ", h("span", { class: "mono", text: shortSha(c.target) }))), go),
-      s.runningSteps ? alertBox("warning", "alert", `${s.runningSteps} passo(s) em andamento`, h("span", { class: "small", text: "O reinício interrompe esses passos; eles ficam como falhos e os projetos esperam Continuar." })) : null,
       commitList(c.commits, c.behind - c.commits.length), when].filter(Boolean));
   };
   async function doCheck() {
     await act(checkBtn, async () => { const c = await api("POST", "/api/admin/update/check", {}); s.lastCheck = c; showCheck(c); });
   }
   async function doApply(button, c) {
-    const ok = await confirmDialog({ title: "Atualizar o Auto Pilot?",
-      text: `O servidor avança ${c.behind} commit(s), instala as dependências se mudaram e reinicia. A página fica indisponível por alguns segundos${s.runningSteps ? `, e ${s.runningSteps} passo(s) em andamento serão interrompidos` : ""}.`, ok: "Atualizar e reiniciar" });
+    const n = s.runningSteps || 0;
+    const ok = await confirmDialog({ title: "Atualizar o Auto Pilot?", danger: false,
+      text: n
+        ? `${n === 1 ? "Há 1 passo em andamento" : `Há ${n} passos em andamento`}. O servidor espera ${n === 1 ? "ele terminar" : "eles terminarem"}, sem começar passos novos, e então atualiza e reinicia.`
+        : `O servidor avança ${c.behind} commit(s), instala as dependências se mudaram e reinicia. A página fica indisponível por alguns segundos.`,
+      ok: n ? "Atualizar quando terminarem" : "Atualizar e reiniciar" });
     if (!ok) return;
     let started = false;
     await act(button, async () => {
-      try { await api("POST", "/api/admin/update/apply", { interruptRunning: true }); started = true; }
+      try { await api("POST", "/api/admin/update/apply", {}); started = true; }
       catch (e) { if (e.status === 409 && /mais recente/.test(e.message)) { await doCheck(); return; } throw e; }
     });
     if (started) renderUpdates();
@@ -1237,6 +1241,40 @@ async function renderUpdates(check) {
   showCheck(s.lastCheck);
   setView(head, ...notes, installed, latest);
   if (check) doCheck();
+}
+/** A graceful update waiting for the running steps; "Forçar" restarts now and interrupts them. */
+function renderUpdateWaiting(head, s) {
+  const n = s.runningSteps || 0;
+  const target = s.lastCheck && s.lastCheck.target;
+  const force = btn("Forçar agora", async () => {
+    const cur = s.runningSteps || 0;
+    const ok = await confirmDialog({ title: "Forçar a atualização?", ok: "Forçar agora",
+      text: cur ? `${cur === 1 ? "O passo em andamento será interrompido e fica" : `Os ${cur} passos em andamento serão interrompidos e ficam`} como falho${cur === 1 ? "" : "s"}.` : "O servidor atualiza e reinicia agora." });
+    if (!ok) return;
+    await act(force, () => api("POST", "/api/admin/update/force", {}));
+    renderUpdates();
+  }, { variant: "danger", ic: "play" });
+  const cancel = btn("Cancelar", async () => {
+    await act(cancel, () => api("POST", "/api/admin/update/cancel", {}), "Atualização cancelada.");
+    renderUpdates();
+  }, { variant: "secondary", ic: "x" });
+  setView(head, card({ class: "card-attention" }, cardHead("Esperando os passos terminarem", badge("waiting", "aguardando")),
+    h("p", { class: "small" }, `${n === 1 ? "1 passo em andamento" : `${n} passos em andamento`}. Nenhum passo novo começa; o servidor atualiza${target ? " para " : ""}`,
+      target ? h("span", { class: "mono", text: shortSha(target) }) : null, " e reinicia assim que terminarem."),
+    s.waitingOnPeople ? h("p", { class: "small muted", text: s.waitingOnPeople === n
+      ? (n === 1 ? "Ele espera uma resposta de alguém." : "Todos esperam uma resposta de alguém.")
+      : `${s.waitingOnPeople} ${s.waitingOnPeople === 1 ? "deles espera" : "deles esperam"} uma resposta de alguém.` }) : null,
+    h("div", { class: "row" }, force, cancel)));
+  const poll = async () => {
+    if (state.route.page !== "updates") return;
+    let next;
+    try { next = await api("GET", "/api/admin/update"); } catch { updatePoll = setTimeout(poll, 2000); return; }
+    if (next.job.phase !== "waiting") return renderUpdates();
+    if (next.runningSteps !== s.runningSteps || next.waitingOnPeople !== s.waitingOnPeople) return renderUpdateWaiting(head, next);
+    updatePoll = setTimeout(poll, 2000);
+  };
+  clearTimeout(updatePoll);
+  updatePoll = setTimeout(poll, 2000);
 }
 /** The update as four stages, from what its log says so far. */
 function updateStepper(s) {

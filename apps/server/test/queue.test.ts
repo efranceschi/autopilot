@@ -120,4 +120,22 @@ describe.skipIf(!pgUp || !agentBuilt())("queued steps", () => {
     );
     expect(order).toEqual([third.stepId, second.stepId]);
   });
+
+  it("while an update waits, the running step finishes and new ones stay queued until released", async () => {
+    const [, b] = agents as [AgentHandle, AgentHandle];
+    b.start();
+    await until(() => srv.relay.isOnline(b.agentId));
+    const running = await send(1, b.agentId);
+    await until(() => srv.relay.runningCount === 1);
+    srv.relay.hold();
+    const idle = srv.relay.whenIdle();
+    const held = await send(0, b.agentId);
+    expect(held.state).toBe("queued");
+    await idle;
+    // The result is stored before the step leaves the running ones: a restart now loses nothing.
+    expect((await step(running.stepId)).state).toBe("succeeded");
+    expect((await step(held.stepId)).state).toBe("queued");
+    await srv.relay.release();
+    expect((await final(held.stepId)).state).toBe("succeeded");
+  });
 });

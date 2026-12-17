@@ -75,6 +75,81 @@ describe("updater", () => {
     expect(JSON.parse(readFileSync(pendingFile(r.state), "utf8"))).toMatchObject({ to: tip, by: "user-1" });
   });
 
+  /** Steps running on the server, as the updater sees them. */
+  function fakeDrain(running: number) {
+    const d = {
+      running,
+      held: false,
+      waiters: [] as (() => void)[],
+      finishAll() {
+        d.running = 0;
+        for (const w of d.waiters.splice(0)) w();
+      },
+      api: {
+        running: () => d.running,
+        hold: () => void (d.held = true),
+        release: () => void (d.held = false),
+        idle: (signal: AbortSignal) =>
+          new Promise<void>((resolve, reject) => {
+            if (d.running === 0) return resolve();
+            d.waiters.push(resolve);
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }),
+      },
+    };
+    return d;
+  }
+
+  it("waits for the running steps before it changes anything, starting no new one", async () => {
+    const d = fakeDrain(2);
+    const u = updater({ drain: d.api });
+    const before = git(r.server, "rev-parse", "HEAD");
+    const tip = r.push("a.txt", "2\n", "segunda");
+    expect(await u.start()).toMatchObject({ to: tip, waiting: 2 });
+    expect(d.held).toBe(true);
+    await new Promise((res) => setTimeout(res, 200));
+    expect((await u.status()).job.phase).toBe("waiting");
+    expect(git(r.server, "rev-parse", "HEAD")).toBe(before);
+    expect(restarts).toBe(0);
+    await expect(u.start()).rejects.toMatchObject({ code: "busy" });
+    d.finishAll();
+    await until(() => restarts === 1, 5000);
+    expect(git(r.server, "rev-parse", "HEAD")).toBe(tip);
+  });
+
+  it("restarts at once when forced, before or while waiting", async () => {
+    const d = fakeDrain(1);
+    const u = updater({ drain: d.api });
+    r.push("a.txt", "2\n", "segunda");
+    await u.start();
+    expect((await u.status()).job.phase).toBe("waiting");
+    u.force();
+    await until(() => restarts === 1, 5000);
+    expect((await u.status()).job.log.join("\n")).toMatch(/forçado: 1 passo/);
+
+    const d2 = fakeDrain(3);
+    const u2 = updater({ drain: d2.api });
+    r.push("a.txt", "3\n", "terceira");
+    expect(await u2.start(undefined, { force: true })).toMatchObject({ waiting: 0 });
+    await until(() => restarts === 2, 5000);
+  });
+
+  it("a cancelled wait changes nothing and lets the held steps start", async () => {
+    const d = fakeDrain(1);
+    const u = updater({ drain: d.api });
+    const before = git(r.server, "rev-parse", "HEAD");
+    r.push("a.txt", "2\n", "segunda");
+    await u.start();
+    await u.cancel();
+    expect(d.held).toBe(false);
+    expect((await u.status()).job.phase).toBe("idle");
+    d.finishAll();
+    await new Promise((res) => setTimeout(res, 200));
+    expect(restarts).toBe(0);
+    expect(git(r.server, "rev-parse", "HEAD")).toBe(before);
+    expect(() => u.force()).toThrow(UpdateError);
+  });
+
   it("refuses when there is nothing new, local edits, or local commits", async () => {
     const u = updater();
     await expect(u.start()).rejects.toMatchObject({ code: "up_to_date" });
