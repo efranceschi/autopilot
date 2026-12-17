@@ -3,8 +3,16 @@ import type { Client } from "./db/db.js";
 export const FINAL_STATES = ["succeeded", "failed", "cancelled", "timed_out"];
 export type FinalState = "succeeded" | "failed" | "cancelled" | "timed_out";
 
-/** A step as the API and the web page see it. Caller must be inside the step's project. */
-export async function loadStep(c: Client, stepId: string) {
+/** Log lines a step comes with: the latest ones; older ones come by page (GET steps/:id/events). */
+export const EVENT_TAIL = 300;
+/** Log lines of a step in a list (enough for what it is doing now). */
+export const EVENT_TAIL_LIST = 30;
+
+/**
+ * A step as the API and the web page see it, with the last `tail` lines of its log
+ * (a long run has tens of thousands). Caller must be inside the step's project.
+ */
+export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
   const s = (
     await c.query(
       `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.stage_meta, s.attempt, s.input, s.state,
@@ -15,7 +23,10 @@ export async function loadStep(c: Client, stepId: string) {
     )
   ).rows[0];
   if (!s) return null;
-  const events = (await c.query("SELECT seq, kind, text, at FROM step_events WHERE step_id = $1 ORDER BY seq", [stepId])).rows;
+  const events = (
+    await c.query("SELECT * FROM (SELECT seq, kind, text, at FROM step_events WHERE step_id = $1 ORDER BY seq DESC LIMIT $2) e ORDER BY seq", [stepId, tail])
+  ).rows;
+  const eventCount = events.length < tail ? events.length : ((await c.query("SELECT count(*)::int AS n FROM step_events WHERE step_id = $1", [stepId])).rows[0].n as number);
   const asks = (
     await c.query(
       `SELECT ask_id AS "askId", kind, payload, answer, answered_by AS "answeredBy", answered_at IS NOT NULL AS answered
@@ -59,6 +70,8 @@ export async function loadStep(c: Client, stepId: string) {
     createdAt: s.created_at,
     finishedAt: s.finished_at,
     events,
+    /** Lines in the whole log; more than `events` holds when only the latest came. */
+    eventCount,
     asks,
   };
 }
