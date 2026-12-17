@@ -19,7 +19,8 @@ import (
 const usage = `autopilot-agent <comando>
   setup --server <url> [--code <CÓDIGO>]
                              instala com uma entrevista: serviço ou execução manual, usuário e pasta
-  pair <server-url> <code>   registra esta máquina com um código de uso único
+  pair <server-url> <code> [--tls-pin <chave>]
+                             registra esta máquina com um código de uso único
   allow <dir>                libera workspaces dentro de <dir> (decidido só nesta máquina)
   deploy <projeto> --command "<cmd>" [--health <url>] [--rollback "<cmd>"]
                              como esta máquina faz o deploy de um projeto (o servidor não define isso)
@@ -75,6 +76,8 @@ func run(args []string) error {
 		return nil
 	}
 	cmd, args := args[0], args[1:]
+	// A server whose certificate this machine does not trust: the install command brings its key.
+	agent.TrustPins(flag(args, "--tls-pin"))
 	switch cmd {
 	case "pair":
 		if len(args) < 2 {

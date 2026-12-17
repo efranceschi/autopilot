@@ -337,7 +337,11 @@ func install(plan setupPlan, me *user.User) error {
 	say("Agente instalado em %s", bin)
 
 	say("Pareando esta máquina")
-	if err := asUser(me, plan.user, bin, "pair", plan.server, plan.code); err != nil {
+	pairArgs := []string{"pair", plan.server, plan.code}
+	for _, p := range agent.TrustedPins() {
+		pairArgs = append(pairArgs, "--tls-pin", p)
+	}
+	if err := asUser(me, plan.user, bin, pairArgs...); err != nil {
 		return err
 	}
 	if err := asUser(me, plan.user, "mkdir", "-p", plan.dir); err != nil && runtime.GOOS != "windows" {

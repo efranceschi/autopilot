@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -37,7 +36,7 @@ func Pair(serverURL, code string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := HTTPClient(30 * time.Second)
 	res, err := client.Post(u, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("pairing failed: %w", err)
@@ -63,6 +62,7 @@ func Pair(serverURL, code string) (*Config, error) {
 		AllowedRoots:     []string{},
 		MaxParallelSteps: 2,
 		ServerPublicKey:  r.ServerKey,
+		TLSPins:          TrustedPins(),
 	}, nil
 }
 

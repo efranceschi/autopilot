@@ -32,6 +32,8 @@ type helloInfo struct {
 	AgentVersion     string `json:"agentVersion"`
 	Arch             string `json:"arch"`
 	MaxParallelSteps int    `json:"maxParallelSteps"`
+	// This agent accepts a pinned TLS certificate and learns a new one from a signed statement.
+	TLSTrust bool `json:"tlsTrust"`
 }
 
 type helloMsg struct {

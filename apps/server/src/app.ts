@@ -34,6 +34,7 @@ import type { PlanUsage } from "./plan-usage.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
 import { ServerSettings } from "./server-settings.js";
+import { TlsIdentitySource, type TlsProbe } from "./tls-identity.js";
 import { compactStepLogs, type PublicStep } from "./steps-repo.js";
 
 export interface ServerOptions {
@@ -46,6 +47,8 @@ export interface ServerOptions {
   warmAgent?: boolean;
   /** The agent binaries this server hands out (default: from AUTOPILOT_AGENT_* variables). */
   agentBinaries?: AgentBinaries;
+  /** How the server looks at its own TLS certificate (tests). */
+  tlsProbe?: TlsProbe;
   /** How often pending agent updates are moved forward (default 5 s). */
   agentUpdateEveryMs?: number;
   /**
@@ -291,7 +294,8 @@ export async function buildServer(opts: ServerOptions) {
   agentUpdates.start();
 
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates, serverSettings };
+  const tlsIdentity = new TlsIdentitySource(() => opts.publicUrl, signingKey, opts.tlsProbe);
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates, serverSettings, tlsIdentity };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -371,7 +375,7 @@ export async function buildServer(opts: ServerOptions) {
     agentUpdates.stop();
     await relay.close();
   });
-  return { app, relay, engine, updater, credentials, agentUpdates };
+  return { app, relay, engine, updater, credentials, agentUpdates, opts };
 }
 
 export type AppContext = {
@@ -386,6 +390,8 @@ export type AppContext = {
   agentBins: AgentBinaries;
   agentUpdates: AgentUpdates;
   serverSettings: ServerSettings;
+  /** The TLS certificate agents see, for pinning it when machines do not trust it. */
+  tlsIdentity: TlsIdentitySource;
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
 };

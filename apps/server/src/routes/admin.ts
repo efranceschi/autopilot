@@ -18,7 +18,7 @@ const USERS_PAGE = 50;
  * Server administration: people, machines and the audit log. Only server
  * administrators reach these routes; projects have their own (routes/projects.ts).
  */
-export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, serverSettings }: AppContext) {
+export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, serverSettings, tlsIdentity }: AppContext) {
   // ---- execution ----
   /** How many tasks run at once on the whole server; each one is a Claude Code run. */
   app.get("/api/admin/execution", async (req, reply) => {
@@ -113,7 +113,7 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
       await audit(c, null, "machine.pairing_code_created", { userId: req.user.id });
       return r.rows[0];
     });
-    return reply.code(201).send({ code: row.code, expiresAt: row.expires_at, serverUrl: opts.publicUrl, install: installCommands(opts.publicUrl, row.code) });
+    return reply.code(201).send({ code: row.code, expiresAt: row.expires_at, serverUrl: opts.publicUrl, install: installCommands(opts.publicUrl, row.code, await tlsIdentity.get()) });
   });
 
   app.get("/api/machines", async (req, reply) => {
@@ -285,5 +285,14 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     const machineId = r.machine_id;
     await db.tx(null, (c) => audit(c, null, "machine.paired", { machineId, detail: { hostname: body.data.hostname } }));
     return { agentId: machineId, wsUrl: opts.publicUrl.replace(/^http/, "ws") + "/v1/agent", serverKey: relay.serverKey };
+  });
+
+  // The key of the certificate served now, signed with the key agents pinned at
+  // pairing: an agent learns a changed certificate from it (it checks that the
+  // key is the one of its own connection). Public, like the pairing above.
+  app.get("/api/agents/tls-trust", async (_req, reply) => {
+    const st = await tlsIdentity.statement();
+    if (!st) return reply.code(404).send({ error: "this server is not reached over https" });
+    return reply.header("cache-control", "no-store").send(st);
   });
 }

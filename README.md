@@ -61,7 +61,7 @@ O que já funciona:
 
 - **Reinício do servidor**: passos em andamento quando o servidor para não continuam; ao subir, ele os marca como falhos e o projeto espera *Continuar*. Uma máquina que cai no meio de uma operação tem 60 s para voltar.
 
-Ainda não: long-polling para proxies que barram WebSocket, proxy HTTP e CA corporativa no agente, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
+Ainda não: long-polling para proxies que barram WebSocket, proxy HTTP no agente, MFA (fica a cargo do provedor OIDC), envio de e-mail, flags de release, painel de métricas (velocidade, previsão).
 
 ## Interface web
 
@@ -116,6 +116,8 @@ Sem terminal (ou com `--yes`), valem as opções `--mode service|manual`, `--use
 Atribua a máquina ao projeto, abra o projeto, escolha `write_prd`, descreva a aplicação e envie. As perguntas do Claude aparecem no cartão do passo para quem tem papel no projeto.
 
 Para expor o servidor fora da rede local, coloque-o atrás de um proxy com TLS e defina `AUTOPILOT_PUBLIC_URL=https://...`; o cookie passa a ser `Secure` e os agentes usam `wss://`.
+
+**Certificado que as máquinas não reconhecem** (autoassinado ou de uma CA interna): nada muda para quem instala. O servidor olha o próprio certificado conectando-se ao endereço público (ou a `AUTOPILOT_TLS_PROBE=host:porta`, se o servidor não alcança o próprio endereço). Se ele não é de uma CA pública, o comando de instalação da página Agentes já leva a chave do certificado (`curl --pinnedpubkey` e `--tls-pin`): o download só aceita esse certificado e o agente guarda a chave em `tlsPins`, sem tocar na lista de CAs da máquina. A verificação nunca é desligada: o agente aceita o que a máquina confia (inclusive `SSL_CERT_FILE`) ou uma chave fixada. Quando o certificado muda, o agente pergunta ao servidor em `GET /api/agents/tls-trust`, que responde a chave atual numa declaração assinada com a chave Ed25519 que o agente fixou no pareamento; o agente só aceita se a chave for a da própria conexão, então ninguém no meio do caminho consegue se passar pelo servidor. Agentes de antes deste recurso recebem, uma vez e sem ninguém clicar, o pedido de atualização (quem usa `--updates manual` continua decidindo). No Windows, o comando confere o certificado no Windows PowerShell 5.1; no PowerShell 7 instale a CA ou use um certificado público.
 
 ## Credencial do Claude
 

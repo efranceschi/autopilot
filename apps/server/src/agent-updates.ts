@@ -38,6 +38,7 @@ export class AgentUpdates {
   ) {}
 
   start() {
+    void this.requestTlsTransition().catch((e) => this.opts.log?.(`transição dos agentes: ${(e as Error).message}`));
     const every = this.opts.everyMs ?? 5000;
     this.timer = setInterval(() => void this.tick(), every);
     this.timer.unref();
@@ -71,6 +72,36 @@ export class AgentUpdates {
     });
     for (const id of asked) this.restarting.delete(id);
     if (asked.length) void this.tick();
+    return asked.length;
+  }
+
+  /**
+   * Agents from before TLS pinning (their hello lacks tlsTrust) are asked once
+   * to update, with no one having to click: the new version keeps working if
+   * the server moves to a certificate the machine does not trust. An agent
+   * that refused (manual updates) or failed is not asked again; an
+   * administrator still can.
+   */
+  async requestTlsTransition() {
+    const version = this.version();
+    const asked = await this.db.tx(null, async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE machines SET update_requested_at = now(), update_requested_by = NULL, update_error = NULL
+          WHERE removed_at IS NULL AND revoked_at IS NULL
+            AND update_requested_at IS NULL AND update_error IS NULL
+            AND coalesce((info->>'tlsTrust')::boolean, false) = false
+            AND coalesce(info->>'agentVersion', '') NOT IN ('', $1)
+            AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.action = 'machine.update_requested' AND a.target = machines.id::text AND a.detail->>'reason' = 'tls')
+          RETURNING id`,
+        [version],
+      );
+      for (const m of r.rows) await audit(c, null, "machine.update_requested", { target: m.id, detail: { version, reason: "tls" } });
+      return r.rows.map((m) => m.id);
+    });
+    if (asked.length) {
+      this.opts.log?.(`${asked.length} agente(s) de antes da fixação do certificado: atualização pedida`);
+      void this.tick();
+    }
     return asked.length;
   }
 

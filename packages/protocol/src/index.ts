@@ -74,6 +74,8 @@ export const AgentHello = z.object({
     agentVersion: z.string(),
     /** CPU architecture in Go's names (amd64, arm64); agents that update themselves send it. */
     arch: z.string().max(32).optional(),
+    /** The agent pins the server's TLS certificate when the machine does not trust it, and learns a new one from a signed statement. */
+    tlsTrust: z.boolean().optional(),
     maxParallelSteps: z.number().int().min(1).max(16),
   }),
 });

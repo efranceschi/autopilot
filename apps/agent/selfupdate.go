@@ -21,7 +21,7 @@ import (
 // The largest agent binary accepted from the server.
 const maxBinary = 256 << 20
 
-var httpClient = &http.Client{Timeout: 10 * time.Minute}
+var httpClient = agent.HTTPClient(10 * time.Minute)
 
 // fetchAgent downloads the agent for this platform from the server into dir
 // and checks it against the hash the server publishes. Returns its path and hash.

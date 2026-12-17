@@ -20,6 +20,7 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AppContext } from "../app.js";
+import type { TlsIdentity } from "../tls-identity.js";
 
 const run = promisify(execFile);
 
@@ -173,6 +174,12 @@ set -eu
 SERVER=${shq(serverUrl)}
 CODE=""
 if [ $# -gt 0 ] && [ "\${1#-}" = "$1" ]; then CODE="$1"; shift; fi
+# A server the machine does not trust (self-signed, internal CA): the command
+# brings the key of its certificate, and only that certificate is accepted.
+PIN=""
+PREV=""
+for A in "$@"; do [ "$PREV" = "--tls-pin" ] && PIN="$A"; PREV="$A"; done
+fetch() { if [ -n "$PIN" ]; then curl --insecure --pinnedpubkey "sha256//$PIN" "$@"; else curl "$@"; fi; }
 
 die() { printf 'erro: %s\\n' "$*" >&2; exit 1; }
 
@@ -193,7 +200,7 @@ printf '\\033[1m==>\\033[0m Baixando o agente (%s/%s) de %s\\n' "$OS" "$ARCH" "$
 # Right after a merge the new version can still be publishing: wait for it (up to 10 min).
 TRIES=0
 while :; do
-  HTTP=$(curl -sSL -o "$TMP/sha256" -w '%{http_code}' "$SERVER/agent/download/$OS/$ARCH.sha256") || HTTP=000
+  HTTP=$(fetch -sSL -o "$TMP/sha256" -w '%{http_code}' "$SERVER/agent/download/$OS/$ARCH.sha256") || HTTP=000
   [ "$HTTP" = 200 ] && break
   if [ "$HTTP" = 503 ] && [ "$TRIES" -lt 20 ] && grep -q "sendo publicada" "$TMP/sha256"; then
     TRIES=$((TRIES + 1))
@@ -204,7 +211,7 @@ while :; do
   cat "$TMP/sha256" >&2 || true
   die "o servidor não conseguiu entregar o agente para $OS/$ARCH (motivo acima)"
 done
-curl -fsSL "$SERVER/agent/download/$OS/$ARCH" -o "$TMP/autopilot-agent"
+fetch -fsSL "$SERVER/agent/download/$OS/$ARCH" -o "$TMP/autopilot-agent"
 WANT=$(cut -c1-64 "$TMP/sha256")
 if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$TMP/autopilot-agent" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$TMP/autopilot-agent" | cut -d' ' -f1); fi
 [ "$GOT" = "$WANT" ] || die "o arquivo baixado não confere (sha256 $GOT); tente de novo"
@@ -257,12 +264,25 @@ try {
 `;
 }
 
-/** The commands the page shows after creating a pairing code. */
-export function installCommands(serverUrl: string, code: string) {
+/**
+ * The commands the page shows after creating a pairing code. When machines
+ * would not trust the server's certificate (self-signed, internal CA), the
+ * command carries the key of that certificate: the download accepts only it,
+ * and the agent keeps it. Nothing is installed in the machine's trust store.
+ */
+export function installCommands(serverUrl: string, code: string, tls?: TlsIdentity | null) {
   const s = serverUrl.replace(/\/+$/, "");
+  if (!tls || tls.trusted) {
+    return {
+      unix: `curl -fsSL ${s}/agent/install.sh | sh -s -- ${code}`,
+      windows: `& ([scriptblock]::Create((irm ${s}/agent/install.ps1))) ${code}`,
+    };
+  }
+  // Windows PowerShell checks the whole certificate (it cannot hash the key alone); the agent then pins the key.
+  const psCheck = `[Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s, $c, $h, $e) $e -eq 'None' -or (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new($c.GetRawCertData()))).Hash -eq '${tls.certSha256}' }`;
   return {
-    unix: `curl -fsSL ${s}/agent/install.sh | sh -s -- ${code}`,
-    windows: `& ([scriptblock]::Create((irm ${s}/agent/install.ps1))) ${code}`,
+    unix: `curl -fsSL --insecure --pinnedpubkey sha256//${tls.pin} ${s}/agent/install.sh | sh -s -- ${code} --tls-pin ${tls.pin}`,
+    windows: `${psCheck}; & ([scriptblock]::Create((irm ${s}/agent/install.ps1))) ${code} --tls-pin ${tls.pin}`,
   };
 }
 

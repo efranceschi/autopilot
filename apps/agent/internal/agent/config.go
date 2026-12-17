@@ -28,6 +28,9 @@ type Config struct {
 	MaxParallelSteps int      `json:"maxParallelSteps"`
 	// base64 SPKI of the server's signing key, pinned at pairing.
 	ServerPublicKey string `json:"serverPublicKey,omitempty"`
+	// Keys of the server's TLS certificate accepted when the machine does not
+	// trust it (self-signed, internal CA): base64 SHA-256 of the SPKI.
+	TLSPins []string `json:"tlsPins,omitempty"`
 	// File name patterns that are never read or searched. Default: DefaultDenyRead.
 	DenyRead []string `json:"denyRead,omitempty"`
 	// "ask": risky commands run only when a person approved them; "deny": never.
@@ -87,6 +90,7 @@ func LoadConfig() (*Config, error) {
 	if c.MaxParallelSteps < 1 {
 		c.MaxParallelSteps = 2
 	}
+	TrustPins(c.TLSPins...)
 	return &c, nil
 }
 
