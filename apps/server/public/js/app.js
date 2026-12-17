@@ -695,7 +695,8 @@ function parseRoute() {
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null,
     task: parts[2] === "task" && /^T-\d{3,7}$/.test(parts[3] || "") ? parts[3] : null,
     release: parts[2] === "backlog" && /^\d+$/.test(parts[3] || "") ? Number(parts[3]) : null, allReleases: parts[2] === "backlog" && parts[3] === "releases",
-    doc: parts[2] === "docs" && parts[3] ? (() => { try { return decodeURIComponent(parts[3]); } catch { return parts[3]; } })() : null };
+    doc: parts[2] === "docs" && parts[3] ? (() => { try { return decodeURIComponent(parts[3]); } catch { return parts[3]; } })() : null,
+    section: parts[2] === "settings" && parts[3] ? parts[3] : null };
   // #/inbox/<project>/<kind>[/<step>]: the Painel with that pending item open (links from the bell and e-mails).
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
   if (parts[0] === "projects") return { page: "projects" };
@@ -763,7 +764,7 @@ function setLocalNav(spec) {
   nav.dataset.sig = sig;
   shell.dataset.local = String(!!spec);
   $("localnavHead").replaceChildren(...(spec && spec.head ? [spec.head] : []));
-  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => h("a", { href: x.href, title: x.label, "data-section": x.key, "aria-current": x.current ? "page" : null },
+  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
     icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)) : []));
   // Phones: the current section stays visible in the strip.
   const cur = spec && nav.querySelector('[aria-current="page"]');
@@ -1796,13 +1797,18 @@ function renderProject(keepScroll) {
       h("h1", { class: "row", style: "gap:var(--space-3)" }, h("span", { text: p.name }), projectStateBadge(l), budgetChip(l))),
     h("div", { class: "btn-group" }, pauseButton(l), primary));
 
-  // Decisions show in full on the overview only; the menu item carries their count elsewhere.
-  const attention = tab === "overview" ? renderAttention(l) : null;
   projectNav(p, l, tab);
   const panel = h("div", { id: "tabpanel", class: "stack-lg" });
-  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, files: () => tabFiles(), settings: tabSettings }[tab];
-  panel.append(...[].concat(render(l)).filter(Boolean));
-  setView(head, attention, panel);
+  if (tab === "overview" && pr.engine !== "idle") {
+    // The overview in two columns: on the left the moment (state, what to do, phases, a word to Claude), on the right the work.
+    setView(overviewLayout(l));
+  } else {
+    // Decisions show in full on the overview only; the menu item carries their count elsewhere.
+    const attention = tab === "overview" ? renderAttention(l) : null;
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, files: () => tabFiles(), settings: tabSettings }[tab];
+    panel.append(...[].concat(render(l)).filter(Boolean));
+    setView(head, attention, panel);
+  }
   if (keepScroll) window.scrollTo(0, y);
   refreshStepsDialog();
   // Phones: the sticky "decision" button would cover the decision card's own buttons; it hides while the card is on screen.
@@ -1818,12 +1824,15 @@ function renderProject(keepScroll) {
 function projectNav(p, l, tab) {
   const listed = state.projects && state.projects.find((x) => x.id === p.id);
   setLocalNav({
-    sig: `${p.id}:${p.name}:${p.organization.name}:${tab}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}`,
+    sig: `${p.id}:${p.name}:${p.organization.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}`,
     head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name })), h("span", { class: "xs muted", text: p.organization.name })),
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
     items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key !== "issues"))
       .map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab || (key === "backlog" && tab === "issues"),
-      count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : 0 })),
+      count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : 0 }))
+      // Configurações opens into its sections while it is the page on screen.
+      .flatMap((x) => x.key === "settings" && tab === "settings" && canManage() ? [{ ...x, current: false }, ...settingsSections().map((sub) => ({
+        key: `settings-${sub.id}`, href: `#/p/${p.id}/settings/${sub.id}`, label: sub.label, ic: sub.ic, sub: true, current: sub.id === settingsSection().id }))] : [x]),
   });
 }
 
@@ -1909,10 +1918,10 @@ function pauseButton(l) {
 }
 
 // "Precisa de você": decisions and questions, above everything else.
-function renderAttention(l) {
+function renderAttention(l, { blocked = true } = {}) {
   const pid = state.project.id;
   const items = [];
-  if (l.project.engine === "blocked") {
+  if (blocked && l.project.engine === "blocked") {
     items.push(h("div", { class: "alert alert-danger", role: "alert" }, icon("alert"), h("div", { class: "alert-body" },
       h("span", { class: "alert-title", text: "O projeto está bloqueado" }),
       h("span", { class: "small", text: humanFailure(l.project.engine_note || "Um passo falhou.") }),
@@ -2660,15 +2669,19 @@ function constructionBoard(l) {
         extra ? h("li", {}, h("a", { class: "bcol-more small", href: `#/p/${state.project.id}/backlog/${relSeq}`, text: `e mais ${extra}` })) : null)
         : h("p", { class: "bcol-empty xs muted", text: "Nada aqui" }));
   });
-  return card({ class: "board-card" },
+  // "Release 1 — Levantamento" already says the number: the eyebrow carries it once, the title the name.
+  const relName = String(rel.release || "").replace(new RegExp(`^\\s*release\\s*${relSeq}\\s*[—–:·-]?\\s*`, "i"), "") || `Release ${relSeq}`;
+  const c = card({ class: "board-card" },
     h("div", { class: "board-head" },
-      h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, hotfix ? h("span", { class: "badge badge-danger", style: "align-self:flex-start", text: "Hotfix na frente" }) : null, h("span", { class: "eyebrow", text: `Release ${relSeq} · ${rel.release}` }),
-        h("h2", { class: `moment moment-${moment.tone}` }, icon(moment.ic), h("span", { text: moment.text }))),
+      h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, hotfix ? h("span", { class: "badge badge-danger", style: "align-self:flex-start", text: "Hotfix na frente" }) : null, h("span", { class: "eyebrow", text: `Release ${relSeq}` }),
+        h("h2", { class: "board-title", text: relName, title: rel.release })),
       scopePick),
     h("div", { class: "board-progress" }, journey,
       h("div", { class: "row-between xs muted" }, h("span", { text: `${done} de ${relTasks.length} tarefas prontas na release` }), h("span", { class: "num", text: `${pct}%` })),
       h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progresso da release" }, h("span", { style: `width:${pct}%` }))),
     h("div", { class: "board" }, ...cols));
+  c.moment = moment;
+  return c;
 }
 
 // ── Start of the lifecycle ──
@@ -2735,73 +2748,153 @@ function startFormFor(pid, ws, ask = false) {
 
 // ── Tab: overview ──
 /** "Diga ao Claude o que fazer": a request of the person's own, built as a task like the others. */
-function instructionBox(l) {
+function instructionBox(l, { compact = false } = {}) {
   const pid = state.project.id, pr = l.project;
   if (!canRunSteps() || !["construction", "stable"].includes(pr.phase)) return null;
   const text = h("input", { class: "input grow", id: "instructionText", placeholder: "Peça uma mudança ou uma nova funcionalidade", "aria-label": "Diga ao Claude o que fazer" });
-  const send = btn("Enviar", () => act(send, async () => {
+  const send = btn(compact ? "" : "Enviar", () => act(send, async () => {
     if (text.value.trim().length < 3) throw new Error("Diga ao Claude o que fazer.");
     const r = await api("POST", `/api/projects/${pid}/instructions`, { text: text.value });
     text.value = "";
     toast(r.queued ? "Na fila: começa depois da release atual." : "Virou uma tarefa no quadro.");
     await refreshLifecycle();
-  }), { variant: "primary", ic: "sparkle" });
+  }), compact ? { variant: "secondary", ic: "sparkle", title: "Enviar", ariaLabel: "Enviar ao Claude" } : { variant: "primary", ic: "sparkle" });
+  if (compact) { text.placeholder = "Peça uma mudança"; return h("form", { class: "ov-say", onsubmit: (e) => { e.preventDefault(); send.click(); } },
+    h("label", { class: "small muted", for: "instructionText", text: "Diga ao Claude" }), h("div", { class: "ask-line" }, text, send)); }
   return h("form", { class: "ask-line", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, send);
 }
-function tabOverview(l) {
-  const pid = state.project.id, pr = l.project;
-  const queue = queueCard();
-  // When the project is blocked for the credential, the blocked notice above already says it.
-  const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
-  if (pr.engine === "idle") {
-    const out = [cred, queue, nowRunning()];
-    out.push(canManage() ? startForm(pid) : card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Quem gerencia o projeto descreve a ideia e inicia a concepção.")));
-    return out.filter(Boolean);
-  }
-  const out = [cred, stageStrip(l)];
-  // In construction the board is the moment: each task card carries what Claude is doing on it.
-  const board = constructionBoard(l);
-  out.push(instructionBox(l));
-  if (board) out.push(board);
-  // Without a board (conception, planning, a review or a gate) the running step shows on its own.
-  out.push(nowRunning(board ? (s) => !s.taskKey : null));
-  out.push(queue);
-  const history = l.checkpoints.filter((c) => c.status !== "open");
-  if (history.length) {
-    const rows = history.map((c) => h("tr", {}, td("Quando", fmtDate(c.decidedAt || c.createdAt)), td("Etapa", stageName(l, c.stage)), td("Decisão", c.decision || c.status),
-      td("Por", c.byPolicy ? "Automático" : c.decidedBy || "–"), td("Nota", h("span", { class: "muted", text: c.note || "" }))));
-    out.push(disclosure(`Decisões tomadas (${history.length})`, table(["Quando", "Etapa", "Decisão", "Por", "Nota"], rows)));
-  }
-  return out.filter(Boolean);
+/** The overview before the lifecycle starts (afterwards it is overviewLayout). */
+function tabOverview() {
+  const pid = state.project.id;
+  return [credentialBanner(), queueCard(), nowRunning(),
+    canManage() ? startForm(pid) : card({}, empty("sparkle", "O ciclo de vida ainda não começou", "Quem gerencia o projeto descreve a ideia e inicia a concepção."))].filter(Boolean);
 }
-/** "Concepção ✓ · Planejamento ✓ · Construção": where the project is, in one line. The stages open below on a click. */
-function stageStrip(l) {
+// ── Overview: two columns ──
+// Left (the moment): name and state, one card that says what happens now and what to do, the phases,
+// costs/decisions/stages one click away, and the line to Claude. Right: decisions in full, then the work.
+function overviewLayout(l) {
+  const p = state.project, pr = l.project;
+  const board = constructionBoard(l);
+  const head = h("div", { class: "ov-head" },
+    h("h1", { class: "ov-title" }, h("span", { text: p.name, title: p.name }), projectStateBadge(l), budgetChip(l)),
+    h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l)));
+  const say = instructionBox(l, { compact: true });
+  const side = h("aside", { class: "ov-side", "aria-label": "Situação do projeto" },
+    head, nowCard(l, board), phaseRail(l), overviewTools(l), say);
+  const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
+  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board,
+    nowRunning(board ? (s) => !s.taskKey : null), queueCard()].filter(Boolean));
+  if (main.children.length === 0) main.append(card({}, empty("activity", "Nada rodando agora", "")));
+  return h("div", { class: "ov" }, side, main);
+}
+/** Why the engine stopped, word for word (diagnostic). */
+function blockedDetails(note) {
+  let d = $("blockedDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "blockedDialog", "aria-labelledby": "blockedTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: "Por que parou", id: "blockedTitle" });
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, codeBlock(note, { copy: true })));
+  d.showModal();
+}
+/** The tasks the engine stopped on (blocked in the current plan). */
+const blockedTasks = (l) => l.plan.filter((t) => t.key && t.status === "blocked");
+/** The one card on the left that says what happens now, and holds the buttons for it. */
+function nowCard(l, board) {
+  const pr = l.project, pid = state.project.id;
+  if (pr.engine === "blocked") {
+    const note = pr.engine_note || "Um passo falhou.";
+    const tasks = blockedTasks(l), t = tasks.length === 1 ? tasks[0] : null;
+    const plain = humanFailure(note);
+    const title = t ? `A tarefa “${t.title}” parou` : tasks.length > 1 ? `${tasks.length} tarefas pararam` : "O projeto parou";
+    const summary = haikuSummary("blocked", "", note);
+    let actions = null;
+    const special = credentialFix(note) || conflictFix(l) || checkoutFix(l);
+    if (special) actions = special;
+    else if (t && can("run_steps")) {
+      const run = (b, action, msg) => act(b, async () => { await api("POST", `/api/projects/${pid}/tasks/${t.key}/action`, { action }); await refreshLifecycle(); }, msg);
+      const retry = btn("Tentar de novo", () => run(retry, "retry", "A tarefa volta para a fila."), { variant: "primary", ic: "refresh" });
+      const done = btn("Já fiz à mão", () => run(done, "done", "Tarefa marcada como feita."), { variant: "secondary", ic: "check" });
+      const skip = btn("Pular", () => run(skip, "skip", "Tarefa pulada."), { variant: "secondary" });
+      actions = h("div", { class: "now-actions" }, retry, h("div", { class: "btn-row" }, done, skip));
+    } else if (can("resume")) actions = h("div", { class: "now-actions" }, primaryAction(l));
+    const who = CREDENTIAL_ERROR.test(note) ? (can("resume") ? "Depois de configurar a credencial, clique em Continuar." : "Depois que a credencial for configurada, quem gerencia o projeto clica em Continuar.")
+      : actions ? null : "Quem gerencia o projeto precisa decidir como seguir.";
+    return h("section", { class: "now-card now-danger", role: "alert" },
+      h("h2", { class: "now-title" }, icon("alert"), h("span", { text: title })),
+      summary || h("p", { class: "small", text: plain }),
+      actions, who ? h("p", { class: "small muted", text: who }) : null,
+      h("div", { class: "row" }, explainButton("blocked"),
+        t ? iconLink(`#/p/${pid}/task/${t.key}`, "list", "Abrir a tarefa") : null,
+        plain !== note ? btn("", () => blockedDetails(note), { variant: "ghost", ic: "info", title: "Detalhes", ariaLabel: "Detalhes do bloqueio" }) : null));
+  }
+  const pending = pendingCount(l);
+  if (pending) return h("section", { class: "now-card now-attention" },
+    h("h2", { class: "now-title" }, icon("hand"), h("span", { text: pending === 1 ? "Uma decisão espera você" : `${pending} decisões esperam você` })),
+    h("a", { class: "btn btn-primary", href: "#decisao", onclick: (e) => { e.preventDefault(); const d = $("decisao") || document.querySelector(".ov-main .card-attention, .ov-main .ask"); if (d) { d.scrollIntoView({ behavior: "smooth", block: "start" }); d.focus({ preventScroll: true }); } } }, "Ver agora"));
+  if (pr.settings && pr.settings.paused) return h("section", { class: "now-card" },
+    h("h2", { class: "now-title" }, icon("pause"), h("span", { text: "Pausado" })), h("p", { class: "small muted", text: "Nada novo começa até alguém retomar." }));
+  const running = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).length;
+  const waiting = [...state.steps.values()].filter(inQueue).length;
+  const m = board && board.moment;
+  const text = m ? m.text : pr.engine === "done" || pr.phase === "stable" ? "Pronto. Nada depende de você." : `${PHASE_VERB[pr.phase] || "Trabalhando"}.`;
+  const counts = [running ? `${running} em andamento` : null, waiting ? `${waiting} na fila` : null].filter(Boolean).join(" · ");
+  return h("section", { class: `now-card${m ? ` now-${m.tone}` : ""}` },
+    h("span", { class: "eyebrow", text: "Agora" }),
+    h("p", { class: "now-text" }, icon(m ? m.ic : running ? "activity" : "clock"), h("span", { text: text })),
+    counts ? h("p", { class: "xs muted row", style: "gap:var(--space-2)" }, running ? h("span", { class: "pulse", "aria-hidden": "true" }) : null, counts) : null);
+}
+/** The phases, top to bottom; the current one says where it is. In conception and planning its stages are the moment, so they show under it. */
+function phaseRail(l) {
   const pr = l.project;
   const order = ["conception", "planning", "construction", "stable"];
   const at = order.indexOf(pr.phase);
-  const items = order.filter((ph, i) => i <= at || (ph !== "stable" && i === at + 1)).map((ph, i) => {
-    const done = order.indexOf(ph) < at;
-    return h("li", { class: `strip-step${done ? " strip-done" : ph === pr.phase ? " strip-current" : ""}`, "aria-current": ph === pr.phase ? "step" : null },
-      done ? icon("check", "icon-sm") : null, h("span", { text: PHASES[ph] }));
+  const rel = l.plan.find((t) => t.key && t.releaseStatus !== "released") || null;
+  const where = pr.phase === "construction" && rel ? (() => {
+    const tasks = l.plan.filter((t) => t.key && t.releaseSeq === rel.releaseSeq);
+    return `Release ${rel.releaseSeq} · ${tasks.filter((t) => t.status === "done").length} de ${tasks.length} tarefas`;
+  })() : null;
+  const items = order.filter((ph, i) => i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
+    const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
+    const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph) : [];
+    return h("li", { class: `rail-step${done ? " rail-done" : cur ? " rail-current" : ""}`, "aria-current": cur ? "step" : null },
+      h("span", { class: "rail-dot", "aria-hidden": "true" }, done ? icon("check", "icon-sm") : null),
+      h("div", { class: "rail-body" }, h("span", { class: "rail-name", text: PHASES[ph] }),
+        where && cur ? h("span", { class: "xs muted", text: where }) : null,
+        stages.length ? h("ol", { class: "rail-stages" }, ...stages.map((st) => h("li", {},
+          badge(st.status, st.label, { title: `${STATUS[st.status]}${st.forced ? " (aceito sem passar)" : ""}${st.error ? ": " + st.error : ""}` }),
+          st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null))) : null));
   });
+  return h("ol", { class: "rail", "aria-label": "Fases do projeto" }, ...items);
+}
+/** Costs, decisions already taken and every stage: history, one click away. */
+function overviewTools(l) {
   const spent = l.costs.reduce((n, c) => n + Number(c.costUsd || 0), 0);
-  const trackFor = (phase) => {
-    const ul = h("ol", { class: "track", "aria-label": PHASES[phase] });
-    for (const st of l.stages.filter((x) => x.phase === phase)) {
-      ul.append(h("li", {}, badge(st.status, st.label, { title: `${STATUS[st.status]}${st.forced ? " (aceito sem passar)" : ""}${st.error ? ": " + st.error : ""}`, current: st.status === "running" || st.status === "waiting" ? "true" : undefined }),
-        h("span", { class: "visually-hidden", text: `: ${STATUS[st.status]}` }),
-        st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null));
-    }
-    return ul;
-  };
-  const phases = ["conception", "planning"].filter((ph) => l.stages.some((x) => x.phase === ph));
-  const early = ["conception", "planning"].includes(pr.phase);
-  const tracks = phases.map((ph) => h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: PHASES[ph] }), trackFor(ph)));
-  const line = h("div", { class: "strip" }, h("ol", { class: "strip-list", "aria-label": "Fases do projeto" }, ...items), h("span", { class: "grow" }),
-    spent ? h("button", { type: "button", class: "btn btn-ghost btn-sm num", title: "Ver custos", onclick: () => costsDialog(l) }, icon("gauge", "icon-sm"), money(spent)) : null);
-  // In conception and planning the stages are the moment, so they show; afterwards they are history.
-  if (!tracks.length) return line;
-  return early ? h("div", { class: "stack-sm" }, line, card({}, ...tracks)) : h("div", { class: "stack-sm" }, line, disclosure("Etapas", ...tracks));
+  const history = l.checkpoints.filter((c) => c.status !== "open");
+  const tool = (ic, label, title, onclick) => { const b = h("button", { type: "button", class: "btn btn-ghost btn-sm ov-tool num", title, onclick }, icon(ic, "icon-sm"), label); return b; };
+  return h("div", { class: "ov-tools" },
+    spent ? tool("gauge", money(spent), "Custos por etapa", () => costsDialog(l)) : null,
+    history.length ? tool("check-circle", `Decisões · ${history.length}`, "Decisões tomadas", () => decisionsDialog(l)) : null,
+    l.stages.length ? tool("layers", "Etapas", "Todas as etapas", () => stagesDialog(l)) : null);
+}
+function decisionsDialog(l) {
+  let d = $("decisionsDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "decisionsDialog", "aria-labelledby": "decisionsTitle" }); document.body.append(d); }
+  const history = l.checkpoints.filter((c) => c.status !== "open");
+  const { head } = dialogHead(d, { title: "Decisões tomadas", id: "decisionsTitle" });
+  const rows = history.map((c) => h("tr", {}, td("Quando", fmtDate(c.decidedAt || c.createdAt)), td("Etapa", stageName(l, c.stage)), td("Decisão", c.decision || c.status),
+    td("Por", c.byPolicy ? "Automático" : c.decidedBy || "–"), td("Nota", h("span", { class: "muted", text: c.note || "" }))));
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, table(["Quando", "Etapa", "Decisão", "Por", "Nota"], rows)));
+  d.showModal();
+}
+function stagesDialog(l) {
+  let d = $("stagesDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "stagesDialog", "aria-labelledby": "stagesTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: "Etapas", id: "stagesTitle" });
+  const phases = ["conception", "planning", "construction", "stable"].filter((ph) => l.stages.some((x) => x.phase === ph));
+  d.replaceChildren(head, h("div", { class: "dialog-body stack" }, ...phases.map((ph) => h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: PHASES[ph] }),
+    h("ol", { class: "track", "aria-label": PHASES[ph] }, ...l.stages.filter((x) => x.phase === ph).map((st) => h("li", {},
+      badge(st.status, st.label, { title: `${STATUS[st.status]}${st.forced ? " (aceito sem passar)" : ""}${st.error ? ": " + st.error : ""}` }),
+      st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null)))))));
+  d.showModal();
 }
 // ── Diagrams of the system (draw.io) ──
 const DIAGRAM_KINDS = { architecture: "Sistema", data: "Dados", deploy: "Implantação" };
@@ -4294,60 +4387,80 @@ function agentCard(pid) {
   return box;
 }
 
+// Project settings, one subject per section (side menu under Configurações): #/p/<id>/settings/<section>.
+const PROJECT_SETTINGS = [
+  { id: "general", label: "Geral", ic: "folder" },
+  { id: "people", label: "Pessoas", ic: "users", only: () => can("manage_people") },
+  { id: "execution", label: "Execução", ic: "gauge" },
+  { id: "permissions", label: "Permissões", ic: "check-circle" },
+  { id: "advanced", label: "Avançado", ic: "settings" },
+];
+const settingsSections = () => PROJECT_SETTINGS.filter((x) => !x.only || x.only());
+function settingsSection() {
+  const list = settingsSections();
+  return list.find((x) => x.id === state.route.section) || list[0];
+}
 function tabSettings(l) {
-  const pid = state.project.id, pr = l.project;
   if (!canManage()) return card({}, empty("settings", "Configurações restritas", "Só quem gerencia o projeto muda as configurações dele."));
+  const sec = settingsSection();
+  const body = { general: settingsGeneral, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
+  return h("div", { class: "stack-lg settings-body" }, h("h2", { class: "h-section", text: sec.label }), ...[].concat(body).filter(Boolean));
+}
+/** Who has access, and whether they may act. Only the organization's administrators decide it. */
+function settingsPeople() {
+  const pid = state.project.id;
   const out = [];
-  out.push(agentCard(pid));
-  // Who has access, and whether they may act. Only the organization's administrators decide it.
-  if (can("manage_people")) {
-    const peopleCard = card({ class: "card-flush" }, cardHead("Pessoas"), h("div", { style: "padding:var(--space-4)" }, skeleton(3)));
-    out.push(peopleCard);
-    (async () => {
-      try {
-        const people = await api("GET", `/api/projects/${pid}/members`);
-        const rows = people.map((u) => {
-          const acts = h("input", { type: "checkbox", checked: u.roles.some((r) => r !== "viewer") });
-          acts.addEventListener("change", async () => {
-            const ok = await act(null, () => api("PUT", `/api/projects/${pid}/members/${u.id}`, { roles: [acts.checked ? "manager" : "viewer"] }), `Acesso de ${u.name} salvo.`);
-            if (!ok) acts.checked = !acts.checked;
-          });
-          const remove = btn("Remover", async () => {
-            if (!(await confirmDialog({ title: `Remover ${u.name}?`, text: "A pessoa deixa de ver o projeto.", ok: "Remover" }))) return;
-            if (await act(remove, () => api("PUT", `/api/projects/${pid}/members/${u.id}`, { roles: [] }), `${u.name} saiu do projeto.`)) renderProject(true);
-          }, { size: "sm" });
-          return h("tr", {}, td("Pessoa", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }), u.name)),
-            td("Pode executar ações", h("label", { class: "check" }, acts, h("span", { class: "visually-hidden", text: `${u.name} pode executar ações` }))),
-            td("", remove));
+  const peopleCard = card({ class: "card-flush" }, h("div", { style: "padding:var(--space-4)" }, skeleton(3)));
+  out.push(peopleCard);
+  (async () => {
+    try {
+      const people = await api("GET", `/api/projects/${pid}/members`);
+      const rows = people.map((u) => {
+        const acts = h("input", { type: "checkbox", checked: u.roles.some((r) => r !== "viewer") });
+        acts.addEventListener("change", async () => {
+          const ok = await act(null, () => api("PUT", `/api/projects/${pid}/members/${u.id}`, { roles: [acts.checked ? "manager" : "viewer"] }), `Acesso de ${u.name} salvo.`);
+          if (!ok) acts.checked = !acts.checked;
         });
-        const members = rows.length ? table(["Pessoa", "Pode executar ações", ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: "Ninguém tem acesso ainda." });
-        const find = rows.length ? listFilter(members, { placeholder: "Nome da pessoa", label: "Buscar pessoas do projeto" }) : null;
-        if (find) find.style.padding = "0 var(--space-4) var(--space-3)";
-        peopleCard.lastChild.replaceWith(...[find, members].filter(Boolean));
-      } catch (e) { peopleCard.lastChild.replaceWith(h("div", { style: "padding:var(--space-4)" }, errorCard(e, () => renderProject(true)))); }
-    })();
-    const acts = h("input", { type: "checkbox" });
-    // Shown only when there is someone left to add.
-    const giveCard = card({ class: "stack", hidden: true });
-    out.push(giveCard);
-    api("GET", `/api/projects/${pid}/people?q=`).then((r) => { if (r.some((x) => !x.member)) giveCard.hidden = false; }, () => {});
-    giveCard.append(cardHead("Dar acesso"), peoplePicker({
-      load: (q) => api("GET", `/api/projects/${pid}/people?${new URLSearchParams({ q })}`),
-      extra: h("label", { class: "check" }, acts, "Pode executar ações no projeto"),
-      submitLabel: "Dar acesso",
-      add: async (p) => {
-        await api("PUT", `/api/projects/${pid}/members/${p.id}`, { roles: [acts.checked ? "manager" : "viewer"] });
-        toast(`${p.name} agora tem acesso ao projeto.`);
-        renderProject(true);
-      },
-    }));
-  }
-
-  // Construction and repository: each field saves on its own (no Salvar buttons); a short "Salvo" confirms it.
-  const st = pr.settings || {};
+        const remove = btn("Remover", async () => {
+          if (!(await confirmDialog({ title: `Remover ${u.name}?`, text: "A pessoa deixa de ver o projeto.", ok: "Remover" }))) return;
+          if (await act(remove, () => api("PUT", `/api/projects/${pid}/members/${u.id}`, { roles: [] }), `${u.name} saiu do projeto.`)) renderProject(true);
+        }, { size: "sm" });
+        return h("tr", {}, td("Pessoa", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }), u.name)),
+          td("Pode executar ações", h("label", { class: "check" }, acts, h("span", { class: "visually-hidden", text: `${u.name} pode executar ações` }))),
+          td("", remove));
+      });
+      const members = rows.length ? table(["Pessoa", "Pode executar ações", ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: "Ninguém tem acesso ainda." });
+      const find = rows.length ? listFilter(members, { placeholder: "Nome da pessoa", label: "Buscar pessoas do projeto" }) : null;
+      if (find) find.style.padding = "0 var(--space-4) var(--space-3)";
+      peopleCard.lastChild.replaceWith(...[find, members].filter(Boolean));
+    } catch (e) { peopleCard.lastChild.replaceWith(h("div", { style: "padding:var(--space-4)" }, errorCard(e, () => renderProject(true)))); }
+  })();
+  const acts = h("input", { type: "checkbox" });
+  // Shown only when there is someone left to add.
+  const giveCard = card({ class: "stack", hidden: true });
+  out.push(giveCard);
+  api("GET", `/api/projects/${pid}/people?q=`).then((r) => { if (r.some((x) => !x.member)) giveCard.hidden = false; }, () => {});
+  giveCard.append(cardHead("Dar acesso"), peoplePicker({
+    load: (q) => api("GET", `/api/projects/${pid}/people?${new URLSearchParams({ q })}`),
+    extra: h("label", { class: "check" }, acts, "Pode executar ações no projeto"),
+    submitLabel: "Dar acesso",
+    add: async (p) => {
+      await api("PUT", `/api/projects/${pid}/members/${p.id}`, { roles: [acts.checked ? "manager" : "viewer"] });
+      toast(`${p.name} agora tem acesso ao projeto.`);
+      renderProject(true);
+    },
+  }));
+  return out;
+}
+// Each field saves on its own (no Salvar buttons); a short "Salvo" confirms it.
+function settingsPatch(body, after) {
+  return act(null, async () => { await api("PATCH", `/api/projects/${state.project.id}/settings`, body); if (after) await after(); }, "Salvo.");
+}
+function onChange(el, fn) { let last = el.type === "checkbox" ? el.checked : el.value; el.addEventListener("change", () => { const v = el.type === "checkbox" ? el.checked : el.value; if (v === last) return; last = v; fn(v); }); return el; }
+/** How the project is built: autonomy, demands, budget, parallel tasks, commands, deploy. */
+function settingsExecution(l) {
+  const pr = l.project, st = pr.settings || {}, patch = settingsPatch;
   const parMax = l.maxParallel || 6;
-  const patch = (body, after) => act(null, async () => { await api("PATCH", `/api/projects/${pid}/settings`, body); if (after) await after(); }, "Salvo.");
-  const onChange = (el, fn) => { let last = el.type === "checkbox" ? el.checked : el.value; el.addEventListener("change", () => { const v = el.type === "checkbox" ? el.checked : el.value; if (v === last) return; last = v; fn(v); }); return el; };
   const par = onChange(h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) }), (v) => patch({ parallel: Math.min(parMax, Math.max(1, Number(v) || 1)) }));
   const cmds = () => ({ commands: { build: build.value, test: test.value } });
   const build = onChange(h("input", { class: "input mono", placeholder: "Descobre sozinho", value: (st.commands && st.commands.build) || "" }), () => patch(cmds()));
@@ -4361,31 +4474,40 @@ function tabSettings(l) {
   const budget = onChange(h("input", { class: "input input-num", type: "number", min: 0, step: 1, placeholder: "Sem limite", value: (st.budget && st.budget.limitUsd) || "" }), (v) => patch({ budget: { limitUsd: Number(v) || 0 } }, refreshLifecycle));
   const quality = onChange(h("select", { class: "select" }, ...[["prototype", "Protótipo (mais rápido)"], ["standard", "Padrão"], ["premium", "Premium (mais exigente)"]]
     .map(([v, t]) => h("option", { value: v, text: t, selected: pr.quality_preset === v }))), (v) => patch({ preset: v }, refreshLifecycle));
-  out.push(card({ class: "stack" }, cardHead("Construção"),
+  return card({ class: "stack" },
     autonomy.el,
     h("div", { class: "form-grid" }, field("Exigência nas revisões", quality), field("Orçamento (US$)", budget), field("Tarefas ao mesmo tempo", par),
       field("Comando de build", build), field("Comando de testes", test)),
     h("label", { class: "check" }, oncall, "Outros desenvolvedores também podem autorizar comandos e continuar o projeto"),
     h("label", { class: "check" }, deploy, "Fazer deploy depois de cada release aprovada"),
-    deployCmd));
-
-  // "Permitir sempre" rules left on permission requests.
+    deployCmd);
+}
+/** "Permitir sempre" rules left on permission requests. */
+function settingsPermissions(l) {
+  const st = l.project.settings || {}, patch = settingsPatch;
   const rules = Array.isArray(st.allowRules) ? st.allowRules : [];
-  if (rules.length) {
-    const ruleRows = rules.map((r, i) => h("li", { class: "row-between rule-row" },
-      h("span", { class: "row" }, icon("check-circle"), h("code", { text: r.match === "prefix" ? `${r.text} …` : r.text })),
-      btn("", async () => {
-        if (await patch({ allowRules: rules.filter((_, j) => j !== i) }, refreshLifecycle)) renderProject(true);
-      }, { variant: "ghost", size: "sm", ic: "trash", title: "Remover regra", ariaLabel: `Remover a regra ${r.text}` })));
-    out.push(card({ class: "stack" }, cardHead("Sempre permitido"), h("ul", { class: "plain-list stack-sm" }, ...ruleRows)));
-  }
-
+  if (!rules.length) return card({}, empty("check-circle", "Nenhum comando sempre permitido", "Ao autorizar um comando, escolha Permitir sempre para ele aparecer aqui."));
+  const ruleRows = rules.map((r, i) => h("li", { class: "row-between rule-row" },
+    h("span", { class: "row" }, icon("check-circle"), h("code", { text: r.match === "prefix" ? `${r.text} …` : r.text })),
+    btn("", async () => {
+      if (await patch({ allowRules: rules.filter((_, j) => j !== i) }, refreshLifecycle)) renderProject(true);
+    }, { variant: "ghost", size: "sm", ic: "trash", title: "Remover regra", ariaLabel: `Remover a regra ${r.text}` })));
+  return card({ class: "stack" }, h("ul", { class: "plain-list stack-sm" }, ...ruleRows));
+}
+/** The machine and folder, and the repository. */
+function settingsGeneral(l) {
+  const pid = state.project.id, st = l.project.settings || {}, patch = settingsPatch;
+  const out = [agentCard(pid)];
   const baseIn = onChange(h("input", { class: "input mono", placeholder: "A branch padrão", value: st.baseBranch || "" }), (v) => { if (v.trim()) patch({ baseBranch: v.trim() }, refreshLifecycle); });
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead("Repositório"),
     h("div", { class: "form-grid" }, field("Branch base", baseIn)),
     h("label", { class: "check" }, gh, "Publicar as releases por pull request no GitHub (precisa do gh no agente)")));
-
+  return out;
+}
+/** A test step for the agent, and deleting the project. */
+function settingsAdvanced() {
+  const pid = state.project.id, out = [];
   // Diagnostic: ad-hoc step
   const type = h("select", { class: "select" }, h("option", { value: "echo", text: "echo (teste de conexão)" }), h("option", { value: "write_prd", text: "write_prd" }));
   const desc = h("textarea", { class: "textarea", rows: 3 });
