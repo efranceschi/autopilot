@@ -1319,8 +1319,21 @@ async function refreshLifecycle() {
   if (!state.project) return;
   const pid = state.project.id;
   invalidateTabData();
-  try { const l = await api("GET", `/api/projects/${pid}/lifecycle`); if (state.project && state.project.id === pid) { state.lifecycle = l; scheduleRender(); } }
-  catch (e) { fail(e); }
+  try {
+    const l = await api("GET", `/api/projects/${pid}/lifecycle`);
+    if (!state.project || state.project.id !== pid) return;
+    // Nothing changed for this page (another part of the project moved): no redraw.
+    const same = JSON.stringify(l) === JSON.stringify(state.lifecycle);
+    state.lifecycle = l;
+    if (!same) scheduleRender();
+  } catch (e) { fail(e); }
+}
+// A burst of changes on the server (a task finishing moves the task, the milestone and the
+// board) loads the lifecycle once.
+let lifecycleTimer = null;
+function lifecyclePoke() {
+  if (lifecycleTimer) return;
+  lifecycleTimer = setTimeout(() => { lifecycleTimer = null; refreshLifecycle(); }, 300);
 }
 // Data a tab loads apart from the lifecycle (backlog, issues, quality), kept per project.
 // What is on screen keeps showing while a fresh copy loads after a change; only the tabs
@@ -1332,8 +1345,9 @@ function tabData(key, path) {
   if (!e || e.path !== path) { e = { path, data: null, error: null, stale: true, loading: false }; tabCache.set(id, e); }
   if (e.stale && !e.loading) {
     e.stale = false; e.loading = true;
-    api("GET", path).then((d) => { e.data = d; e.error = null; }, (err) => { e.error = err; })
-      .finally(() => { e.loading = false; if (tabCache.get(id) === e && state.project && state.project.id === pid) scheduleRender(); });
+    let changed = true;
+    api("GET", path).then((d) => { changed = !e.data || e.error || JSON.stringify(d) !== JSON.stringify(e.data); e.data = d; e.error = null; }, (err) => { e.error = err; })
+      .finally(() => { e.loading = false; if (changed && tabCache.get(id) === e && state.project && state.project.id === pid) scheduleRender(); });
   }
   return e;
 }
@@ -1354,7 +1368,14 @@ function pager({ offset, limit, total, onpage, label = "itens" }) {
       btn("", () => onpage(offset + limit), { size: "sm", variant: "ghost", ic: "chevron-right", title: "Próximos", ariaLabel: "Próximos", disabled: end >= total })));
 }
 // Live updates must not wipe what someone is typing: wait until they leave the field.
+// Many updates at once (steps of a busy project) make one redraw per frame.
+let renderQueued = false;
 function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; renderWhenFree(); });
+}
+function renderWhenFree() {
   const a = document.activeElement;
   if (a && $("view").contains(a) && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type !== "checkbox") || a.tagName === "SELECT") && a.value) {
     if (!state.pendingRefresh) { state.pendingRefresh = true; a.addEventListener("blur", () => { state.pendingRefresh = false; renderProject(true); }, { once: true }); }
@@ -3653,7 +3674,7 @@ function connectWs() {
       scheduleRender();
     }
     if (m.type === "step_event" && state.project && m.projectId === state.project.id) onStepEvent(m.stepId, m.event);
-    if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) refreshLifecycle();
+    if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) lifecyclePoke();
     if (m.type === "machines" && state.route.page === "machines") renderMachines();
     if (m.type === "agent") {
       const p = state.projects.find((x) => x.id === m.projectId);

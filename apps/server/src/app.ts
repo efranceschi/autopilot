@@ -8,7 +8,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
-import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { canProject, type ProjectRole } from "./permissions.js";
 import type { OidcOptions } from "./oidc.js";
 import { Relay } from "./relay.js";
@@ -181,6 +181,20 @@ export async function buildServer(opts: ServerOptions) {
   });
   // preCompressed: the draw.io viewer (5 MB) also ships gzipped and goes out as 1.2 MB.
   await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)), preCompressed: true });
+
+  // A project's tabs are asked again after every change in the project: when the answer is the
+  // same as the page already has, only "not modified" goes back (the browser keeps the body).
+  const REVALIDATED = /^\/api\/projects\/[^/]+\/(lifecycle|backlog|issues|quality)(\/|\?|$)/;
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (req.method !== "GET" || reply.statusCode !== 200 || typeof payload !== "string" || !REVALIDATED.test(req.url)) return payload;
+    const tag = `W/"${createHash("sha1").update(payload).digest("base64url")}"`;
+    void reply.header("etag", tag).header("cache-control", "private, no-cache");
+    if (req.headers["if-none-match"] === tag) {
+      void reply.code(304);
+      return "";
+    }
+    return payload;
+  });
 
   // Session from cookie.
   app.addHook("onRequest", async (req, reply) => {
