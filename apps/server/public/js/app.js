@@ -2261,6 +2261,7 @@ function conflictFix(l) {
     btn(ts.length > 1 ? `Resolver ${t.key}` : "Resolver conflito", () => conflictDialog(t), { variant: "primary", ic: "branch" })));
 }
 const PICK = { ours: "Manter o já integrado", theirs: "Usar o desta tarefa", both: "Manter os dois", edit: "Editar" };
+const PICK_REPO = { ours: "Usar o local", theirs: "Usar o remoto", both: "Manter os dois", edit: "Editar" };
 /** The side that is safe to take without reading the code, or null when a person has to look. */
 function suggestPick(seg) {
   const norm = (a) => a.map((x) => x.trim()).filter(Boolean);
@@ -2303,23 +2304,27 @@ function wordDiff(a, b) {
   return [left, right];
 }
 
-async function conflictDialog(t) {
+/** `t`: a task that could not be integrated; or `repo`: the local base and the remote's, joined ({ base, onDone }). */
+async function conflictDialog(t, repo) {
   const pid = state.project.id;
   let d = $("conflictDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "conflictDialog", "aria-labelledby": "conflictTitle" }); document.body.append(d); }
-  const { head } = dialogHead(d, { eyebrow: t.key, title: "Resolver conflito", id: "conflictTitle" });
+  const SIDE = repo ? { ours: "Local", theirs: "Remoto" } : { ours: "Já integrado", theirs: "Esta tarefa" };
+  const resolveUrl = repo ? `/api/projects/${pid}/repo/resolve` : `/api/projects/${pid}/tasks/${t && t.key}/resolve`;
+  const { head } = dialogHead(d, { eyebrow: repo ? repo.base : t.key, title: "Resolver conflito", id: "conflictTitle" });
   const body = h("div", { class: "dialog-body" }, skeleton(5));
   const footer = h("div", { class: "dialog-actions", style: "align-items:center" });
   d.replaceChildren(head, body, footer);
   d.showModal();
-  const done = async (msg) => { d.close(); toast(msg); await refreshLifecycle(); };
+  const done = async (msg) => { d.close(); toast(msg); if (repo) await repo.onDone(); else await refreshLifecycle(); };
   const taskAct = (b, action, msg) => act(b, async () => {
     await api("POST", `/api/projects/${pid}/tasks/${t.key}/action`, { action });
     await done(msg);
   });
   let c;
-  try { c = await api("GET", `/api/projects/${pid}/tasks/${t.key}/conflict`); }
+  try { c = await api("GET", repo ? `/api/projects/${pid}/repo/conflict` : `/api/projects/${pid}/tasks/${t.key}/conflict`); }
   catch (e) {
+    if (repo) { body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })); footer.replaceChildren(); return; }
     const redo = btn("Refazer a tarefa", () => taskAct(redo, "retry", `${t.key} volta para a fila.`), { variant: "primary", ic: "refresh" });
     body.replaceChildren(h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" },
       h("span", { class: "alert-title", text: e.message || "Não foi possível abrir o conflito." }))));
@@ -2327,9 +2332,9 @@ async function conflictDialog(t) {
     return;
   }
   if (!c.files.length) {
-    const go = btn("Integrar agora", () => act(go, async () => {
-      await api("POST", `/api/projects/${pid}/tasks/${t.key}/resolve`, { target: c.target, source: c.source, files: [] });
-      await done(`${t.key} integrada.`);
+    const go = btn(repo ? "Juntar agora" : "Integrar agora", () => act(go, async () => {
+      await api("POST", resolveUrl, { target: c.target, source: c.source, files: [] });
+      await done(repo ? "Versões juntadas." : `${t.key} integrada.`);
     }), { variant: "primary", ic: "check" });
     body.replaceChildren(h("p", { text: "O conflito não existe mais." }));
     footer.replaceChildren(go);
@@ -2358,7 +2363,7 @@ async function conflictDialog(t) {
   ];
   const recommended = hunks.every((x) => x.suggested) ? "pick" : "redo";
   let plan = recommended;
-  let step = -1; // -1: what to do; 0..n-1: one stretch at a time
+  let step = repo ? 0 : -1; // -1: what to do; 0..n-1: one stretch at a time (joining with the remote has only one way)
 
   const submit = (b) => act(b, async () => {
     const files = c.files.map((f) => {
@@ -2367,8 +2372,8 @@ async function conflictDialog(t) {
       const lines = f.segments.flatMap((s) => "same" in s ? s.same : (({ pick, edited }) => pickLines(s, pick, edited))(mine.find((x) => x.s === s)));
       return { path: f.path, content: lines.join("\n") };
     });
-    await api("POST", `/api/projects/${pid}/tasks/${t.key}/resolve`, { target: c.target, source: c.source, files });
-    await done(`Conflito resolvido. ${t.key} integrada.`);
+    await api("POST", resolveUrl, { target: c.target, source: c.source, files });
+    await done(repo ? "Conflito resolvido. Versões juntadas." : `Conflito resolvido. ${t.key} integrada.`);
   });
 
   function renderPlan() {
@@ -2408,8 +2413,8 @@ async function conflictDialog(t) {
           : h("p", { class: "small muted conflict-file-note", text: "Nada (estas linhas foram apagadas)." });
       }
       return h("button", { type: "button", class: cls, "data-side": which, "aria-pressed": String(kept && x.pick !== "edit"),
-        "aria-label": which === "ours" ? "Manter o já integrado" : "Usar o desta tarefa", onclick: () => { x.pick = which; render(); } },
-        h("span", { class: "conflict-side-head" }, h("span", { class: "grow", text: which === "ours" ? "Já integrado" : "Esta tarefa" }),
+        "aria-label": repo ? `Usar o ${SIDE[which].toLowerCase()}` : which === "ours" ? "Manter o já integrado" : "Usar o desta tarefa", onclick: () => { x.pick = which; render(); } },
+        h("span", { class: "conflict-side-head" }, h("span", { class: "grow", text: SIDE[which] }),
           kept && x.pick && x.pick !== "edit" ? icon("check-circle", "icon-sm") : null),
         content);
     };
@@ -2421,7 +2426,7 @@ async function conflictDialog(t) {
       h("button", { type: "button", class: "seg-btn seg-text", role: "radio", "aria-checked": String(x.pick === p), onclick: () => {
         if (p === "edit" && x.pick !== "edit") x.edited = pickLines(x.s, x.pick || "both", "").join("\n");
         x.pick = p; render(); if (p === "edit") body.querySelector(".conflict-edit")?.focus();
-      } }, PICK[p], p === x.suggested ? h("span", { class: "conflict-sug", text: "sugerido" }) : null)));
+      } }, (repo ? PICK_REPO : PICK)[p], p === x.suggested ? h("span", { class: "conflict-sug", text: "sugerido" }) : null)));
     const ctx = (lines) => lines.some((l) => l.trim()) ? h("pre", { class: "conflict-ctx", text: shown(lines).join("\n") }) : null;
     body.replaceChildren(
       h("div", { class: "row-between" },
@@ -2433,8 +2438,8 @@ async function conflictDialog(t) {
         x.file ? null : ctx(x.after)),
       h("div", { class: "conflict-choose" }, h("span", { class: "small muted", text: "O que fica:" }), seg),
       ...(x.pick === "edit" ? [edit] : []));
-    const back = btn("Voltar", () => { step -= 1; render(); }, { variant: "ghost", ic: "chevron-left" });
-    const next = last ? btn("Integrar", (e) => submit(e.currentTarget), { variant: "primary", ic: "check" })
+    const back = repo && step === 0 ? h("span") : btn("Voltar", () => { step -= 1; render(); }, { variant: "ghost", ic: "chevron-left" });
+    const next = last ? btn(repo ? "Juntar" : "Integrar", (e) => submit(e.currentTarget), { variant: "primary", ic: "check" })
       : h("button", { type: "button", class: "btn btn-primary", onclick: () => { step += 1; render(); } }, "Próximo trecho", icon("chevron-right"));
     next.disabled = !x.pick || (last && hunks.some((y) => !y.pick));
     footer.replaceChildren(back, h("span", { class: "grow" }), next);
@@ -2803,7 +2808,7 @@ function overviewLayout(l) {
     h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l)));
   const say = instructionBox(l, { compact: true });
   const side = h("aside", { class: "ov-side", "aria-label": "Situação do projeto" },
-    head, nowCard(l, board), phaseRail(l), overviewTools(l), say);
+    head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine(), say);
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board,
     nowRunning(board ? (s) => !s.taskKey : null), queueCard()].filter(Boolean));
@@ -2897,6 +2902,64 @@ function overviewTools(l) {
     spent ? tool("gauge", money(spent), "Custos por etapa", () => costsDialog(l)) : null,
     history.length ? tool("check-circle", `Decisões · ${history.length}`, "Decisões tomadas", () => decisionsDialog(l)) : null,
     l.stages.length ? tool("layers", "Etapas", "Todas as etapas", () => stagesDialog(l)) : null);
+}
+// ── The base branch against the remote: one line, and the one action that fits ──
+const REPO_TTL = 60_000;
+async function loadRepo(pid, refresh) {
+  const data = await api("GET", `/api/projects/${pid}/repo${refresh ? "?refresh=1" : ""}`);
+  state.repo = { pid, at: Date.now(), data };
+  return data;
+}
+function repoLine() {
+  const pid = state.project.id;
+  const box = h("div", { class: "ov-repo", hidden: true });
+  const cached = state.repo && state.repo.pid === pid ? state.repo : null;
+  if (cached) fillRepo(box, cached.data);
+  if (!cached || Date.now() - cached.at > REPO_TTL) loadRepo(pid).then((r) => fillRepo(document.querySelector(".ov-repo") || box, r)).catch(() => {});
+  return box;
+}
+function fillRepo(box, r) {
+  if (!r.repo || !r.remote) { box.hidden = true; return; }
+  const pid = state.project.id;
+  const reload = async (refresh) => fillRepo(document.querySelector(".ov-repo") || box, await loadRepo(pid, refresh));
+  const diverged = r.ahead > 0 && r.behind > 0;
+  let text, tone = "muted", action = null;
+  const actBtn = (ic, title, fn) => { const b = btn("", () => act(b, fn), { variant: "ghost", size: "sm", ic, title, ariaLabel: title }); return b; };
+  const pull = () => actBtn("download", "Atualizar do remoto", async () => {
+    try {
+      const res = await api("POST", `/api/projects/${pid}/repo/pull`);
+      toast(res.result === "updated" ? `Atualizado com ${plural(res.commits, "commit novo", "commits novos")}.` : res.result === "diverged" ? "O remoto e o local mudaram: junte as versões." : "Já estava em dia.");
+    } catch (e) { if (e.body && e.body.dirty) { checkoutDialog(); return; } throw e; }
+    await reload();
+  });
+  const join = () => actBtn("merge", "Juntar as versões", async () => {
+    let res;
+    try { res = await api("POST", `/api/projects/${pid}/repo/merge`); }
+    catch (e) { if (e.body && e.body.dirty) { checkoutDialog(); return; } throw e; }
+    if (res.conflict) { conflictDialog(null, { base: r.base, onDone: () => reload() }); return; }
+    toast("Versões juntadas.");
+    await reload();
+  });
+  const push = () => actBtn("upload", "Enviar para o remoto", async () => {
+    if (!(await confirmDialog({ title: "Enviar para o remoto?", text: `A branch ${r.base} e as tags das releases vão para o remoto.`, ok: "Enviar", danger: false }))) return;
+    await api("POST", `/api/projects/${pid}/repo/push`);
+    toast("Enviado.");
+    await reload();
+  });
+  if (r.dirty) { text = "Alterações não salvas na pasta"; tone = "warning"; action = can("resume") ? actBtn("edit", "Resolver alterações", async () => checkoutDialog()) : null; }
+  else if (!r.remoteBranch) { text = "Ainda não está no remoto"; action = can("authorize_sensitive") ? push() : null; }
+  else if (diverged) { text = "O remoto e o local mudaram"; tone = "warning"; action = can("resume") ? join() : null; }
+  else if (r.behind) { text = `${plural(r.behind, "commit novo", "commits novos")} no remoto`; tone = "accent"; action = can("resume") ? pull() : null; }
+  else if (r.ahead) { text = r.releases ? `${plural(r.releases, "release não enviada", "releases não enviadas")}` : `${plural(r.ahead, "commit não enviado", "commits não enviados")}`; action = can("authorize_sensitive") ? push() : null; }
+  else { text = "Em dia com o remoto"; tone = "success"; }
+  const check = actBtn("refresh", "Verificar agora", () => reload(true));
+  const when = r.fetchError ? h("span", { class: "xs text-warning", title: r.fetchError, text: "Não foi possível ver o remoto" })
+    : r.fetchedAt ? h("span", { class: "xs muted", text: `verificado há ${elapsed(r.fetchedAt)}` }) : null;
+  box.hidden = false;
+  box.replaceChildren(
+    h("span", { class: "ov-repo-branch", title: "Branch base" }, icon("branch", "icon-sm"), h("span", { class: "mono", text: r.base })),
+    h("div", { class: "ov-repo-state" }, h("span", { class: `small ov-repo-${tone}`, text }), when),
+    h("div", { class: "row ov-repo-actions" }, action, check));
 }
 function decisionsDialog(l) {
   let d = $("decisionsDialog");

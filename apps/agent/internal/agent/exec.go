@@ -173,6 +173,12 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 		for _, r := range o.roots() {
 			w = append(w, "--bind", r, r)
 		}
+		// The ssh-agent's socket often lives under /tmp, which the sandbox replaces: bring it back.
+		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" && filepath.IsAbs(sock) {
+			if _, err := os.Stat(sock); err == nil {
+				w = append(w, "--bind", sock, sock)
+			}
+		}
 		w = append(w, "--die-with-parent", "--chdir", cwd, "--")
 		argv = append(w, argv...)
 	}

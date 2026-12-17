@@ -17,8 +17,9 @@ import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { checkoutChanges, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
+import { checkoutChanges, detectBase, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
+import { baseConflict, DirtyCheckoutError, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
@@ -680,6 +681,118 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     const blocked = await db.tx(req.params.projectId, async (c) => (await c.query("SELECT engine FROM projects WHERE id = $1", [req.params.projectId])).rows[0]?.engine === "blocked");
     if (blocked && !(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
     return { ok: true, resumed: blocked };
+  });
+
+  // ---- the base branch against the remote: see where it stands, update, join, send ----
+  const repoContext = async (projectId: string, reply: FastifyReply, timeoutMs = 120_000) => {
+    const remote = await projectRemote(db, relay, projectId, AbortSignal.timeout(timeoutMs)).catch(() => null);
+    if (!remote) return void reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
+    if ("offline" in remote) return void reply.code(409).send({ error: offlineMessage(remote) });
+    const saved = await db.tx(projectId, async (c) => (await c.query<{ base: string | null }>("SELECT settings->>'baseBranch' AS base FROM projects WHERE id = $1", [projectId])).rows[0]?.base);
+    return { remote, base: saved || (await detectBase(remote, remote.cwd)) };
+  };
+  const repoFailed = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof DirtyCheckoutError) return reply.code(409).send({ error: "A pasta do projeto tem alterações não salvas.", dirty: true });
+    if (e instanceof GitError) return reply.code(409).send({ error: e.message.charAt(0).toUpperCase() + e.message.slice(1) });
+    throw e;
+  };
+  const repoAudit = (projectId: string, userId: string, action: string, detail: Record<string, unknown>) =>
+    db.tx(projectId, (c) => audit(c, projectId, `repo.${action}`, { userId, target: projectId, detail }));
+  const who = (req: Req) => req.user!.name || req.user!.email;
+
+  /** Where the base branch stands against the remote; reads the remote at most every five minutes (`?refresh=1`: now). */
+  app.get<Params & { Querystring: { refresh?: string } }>(`${P}/repo`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const ctx = await repoContext(req.params.projectId, reply, 90_000);
+    if (!ctx) return;
+    try {
+      return await repoStatus(ctx.remote, ctx.remote.cwd, { key: req.params.projectId, base: ctx.base, refresh: req.query.refresh === "1" });
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** Brings the remote's commits into the base, by fast-forward only. */
+  app.post<Params>(`${P}/repo/pull`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      const r = await pullBase(ctx.remote, ctx.remote.cwd, req.params.projectId, ctx.base);
+      await repoAudit(req.params.projectId, req.user!.id, "pull", { base: ctx.base, ...r });
+      return r;
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** Joins the local base and the remote's with a merge (no rebase); on conflict nothing changes and the person picks what stays. */
+  app.post<Params>(`${P}/repo/merge`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      const r = await mergeBase(ctx.remote, ctx.remote.cwd, req.params.projectId, ctx.base, who(req as Req));
+      if (!r.conflict) await repoAudit(req.params.projectId, req.user!.id, "merge", { base: ctx.base, commit: r.commit });
+      return { conflict: r.conflict };
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** The conflict between the local base and the remote's, side by side. */
+  app.get<Params>(`${P}/repo/conflict`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      return await baseConflict(ctx.remote, ctx.remote.cwd, ctx.base);
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** Joins both sides with a person's choice for each file in conflict. */
+  app.post<Params>(`${P}/repo/resolve`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const sha = z.string().regex(/^[0-9a-f]{40,64}$/);
+    const path = z.string().min(1).max(4096).refine((p) => !p.split("/").includes("..") && !p.startsWith("/"));
+    const body = z
+      .object({
+        target: sha,
+        source: sha,
+        files: z.array(z.union([z.object({ path, content: z.string().max(2_000_000) }), z.object({ path, take: z.enum(["ours", "theirs"]) })])).max(200),
+      })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      const r = await resolveBaseConflict(ctx.remote, ctx.remote.cwd, {
+        base: ctx.base,
+        expect: { target: body.data.target, source: body.data.source },
+        choices: body.data.files,
+        who: who(req as Req),
+      });
+      await repoAudit(req.params.projectId, req.user!.id, "merge", { base: ctx.base, commit: r.commit, files: body.data.files.map((f) => f.path).slice(0, 50) });
+      return { ok: true };
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** Sends the base and its release tags to the remote (never forced). A push is a risky command: the click is the person's approval. */
+  app.post<Params>(`${P}/repo/push`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "authorize_sensitive"))) return;
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      await pushBase(ctx.remote, ctx.remote.cwd, req.params.projectId, ctx.base);
+      await repoAudit(req.params.projectId, req.user!.id, "push", { base: ctx.base });
+      return { ok: true };
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
   });
 
   /** A person edits a document by hand (a new version). */

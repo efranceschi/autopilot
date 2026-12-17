@@ -326,11 +326,16 @@ func (o *Ops) checkCommand(text string, approved bool) error {
 // Variables that look like credentials are not passed to commands.
 var secretEnv = regexp.MustCompile(`(?i)(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL|AUTH)`)
 
+// Passed although their names look like credentials: the path of the ssh-agent's
+// socket holds no secret, and without it git can't reach a remote over SSH with
+// the keys loaded on this machine.
+var keepEnv = map[string]bool{"SSH_AUTH_SOCK": true}
+
 func commandEnv(extra map[string]string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if secretEnv.MatchString(k) || strings.HasPrefix(k, "AUTOPILOT_") || k == "GIT_TERMINAL_PROMPT" {
+		if (secretEnv.MatchString(k) && !keepEnv[k]) || strings.HasPrefix(k, "AUTOPILOT_") || k == "GIT_TERMINAL_PROMPT" {
 			continue
 		}
 		if _, over := extra[k]; over {
