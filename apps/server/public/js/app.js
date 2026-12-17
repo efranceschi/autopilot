@@ -2927,10 +2927,10 @@ function backlogBoard(l) {
     cols.push(h("div", { class: "pcol pcol-locked", "aria-label": `Release ${c.seq}, ${REL[c.status] || c.status}` },
       h("div", { class: "pcol-head" },
         h("span", { class: "eyebrow", text: `Release ${c.seq} · ${c.kind === "hotfix" ? "hotfix" : REL[c.status] || c.status}` }),
-        h("div", { class: "row-between" }, h("a", { class: "pcol-title", href: `#/p/${pid}/backlog/${c.seq}`, title: `Ver a release ${c.seq}`, text: c.title }),
+        h("div", { class: "row-between" }, h("a", { class: "pcol-title", href: `#/p/${pid}/backlog/${c.seq}`, title: c.title, text: c.title }),
           h("span", { class: "bcol-count num", text: `${c.done} de ${c.tasks}` })),
         h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": `Progresso da release ${c.seq}` }, h("span", { style: `width:${pct}%` }))),
-      c.milestone ? h("div", { class: "ms" }, h("div", { class: "ms-head" }, h("span", { text: `${c.milestone.label} · ${c.milestone.title}` })),
+      c.milestone ? h("div", { class: "ms" }, h("div", { class: "ms-head" }, h("span", { text: `${c.milestone.label} · ${c.milestone.title}`, title: c.milestone.title })),
         ...c.milestone.items.map((x) => planCard(x, p, { drag: false }))) : null,
       h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: "Em construção: para pedir algo, use “Diga ao Claude”." }))));
   }
@@ -2967,7 +2967,7 @@ function plannedColumn(r, p, manage) {
     : h("span", { class: "pcol-title", text: r.title });
   const sections = r.milestones.map((m) => {
     const sec = h("div", { class: `ms${m.loose ? " ms-loose" : ""}` },
-      h("div", { class: "ms-head" }, h("span", { text: m.loose ? "A organizar" : `M${r.seq}.${m.seq} · ${m.title}` }), h("span", { class: "num", text: String(m.items.length) })),
+      h("div", { class: "ms-head" }, h("span", { text: m.loose ? "A organizar" : `M${r.seq}.${m.seq} · ${m.title}`, title: m.loose ? null : m.title }), h("span", { class: "num", text: String(m.items.length) })),
       ...m.items.map((x) => planCard(x, p, { drag: manage, from: { release: r.seq, milestone: m.loose ? null : m.seq } })));
     if (manage) dropZone(sec, m.loose ? { release: r.seq } : { release: r.seq, milestone: m.seq });
     return sec;
