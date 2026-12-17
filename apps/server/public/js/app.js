@@ -16,7 +16,7 @@ const SEVERITY = { critical: "crítica", high: "alta", medium: "média", low: "b
 const STEP_STATE = { queued: "na fila", dispatched: "executando", succeeded: "concluído", timed_out: "tempo esgotado", running: "em andamento", waiting: "aguardando você", done: "feito", failed: "falhou", cancelled: "cancelado" };
 const TABS = [
   ["overview", "Visão geral", "layers"], ["backlog", "Backlog", "list"], ["quality", "Qualidade", "gauge"],
-  ["issues", "Issues", "bug"], ["files", "Arquivos", "folder"], ["settings", "Configurações", "settings"],
+  ["issues", "Issues", "bug"], ["docs", "Documentos", "file"], ["files", "Arquivos", "folder"], ["settings", "Configurações", "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -694,7 +694,8 @@ function parseRoute() {
   // #/p/<id>/backlog/<seq> shows one release of the backlog; #/p/<id>/backlog/releases all of them.
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null,
     task: parts[2] === "task" && /^T-\d{3,7}$/.test(parts[3] || "") ? parts[3] : null,
-    release: parts[2] === "backlog" && /^\d+$/.test(parts[3] || "") ? Number(parts[3]) : null, allReleases: parts[2] === "backlog" && parts[3] === "releases" };
+    release: parts[2] === "backlog" && /^\d+$/.test(parts[3] || "") ? Number(parts[3]) : null, allReleases: parts[2] === "backlog" && parts[3] === "releases",
+    doc: parts[2] === "docs" && parts[3] ? (() => { try { return decodeURIComponent(parts[3]); } catch { return parts[3]; } })() : null };
   // #/inbox/<project>/<kind>[/<step>]: the Painel with that pending item open (links from the bell and e-mails).
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
   if (parts[0] === "projects") return { page: "projects" };
@@ -1799,7 +1800,7 @@ function renderProject(keepScroll) {
   const attention = tab === "overview" ? renderAttention(l) : null;
   projectNav(p, l, tab);
   const panel = h("div", { id: "tabpanel", class: "stack-lg" });
-  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, files: (x) => [docsCard(x), diagramsCard(x), tabFiles()], settings: tabSettings }[tab];
+  const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, files: () => tabFiles(), settings: tabSettings }[tab];
   panel.append(...[].concat(render(l)).filter(Boolean));
   setView(head, attention, panel);
   if (keepScroll) window.scrollTo(0, y);
@@ -2802,36 +2803,6 @@ function stageStrip(l) {
   if (!tracks.length) return line;
   return early ? h("div", { class: "stack-sm" }, line, card({}, ...tracks)) : h("div", { class: "stack-sm" }, line, disclosure("Etapas", ...tracks));
 }
-/** The project's documents (PRD, design, plan) and diagrams, at the top of Arquivos. */
-function docsCard(l) {
-  const pid = state.project.id;
-  const order = Object.keys(DOCS);
-  const docs = l.artifacts.slice().sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
-  if (!docs.length) return null;
-  const c = card({ class: "card-flush" }, cardHead("Documentos"));
-  const list = h("ul", { class: "list" });
-  for (const a of docs) {
-    const body = h("div");
-    list.append(h("li", { style: "display:block" }, disclosure(h("span", { class: "row grow" }, icon("file"), h("strong", { text: DOCS[a.kind] || a.kind }), a.version > 1 ? h("span", { class: "badge badge-muted", text: `versão ${a.version}` }) : null),
-      body, { onopen: async (box) => {
-        if (box.dataset.loaded) return; box.replaceChildren(skeleton(4));
-        try {
-          const d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); box.dataset.loaded = "1";
-          const edit = can("edit_specs") && a.kind !== "plan" ? btn("Editar", () => {
-            const ta = h("textarea", { class: "textarea mono", rows: 18 }); ta.value = d.content;
-            const save = btn("Salvar nova versão", () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, "Documento salvo."), { variant: "primary" });
-            box.replaceChildren(ta, h("div", { class: "btn-group" }, save, btn("Cancelar", () => box.replaceChildren(mdView(d.content), h("div", {}, edit)), { variant: "ghost" })));
-            ta.focus();
-          }, { size: "sm", ic: "edit" }) : null;
-          box.replaceChildren(mdView(d.content), edit ? h("div", {}, edit) : null);
-        }
-        catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
-      } })));
-  }
-  c.append(list);
-  return c;
-}
-
 // ── Diagrams of the system (draw.io) ──
 const DIAGRAM_KINDS = { architecture: "Sistema", data: "Dados", deploy: "Implantação" };
 const diagramUrl = (pid, d, download) => `/api/projects/${pid}/diagrams/${d.kind}?v=${d.version}${download ? "&download=1" : ""}`;
@@ -2848,26 +2819,62 @@ function diagramDialog(pid, d) {
   dlg.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "drawio-fill" }, drawioView(pid, d, { height: "100%" }))));
   dlg.showModal(); x.focus();
 }
-function diagramsCard(l) {
-  const pid = state.project.id, list = l.diagrams || [];
-  if (!list.length) return null;
-  if (!list.some((d) => d.kind === state.diagramKind)) state.diagramKind = list[0].kind;
-  const d = list.find((x) => x.kind === state.diagramKind);
-  const picker = list.length > 1 ? h("div", { class: "segmented", role: "group", "aria-label": "Diagrama" },
-    ...list.map((x) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(x.kind === d.kind), onclick: () => { state.diagramKind = x.kind; renderProject(true); } }, DIAGRAM_KINDS[x.kind] || x.kind))) : null;
-  const c = card({ class: "card-flush" }, cardHead("Diagramas",
-    ...[picker,
-      btn("", () => diagramDialog(pid, d), { variant: "ghost", size: "sm", ic: "maximize", title: "Ampliar", ariaLabel: "Ampliar o diagrama" }),
-      iconLink(diagramUrl(pid, d, true), "download", "Baixar arquivo .drawio")].filter(Boolean)));
-  // The viewer is kept between renders of the page while the diagram is the same.
+// ── Tab: documents ──
+// The project's own documents (Brief … Plano) and diagrams, apart from the folder browser:
+// a short list on the left, the chosen one on the right. #/p/<id>/docs/<kind> or …/docs/diagram:<kind>.
+function tabDocs(l) {
+  const pid = state.project.id, order = Object.keys(DOCS);
+  const docs = l.artifacts.slice().sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
+  const diagrams = l.diagrams || [];
+  const items = [...docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })),
+    ...diagrams.map((d) => ({ key: `diagram:${d.kind}`, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d }))];
+  if (!items.length) return card({}, empty("file", "Nenhum documento ainda", "Os documentos aparecem aqui assim que o Claude os escreve."));
+  const sel = items.find((x) => x.key === state.route.doc) || items.find((x) => x.key === state.docSel) || items[0];
+  state.docSel = sel.key;
+  const row = (x) => h("li", {}, h("a", { class: `ft-row${x === sel ? " is-active" : ""}`, href: `#/p/${pid}/docs/${encodeURIComponent(x.key)}`, "aria-current": x === sel ? "page" : null },
+    icon(x.ic, "icon-sm"), h("span", { class: "ft-name", text: x.label })));
+  const group = (title, list) => list.length ? [h("li", { class: "docs-group", "aria-hidden": "true", text: title }), ...list.map(row)] : [];
+  const nav = h("nav", { class: "files-tree docs-list", "aria-label": "Documentos do projeto" },
+    h("ul", { class: "ft-list" }, ...group("Documentos", items.filter((x) => x.doc)), ...group("Diagramas", items.filter((x) => x.diagram))));
+  return h("div", { class: "files" }, nav, sel.doc ? docView(pid, sel.doc) : diagramView(pid, sel.diagram));
+}
+/** One document, rendered; kept between live re-renders while it is the same version (an edit in progress survives). */
+function docView(pid, a) {
+  const key = `${pid}:${a.kind}:${a.version}`;
+  if (state.docBox && state.docBox.dataset.key === key) return state.docBox;
+  const body = h("div", { class: "file-body" }, h("div", { class: "file-md" }, skeleton(6)));
+  const actions = h("div", { class: "row" });
+  const box = h("section", { class: "file-view", "data-key": key, "aria-label": DOCS[a.kind] || a.kind },
+    h("div", { class: "file-head" }, h("strong", { class: "grow", text: DOCS[a.kind] || a.kind }),
+      a.version > 1 ? h("span", { class: "badge badge-muted", text: `versão ${a.version}` }) : null, actions), body);
+  state.docBox = box;
+  (async () => {
+    let d;
+    try { d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); }
+    catch (e) { state.docBox = null; body.replaceChildren(h("div", { class: "file-md" }, errorCard(e, () => renderProject(true)))); return; }
+    const show = () => { body.replaceChildren(h("div", { class: "file-md" }, mdView(d.content))); actions.replaceChildren(...(edit ? [edit] : [])); };
+    const edit = can("edit_specs") && a.kind !== "plan" ? btn("", () => {
+      const ta = h("textarea", { class: "textarea mono", rows: 22, "aria-label": `Texto de ${DOCS[a.kind] || a.kind}` }); ta.value = d.content;
+      const save = btn("Salvar nova versão", () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, "Documento salvo."), { variant: "primary" });
+      body.replaceChildren(h("div", { class: "stack", style: "padding:var(--space-3)" }, ta, h("div", { class: "btn-group" }, save, btn("Cancelar", show, { variant: "ghost" }))));
+      actions.replaceChildren();
+      ta.focus();
+    }, { variant: "ghost", size: "sm", ic: "edit", title: "Editar", ariaLabel: "Editar o documento" }) : null;
+    show();
+  })();
+  return box;
+}
+/** One diagram in the draw.io viewer, with enlarge and download. */
+function diagramView(pid, d) {
   const key = `${pid}:${d.kind}:${d.version}`;
-  let box = state.diagramBox;
-  if (!box || box.dataset.key !== key) {
-    box = h("div", { class: "drawio-card", "data-key": key }, drawioView(pid, d, { height: "560px" }));
-    state.diagramBox = box;
-  }
-  c.append(box);
-  return c;
+  if (state.diagramBox && state.diagramBox.dataset.key === key) return state.diagramBox;
+  const box = h("section", { class: "file-view", "data-key": key, "aria-label": d.title },
+    h("div", { class: "file-head" }, h("strong", { class: "grow", text: DIAGRAM_KINDS[d.kind] || d.title }),
+      btn("", () => diagramDialog(pid, d), { variant: "ghost", size: "sm", ic: "maximize", title: "Ampliar", ariaLabel: "Ampliar o diagrama" }),
+      iconLink(diagramUrl(pid, d, true), "download", "Baixar arquivo .drawio")),
+    drawioView(pid, d, { height: "calc(100vh - 260px)" }));
+  state.diagramBox = box;
+  return box;
 }
 
 // ── Tab: backlog ──
