@@ -3,19 +3,19 @@
  * study of an existing project (as built): the latest model of each kind and
  * the draw.io file the server drew from it.
  */
-import { DIAGRAM_KINDS, type DiagramKind, type DiagramModel } from "@auto-pilot/protocol";
+import { AUTO_DIAGRAM_KINDS, type DiagramKind, type DiagramModel } from "@auto-pilot/protocol";
 import type { Client } from "../db/db.js";
 import { toDrawio } from "../diagrams/drawio.js";
 import { audit } from "../steps-repo.js";
 
-/** `scope`: the kinds this run was asked for; a kind outside it is left as it is. */
+/** `scope`: the kinds this run was asked for (by default, the ones drawn without asking); a kind outside it is left as it is. */
 export async function storeDiagrams(
   c: Client,
   projectId: string,
   stepId: string,
   basis: "planned" | "built",
   diagrams: DiagramModel[] | undefined,
-  scope: readonly DiagramKind[] = DIAGRAM_KINDS,
+  scope: readonly DiagramKind[] = AUTO_DIAGRAM_KINDS,
 ) {
   diagrams = diagrams?.filter((d) => scope.includes(d.kind));
   if (!diagrams?.length) return;

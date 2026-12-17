@@ -19,7 +19,9 @@ export const MAX_EDGES = 80;
 export const MAX_FIELDS = 12;
 
 /** The file name of each kind, in docs/diagrams/ and on download. */
-export const DIAGRAM_STEMS: Record<DiagramKind, string> = { architecture: "architecture", data: "data-model", deploy: "deployment", flow: "user-flow", states: "states" };
+export const DIAGRAM_STEMS: Record<DiagramKind, string> = { architecture: "architecture", data: "data-model", deploy: "deployment", flow: "user-flow", states: "states",
+  components: "components", integrations: "integrations", permissions: "permissions", events: "events", sequence: "sequence", dataflow: "data-flow",
+};
 
 // fill, stroke and the shape of each kind (draw.io's own palette)
 const KINDS: Record<NodeKind, [fill: string, stroke: string, shape: string]> = {
@@ -41,20 +43,20 @@ const KINDS: Record<NodeKind, [fill: string, stroke: string, shape: string]> = {
   state: ["#e1d5e7", "#9673a6", "state"],
   terminal: ["#f5f5f5", "#36393d", "ellipse"],
 };
-const EDGE_STYLES: readonly EdgeStyle[] = ["sync", "async", "data", "relation", "transition"];
+const EDGE_STYLES: readonly EdgeStyle[] = ["sync", "async", "data", "relation", "transition", "reply"];
 
 const LEGEND: Record<"pt" | "en", Record<string, string>> = {
   pt: {
     actor: "Pessoa", client: "Cliente", service: "Serviço", worker: "Tarefa em segundo plano", database: "Banco de dados", storage: "Armazenamento",
     queue: "Fila / eventos", cache: "Cache", external: "Serviço externo", network: "Rede / borda", component: "Componente", entity: "Entidade",
     screen: "Tela", action: "Ação do sistema", decision: "Decisão", state: "Estado", terminal: "Início / fim",
-    sync: "Chamada", async: "Mensagem / evento", data: "Lê / grava", relation: "Relacionamento", transition: "Transição",
+    sync: "Chamada", async: "Mensagem / evento", data: "Lê / grava", relation: "Relacionamento", transition: "Transição", reply: "Resposta",
   },
   en: {
     actor: "User", client: "Client", service: "Service", worker: "Worker / job", database: "Database", storage: "Storage",
     queue: "Queue / events", cache: "Cache", external: "External service", network: "Network / edge", component: "Component", entity: "Entity",
     screen: "Screen", action: "System action", decision: "Decision", state: "State", terminal: "Start / end",
-    sync: "Call", async: "Message / event", data: "Reads / writes", relation: "Relationship", transition: "Transition",
+    sync: "Call", async: "Message / event", data: "Reads / writes", relation: "Relationship", transition: "Transition", reply: "Reply",
   },
 };
 
@@ -120,7 +122,8 @@ export function clean(m: DiagramModel): CleanModel {
   for (const e of m.edges) {
     if (edges.length >= MAX_EDGES) break;
     const a = ids.get(e.from), b = ids.get(e.to);
-    if (!a || !b || a === b || pairs.has(`${a}\0${b}`)) continue;
+    // A sequence repeats pairs on purpose (a call, later another): only its order matters.
+    if (!a || !b || a === b || (m.kind !== "sequence" && pairs.has(`${a}\0${b}`))) continue;
     pairs.add(`${a}\0${b}`);
     const style = EDGE_STYLES.includes(e.style) ? e.style : "sync";
     edges.push({ from: a, to: b, label: fold(e.label, 32), style, both: e.both === true });
@@ -301,11 +304,13 @@ const SHAPE: Record<string, string> = {
   state: "rounded=1;arcSize=40;",
   ellipse: "ellipse;",
 };
-const dashOf = (s: EdgeStyle) => (s === "async" ? "dashed=1;dashPattern=6 4;" : s === "data" ? "dashed=1;dashPattern=2 3;" : "");
+const dashOf = (s: EdgeStyle) => (s === "async" || s === "reply" ? "dashed=1;dashPattern=6 4;" : s === "data" ? "dashed=1;dashPattern=2 3;" : "");
+const arrowOf = (s: EdgeStyle) => (s === "relation" ? "endArrow=none;" : s === "reply" ? "endArrow=open;endFill=0;" : "endArrow=classic;endFill=1;");
 
 /** The model as an uncompressed draw.io file: lanes are swimlanes, nodes their children, edges keep their routes and ports. */
 export function toDrawio(model: DiagramModel, language = "pt-BR"): string {
   const m = clean(model);
+  if (m.kind === "sequence") return sequenceDrawio(m, language);
   const lay = layout(m, language);
   const cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
   const laneOf = new Map<string, Lane>();
@@ -349,7 +354,7 @@ export function toDrawio(model: DiagramModel, language = "pt-BR"): string {
   };
   lay.edges.forEach((e, i) => {
     const both = e.both && e.style !== "relation" ? "startArrow=classic;startFill=1;" : "";
-    const arrow = e.style === "relation" ? "endArrow=none;" : "endArrow=classic;endFill=1;";
+    const arrow = arrowOf(e.style);
     const pts = e.points.slice(1, -1).map(([x, y]) => `<mxPoint x="${f(x)}" y="${f(y)}"/>`).join("");
     cells.push(
       `<mxCell id="edge-${i + 1}" value="${attr(html(e.label))}" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;${arrow}${both}${dashOf(e.style)}strokeColor=#333333;strokeWidth=1.5;fontColor=#333333;fontSize=11;labelBackgroundColor=#ffffff;` +
@@ -372,7 +377,7 @@ export function toDrawio(model: DiagramModel, language = "pt-BR"): string {
     } else {
       const s = it.key as EdgeStyle;
       cells.push(
-        `<mxCell id="legend-${i + 1}" value="" style="html=1;rounded=0;strokeColor=#333333;strokeWidth=1.5;${dashOf(s)}${s === "relation" ? "endArrow=none;" : "endArrow=classic;endFill=1;"}" edge="1" parent="1">` +
+        `<mxCell id="legend-${i + 1}" value="" style="html=1;rounded=0;strokeColor=#333333;strokeWidth=1.5;${dashOf(s)}${arrowOf(s)}" edge="1" parent="1">` +
           `<mxGeometry relative="1" as="geometry"><mxPoint x="${f(it.x)}" y="${f(it.y - 4)}" as="sourcePoint"/><mxPoint x="${f(it.x + 26)}" y="${f(it.y - 4)}" as="targetPoint"/></mxGeometry></mxCell>`,
       );
     }
@@ -383,6 +388,69 @@ export function toDrawio(model: DiagramModel, language = "pt-BR"): string {
     );
   });
   const W = Math.ceil(lay.width) + 1, H = Math.ceil(lay.height) + 1;
+  return (
+    `<mxfile host="Auto Pilot" type="device">\n<diagram id="${m.kind}" name="${attr(m.title)}">\n` +
+    `<mxGraphModel dx="${W}" dy="${H}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${W}" pageHeight="${H}" background="#ffffff" math="0" shadow="0">\n<root>\n` +
+    cells.join("\n") +
+    "\n</root>\n</mxGraphModel>\n</diagram>\n</mxfile>\n"
+  );
+}
+
+// ---------------------------------------------------------------------------- sequence
+
+const SEQ_COL = NODE_W + NODE_GAP, SEQ_HEAD = 56, SEQ_STEP = 44;
+
+/**
+ * A sequence: every node, in order, is a participant with its box on top and a dashed
+ * lifeline down; every edge, in order, is a numbered message from one lifeline to the other.
+ */
+function sequenceDrawio(m: CleanModel, language: string): string {
+  const words = LEGEND[language.toLowerCase().startsWith("pt") ? "pt" : "en"];
+  const people = m.layers.flatMap((l) => l.nodes);
+  const top = MARGIN + TITLE_H, lifeTop = top + SEQ_HEAD;
+  const center = new Map(people.map((n, i) => [n.id, MARGIN + i * SEQ_COL + NODE_W / 2]));
+  const end = lifeTop + 24 + m.edges.length * SEQ_STEP;
+  const width = Math.max(MARGIN * 2 + people.length * SEQ_COL - NODE_GAP, 480);
+  const cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
+  cells.push(
+    `<mxCell id="title" value="${attr(`<b>${html(m.title)}</b>` + (m.subtitle ? `<br><font style="font-size:12px" color="#666666">${html(m.subtitle)}</font>` : ""))}" ` +
+      `style="text;html=1;align=left;verticalAlign=top;fontSize=20;fontColor=#1a1a1a;" vertex="1" parent="1">` +
+      `<mxGeometry x="${MARGIN}" y="${MARGIN}" width="${f(width - 2 * MARGIN)}" height="${TITLE_H - 8}" as="geometry"/></mxCell>`,
+  );
+  people.forEach((n, i) => {
+    const [fill, stroke, shape] = KINDS[n.kind];
+    const x = MARGIN + i * SEQ_COL;
+    const value = `<b>${html(n.label)}</b>` + (n.tech ? `<br><font style="font-size:11px" color="#555555">[${html(n.tech)}]</font>` : "");
+    const style = shape === "cylinder" ? SHAPE.cylinder : shape === "external" ? SHAPE.external : SHAPE.rounded;
+    cells.push(
+      `<mxCell id="${n.id}" value="${attr(value)}" style="${style}whiteSpace=wrap;html=1;fillColor=${fill};strokeColor=${stroke};fontColor=#1a1a1a;fontFamily=Helvetica;fontSize=13;" vertex="1" parent="1">` +
+        `<mxGeometry x="${f(x)}" y="${f(top)}" width="${NODE_W}" height="${SEQ_HEAD - 8}" as="geometry"/></mxCell>`,
+      `<mxCell id="life-${i + 1}" value="" style="html=1;endArrow=none;dashed=1;dashPattern=4 4;strokeColor=#999999;" edge="1" parent="1">` +
+        `<mxGeometry relative="1" as="geometry"><mxPoint x="${f(x + NODE_W / 2)}" y="${f(top + SEQ_HEAD - 8)}" as="sourcePoint"/><mxPoint x="${f(x + NODE_W / 2)}" y="${f(end)}" as="targetPoint"/></mxGeometry></mxCell>`,
+    );
+  });
+  m.edges.forEach((e, i) => {
+    const y = lifeTop + 24 + i * SEQ_STEP;
+    const label = `${i + 1}. ${e.label}`.trim();
+    cells.push(
+      `<mxCell id="edge-${i + 1}" value="${attr(html(label))}" style="html=1;rounded=0;${arrowOf(e.style)}${dashOf(e.style)}strokeColor=#333333;strokeWidth=1.5;fontColor=#333333;fontSize=11;verticalAlign=bottom;labelBackgroundColor=#ffffff;" edge="1" parent="1">` +
+        `<mxGeometry relative="1" as="geometry"><mxPoint x="${f(center.get(e.from)!)}" y="${f(y)}" as="sourcePoint"/><mxPoint x="${f(center.get(e.to)!)}" y="${f(y)}" as="targetPoint"/></mxGeometry></mxCell>`,
+    );
+  });
+  // the legend: one item per message style used
+  let lx = MARGIN;
+  const ly = end + 28;
+  EDGE_STYLES.filter((s) => m.edges.some((e) => e.style === s)).forEach((s, i) => {
+    const text = words[s] ?? s;
+    cells.push(
+      `<mxCell id="legend-${i + 1}" value="" style="html=1;rounded=0;strokeColor=#333333;strokeWidth=1.5;${dashOf(s)}${arrowOf(s)}" edge="1" parent="1">` +
+        `<mxGeometry relative="1" as="geometry"><mxPoint x="${f(lx)}" y="${f(ly - 4)}" as="sourcePoint"/><mxPoint x="${f(lx + 26)}" y="${f(ly - 4)}" as="targetPoint"/></mxGeometry></mxCell>`,
+      `<mxCell id="legend-${i + 1}-text" value="${attr(html(text))}" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontColor=#555555;spacing=0;" vertex="1" parent="1">` +
+        `<mxGeometry x="${f(lx + 32)}" y="${f(ly - 12)}" width="${f(text.length * SMALL_W + 12)}" height="16" as="geometry"/></mxCell>`,
+    );
+    lx += 32 + text.length * SMALL_W + 18;
+  });
+  const W = Math.ceil(width) + 1, H = Math.ceil(ly + MARGIN) + 1;
   return (
     `<mxfile host="Auto Pilot" type="device">\n<diagram id="${m.kind}" name="${attr(m.title)}">\n` +
     `<mxGraphModel dx="${W}" dy="${H}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="${W}" pageHeight="${H}" background="#ffffff" math="0" shadow="0">\n<root>\n` +

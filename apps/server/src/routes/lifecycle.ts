@@ -2,7 +2,7 @@ import { AllowRule } from "../allow-rules.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { z } from "zod";
-import { DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
+import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
@@ -20,6 +20,9 @@ import { MAX_DIFF } from "@auto-pilot/protocol";
 import { checkoutChanges, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
+
+/** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
+const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
 
 type Params = { Params: { projectId: string } };
 
@@ -154,8 +157,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       const diagrams = (
         await c.query(
           `SELECT kind, version, title, basis, updated_at AS "updatedAt" FROM diagrams WHERE project_id = $1
-            ORDER BY array_position(ARRAY['architecture','flow','data','states','deploy'], kind)`,
-          [projectId],
+            ORDER BY array_position($2::text[], kind)`,
+          [projectId, DIAGRAM_ORDER],
         )
       ).rows;
       // The last time a person asked for the diagrams: still running, or how it ended.
@@ -169,9 +172,9 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
   /** Claude draws the diagrams again (or for the first time): every kind, or the ones asked for. */
   app.post<{ Params: { projectId: string }; Body: { kinds?: unknown } }>(`${P}/diagrams/draw`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    const kinds = z.array(DiagramKind).min(1).max(3).optional().safeParse(req.body?.kinds);
+    const kinds = z.array(DiagramKind).min(1).max(DIAGRAM_KINDS.length).optional().safeParse(req.body?.kinds);
     if (!kinds.success) return reply.code(400).send({ error: "tipo de diagrama inválido" });
-    const list = kinds.data ? [...new Set(kinds.data)] : [...DIAGRAM_KINDS];
+    const list = kinds.data ? [...new Set(kinds.data)] : [...AUTO_DIAGRAM_KINDS];
     if (!(await run(reply, () => engine.drawDiagrams(req.params.projectId, req.user!.id, list)))) return;
     return reply.code(202).send({ ok: true });
   });
