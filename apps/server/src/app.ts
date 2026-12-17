@@ -25,10 +25,12 @@ import { registerTuningRoutes } from "./routes/tuning.js";
 import { loadTuning } from "./tuning.js";
 import { registerOrganizationRoutes } from "./routes/organizations.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
 import { forgetNotifications } from "./notifications.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
+import type { PlanUsage } from "./plan-usage.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
 import { ServerSettings } from "./server-settings.js";
@@ -81,6 +83,8 @@ export interface ServerOptions {
   secretKey?: Buffer;
   /** Anthropic API base URL for Claude runs (tests point it at a fake). */
   anthropicBaseUrl?: string;
+  /** Where the plan's usage is kept and how it is asked (tests pass one with a fake fetch). */
+  planUsage?: PlanUsage;
   /** The environment credentials fall back to (default process.env). */
   anthropicEnv?: NodeJS.ProcessEnv;
   /** How "Testar" checks the credential (default: one turn of Claude Code). */
@@ -158,7 +162,19 @@ export async function buildServer(opts: ServerOptions) {
     baseUrl: opts.anthropicBaseUrl,
     env: opts.anthropicEnv,
     probe: opts.credentialProbe,
+    usage: opts.planUsage,
   });
+  // A new plan-usage reading: the pages ask for it again (a few readings in a row make one message).
+  let usagePush: NodeJS.Timeout | undefined;
+  credentials.usage.onChange = () => {
+    if (usagePush) return;
+    usagePush = setTimeout(() => {
+      usagePush = undefined;
+      const text = JSON.stringify({ type: "plan_usage" });
+      for (const t of ui) t.ws.send(text);
+    }, 1000);
+    usagePush.unref();
+  };
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
   const haiku: Haiku | null = opts.haiku === false ? null : (opts.haiku ?? askHaiku);
   const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
@@ -182,7 +198,7 @@ export async function buildServer(opts: ServerOptions) {
       );
       const task = input.task?.title ? `${input.task.key ?? ""} ${input.task.title}`.trim() : step.type;
       try {
-        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }));
+        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }), credential.observe);
       } finally {
         await credential.dispose();
       }
@@ -286,6 +302,7 @@ export async function buildServer(opts: ServerOptions) {
   registerTuningRoutes(ctx);
   registerOrganizationRoutes(ctx);
   registerNotificationRoutes(ctx);
+  registerPlanUsageRoutes(ctx);
   registerFileRoutes(ctx);
   registerProjectDataRoutes(ctx);
 

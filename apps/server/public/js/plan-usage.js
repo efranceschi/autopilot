@@ -1,0 +1,118 @@
+// ── Plan usage (top bar) ──
+// How much of the Claude subscription is used: the 5-hour session and the
+// week. The ring shows the fuller of the two; the panel shows both and when
+// each starts over. Uses the helpers in app.js.
+const plan = { data: null, timer: null, loading: null, pending: null };
+
+const PLAN_WINDOWS = [["fiveHour", "Sessão de 5 horas"], ["sevenDay", "Semana"]];
+/** 0-100 → its tone: calm, getting close, at the limit. */
+const planTone = (p, limited) => (limited || p >= 90 ? "danger" : p >= 70 ? "warning" : "ok");
+function planReset(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()) || d.getTime() < Date.now()) return "";
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const when = sameDay ? d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString("pt-BR", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return `Renova ${sameDay ? "às " : ""}${when}`;
+}
+/** The fuller window of all organizations, the one that would stop the runs first. */
+function planPeak(orgs) {
+  let peak = null;
+  for (const o of orgs) {
+    const u = o.usage;
+    if (!u) continue;
+    for (const [k] of PLAN_WINDOWS) {
+      const w = u[k];
+      if (w && (!peak || w.utilization > peak.p)) peak = { p: w.utilization, limited: u.limited };
+    }
+    if (u.limited && (!peak || !peak.limited)) peak = { p: 100, limited: true };
+  }
+  return peak;
+}
+
+async function loadPlan() {
+  if (plan.loading) return plan.loading;
+  plan.loading = (async () => {
+    try { plan.data = await api("GET", "/api/plan-usage"); } catch { /* keep the last reading */ }
+  })();
+  await plan.loading;
+  plan.loading = null;
+  drawPlan();
+  if (!$("planPanel").hidden) drawPlanPanel();
+}
+
+function drawPlan() {
+  const orgs = plan.data ? plan.data.organizations : [];
+  $("plan").hidden = !orgs.length;
+  if (!orgs.length) return;
+  const peak = planPeak(orgs);
+  const btn = $("planBtn");
+  const pct = peak ? Math.round(peak.p) : null;
+  $("planPct").textContent = pct === null ? "–" : `${pct}%`;
+  $("planRing").setAttribute("stroke-dasharray", `${pct ?? 0} 100`);
+  btn.dataset.tone = peak ? planTone(peak.p, peak.limited) : "none";
+  const parts = [];
+  if (orgs.length === 1 && orgs[0].usage) {
+    for (const [k, label] of PLAN_WINDOWS) if (orgs[0].usage[k]) parts.push(`${label.toLowerCase()} ${Math.round(orgs[0].usage[k].utilization)}%`);
+  }
+  const label = peak && peak.limited ? "Plano Claude no limite" : parts.length ? `Plano Claude: ${parts.join(", ")}` : pct === null ? "Uso do plano Claude" : `Plano Claude: ${pct}% usado`;
+  btn.title = label; btn.setAttribute("aria-label", label);
+}
+
+function planMeter(label, w) {
+  const p = Math.round(w.utilization);
+  return h("div", { class: "plan-meter", "data-tone": planTone(w.utilization) },
+    h("div", { class: "plan-meter-head" }, h("span", { class: "small", text: label }), h("strong", { class: "small num", text: `${p}%` })),
+    h("div", { class: "plan-track", role: "progressbar", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(p) },
+      h("span", { style: `width:${Math.max(p, 2)}%` })),
+    planReset(w.resetsAt) ? h("span", { class: "xs muted", text: planReset(w.resetsAt) }) : null);
+}
+
+function drawPlanPanel() {
+  const orgs = plan.data ? plan.data.organizations : [];
+  const many = orgs.length > 1;
+  $("planBody").replaceChildren(...orgs.map((o) => {
+    const u = o.usage;
+    const kids = [];
+    if (many) kids.push(h("h3", { class: "plan-org", text: o.name }));
+    if (!u) kids.push(h("p", { class: "small muted plan-empty", text: "Aparece depois do próximo passo com Claude." }));
+    else {
+      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), "Limite atingido. Os passos com Claude esperam a renovação."));
+      for (const [k, label] of PLAN_WINDOWS) if (u[k]) kids.push(planMeter(label, u[k]));
+      kids.push(h("span", { class: "xs muted", text: `Atualizado ${ago(u.updatedAt)}` }));
+    }
+    return h("section", { class: "plan-org-block" }, ...kids);
+  }));
+}
+
+function openPlan() {
+  closeUserMenu(false);
+  if (typeof closeNotif === "function") closeNotif(false);
+  $("planPanel").hidden = false; $("planBtn").setAttribute("aria-expanded", "true");
+  drawPlanPanel();
+  $("planPanel").focus();
+  loadPlan();
+}
+function closePlan(returnFocus = true) {
+  if ($("planPanel").hidden) return;
+  $("planPanel").hidden = true; $("planBtn").setAttribute("aria-expanded", "false");
+  if (returnFocus) $("planBtn").focus();
+}
+
+/** The server got a new reading: ask for it. */
+function planPoke(m) {
+  if (!m || m.type !== "plan_usage" || plan.pending) return;
+  plan.pending = setTimeout(() => { plan.pending = null; loadPlan(); }, 300);
+}
+function planStart() {
+  loadPlan();
+  clearInterval(plan.timer);
+  // The server asks Anthropic at most every few minutes; this keeps the reset times and "Atualizado" honest.
+  plan.timer = setInterval(() => { if (!document.hidden) loadPlan(); }, 5 * 60_000);
+}
+
+$("planBtn").addEventListener("click", () => ($("planPanel").hidden ? openPlan() : closePlan()));
+$("planPanel").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closePlan(); } });
+document.addEventListener("click", (e) => { if (!e.target.closest(".plan")) closePlan(false); });
+document.addEventListener("focusin", (e) => { if (!$("planPanel").hidden && !e.target.closest(".plan")) closePlan(false); });

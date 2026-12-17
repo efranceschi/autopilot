@@ -4,7 +4,7 @@
  * command. Best effort: no credential, a timeout or an error just means no
  * explanation; the card works without it.
  */
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { tuning } from "../tuning.js";
 
 const TIMEOUT_MS = 60_000;
@@ -39,10 +39,10 @@ export function explainPrompt(i: ExplainInput) {
 }
 
 /** Asks the small model once (no tools) and returns its text, or null when it cannot answer. */
-export type Haiku = (env: Record<string, string> | undefined, prompt: string) => Promise<string | null>;
+export type Haiku = (env: Record<string, string> | undefined, prompt: string, observe?: (msg: SDKMessage) => void) => Promise<string | null>;
 
 /** One turn of Claude Code with no tools. Returns null when it cannot answer. */
-export const askHaiku: Haiku = async (env, prompt) => {
+export const askHaiku: Haiku = async (env, prompt, observe) => {
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), TIMEOUT_MS);
   try {
@@ -50,6 +50,7 @@ export const askHaiku: Haiku = async (env, prompt) => {
       prompt,
       options: { env, model: tuning().models.summary || undefined, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
     })) {
+      observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {
         abortController.abort();
         return null;
