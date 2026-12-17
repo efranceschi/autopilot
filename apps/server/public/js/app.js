@@ -347,7 +347,7 @@ async function boot() {
     history.replaceState(null, "", "/" + location.hash);
   }
   $("authView").hidden = true; $("appView").hidden = false;
-  $("userName").textContent = state.me.user.name; $("avatar").textContent = initials(state.me.user.name);
+  $("avatar").textContent = initials(state.me.user.name); $("userBtn").setAttribute("aria-label", `Conta de ${state.me.user.name}`);
   $("menuName").textContent = state.me.user.name; $("menuEmail").textContent = state.me.user.email || "";
   $("userBtn").setAttribute("aria-label", `Conta de ${state.me.user.name}`);
   $("adminBadge").hidden = !isAdmin();
@@ -3909,13 +3909,18 @@ function tabSettings(l) {
 }
 
 // ── Real time ──
-// The top bar shows how many steps are running now, across the person's projects; a click opens the Painel.
+// The top bar shows an activity icon with how many steps are running now, across the person's projects; a click opens the Painel.
 const live = { on: false, running: 0, queued: 0, timer: null };
 function drawLive() {
   const el = $("liveDot");
   el.dataset.state = !live.on ? "off" : live.running ? "busy" : "idle";
-  $("liveText").textContent = !live.on ? "Reconectando" : live.running ? `${live.running} em execução` : "Nada em execução";
-  el.title = !live.on ? "Sem conexão; tentando de novo" : live.queued ? `${live.queued} na fila` : "";
+  const text = !live.on ? "Sem conexão; tentando de novo" : live.running ? `${live.running} em execução` : "Nada em execução";
+  const full = live.on && live.queued ? `${text}, ${live.queued} na fila` : text;
+  if ($("liveText").textContent !== text) $("liveText").textContent = text;
+  el.title = full; el.setAttribute("aria-label", full);
+  const count = $("liveCount");
+  count.hidden = !(live.on && live.running);
+  count.textContent = live.running > 99 ? "99+" : String(live.running || "");
 }
 function liveCounts(d) {
   if (!d || !d.totals) return;
