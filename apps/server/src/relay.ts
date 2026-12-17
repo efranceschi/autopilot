@@ -702,7 +702,7 @@ export class Relay {
       }
       if (pending && !flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
     };
-    const limits = STEP_LIMITS[s.type] ?? { maxTurns: 30, timeoutSec: 1800 };
+    const limits = STEP_LIMITS[s.type] ?? { maxTurns: 50, timeoutSec: 3600 };
     const askLimit = this.opts.askTimeoutMs ?? 24 * 3600_000;
     let result: { status: FinalState; output?: unknown; error?: string; usage?: unknown };
     let acquired = false;

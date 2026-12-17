@@ -158,9 +158,13 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     const system = systemPrompt(root, platform, await projectInstructions(ctx, root));
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
-    /** What the earlier rounds spent (a round ends at the plan's limit). */
+    /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
     const spent = { costUsd: 0, durationMs: 0, turns: 0 };
-    for (let round = 0; ; round++) {
+    /** Why the next round continues the conversation: the plan's limit or the turns ran out. */
+    let resumeWhy: "plan" | "turns" = "plan";
+    let planWaits = 0;
+    let extensions = 0;
+    for (;;) {
       // The plan is at its limit already: wait for it before starting (when the organization lets steps go on by themselves).
       const autoResume = credential?.autoResume !== false;
       if (autoResume) await waitForPlan(ctx, credential?.limitedUntil?.() ?? 0);
@@ -169,8 +173,10 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       abortController.signal.addEventListener("abort", () => roundAbort.abort(), { once: true });
       /** The plan refused this round: when it takes requests again (epoch ms), if it said. */
       const limit: { hit: boolean; until?: number } = { hit: false };
+      /** The round used all its turns without finishing: it goes on in the same conversation. */
+      let outOfTurns = false;
       const run = query({
-        prompt: sessionId ? CONTINUE_PROMPT : prompt,
+        prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : CONTINUE_PROMPT) : prompt,
         options: {
           cwd: scratch,
           maxTurns: ctx.step.limits.maxTurns,
@@ -247,6 +253,15 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               break;
             }
             ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, US$ ${msg.total_cost_usd.toFixed(4)}`);
+            // Out of turns while still working: a big task, not a stuck one. The step's clock still bounds it.
+            if (msg.subtype === "error_max_turns" && sessionId && extensions < MAX_TURN_EXTENSIONS) {
+              outOfTurns = true;
+              Object.assign(spent, usage);
+              break;
+            }
+            if (msg.subtype === "error_max_turns") {
+              throw Object.assign(new Error(`A IA usou ${usage.turns} passos (${extensions + 1} rodadas de ${ctx.step.limits.maxTurns}) e não terminou. Divida a tarefa em partes menores ou tente de novo com uma nota. (Claude run ended with error_max_turns)`), { usage });
+            }
             if (msg.subtype !== "success") {
               const detail = msg.errors?.length ? `: ${msg.errors.join("; ")}` : "";
               for (const d of msg.permission_denials ?? []) ctx.emit("log", `permission denied: ${toolSummary(d.tool_name, d.tool_input)}`);
@@ -270,9 +285,16 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           throw err;
         }
       }
+      if (outOfTurns) {
+        extensions++;
+        resumeWhy = "turns";
+        ctx.emit("status", `Limite de ${ctx.step.limits.maxTurns} passos atingido: continuando a mesma conversa (prorrogação ${extensions} de ${MAX_TURN_EXTENSIONS})`);
+        continue;
+      }
       if (!limit.hit) throw new Error("Claude run ended without a result");
+      resumeWhy = "plan";
       if (!autoResume) throw Object.assign(new Error(PLAN_LIMIT_STOPPED), { usage: { ...spent } });
-      if (round >= MAX_PLAN_WAITS) throw new Error(`O plano Claude continuou no limite depois de ${MAX_PLAN_WAITS} esperas.`);
+      if (planWaits++ >= MAX_PLAN_WAITS) throw new Error(`O plano Claude continuou no limite depois de ${MAX_PLAN_WAITS} esperas.`);
       // The plan's limit: wait for the reset and go on with the same conversation.
       const until = limit.until ?? credential?.limitedUntil?.() ?? null;
       await waitForPlan(ctx, until && until > Date.now() ? until : Date.now() + UNKNOWN_RESET_WAIT_MS);
@@ -287,6 +309,11 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
 /** What Claude is told when its conversation goes on after the plan's limit reset. */
 const CONTINUE_PROMPT =
   "O limite de uso do plano interrompeu o trabalho e já foi renovado. Continue exatamente de onde parou, sem refazer o que já está feito, e termine a tarefa com a resposta estruturada pedida.";
+/** What Claude is told when its conversation goes on after it used all the turns of a round. */
+const CONTINUE_TURNS_PROMPT =
+  "Você usou todos os passos desta rodada e ganhou mais. Continue exatamente de onde parou, sem refazer o que já está feito. Priorize terminar: conclua o essencial, rode os testes uma vez e entregue a resposta estruturada pedida.";
+/** How many more rounds of turns one run gets when it runs out of turns while working. */
+export const MAX_TURN_EXTENSIONS = 3;
 /** The error of a step stopped by the plan's limit when the organization turned "Retomar sozinho" off. */
 export const PLAN_LIMIT_STOPPED = "O limite de uso do plano Claude foi atingido. A retomada automática está desligada: rode o passo de novo depois que o plano renovar.";
 /** How many times one run waits for the plan before giving up. */
