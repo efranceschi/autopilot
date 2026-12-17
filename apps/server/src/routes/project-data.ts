@@ -27,6 +27,11 @@ export const CURRENT_RELEASE = `SELECT id, seq FROM releases WHERE project_id = 
            CASE WHEN status <> 'released' THEN seq END, seq DESC
   LIMIT 1`;
 
+/** Most urgent first: hotfixes, then by severity (unknown last), then the class of service. */
+const ISSUE_BY_SEVERITY = `(i.class = 'expedite') DESC,
+  array_position(ARRAY['critical','high','medium','low']::text[], i.severity) NULLS LAST,
+  array_position(ARRAY['expedite','current','standard','intangible','change']::text[], i.class) NULLS LAST, `;
+
 /** Issues per page. */
 export const ISSUE_PAGE = 50;
 
@@ -35,7 +40,28 @@ const IssueQuery = z.object({
   q: z.string().trim().max(200).optional(),
   offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
+  sort: z.enum(["recent", "severity"]).optional(),
 });
+
+/** Tasks per page in a backlog search. */
+export const TASK_PAGE = 50;
+const TaskQuery = z.object({
+  q: z.string().trim().max(200).optional(),
+  status: z.enum(["todo", "doing", "review", "done", "blocked", "skipped"]).optional(),
+  class: z.string().trim().max(40).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+/** Gates per page in the quality tab. */
+export const GATE_PAGE = 20;
+const QualityQuery = z.object({
+  failed: z.enum(["0", "1"]).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+});
+const RoundsQuery = z.union([z.object({ target: z.string().min(1).max(80) }), z.object({ milestone: z.string().uuid() })]);
+
+/** A LIKE pattern that matches the text anywhere, with its wildcards taken literally. */
+const likeAny = (text: string) => `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 
 export function registerProjectDataRoutes({ app, db }: AppContext) {
   const P = "/api/projects/:projectId";
@@ -144,13 +170,13 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
     if (!(await guard(req as Req, reply))) return;
     const q = IssueQuery.safeParse(req.query ?? {});
     if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
-    const { status = "open", q: text, offset = 0, limit = ISSUE_PAGE } = q.data;
+    const { status = "open", q: text, offset = 0, limit = ISSUE_PAGE, sort = "recent" } = q.data;
     const projectId = req.params.projectId;
     const where = ["i.project_id = $1", "i.status = $2"];
     const args: unknown[] = [projectId, status];
     if (text) {
       const n = text.replace(/^#/, "");
-      args.push(`%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`);
+      args.push(likeAny(text));
       const like = `$${args.length}`;
       // A key (I-012), a title, or the issue's number on GitHub (#34).
       where.push(`(i.key ILIKE ${like} OR i.title ILIKE ${like}${/^\d+$/.test(n) ? ` OR i.external->>'number' = $${args.push(n)}` : ""})`);
@@ -163,7 +189,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
              FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id
              LEFT JOIN releases r ON r.id = i.release_id
             WHERE ${where.join(" AND ")}
-            ORDER BY i.seq DESC LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+            ORDER BY ${sort === "severity" ? ISSUE_BY_SEVERITY : ""}i.seq DESC LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
           [...args, limit, offset],
         )
       ).rows;
@@ -177,28 +203,114 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
     });
   });
 
-  /** Document reviews and milestone gates, in time order. */
-  app.get<{ Params: { projectId: string } }>(`${P}/quality`, async (req, reply) => {
+  /**
+   * Tasks of the whole backlog that match a search (key or title) and/or a state and a class,
+   * a page at a time, in plan order; with the count per state of the tasks the search finds.
+   */
+  app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/backlog/tasks`, async (req, reply) => {
     if (!(await guard(req as Req, reply))) return;
+    const q = TaskQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
+    const { q: text, status, class: klass, offset = 0, limit = TASK_PAGE } = q.data;
+    const projectId = req.params.projectId;
+    const where = ["t.project_id = $1"];
+    const args: unknown[] = [projectId];
+    if (text) where.push(`(t.key ILIKE $${args.push(likeAny(text))} OR t.title ILIKE $${args.length})`);
+    if (klass) where.push(`t.class = $${args.push(klass)}`);
+    const base = where.join(" AND ");
+    const filtered = status ? `${base} AND t.status = $${args.length + 1}` : base;
+    const fargs = status ? [...args, status] : args;
+    return db.tx(projectId, async (c) => {
+      const items = (
+        await c.query(
+          `SELECT ${TASK_ROW}
+             FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
+            WHERE ${filtered}
+            ORDER BY r.seq, m.seq, t.priority DESC, t.seq LIMIT $${fargs.length + 1} OFFSET $${fargs.length + 2}`,
+          [...fargs, limit, offset],
+        )
+      ).rows;
+      const byState = (await c.query(`SELECT t.status, count(*)::int AS n FROM tasks t WHERE ${base} GROUP BY t.status`, args)).rows;
+      const counts = { todo: 0, doing: 0, review: 0, done: 0, blocked: 0, skipped: 0 } as Record<string, number>;
+      for (const r of byState) counts[r.status] = r.n;
+      const total = status ? counts[status] : Object.values(counts).reduce((n, x) => n + x, 0);
+      return { items, total, offset, limit, counts };
+    });
+  });
+
+  /**
+   * The last round of each document review and of each milestone's gate (the earlier ones on
+   * demand, at /quality/rounds). Gates come newest first, a page at a time, optionally only
+   * the ones that did not pass.
+   */
+  app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/quality`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const q = QualityQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
+    const failed = q.data.failed === "1", offset = q.data.offset ?? 0;
     const projectId = req.params.projectId;
     return db.tx(projectId, async (c) => {
       const reviews = (
         await c.query(
-          `SELECT target, round, overall, cutoff, passed, scores, reasons, summary, artifact_versions AS "artifactVersions",
-                  jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt", step_id AS "stepId"
-             FROM reviews WHERE project_id = $1 ORDER BY created_at`,
+          `SELECT * FROM (
+             SELECT DISTINCT ON (target) target, round, overall, cutoff, passed, scores, reasons, summary, artifact_versions AS "artifactVersions",
+                    jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt", step_id AS "stepId",
+                    count(*) OVER (PARTITION BY target)::int AS rounds
+               FROM reviews WHERE project_id = $1 ORDER BY target, round DESC, created_at DESC) x
+            ORDER BY "createdAt"`,
           [projectId],
         )
       ).rows;
+      const last = `SELECT DISTINCT ON (g.milestone_id) g.milestone_id, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores, g.hard_floor,
+                           g.exit_check, g.findings, g.created_at, g.step_id, count(*) OVER (PARTITION BY g.milestone_id)::int AS rounds
+                      FROM gates g WHERE g.project_id = $1 ORDER BY g.milestone_id, g.round DESC, g.created_at DESC`;
       const gates = (
         await c.query(
-          `SELECT m.label, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores, g.hard_floor AS "hardFloor",
-                  g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount", g.created_at AS "createdAt", g.step_id AS "stepId"
-             FROM gates g JOIN milestones m ON m.id = g.milestone_id WHERE g.project_id = $1 ORDER BY g.created_at`,
-          [projectId],
+          `SELECT m.id AS "milestoneId", m.label, r.seq AS "releaseSeq", r.title AS release, x.round, x.overall, x.cutoff, x.passed, x.reasons, x.scores,
+                  x.hard_floor AS "hardFloor", x.exit_check AS "exitCheck", jsonb_array_length(x.findings) AS "findingCount",
+                  x.created_at AS "createdAt", x.step_id AS "stepId", x.rounds
+             FROM (${last}) x JOIN milestones m ON m.id = x.milestone_id JOIN releases r ON r.id = m.release_id
+            WHERE ($2::boolean IS FALSE OR NOT x.passed)
+            ORDER BY x.created_at DESC LIMIT $3 OFFSET $4`,
+          [projectId, failed, GATE_PAGE, offset],
         )
       ).rows;
-      return { reviews, gates };
+      const totals = (await c.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE NOT passed)::int AS failed FROM (${last}) x`, [projectId]))
+        .rows[0] as { total: number; failed: number };
+      return { reviews, gates: { items: gates, total: failed ? totals.failed : totals.total, offset, limit: GATE_PAGE, failed, counts: totals } };
+    });
+  });
+
+  /** Every round of one document review (?target=prd) or of one milestone's gate (?milestone=<id>), in time order. */
+  app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/quality/rounds`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const q = RoundsQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      if ("target" in q.data)
+        return {
+          rounds: (
+            await c.query(
+              `SELECT target, round, overall, cutoff, passed, scores, reasons, summary, artifact_versions AS "artifactVersions",
+                      jsonb_array_length(findings) AS "findingCount", created_at AS "createdAt", step_id AS "stepId"
+                 FROM reviews WHERE project_id = $1 AND target = $2 ORDER BY created_at`,
+              [projectId, q.data.target],
+            )
+          ).rows,
+        };
+      return {
+        rounds: (
+          await c.query(
+            `SELECT m.id AS "milestoneId", m.label, r.seq AS "releaseSeq", r.title AS release, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores,
+                    g.hard_floor AS "hardFloor", g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount",
+                    g.created_at AS "createdAt", g.step_id AS "stepId"
+               FROM gates g JOIN milestones m ON m.id = g.milestone_id JOIN releases r ON r.id = m.release_id
+              WHERE g.project_id = $1 AND g.milestone_id = $2 ORDER BY g.created_at`,
+            [projectId, q.data.milestone],
+          )
+        ).rows,
+      };
     });
   });
 }

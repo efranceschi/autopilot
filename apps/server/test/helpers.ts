@@ -183,7 +183,19 @@ async function readView(c: Client, base: string): Promise<any> {
     issues.push(...r.body.items);
   }
   issues.sort((a, b) => b.key.localeCompare(a.key));
-  const { reviews, gates } = (await c.get(`${base}/quality`)).body;
+  // Quality shows the last round of each review and gate; every round is read back here.
+  const quality = (await c.get(`${base}/quality`)).body;
+  const reviews: any[] = [];
+  for (const r of quality.reviews) reviews.push(...(await c.get(`${base}/quality/rounds?target=${encodeURIComponent(r.target)}`)).body.rounds);
+  const gates: any[] = [];
+  for (let offset = 0; offset < quality.gates.total; offset += quality.gates.limit) {
+    const page = offset ? (await c.get(`${base}/quality?offset=${offset}`)).body.gates : quality.gates;
+    for (const g of page.items) gates.push(...(await c.get(`${base}/quality/rounds?milestone=${g.milestoneId}`)).body.rounds);
+  }
+  const byTime = (a: any, b: any) =>
+    a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : String(a.label ?? a.target).localeCompare(String(b.label ?? b.target)) || a.round - b.round;
+  reviews.sort(byTime);
+  gates.sort(byTime);
   const backlog = (await c.get(`${base}/backlog`)).body;
   const plan: any[] = [];
   for (const r of backlog.releases) {
