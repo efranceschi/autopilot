@@ -61,15 +61,25 @@ export function outputSchema(output: z.ZodType) {
   return schema;
 }
 
-/** One line for the step log of what a tool was called with (long values cut). */
+/** Longest shell command kept in the step log; the screen shows one line and opens the rest on a click. */
+const COMMAND_MAX = 8000;
+
+/**
+ * What a tool was called with, for the step log (long values cut). A shell command keeps its
+ * lines, so the step page can show it whole; anything else is folded into one line.
+ */
 export function toolSummary(name: string, input: unknown) {
   if (!input || typeof input !== "object") return name;
   const o = input as Record<string, unknown>;
   const main = o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
   if (typeof main !== "string") return name;
-  const line = main.replace(/\s+/g, " ").trim();
-  return `${name}${commandTitle(name, o)}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
+  const shell = typeof o.command === "string" && isShell(name);
+  const line = shell ? main.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim() : main.replace(/\s+/g, " ").trim();
+  const max = shell ? COMMAND_MAX : 200;
+  return `${name}${commandTitle(name, o)}: ${line.length > max ? `${line.slice(0, max)}…` : line}`;
 }
+
+const isShell = (name: string) => /(^|__)bash$/i.test(name);
 
 /**
  * A command's own description, in brackets after the tool's name ("bash[Roda os testes]: npm test"),

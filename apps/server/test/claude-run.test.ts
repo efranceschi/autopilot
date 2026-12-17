@@ -11,10 +11,17 @@ describe("Claude run helpers", () => {
   });
 
   it("summarises a tool call in one short line", () => {
-    expect(toolSummary("mcp__autopilot__bash", { command: "npm   test\n--run" })).toBe("mcp__autopilot__bash: npm test --run");
+    expect(toolSummary("mcp__autopilot__grep", { pattern: "a   b\nc" })).toBe("mcp__autopilot__grep: a b c");
     expect(toolSummary("Read", { file_path: "x".repeat(300) })).toHaveLength("Read: ".length + 201);
     expect(toolSummary("TodoWrite", { todos: [] })).toBe("TodoWrite");
     expect(toolSummary("bash_output", { job_id: "j-42" })).toBe("bash_output: j-42");
+  });
+
+  it("keeps a shell command whole, lines included, so the page can open it", () => {
+    const script = "cd /w && python3 - <<'EOF'\r\nimport re  \nprint(1)\nEOF";
+    expect(toolSummary("bash", { command: script })).toBe("bash: cd /w && python3 - <<'EOF'\nimport re\nprint(1)\nEOF");
+    expect(toolSummary("mcp__autopilot__bash", { command: "x".repeat(300) })).toHaveLength("mcp__autopilot__bash: ".length + 300);
+    expect(toolSummary("bash", { command: "x".repeat(9000) })).toHaveLength("bash: ".length + 8001);
   });
 
   it("puts a command's own description in brackets, so every screen can say what it does", () => {

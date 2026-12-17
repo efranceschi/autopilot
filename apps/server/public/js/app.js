@@ -3639,7 +3639,7 @@ function onStepEvent(stepId, e) {
 function lastAction(s) {
   for (let i = s.events.length - 1; i >= 0; i--) {
     const e = s.events[i];
-    if (e.kind === "tool_use") { if (state.verbose) return e.text; const d = describeTool(e.text); return `${d.doing}${d.command ? ": " + d.arg : ""}`; }
+    if (e.kind === "tool_use") { if (state.verbose) return oneLine(e.text); const d = describeTool(e.text); return oneLine(`${d.doing}${d.command ? ": " + d.arg : ""}`); }
     if (e.kind === "assistant_text") return e.text.split("\n")[0].slice(0, 160);
     if (e.kind === "status" && state.verbose) return e.text;
   }
@@ -3761,7 +3761,7 @@ function describeTool(text) {
     case "edit": return { group: "change", icon: "file", done: `Editou ${base(arg)}`, doing: `Editando ${base(arg)}`, target: base(arg), arg };
     case "grep": return { group: "search", icon: "list", done: `Buscou “${arg}”`, doing: `Buscando “${arg}”`, target: `“${arg}”`, arg };
     case "glob": return { group: "search", icon: "list", done: `Procurou ${arg}`, doing: `Procurando ${arg}`, target: arg, arg };
-    case "bash": { const d = describeCommand(arg); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
+    case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "bash_output": return { group: "follow", icon: "clock", done: "Acompanhou um comando em segundo plano", doing: "Acompanhando um comando em segundo plano", arg };
     case "kill_shell": return { group: null, icon: "x", done: "Parou um comando em segundo plano", doing: "Parando um comando em segundo plano", arg };
     case "askuserquestion": return { group: null, icon: "hand", done: "Perguntou a você", doing: "Perguntando a você", arg };
@@ -3884,13 +3884,39 @@ function parallelPanel(sum, live) {
   for (const j of sum.jobs) {
     const st = j.status === "running" && !live ? "unknown" : j.status;
     rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
-      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? "Comando" : j.desc.doing }), h("span", { class: "xs muted mono", title: j.cmd, text: j.cmd }),
+      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? "Comando" : j.desc.doing }), commandLine(j.cmd, `job|${j.id}`, "xs muted"),
         h("span", { class: "xs muted", text: `Segundo plano · ${st === "unknown" ? "sem notícia desde o fim do passo" : JOB_STATE[st]}${j.code && j.code !== "0" ? ` (saída ${j.code})` : ""}` }))));
   }
   if (!rows.length) return null;
   const running = sum.agents.filter((a) => a.status === "running").length + sum.jobs.filter((j) => j.status === "running").length;
   return h("section", { class: "parallel", "aria-label": "Em paralelo" },
     h("p", { class: "eyebrow", text: live && running ? `Em paralelo agora · ${running}` : "Em paralelo neste passo" }), h("ul", { class: "par-list" }, ...rows));
+}
+const oneLine = (t) => String(t || "").replace(/\s+/g, " ").trim();
+/** Commands opened by hand; they stay open while the live page redraws. */
+const openCommands = new Set();
+/**
+ * A command in one line. When it is cut (or has more lines), a chevron opens it whole, lines kept;
+ * a click on the cut line opens it too.
+ */
+function commandLine(cmd, key, cls = "tl-meta") {
+  const full = String(cmd || ""), short = oneLine(full);
+  const wrap = h("div", { class: "cmd" });
+  const render = () => {
+    const open = openCommands.has(key);
+    const toggle = () => { open ? openCommands.delete(key) : openCommands.add(key); render(); };
+    const chev = h("button", { type: "button", class: "btn btn-ghost btn-sm btn-icon cmd-toggle", "aria-expanded": String(open),
+      title: open ? "Recolher o comando" : "Ver o comando inteiro", "aria-label": open ? "Recolher o comando" : "Ver o comando inteiro", onclick: toggle }, icon("chevron-down", "icon-sm"));
+    const text = open ? h("pre", { class: "cmd-full mono", text: full })
+      : h("p", { class: `${cls} mono cmd-line`, title: short, text: short, onclick: () => { if (!chev.hidden) toggle(); } });
+    wrap.classList.toggle("cmd-open", open);
+    wrap.replaceChildren(text, chev);
+    // A short command that fits needs no chevron; this is known only once it is on the page.
+    if (!open && !full.includes("\n")) { chev.hidden = true; requestAnimationFrame(() => { if (text.scrollWidth > text.clientWidth + 1) { chev.hidden = false; text.classList.add("cmd-cut"); } }); }
+    else if (!open) text.classList.add("cmd-cut");
+  };
+  render();
+  return wrap;
 }
 function timelineItem(it, live) {
   if (it.type === "agent") return agentItem(it, live);
@@ -3902,7 +3928,7 @@ function timelineItem(it, live) {
   const meta = [];
   if (it.type === "group") meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
     it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
-  else if (it.command) meta.push(h("p", { class: "tl-meta mono", title: it.arg, text: it.arg }));
+  else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`));
   if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
   return h("li", { class: `tl-item tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),
