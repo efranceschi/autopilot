@@ -3,13 +3,13 @@
 .plan[hidden] { display: none; }
 .plan-btn { gap: var(--space-2); padding: 0 var(--space-3); border-radius: var(--radius-pill); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .topbar .plan-btn[aria-expanded="true"] { background: var(--nav-hover); color: var(--nav-text); }
-.plan-ring { width: 20px; height: 20px; flex: none; transform: rotate(-90deg); }
+.plan-ring { width: 24px; height: 24px; flex: none; transform: rotate(-90deg); }
 .plan-ring circle { fill: none; stroke-width: 3; }
 .plan-ring-track { stroke: currentColor; opacity: .25; }
 .plan-ring-fill { stroke: var(--success); stroke-linecap: round; transition: stroke-dasharray var(--dur-base) var(--ease); }
-.plan-btn[data-tone="none"] .plan-ring-fill { stroke: transparent; }
-.plan-btn[data-tone="warning"] .plan-ring-fill { stroke: var(--warning); }
-.plan-btn[data-tone="danger"] .plan-ring-fill { stroke: var(--danger); }
+.plan-ring-fill[data-tone="none"] { stroke: transparent; }
+.plan-ring-fill[data-tone="warning"] { stroke: var(--warning); }
+.plan-ring-fill[data-tone="danger"] { stroke: var(--danger); }
 .topbar .plan-btn[data-tone="warning"], .topbar .plan-btn[data-tone="danger"] { color: var(--nav-text); }
 .plan-pct { min-width: 3ch; text-align: left; font-variant-numeric: tabular-nums; }
 
