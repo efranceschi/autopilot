@@ -36,6 +36,8 @@ export interface ProjectSettings {
   baseBranch?: string;
   /** Releases go to GitHub as pull requests and are published by merging them (gh on the machine). */
   github?: { enabled?: boolean };
+  /** Paused by a person: no new step starts until someone resumes it. */
+  paused?: { by: string; at: string; now: boolean };
 }
 
 /** The base branch for step inputs, when the project knows it (the agent detects it otherwise). */
@@ -649,7 +651,7 @@ export class Construction {
       await this.createFixTasks(c, p.id, msId, gate);
       return true;
     }
-    const text = `Gate de ${ms.label ?? ms.title}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${reasons.join("\n")}`;
+    const text = `Testes de ${ms.title ?? ms.label}: não passou em ${round} ${round === 1 ? "tentativa" : "tentativas"}. Nota ${result.overall} de ${result.cutoff} necessários.\n\n${reasons.join("\n")}`;
     // The policy accepts only what dev-kit would: no critical or high open, hard floor met, security at its minimum.
     const safe =
       !findings.some((f) => f.severity === "critical" || f.severity === "high") &&

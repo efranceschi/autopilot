@@ -1,3 +1,4 @@
+import { allowedByRule } from "./allow-rules.js";
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { modelForStep } from "./tuning.js";
 import type { WebSocket } from "ws";
@@ -772,7 +773,16 @@ export class Relay {
           put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
-        askPermission: async (tool, detail, risk) => (await ask("permission", { tool, detail, risk })).allow === true,
+        askPermission: async (tool, detail, risk) => {
+          // A rule the project's people left ("Permitir sempre") answers it, never for a high risk.
+          const rules = await this.db.tx(projectId, async (c) => (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1", [projectId])).rows[0]?.r);
+          const rule = allowedByRule(rules, tool, detail, risk?.level);
+          if (rule) {
+            put("log", `permitido pela regra do projeto: ${rule.match === "prefix" ? `${rule.text} …` : rule.text}`);
+            return true;
+          }
+          return (await ask("permission", { tool, detail, risk })).allow === true;
+        },
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
         claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
       };
@@ -879,6 +889,10 @@ export class Relay {
     r: { status: FinalState; output?: unknown; error?: string; usage?: unknown; traffic?: unknown },
   ) {
     const step = await this.write(projectId, stepId, async (c) => {
+      // Lock order: the project before the stage's cost row. The usage below updates step_costs (a trigger) and the
+      // audit row then needs the project (its foreign key); the engine holds the project and adds steps (the same
+      // cost row). Taking the project first here keeps parallel tasks from deadlocking each other.
+      await c.query("SELECT 1 FROM projects WHERE id = $1 FOR KEY SHARE", [projectId]);
       await closeOpenAsks(c, stepId);
       await c.query("UPDATE steps SET state = $2, output = $3, error = $4, usage = $5, traffic = $6, finished_at = now() WHERE id = $1", [
         stepId,

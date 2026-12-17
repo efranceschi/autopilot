@@ -26,6 +26,8 @@ export interface PermissionRisk {
   title: string;
   /** The part of the command that triggered it, when there is one. */
   command?: string;
+  /** high: can destroy the machine or run code from the internet; the page shows it in red. */
+  level?: "high" | "medium" | "low";
 }
 
 export interface StepContext {

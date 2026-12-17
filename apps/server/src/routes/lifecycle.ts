@@ -1,3 +1,4 @@
+import { AllowRule } from "../allow-rules.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { z } from "zod";
@@ -129,6 +130,15 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
           [projectId],
         )
       ).rows[0];
+      // Quality shows in the menu only while a milestone's latest tests did not pass.
+      counts.failedGates = (
+        await c.query(
+          `SELECT count(*)::int AS n FROM milestones m
+            WHERE m.project_id = $1 AND m.status <> 'closed'
+              AND (SELECT g.passed FROM gates g WHERE g.milestone_id = m.id ORDER BY g.round DESC LIMIT 1) = false`,
+          [projectId],
+        )
+      ).rows[0].n;
       // Cost and time per stage, from what the machines reported.
       const costs = (
         await c.query(
@@ -309,18 +319,23 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
         // How much the project decides by itself (1 to 4); presence is the older two-way form.
         autonomy: z.number().int().min(AUTONOMY_MIN).max(AUTONOMY_MAX).optional(),
         presence: z.enum(["supervised", "unattended"]).optional(),
+        // How demanding the reviews and tests are.
+        preset: z.enum(["prototype", "standard", "premium"]).optional(),
         // On call: developers may also authorize risky commands and unblock the project.
         oncall: z.boolean().optional(),
         // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
         github: z.object({ enabled: z.boolean() }).optional(),
+        // "Permitir sempre" rules; the page sends the list without the ones removed.
+        allowRules: z.array(AllowRule).max(100).optional(),
         baseBranch: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-")).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const { presence, autonomy, ...rest } = body.data;
+    const { presence, autonomy, preset, ...rest } = body.data;
     const level = autonomy ?? (presence ? autonomyFromPresence(presence) : undefined);
     const settings = await db.tx(req.params.projectId, async (c) => {
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
+      if (preset) await c.query("UPDATE projects SET quality_preset = $2 WHERE id = $1", [req.params.projectId, preset]);
       const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
         req.params.projectId,
         JSON.stringify(rest),
@@ -793,6 +808,21 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "resume"))) return;
     if (!(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
+  });
+
+  // Pause: nothing new starts. now: the steps running are stopped too.
+  app.post<Params>(`${P}/lifecycle/pause`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const now = z.object({ now: z.boolean().default(false) }).safeParse(req.body ?? {});
+    if (!now.success) return reply.code(400).send({ error: "dados inválidos" });
+    const active = await engine.pause(req.params.projectId, req.user!.id, now.data.now);
+    if (now.data.now) for (const id of active) await relay.cancel(req.params.projectId, id, `${req.user!.name || req.user!.email} (pausa)`);
+    return { ok: true, stopped: now.data.now ? active.length : 0 };
+  });
+  app.post<Params>(`${P}/lifecycle/unpause`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    if (!(await run(reply, () => engine.unpause(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });
 

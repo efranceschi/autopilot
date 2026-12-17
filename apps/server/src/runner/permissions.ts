@@ -61,12 +61,12 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
     const danger = command !== null ? commandRisk(command) : null;
     if (command !== null && opts.allowBash && !danger) return { behavior: "allow" };
     const risk: PermissionRisk = danger
-      ? { title: danger.title, command: danger.command }
+      ? { title: danger.title, command: danger.command, level: danger.level }
       : command !== null
-        ? { title: "Esta etapa não deveria rodar comandos" }
+        ? { title: "Esta etapa não deveria rodar comandos", level: "low" }
         : name && WRITE_TOOLS.has(name)
-          ? { title: "Altera um arquivo fora da pasta do projeto" }
-          : { title: "Usa uma ferramenta fora do previsto para esta etapa" };
+          ? { title: "Altera um arquivo fora da pasta do projeto", level: "medium" }
+          : { title: "Usa uma ferramenta fora do previsto para esta etapa", level: "low" };
     const ok = await ctx.askPermission(name ?? toolName, permissionDetail(name, input), risk);
     if (ok && command !== null) state.approved.add(command);
     return ok ? { behavior: "allow" } : { behavior: "deny", message: "Denied by the project owner in Auto Pilot." };

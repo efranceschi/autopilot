@@ -68,7 +68,7 @@ describe("canUseTool bridge", () => {
     const can = makeCanUseTool(ctx({ askPermission: async (_t, _d, r) => (risks.push(r), false) }), new RunState("/work/p"), { allowBash: true });
     expect(await can(R("bash"), { command: 'grep -n "WantedBy\\|sudo" README.md | head' }, opts)).toEqual({ behavior: "allow" });
     await can(R("bash"), { command: "npm test && git push origin main" }, opts);
-    expect(risks).toEqual([{ title: "Envia código para o repositório remoto", command: "git push origin main" }]);
+    expect(risks).toEqual([{ title: "Envia código para o repositório remoto", command: "git push origin main", level: "medium" }]);
   });
 
   it("asks before Bash when the step does not allow it", async () => {

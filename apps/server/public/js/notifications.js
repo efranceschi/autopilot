@@ -26,9 +26,9 @@ function notifText(n) {
   const p = (tab) => `#/p/${n.projectId}/${tab}`;
   const d = n.data || {};
   switch (n.type) {
-    case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind }).title, body: d.stage ? `Etapa ${d.stage}` : "", href: p("overview") };
-    case "question": return { ic: "hand", title: "Responder perguntas", body: stepName(d.stepType), href: p("overview") };
-    case "permission": return { ic: "shield", title: "Autorizar um comando", body: stepName(d.stepType), href: p("overview") };
+    case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind }).title, body: d.stage && !/^(release|gate):/.test(d.stage) ? stageName({}, d.stage) : "", href: `#/inbox/${n.projectId}/decision/` };
+    case "question": return { ic: "hand", title: "Responder perguntas", body: stepName(d.stepType), href: `#/inbox/${n.projectId}/question/${d.stepId || ""}` };
+    case "permission": return { ic: "shield", title: "Autorizar um comando", body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
     case "blocked": return { ic: "alert", title: "Projeto bloqueado", body: d.note || "Veja o motivo e continue o ciclo.", href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: `Falhou: ${stepName(d.stepType)}`, body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
     case "credential_missing": return { ic: "key", title: `${d.organizationName || "A organização"} está sem credencial do Claude`, body: "Os passos não rodam até o token da assinatura ser salvo.", href: d.organizationId ? `#/orgs/${d.organizationId}` : "#/orgs" };
@@ -73,14 +73,18 @@ function alertNew() {
 }
 function drawBell() {
   const d = bell.data;
+  // The number counts only what needs the person (decisions, questions, blocked projects); news gets a dot.
+  const needs = d ? d.pending : 0;
   const unread = d ? d.unread : 0;
   const count = $("bellCount");
-  count.hidden = !unread;
-  count.textContent = unread > 99 ? "99+" : String(unread);
-  count.dataset.tone = d && d.unreadImportant ? "important" : "news";
-  $("bellBtn").setAttribute("aria-label", unread ? `Notificações, ${plural(unread, "não lida", "não lidas")}` : "Notificações");
-  $("bellBtn").title = d && d.unreadImportant ? `${plural(d.unreadImportant, "item precisa", "itens precisam")} de você` : "Notificações";
-  document.title = unread ? `(${unread}) Auto Pilot` : "Auto Pilot";
+  count.hidden = !needs && !unread;
+  count.textContent = needs ? (needs > 99 ? "99+" : String(needs)) : "";
+  count.dataset.tone = needs ? "needs" : "dot";
+  const label = needs ? `${plural(needs, "item precisa", "itens precisam")} de você` : unread ? `Notificações, ${plural(unread, "novidade", "novidades")}` : "Notificações";
+  $("bellBtn").setAttribute("aria-label", label);
+  $("bellBtn").title = label;
+  pageTitle.needs = needs;
+  applyTitle();
 }
 
 function notifItem(n) {

@@ -87,12 +87,12 @@ export const CHECKPOINT_OPTIONS = {
   ],
   rounds_exhausted: [
     { id: "accept", label: "Aceitar como está" },
-    { id: "another_round", label: "Mais uma rodada" },
+    { id: "another_round", label: "Tentar mais uma vez" },
     { id: "stop", label: "Parar" },
   ],
   release: [
-    { id: "approve", label: "Aprovar a release" },
-    { id: "reject", label: "Rejeitar com mudanças" },
+    { id: "approve", label: "Aprovar" },
+    { id: "reject", label: "Pedir mudanças" },
   ],
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
@@ -167,6 +167,32 @@ export class Engine {
       await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
       await audit(c, projectId, "lifecycle.resumed", { userId, target: projectId });
     });
+    return this.advance(projectId);
+  }
+
+  /**
+   * Pauses the project: no new step starts. With `now`, the steps running are stopped too (the caller cancels them);
+   * otherwise they finish. Returns the steps still active, for the caller to stop when `now`.
+   */
+  async pause(projectId: string, userId: string, now: boolean): Promise<string[]> {
+    return this.deps.db.tx(projectId, async (c) => {
+      await lockProject(c, projectId);
+      const paused = { by: userId, at: new Date().toISOString(), now };
+      await c.query("UPDATE projects SET settings = jsonb_set(settings, '{paused}', $2::jsonb) WHERE id = $1", [projectId, JSON.stringify(paused)]);
+      await audit(c, projectId, "lifecycle.paused", { userId, target: projectId, detail: { now } });
+      return (await c.query("SELECT id FROM steps WHERE project_id = $1 AND state IN ('queued', 'dispatched', 'waiting')", [projectId])).rows.map((r) => r.id as string);
+    });
+  }
+
+  /** Lifts a pause. A project left blocked by the steps the pause stopped is resumed too. */
+  async unpause(projectId: string, userId: string) {
+    const blocked = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      await c.query("UPDATE projects SET settings = settings - 'paused' WHERE id = $1", [projectId]);
+      await audit(c, projectId, "lifecycle.unpaused", { userId, target: projectId });
+      return p.engine === "blocked";
+    });
+    if (blocked) return this.resume(projectId, userId);
     return this.advance(projectId);
   }
 
@@ -500,6 +526,8 @@ export class Engine {
       for (let guard = 0; guard < 50; guard++) {
         const p = await lockProject(c, projectId);
         if (p.engine !== "running") break;
+        // Paused: what runs finishes, nothing new starts.
+        if (p.settings?.paused) break;
         // A hotfix skips the line: it goes before conception work and before other releases.
         if (await this.construction.hasOpenHotfix(c, projectId)) {
           const r = await this.construction.act(c, p);
@@ -754,7 +782,7 @@ export class Engine {
           return;
         }
         await setStage(c, projectId, stage.key, { status: "waiting", round, data: { ...row.data, revise, findings } });
-        const text = `${stage.label}: ${round} rodada(s) sem passar. Nota ${result.overall} (corte ${result.cutoff}).\n\n${result.reasons.join("\n")}`;
+        const text = `${stage.label}: não passou em ${round} ${round === 1 ? "tentativa" : "tentativas"}. Nota ${result.overall} de ${result.cutoff} necessários.\n\n${result.reasons.join("\n")}`;
         if (autonomyPolicy(p.autonomy).documents) {
           const critical = findings.some((f) => f.severity === "critical");
           const decision = critical ? "stop" : "accept";

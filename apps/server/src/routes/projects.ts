@@ -1,3 +1,4 @@
+import { ruleFor, sameRule, type AllowRule } from "../allow-rules.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -398,7 +399,13 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
   app.post<StepParams>(`${P}/:projectId/steps/:stepId/answers`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const body = z
-      .object({ askId: z.string().min(1).max(128), answers: z.record(z.string(), z.string().max(5000)).default({}), allow: z.boolean().optional() })
+      .object({
+        askId: z.string().min(1).max(128),
+        answers: z.record(z.string(), z.string().max(5000)).default({}),
+        allow: z.boolean().optional(),
+        // "Permitir sempre": also leave a rule on the project for this kind of request.
+        remember: z.enum(["exact", "prefix"]).optional(),
+      })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     const s = await stepOf(req, reply, req.params.projectId, req.params.stepId, "view");
@@ -409,6 +416,16 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const needed: ProjectAction = ask.kind === "permission" ? "authorize_sensitive" : "answer_questions";
     if (!(await access(req, reply, req.params.projectId, needed))) return;
     const ok = await relay.answer(s.projectId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id);
+    if (ok && body.data.allow && body.data.remember && ask.kind === "permission" && (ask.risk?.level ?? "high") !== "high") {
+      const rule = ruleFor(ask.tool ?? "", ask.detail ?? "", body.data.remember);
+      await db.tx(s.projectId, async (c) => {
+        const cur = (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1 FOR UPDATE", [s.projectId])).rows[0]?.r;
+        const list: AllowRule[] = Array.isArray(cur) ? cur : [];
+        if (list.some((r) => sameRule(r, rule))) return;
+        await c.query("UPDATE projects SET settings = jsonb_set(settings, '{allowRules}', $2::jsonb) WHERE id = $1", [s.projectId, JSON.stringify([...list, rule].slice(-100))]);
+        await audit(c, s.projectId, "permission.rule_added", { userId: req.user!.id, target: s.projectId, detail: rule });
+      });
+    }
     if (!ok) {
       // The page gets the step as it is now, so a request no one waits for anymore disappears.
       const now = await stepOf(req, reply, req.params.projectId, req.params.stepId, "view");
