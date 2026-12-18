@@ -46,8 +46,10 @@ services:
     ports:
       - "${AUTOPILOT_PORT:-8787}:8787"
     volumes:
-      - data:/app/data
+      - code:/srv/autopilot
+      - data:/data
 
 volumes:
   db:
+  code:
   data:

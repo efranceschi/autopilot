@@ -1,10 +1,2 @@
-**/node_modules
-dist
-data
-.git
-.env
-**/.env
-*.log
-/*.png
-.autopilot-agent
-docker
+*
+!docker/entrypoint.sh

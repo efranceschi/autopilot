@@ -827,7 +827,7 @@ function parseRoute() {
     section: parts[2] === "settings" && parts[3] ? parts[3] : null };
   // #/inbox/<project>/<kind>[/<step>]: the Painel with that pending item open (links from the bell and e-mails).
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
-  if (parts[0] === "projects") return { page: "projects" };
+  if (parts[0] === "projects") return { page: "projects", create: parts[1] === "new" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines", settings: true };
   // Each person's own Claude subscription (the old organization and server pages lead here too).
   if (parts[0] === "claude" || parts[0] === "orgs" || (parts[0] === "settings" && parts[1] === "claude")) return { page: "claude" };
@@ -1178,7 +1178,8 @@ function renderProjects() {
   }).catch(() => {});
   const canCreate = isAdmin();
   const formCard = canCreate ? newProjectForm() : null;
-  if (formCard) formCard.hidden = true;
+  // #/projects/new (the Painel's button and the command palette) opens the form right away.
+  if (formCard) formCard.hidden = !state.route.create;
   const view = "list";
   const slot = h("div", { class: "stack" });
   // Search, filters and order show once there are enough projects to need them.
@@ -1211,6 +1212,7 @@ function renderProjects() {
     canCreate ? _t("Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção.") : _t("Quando alguém adicionar você a um projeto, ele aparece aqui."),
     canCreate ? btn(_t("Criar projeto"), () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, formCard, tools, body);
+  if (formCard && !formCard.hidden) formCard.querySelector("input").focus();
 }
 function newProjectForm() {
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });

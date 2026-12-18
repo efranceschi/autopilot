@@ -44,8 +44,10 @@ services:
       DATABASE_URL: postgres://autopilot_app:app@127.0.0.1:55432/autopilot
       DATABASE_OWNER_URL: postgres://autopilot_owner:owner@127.0.0.1:55432/autopilot
     volumes:
-      - data:/app/data
+      - code:/srv/autopilot
+      - data:/data
 
 volumes:
   db:
+  code:
   data:
