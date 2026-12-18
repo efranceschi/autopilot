@@ -37,6 +37,7 @@ import {
   type StepRow,
 } from "./construction.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
+import { NO_FOLDER } from "../project-folder.js";
 
 export interface EngineDeps {
   db: Db;
@@ -726,19 +727,25 @@ export class Engine {
         return null;
       }
     }
-    const machines = (
-      await c.query(
-        `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+    const assigned = (
+      await c.query<{ id: string; path: string | null }>(
+        `SELECT m.id, mp.path FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
           WHERE mp.project_id = $1 AND m.revoked_at IS NULL ORDER BY m.paired_at`,
         [p.id],
       )
-    ).rows.map((r) => r.id as string);
+    ).rows;
+    const machines = assigned.map((r) => r.id);
     const machineId = machines.find((id) => this.deps.isOnline(id)) ?? machines[0];
     if (!machineId) {
       await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [
         p.id,
         "Nenhuma máquina atribuída ao projeto. Atribua uma e continue.",
       ]);
+      return null;
+    }
+    // Never in the agent's whole shared folder: the project waits until it has a folder of its own.
+    if (!assigned.find((r) => r.id === machineId)?.path) {
+      await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [p.id, NO_FOLDER]);
       return null;
     }
     const id = (

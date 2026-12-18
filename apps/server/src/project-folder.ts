@@ -70,3 +70,6 @@ export function conflictMessage(c: FolderConflict): string {
       return `a pasta contém a pasta do projeto ${c.project}`;
   }
 }
+
+/** Why a project with an agent but no folder of its own does not start or run steps. */
+export const NO_FOLDER = "O projeto não tem pasta própria no agente. Escolha a pasta e continue.";

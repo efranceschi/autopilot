@@ -39,7 +39,10 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
     await outsider.signup("fora@example.com");
     root = mkdtempSync(join(tmpdir(), "ap-files-"));
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
+    // The project's own folder is <shared folder>/<key>.
     const agent = await pairAgent(srv.base, code, root);
+    root = join(root, "app");
+    mkdirSync(root);
     tunnels.push(agent);
     agent.start();
     await until(() => srv.relay.isOnline(agent.agentId));

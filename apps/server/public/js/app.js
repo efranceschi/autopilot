@@ -303,7 +303,11 @@ function fail(e) { const [msg, detail] = humanError(e); toast(msg, "error", deta
 async function act(button, fn, okMsg) {
   if (button) { button.setAttribute("aria-busy", "true"); button.disabled = true; }
   try { await fn(); if (okMsg) toast(okMsg); return true; }
-  catch (e) { fail(e); return false; }
+  catch (e) {
+    // A project without a folder of its own on its agent: an administrator picks it, then the action runs again.
+    if (e && e.body && e.body.noFolder && isAdmin() && state.project) { chooseAgentDialog(() => act(null, fn, okMsg)); return false; }
+    fail(e); return false;
+  }
   finally { if (button && button.isConnected) { button.removeAttribute("aria-busy"); button.disabled = false; } }
 }
 
@@ -2822,7 +2826,7 @@ function releaseChanges(rel) {
 const DIRTY_CHECKOUT = /alterações não salvas/i;
 const isDirtyCheckout = (l) => DIRTY_CHECKOUT.test(l.project.engine_note || "");
 // The engine stops a project that has no agent (engine.ts, workspace.ts); old wording included.
-const NO_AGENT = /Nenhuma máquina atribuída|Nenhum agente atribuído|O projeto não tem agente/;
+const NO_AGENT = /Nenhuma máquina atribuída|Nenhum agente atribuído|O projeto não tem agente|não tem pasta própria no agente/;
 /** What to do when the project has no agent: an administrator picks one (or pairs a new one) and the project goes on. */
 function agentFix(note) {
   if (!NO_AGENT.test(note || "") || !isAdmin()) return null;
@@ -2831,8 +2835,9 @@ function agentFix(note) {
 /**
  * Picks the agent that runs this project and its folder there, then resumes the project.
  * With no agent paired yet it shows how to install one, waits for it, and goes on with it.
+ * `then` replaces the resume (for an action that was refused for lack of a folder).
  */
-async function chooseAgentDialog() {
+async function chooseAgentDialog(then) {
   const pid = state.project.id;
   let d = $("agentDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "agentDialog", "aria-labelledby": "agentTitle" }); document.body.append(d); }
@@ -2864,6 +2869,7 @@ async function chooseAgentDialog() {
       await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path, check: true });
       if (!(await picker.ensure(path))) return;
       await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path: path || null });
+      if (then) { d.close(); await then(); await refreshLifecycle(); return; }
       await api("POST", `/api/projects/${pid}/lifecycle/resume`);
       d.close(); toast(_t("Projeto retomado."));
       await refreshLifecycle();
@@ -4925,7 +4931,7 @@ function folderPicker(agentOf, initial) {
 }
 
 /** The agent that runs this project and the project's folder there. Only administrators choose it. */
-function agentCard(pid) {
+function agentCard(pid, onSaved) {
   const box = card({ class: "stack" }, cardHead(_t("Agente")), skeleton(2));
   (async () => {
     let cur, agents = [];
@@ -4964,6 +4970,7 @@ function agentCard(pid) {
         await api("PUT", `/api/projects/${pid}/agent`, { machineId: n.machineId || null, path: n.machineId ? n.path : null });
         saved = n;
         toast(_t("Salvo."));
+        if (onSaved) onSaved();
       });
       sync();
     };
@@ -5112,11 +5119,14 @@ function baseBranchPicker(pid, saved, save) {
 /** The machine and folder, and the repository. */
 function settingsGeneral(l) {
   const pid = state.project.id, st = l.project.settings || {}, patch = settingsPatch;
-  const out = [agentCard(pid)];
-  const baseIn = baseBranchPicker(pid, st.baseBranch || "", (v) => patch({ baseBranch: v }, refreshLifecycle));
+  // The branches come from the project's folder: a new folder lists its own.
+  const branchBox = h("div");
+  const branches = () => { const b = baseBranchPicker(pid, (l.project.settings || {}).baseBranch || "", (v) => patch({ baseBranch: v }, refreshLifecycle)); b.id = "baseBranch"; branchBox.replaceChildren(b); };
+  branches();
+  const out = [agentCard(pid, branches)];
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
-    h("div", { class: "form-grid" }, field(_t("Branch base"), baseIn)),
+    h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox)),
     h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)"))));
   return out;
 }

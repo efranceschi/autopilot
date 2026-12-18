@@ -1136,6 +1136,7 @@ window.I18N_EN = {
   "Não foi possível carregar a lista de pessoas.": "Could not load the list of people.",
   "Ninguém com esse nome ou e-mail.": "No one with that name or email.",
   "pasta-do-projeto": "project-folder",
+  "O projeto não tem pasta própria no agente. Escolha a pasta e continue.": "The project has no folder of its own on the agent. Choose the folder and continue.",
   "Escolha uma pasta só deste projeto.": "Choose a folder for this project only.",
   "Escolha uma pasta só deste projeto dentro de {0}.": "Choose a folder for this project only, inside {0}.",
   "escolha uma pasta só deste projeto: a pasta liberada no agente não pode ser usada inteira": "choose a folder for this project only: the whole folder shared with the agent can't be used",

@@ -5,7 +5,7 @@
  * overview line in each state.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -55,7 +55,10 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
     sh(seed, "commit", "-qm", "inicial");
     sh(seed, "remote", "add", "origin", origin);
     sh(seed, "push", "-q", "origin", "main");
-    ws = tmp("ap-ws-");
+    // The project's own folder is <shared folder>/<key>.
+    const shared = tmp("ap-ws-");
+    ws = join(shared, "app");
+    mkdirSync(ws);
     sh(ws, "clone", "-q", origin, ".");
     sh(ws, "config", "user.email", "dev@example.com");
     sh(ws, "config", "user.name", "Dev");
@@ -67,7 +70,7 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
     viewer = srv.client();
     const viewerId = (await viewer.signup("leitor@example.com")).userId;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
-    agent = await pairAgent(srv.base, code, ws);
+    agent = await pairAgent(srv.base, code, shared);
     agent.start();
     await until(() => srv.relay.isOnline(agent.agentId));
     const id = (await owner.post(`/api/projects`, { key: "app", name: "Loja" })).body.id as string;
