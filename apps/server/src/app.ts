@@ -101,6 +101,8 @@ export interface ServerOptions {
   anthropicEnv?: NodeJS.ProcessEnv;
   /** How "Testar" checks the credential (default: one turn of Claude Code). */
   credentialProbe?: CredentialProbe;
+  /** Where this machine catches the Databricks sign-in's return (default 8020, the only port Databricks' own client uses; null: never). */
+  signInPort?: number | null;
   /** The small model that writes plain-words summaries (permission requests, failures, reviews, conflicts). Default: Claude Haiku with the project's credential; false turns them off. */
   haiku?: Haiku | false;
 }
@@ -188,6 +190,7 @@ export async function buildServer(opts: ServerOptions) {
     env: opts.anthropicEnv,
     probe: opts.credentialProbe,
     usage: opts.planUsage,
+    signInPort: opts.signInPort,
   });
   // A new plan-usage reading: the pages ask for it again (a few readings in a row make one message).
   let usagePush: NodeJS.Timeout | undefined;
@@ -431,6 +434,7 @@ export async function buildServer(opts: ServerOptions) {
     clearTimeout(compactTimer);
     clearTimeout(checkTimer);
     agentUpdates.stop();
+    credentials.close();
     await relay.close();
   });
   return { app, relay, engine, updater, credentials, agentUpdates, opts };

@@ -15,7 +15,7 @@ import { join, posix } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CLIENT_ID, readPasted, REDIRECT_URI, startSignIn } from "../src/databricks-oauth.js";
-import type { RunCredential } from "../src/model-provider.js";
+import { pickModels, type RunCredential } from "../src/model-provider.js";
 import { runClaude } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { Client, freshDatabase, postgresAvailable, startServer } from "./helpers.js";
@@ -47,6 +47,18 @@ describe("the sign-in's address and the pasted one", () => {
 });
 
 const pgUp = await postgresAvailable();
+
+/** What the fake workspace offers in system.ai. */
+const SERVICES = ["system.ai.claude-opus-4-5", "system.ai.llama-4", "system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"];
+
+describe("picking a model per level from a gateway's list", () => {
+  it("takes the newest of each family, and keeps the current name when none matches", () => {
+    const current = { strong: "a", medium: "b", fast: "c" };
+    expect(pickModels(SERVICES, current)).toEqual({ strong: "system.ai.claude-opus-5-5", medium: "system.ai.claude-sonnet-5-5", fast: "system.ai.claude-haiku-5-5" });
+    expect(pickModels(["claude-fable-5-2", "claude-opus-5-5", "claude-haiku-5-5"], current)).toEqual({ strong: "claude-fable-5-2", medium: "b", fast: "claude-haiku-5-5" });
+    expect(pickModels([], current)).toEqual(current);
+  });
+});
 
 /**
  * A Databricks workspace: its OAuth token endpoint (codes, single-use refresh
@@ -99,6 +111,14 @@ async function fakeWorkspace() {
           return json(200, issue());
         }
         return json(400, { error: "unsupported_grant_type" });
+      }
+      if (url.startsWith("/api/2.1/unity-catalog/model-services")) {
+        if (req.headers.authorization !== `Bearer ${w.access}`) return json(401, { error_code: "UNAUTHENTICATED" });
+        const q = new URL(url, "http://x").searchParams;
+        if (q.get("parent") !== "schemas/system.ai") return json(400, { error_code: "INVALID_PARAMETER_VALUE" });
+        // Two pages, to follow next_page_token.
+        if (!q.get("page_token")) return json(200, { model_services: SERVICES.slice(0, 2).map((n) => ({ name: `model-services/${n}` })), next_page_token: "p2" });
+        return json(200, { model_services: SERVICES.slice(2).map((n) => ({ name: `model-services/${n}` })) });
       }
       if (url.startsWith("/ai-gateway/anthropic/v1/messages")) {
         w.asked.push({ auth: req.headers.authorization, apiKey: req.headers["x-api-key"] as string | undefined });
@@ -274,5 +294,97 @@ describe.skipIf(!pgUp)("Databricks with OAuth", () => {
     expect(v.body).toMatchObject({ auth: "token", tokenHint: "…-abc" });
     expect(v.body).not.toHaveProperty("expired");
     expect(((await srv.credentials.forUser(meId)) as RunCredential).oauth).toBeUndefined();
+  });
+});
+
+describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists and Testar's steps", () => {
+  let env: Awaited<ReturnType<typeof freshDatabase>>;
+  let srv: Awaited<ReturnType<typeof startServer>>;
+  let ws: Awaited<ReturnType<typeof fakeWorkspace>>;
+  let me: Client;
+  let port: number;
+  /** Models Testar refuses, to see it stop at that level. */
+  const refuse = new Set<string>();
+
+  beforeAll(async () => {
+    env = await freshDatabase();
+    ws = await fakeWorkspace();
+    const probe = http.createServer();
+    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+    port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((r) => probe.close(() => r()));
+    srv = await startServer(env.db, {
+      signInPort: port,
+      credentialProbe: async (_env, _observe, model) => (refuse.has(model ?? "") ? { ok: false, message: "modelo recusado" } : { ok: true, message: "ok" }),
+    });
+    me = srv.client();
+    await me.signup("eu@example.com");
+  });
+  afterAll(async () => {
+    await srv?.app.close().catch(() => {});
+    await ws?.close();
+    await env?.drop();
+  });
+
+  it("finishes the sign-in by itself when the browser comes back to this machine, and picks the models from the workspace", async () => {
+    const start = await me.post("/api/me/claude-credential/oauth/start", { baseUrl: ws.url });
+    expect(start.body.auto).toBe(true);
+    expect((await me.get("/api/me/claude-credential/oauth/status")).body).toEqual({ done: false, error: null });
+    const u = new URL(start.body.url);
+    // Another sign-in's return is turned away.
+    const stray = await fetch(`http://127.0.0.1:${port}/?code=x&state=nope`);
+    expect(stray.status).toBe(400);
+    await stray.text();
+    const code = "dcod-auto";
+    ws.challenges.set(code, u.searchParams.get("code_challenge")!);
+    const back = await fetch(`http://127.0.0.1:${port}/?code=${code}&state=${u.searchParams.get("state")}`, { headers: { "accept-language": "en-US" } });
+    expect(back.status).toBe(200);
+    expect(await back.text()).toContain("Signed in");
+    expect((await me.get("/api/me/claude-credential/oauth/status")).body).toEqual({ done: true, error: null });
+    expect((await me.get("/api/me/claude-credential")).body).toMatchObject({
+      auth: "oauth",
+      models: { strong: "system.ai.claude-opus-5-5", medium: "system.ai.claude-sonnet-5-5", fast: "system.ai.claude-haiku-5-5" },
+    });
+  });
+
+  it("lists the workspace's Claude models for the page", async () => {
+    expect((await me.get("/api/me/claude-credential/models")).body).toEqual({
+      models: ["system.ai.claude-haiku-5-5", "system.ai.claude-opus-4-5", "system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"],
+      error: null,
+    });
+  });
+
+  /** Testar as the page asks for it: one line per check, then the result. */
+  async function testLines() {
+    const res = await fetch(`${srv.base}/api/me/claude-credential/test`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/x-ndjson", cookie: me.cookie },
+      body: "{}",
+    });
+    expect(res.headers.get("content-type")).toMatch(/ndjson/);
+    return (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
+  }
+
+  it("Testar tells each check as it starts and ends", async () => {
+    const lines = await testLines();
+    expect(lines.map((l) => (l.step ? `${l.step.id}:${l.step.state}` : "result"))).toEqual([
+      "access:running", "access:ok", "fast:running", "fast:ok", "medium:running", "medium:ok", "strong:running", "strong:ok", "result",
+    ]);
+    expect(lines.at(-1).result.ok).toBe(true);
+    expect(lines[2].step.model).toBe("system.ai.claude-haiku-5-5");
+    refuse.add("system.ai.claude-sonnet-5-5");
+    const failed = await testLines();
+    expect(failed.map((l) => (l.step ? `${l.step.id}:${l.step.state}` : "result")).slice(-2)).toEqual(["medium:fail", "result"]);
+    expect(failed.at(-2).step.note).toBe("modelo recusado");
+    expect(failed.at(-1).result).toMatchObject({ ok: false, message: "system.ai.claude-sonnet-5-5: modelo recusado" });
+    // Without asking for the lines, the answer is the result alone.
+    expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: false });
+  });
+
+  it("a new personal token gets its models from that gateway's list too", async () => {
+    refuse.clear();
+    await me.del("/api/me/claude-credential");
+    const r = await me.put("/api/me/claude-credential", { kind: "databricks", baseUrl: ws.url, token: ws.access });
+    expect(r.body).toMatchObject({ auth: "token", models: { strong: "system.ai.claude-opus-5-5" } });
   });
 });

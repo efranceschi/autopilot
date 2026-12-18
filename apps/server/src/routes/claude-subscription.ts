@@ -1,7 +1,7 @@
-import type { FastifyReply } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
-import { BAD_OAUTH_TOKEN, KINDS, OAUTH_TOKEN, ProviderInput, ProviderInputError } from "../model-provider.js";
+import { BAD_OAUTH_TOKEN, KINDS, OAUTH_TOKEN, ProviderInput, ProviderInputError, type TestStep } from "../model-provider.js";
 import { audit } from "../steps-repo.js";
 
 export const BAD_TOKEN = BAD_OAUTH_TOKEN;
@@ -57,7 +57,7 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     const body = SignInStart.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
     try {
-      return credentials.startSignIn(req.user.id, body.data);
+      return await credentials.startSignIn(req.user.id, body.data);
     } catch (e) {
       if (!(e instanceof ProviderInputError)) throw e;
       return reply.code(400).send({ error: e.message });
@@ -78,10 +78,40 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     return credentials.status(req.user.id);
   });
 
+  // How the sign-in is going, for the page waiting on this machine to catch it.
+  app.get(`${C}/oauth/status`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    return credentials.signInStatus(req.user.id);
+  });
+
+  app.get(`${C}/models`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    return credentials.listModels(req.user.id);
+  });
+
   app.post(`${C}/test`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    return credentials.test(req.user.id);
+    return testProvider(credentials, req.user.id, req, reply);
   });
+}
+
+/**
+ * Testar. A page asking for application/x-ndjson gets each check as a line
+ * while it runs ({step}), then the result ({result}); others get the result.
+ */
+export async function testProvider(credentials: AppContext["credentials"], userId: string, req: FastifyRequest, reply: FastifyReply) {
+  if (!String(req.headers.accept ?? "").includes("application/x-ndjson")) return credentials.test(userId);
+  reply.hijack();
+  const out = reply.raw;
+  out.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" });
+  const line = (v: unknown) => out.write(`${JSON.stringify(v)}\n`);
+  try {
+    const result = await credentials.test(userId, (step: TestStep) => line({ step }));
+    line({ result });
+  } catch (e) {
+    line({ result: { ok: false, message: (e as Error).message } });
+  }
+  out.end();
 }
 
 /** Validates and saves a provider; answers 400 with the reason and returns null when it is off. */
