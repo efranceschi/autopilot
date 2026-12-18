@@ -18,7 +18,12 @@ Especificação: documento "Auto Pilot: especificação do harness de desenvolvi
 
 O que já funciona:
 
-- **Login**: o acesso é só pelo login OpenID Connect (fluxo de código com PKCE, `state` e `nonce`, preso ao navegador que começou). Não há cadastro nem login com senha, nem para contas antigas: elas passam a entrar pelo OIDC quando o provedor confirma o mesmo e-mail. A conta é encontrada pelo par emissor + `sub`; o e-mail precisa vir confirmado pelo provedor (`email_verified`). Sessão em cookie httpOnly e recusa de requisições de outra origem. Quem pode ganhar conta sem convite: por padrão só a primeira pessoa (`AUTOPILOT_SIGNUP=first-user|open|closed`), e só de domínios permitidos quando `AUTOPILOT_OIDC_ALLOWED_DOMAINS` está definido. Convites valem só para o e-mail convidado. **Convidados**: um administrador convida uma pessoa de fora (Pessoas → +) e envia o link gerado; ela cria a própria senha (scrypt) e entra com e-mail e senha, sem passar pelo OIDC. Uma conta de convidado nunca é ligada a uma identidade OIDC. Senha esquecida: o administrador gera um link de nova senha na página da pessoa. Cinco senhas erradas em 15 minutos bloqueiam o e-mail por um tempo.
+- **Login**: o administrador escolhe ao iniciar o servidor como as pessoas entram, com `AUTOPILOT_AUTH`:
+  - `oidc` (padrão quando há provedor configurado): login OpenID Connect (fluxo de código com PKCE, `state` e `nonce`, preso ao navegador que começou). A conta é encontrada pelo par emissor + `sub`; o e-mail precisa vir confirmado pelo provedor (`email_verified`), e uma conta que já existe com o mesmo e-mail passa a entrar pelo OIDC (uma senha que ela tinha deixa de valer). Quem pode ganhar conta sem convite: por padrão só a primeira pessoa (`AUTOPILOT_SIGNUP=first-user|open|closed`), e só de domínios permitidos quando `AUTOPILOT_OIDC_ALLOWED_DOMAINS` está definido. Convites valem só para o e-mail convidado. **Convidados**: um administrador convida uma pessoa de fora (Pessoas → +) e envia o link gerado; ela cria a própria senha (scrypt) e entra com e-mail e senha, sem passar pelo OIDC, e nunca é ligada a uma identidade OIDC. A tela de login comum mostra só o SSO: o formulário de senha aparece no endereço `/?convidado` e, depois do primeiro acesso, sozinho no navegador do convidado.
+  - `password` (padrão sem provedor OIDC): todos entram com e-mail e senha. Num servidor vazio, a tela de login pede a conta de administrador. Depois, as contas vêm de Pessoas → + (link onde a pessoa cria a senha) ou de um convite para um projeto (o link abre um formulário com o e-mail convidado, nome e senha). Ninguém se cadastra sozinho.
+  - `none`: sem login, para uso em localhost. Toda requisição é o primeiro administrador ativo (criado como *Você*, `local@localhost`, num servidor vazio). O servidor só sobe com `HOST` em localhost e recusa requisições que não venham desta máquina ou que usem outro nome de host (proteção contra DNS rebinding). Não ponha um proxy na frente: ele faria qualquer um virar administrador.
+
+  Senha esquecida: o administrador gera um link de nova senha na página da pessoa. Cinco senhas erradas em 15 minutos bloqueiam o e-mail por um tempo. Sessão em cookie httpOnly e recusa de requisições de outra origem.
 - **Administração**: a primeira conta vira **administradora do servidor**; administradores criam projetos, pareiam máquinas, promovem ou desativam pessoas e leem a auditoria, e podem tudo em qualquer projeto. O servidor nunca fica sem um administrador ativo.
 - **Cada pessoa usa a própria subscrição Claude**: não há organizações. Cada pessoa salva o token da sua assinatura em **Subscrição Claude** (menu da conta), e cada passo roda com o token de quem o causou: quem iniciou, respondeu, aprovou, pediu algo ao Claude ou clicou em Continuar. Os passos que o motor cria em seguida herdam esse pagador, e uma tarefa pedida por alguém (pedido ao Claude, ajuste, issue, tentar de novo) roda com o token dessa pessoa. Assim, várias pessoas mexendo ao mesmo tempo no mesmo projeto não gastam a subscrição umas das outras. Quem criou o projeto é o **dono**: pode tudo nele e decide quem tem acesso.
 - **Segregação**: toda tabela de projeto tem `project_id` e política RLS sobre `app.project_id`. O servidor conecta como `autopilot_app`, que não enxerga outro projeto nem sem filtro; buscas entre projetos (a lista de projetos de uma pessoa, convites, os passos de uma máquina) passam por funções `SECURITY DEFINER` estreitas.
@@ -84,6 +89,8 @@ pnpm test                                     # os testes de banco usam AUTOPILO
 
 export DATABASE_URL=postgres://autopilot_app:app@127.0.0.1/autopilot
 export DATABASE_OWNER_URL=postgres://autopilot_owner:owner@127.0.0.1/autopilot   # aplica as migrações ao subir
+# como as pessoas entram: AUTOPILOT_AUTH=oidc|password|none (sem OIDC configurado, o padrão é password;
+# none só em localhost: export AUTOPILOT_AUTH=none e pronto, sem tela de login)
 # provedor OIDC (Google, Entra ID, Keycloak, Authentik...): registre o redirect
 # <AUTOPILOT_PUBLIC_URL>/api/auth/oidc/callback
 export AUTOPILOT_OIDC_ISSUER=https://accounts.google.com
@@ -98,7 +105,7 @@ export AUTOPILOT_OIDC_LABEL=Google                     # texto do botão (opcion
 # AUTOPILOT_SECRET_KEY_FILE (padrão data/secret.key): criada no primeiro start; cifra o token guardado no banco, guarde-a junto do backup
 # AUTOPILOT_SIGNING_KEY_FILE (padrão data/signing-key.pem): criada no primeiro start; guarde-a, as máquinas só confiam nela
 pnpm dev:server
-# abra http://127.0.0.1:8787, entre pelo SSO (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
+# abra http://127.0.0.1:8787, entre pelo SSO ou crie a conta de administrador (a primeira pessoa vira administradora), crie um projeto e gere um código de pareamento
 
 # na máquina onde o código vai ficar (não precisa de Claude Code): o comando
 # aparece pronto na tela Máquinas, depois de gerar o código

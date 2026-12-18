@@ -2,7 +2,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { buildServer } from "./app.js";
+import { buildServer, isLoopback, type AuthMode } from "./app.js";
 import { Db, migrate } from "./db/db.js";
 import { oidcFromEnv } from "./oidc.js";
 import { restartProcess, serverRepoDir, stateDir } from "./update/restart.js";
@@ -35,6 +35,30 @@ function secretKey() {
   return key;
 }
 
+/**
+ * How people sign in, chosen when the server starts (AUTOPILOT_AUTH):
+ * "oidc" (default when a provider is configured), "password" (default
+ * without one) or "none" (no sign-in; only with HOST on localhost).
+ */
+function authFromEnv(value: string | undefined, hasOidc: boolean, host: string): AuthMode {
+  const mode = (value?.trim().toLowerCase() || (hasOidc ? "oidc" : "password")) as AuthMode;
+  if (!["oidc", "password", "none"].includes(mode)) {
+    console.error(`AUTOPILOT_AUTH=${value}: use oidc, password or none.`);
+    process.exit(1);
+  }
+  if (mode === "oidc" && !hasOidc) {
+    console.error("AUTOPILOT_AUTH=oidc needs AUTOPILOT_OIDC_ISSUER and AUTOPILOT_OIDC_CLIENT_ID.");
+    process.exit(1);
+  }
+  if (mode === "none" && !isLoopback(host)) {
+    console.error(`AUTOPILOT_AUTH=none works only on localhost (HOST=${host}): without sign-in, anyone who reaches the server administers it.`);
+    process.exit(1);
+  }
+  if (mode === "none") console.warn("Sign-in is off (AUTOPILOT_AUTH=none): anyone on this machine administers the server.");
+  if (mode === "password") console.log("Sign-in with e-mail and password (AUTOPILOT_AUTH=password).");
+  return mode;
+}
+
 export async function start() {
   const port = Number(process.env.PORT ?? 8787);
   const host = process.env.HOST ?? "127.0.0.1";
@@ -48,13 +72,14 @@ export async function start() {
 
   const signup = (process.env.AUTOPILOT_SIGNUP ?? "first-user") as "open" | "first-user" | "closed";
   const oidc = oidcFromEnv(process.env);
-  if (!oidc) console.warn("AUTOPILOT_OIDC_ISSUER/AUTOPILOT_OIDC_CLIENT_ID not set: no one new can get an account (OIDC is the only way in).");
+  const auth = authFromEnv(process.env.AUTOPILOT_AUTH, !!oidc, host);
   const db = Db.connect(appUrl);
   const { app } = await buildServer({
     db,
     publicUrl,
     signup,
     oidc,
+    auth,
     logger: true,
     signingKeyPem: signingKeyPem(),
     secretKey: secretKey(),
