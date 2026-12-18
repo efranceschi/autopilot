@@ -337,8 +337,12 @@ const fmtDate = (d) => d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "sho
 const params = new URLSearchParams(location.search);
 const invite = params.get("invite");
 const loginError = params.get("login_error");
+/** A guest's invitation or new-password link. */
+const passwordToken = params.get("senha");
 
 async function boot() {
+  // A password link opens its own form, even for someone signed in on this browser.
+  if (passwordToken) { $("bootView").hidden = true; return showPasswordLink(); }
   try { state.me = await api("GET", "/api/me"); } catch { state.me = null; }
   $("bootView").hidden = true;
   if (!state.me) return showAuth();
@@ -354,6 +358,7 @@ async function boot() {
   $("adminBadge").hidden = !isAdmin();
   syncThemeMenu(); syncNavToggle();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
+  for (const n of document.querySelectorAll("[data-guest]")) n.hidden = !state.me.user.guest;
   try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
   connectWs();
   bellStart();
@@ -367,10 +372,70 @@ async function showAuth() {
   const b = $("ssoButton");
   if (cfg.oidc) b.textContent = `Entrar com ${cfg.oidc.label}`;
   else { b.disabled = true; b.textContent = "SSO não configurado"; b.title = "Peça ao administrador do servidor para configurar o login OIDC."; }
+  const toggle = $("guestToggle");
+  toggle.onclick = () => {
+    const open = $("guestForm").hidden;
+    $("guestForm").hidden = !open; toggle.setAttribute("aria-expanded", String(open));
+    if (open) $("guestEmail").focus();
+  };
+  $("guestForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const ok = await act($("guestButton"), () => api("POST", "/api/auth/guest/login", { email: $("guestEmail").value.trim(), password: $("guestPassword").value }));
+    if (ok) location.replace("/" + location.hash);
+  };
   if (invite) {
     $("ssoTitle").textContent = "Aceitar convite"; $("ssoLead").textContent = "Entre com a conta do e-mail convidado para participar do projeto.";
     $("ssoInvite").value = invite; $("ssoInvite").disabled = false;
   }
+}
+
+/** The page a guest's link opens: they choose a password and enter with it. */
+async function showPasswordLink() {
+  $("authView").hidden = false; $("appView").hidden = true;
+  $("ssoForm").hidden = true;
+  const token = passwordToken;
+  let link;
+  try { link = await api("GET", `/api/auth/password-link?token=${encodeURIComponent(token)}`); }
+  catch (e) {
+    $("ssoTitle").textContent = "Link inválido";
+    $("ssoLead").textContent = humanError(e)[0];
+    $("ssoForm").hidden = false;
+    history.replaceState(null, "", "/");
+    return;
+  }
+  $("ssoTitle").textContent = link.first ? `Olá, ${link.name}` : "Nova senha";
+  $("ssoLead").textContent = `Você vai entrar com ${link.email} e esta senha.`;
+  $("passwordUser").value = link.email;
+  const form = $("passwordForm");
+  form.hidden = false;
+  $("passwordNew").focus();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if ($("passwordNew").value !== $("passwordAgain").value) { toast("As senhas não são iguais.", "error"); $("passwordAgain").focus(); return; }
+    const ok = await act($("passwordButton"), () => api("POST", "/api/auth/password-link", { token, password: $("passwordNew").value }));
+    if (ok) location.replace("/");
+  };
+}
+
+/** A guest changes their own password (people who use SSO change it at the provider). */
+function passwordDialog() {
+  let d = $("myPasswordDialog");
+  if (!d) { d = h("dialog", { class: "dialog", id: "myPasswordDialog", "aria-labelledby": "myPasswordTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: "Trocar senha", id: "myPasswordTitle" });
+  const cur = h("input", { class: "input", type: "password", autocomplete: "current-password", required: true });
+  const next = h("input", { class: "input", type: "password", autocomplete: "new-password", required: true, minLength: 10, maxLength: 200 });
+  const again = h("input", { class: "input", type: "password", autocomplete: "new-password", required: true });
+  const save = btn("Trocar senha", null, { variant: "primary", type: "submit" });
+  d.replaceChildren(h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    if (next.value !== again.value) { toast("As senhas não são iguais.", "error"); again.focus(); return; }
+    if (await act(save, () => api("PUT", "/api/me/password", { current: cur.value, password: next.value }), "Senha trocada. Outros navegadores saíram da conta.")) d.close();
+  } }, head,
+    h("div", { class: "dialog-body stack" }, h("input", { type: "email", autocomplete: "username", value: state.me.user.email, hidden: true }),
+      field("Senha atual", cur), field("Nova senha", next, "Pelo menos 10 caracteres."), field("Repita a nova senha", again)),
+    h("div", { class: "dialog-actions" }, btn("Cancelar", () => d.close()), save)));
+  d.showModal();
+  cur.focus();
 }
 
 // ── Files: the project's code, read only (the person's folder, a release being built, a task's copy) ──
@@ -703,6 +768,8 @@ function parseRoute() {
   // Each person's own Claude subscription (the old organization and server pages lead here too).
   if (parts[0] === "claude" || parts[0] === "orgs" || (parts[0] === "settings" && parts[1] === "claude")) return { page: "claude" };
   // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
+  // One person, opened from Pessoas.
+  if (isAdmin() && parts[0] === "settings" && parts[1] === "people" && /^[0-9a-f-]{36}$/.test(parts[2] || "")) return { page: "people", settings: true, personId: parts[2] };
   const section = parts[0] === "settings" ? (parts[1] || "people") : parts[0];
   if (isAdmin() && (parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && SETTINGS.some((x) => x.id === section)) return { page: section, settings: true };
   return { page: "dashboard" };
@@ -724,7 +791,7 @@ async function route() {
   if (r.page === "dashboard") return renderDashboard(prev && prev.page === "dashboard");
   if (r.page === "projects") return renderProjects();
   if (r.page === "machines") return renderMachines();
-  if (r.page === "people") return renderPeople();
+  if (r.page === "people") return r.personId ? renderPerson(r.personId) : renderPeople();
   if (r.page === "updates") return renderUpdates();
   if (r.page === "tuning") return renderTuning();
   if (r.page === "execution") return renderExecution();
@@ -1248,6 +1315,13 @@ async function renderMachines() {
 }
 
 // ── People (server administrators) ──
+const personHref = (id) => `#/settings/people/${id}`;
+/** Where a person stands, in one badge: disabled, waiting for their first login, or active. */
+function personAccessBadge(u) {
+  if (u.disabled) return badge("rejected", "Desativado");
+  if (!u.signedIn) return badge("waiting", u.guest ? "Convite pendente" : "Nunca entrou");
+  return badge("done", "Ativo");
+}
 async function renderPeople(again) {
   // Searched and paged on the server: a server can have thousands of accounts.
   const ui = state.peopleUi || (state.peopleUi = { q: "", filter: "", offset: 0 });
@@ -1255,9 +1329,8 @@ async function renderPeople(again) {
   let page;
   const qs = new URLSearchParams({ offset: String(ui.offset), ...(ui.q ? { q: ui.q } : {}), ...(ui.filter ? { filter: ui.filter } : {}) });
   try { page = await api("GET", `/api/users?${qs}`); } catch (e) { fail(e); return setView(errorCard(e, renderPeople)); }
-  if (state.route.page !== "people") return;
+  if (state.route.page !== "people" || state.route.personId) return;
   state.people = page.items;
-  const me = state.me.user.id;
   const set = (patch) => { Object.assign(ui, patch); renderPeople(true); };
   const search = h("input", { class: "input", type: "search", value: ui.q, placeholder: "Nome ou e-mail", "aria-label": "Buscar pessoas" });
   const searchForm = h("form", { role: "search", onsubmit: (e) => { e.preventDefault(); set({ q: search.value.trim(), offset: 0 }); } }, search,
@@ -1265,27 +1338,109 @@ async function renderPeople(again) {
   const filter = h("select", { class: "select", "aria-label": "Mostrar", onchange: () => set({ filter: filter.value, offset: 0 }) },
     ...[["", `Todas (${page.counts.all})`], ["admins", `Administradores (${page.counts.admins})`], ["disabled", `Desativadas (${page.counts.disabled})`]]
       .map(([v, t]) => h("option", { value: v, text: t, selected: ui.filter === v })));
-  const rows = state.people.map((u) => {
-    const admin = h("input", { type: "checkbox", checked: u.isAdmin, disabled: u.id === me });
-    admin.addEventListener("change", async () => {
-      if (!(await act(null, () => api("PATCH", `/api/users/${u.id}`, { isAdmin: admin.checked }), admin.checked ? `${u.name} agora administra o servidor.` : `${u.name} deixou de administrar o servidor.`))) admin.checked = !admin.checked;
-    });
-    const access = u.id === me ? null : btn(u.disabled ? "Reativar" : "Desativar", async () => {
-      if (!u.disabled && !(await confirmDialog({ title: `Desativar ${u.name}?`, text: "A pessoa sai na hora de todas as sessões e não consegue entrar de novo até ser reativada. Os papéis nos projetos ficam guardados.", ok: "Desativar" }))) return;
-      if (await act(access, () => api("PATCH", `/api/users/${u.id}`, { disabled: !u.disabled }), u.disabled ? "Acesso reativado." : "Acesso desativado.")) renderPeople(true);
-    }, { variant: u.disabled ? "secondary" : "danger", size: "sm" });
-    return h("tr", {},
-      td("Nome", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }), h("span", { text: u.name }))),
-      td("E-mail", u.email),
-      td("Administrador", h("label", { class: "check" }, admin, h("span", { class: "visually-hidden", text: `${u.name} administra o servidor` }))),
-      td("Acesso", h("div", { class: "row" }, u.disabled ? badge("rejected", "Desativado") : badge("done", "Ativo"), access)));
-  });
+  const rows = state.people.map((u) => h("tr", {},
+    td("Nome", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }),
+      h("a", { href: personHref(u.id), text: u.name }),
+      u.isAdmin ? h("span", { class: "badge badge-muted", text: "Administrador" }) : null,
+      u.guest ? h("span", { class: "badge badge-muted", text: "Convidado" }) : null)),
+    td("E-mail", u.email),
+    td("Subscrição", u.subscription ? badge("done", "Configurada") : badge("rejected", "Sem token")),
+    td("Acesso", personAccessBadge(u)),
+    td("", iconLink(personHref(u.id), "edit", `Editar ${u.name}`), "num")));
+  const add = btn("", () => inviteDialog(), { variant: "primary", ic: "plus", title: "Convidar pessoa", ariaLabel: "Convidar pessoa" });
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
-    h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam projetos, pareiam agentes e veem a auditoria. Quem acessa cada projeto é decidido por quem o criou. Cada pessoa usa a própria subscrição Claude." }))),
+    h("p", { class: "muted small", text: "Quem entra pelo login único (SSO) ganha a conta no primeiro acesso. Convidados entram com e-mail e senha." })), add),
     h("div", { class: "toolbar" }, searchForm, filter),
-    card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Administrador", "Acesso"], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
+    card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Subscrição", "Acesso", ""], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
       pager({ offset: page.offset, limit: page.limit, total: page.total, label: "pessoas", onpage: (o) => set({ offset: o }) })));
   if (again && ui.q && document.activeElement === document.body) search.focus();
+}
+
+/** The link a guest opens to choose a password: shown once, to copy and send. */
+function passwordLinkBox(r, text) {
+  return h("div", { class: "stack-sm" }, h("p", { class: "small", text }),
+    h("div", { style: "display:flex;gap:var(--space-2, 8px);align-items:center" }, h("input", { class: "input mono", style: "flex:1;min-width:0", readOnly: true, value: r.link, "aria-label": "Link", onfocus: (e) => e.target.select() }), copyButton(r.link)),
+    h("p", { class: "xs muted", text: `Vale uma vez, até ${fmtDate(r.expiresAt)}.` }));
+}
+
+/** Invites a guest: name, e-mail and whether they administer the server; answers with their link. */
+function inviteDialog() {
+  let d = $("inviteDialog");
+  if (!d) { d = h("dialog", { class: "dialog", id: "inviteDialog", "aria-labelledby": "inviteTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: "Convidar pessoa", id: "inviteTitle" });
+  const name = h("input", { class: "input", required: true, maxLength: 120, autocomplete: "off" });
+  const email = h("input", { class: "input", type: "email", required: true, maxLength: 254, autocomplete: "off" });
+  const admin = h("input", { type: "checkbox" });
+  const send = btn("Gerar convite", null, { variant: "primary", type: "submit", ic: "mail" });
+  const body = h("div", { class: "dialog-body stack" }, field("Nome", name), field("E-mail", email),
+    h("label", { class: "check" }, admin, h("span", { text: "Administra o servidor" })));
+  const actions = h("div", { class: "dialog-actions" }, btn("Cancelar", () => d.close()), send);
+  let made = null;
+  d.replaceChildren(h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    await act(send, async () => { made = await api("POST", "/api/users/guests", { name: name.value.trim(), email: email.value.trim(), isAdmin: admin.checked }); });
+    if (!made) return;
+    body.replaceChildren(passwordLinkBox(made, `Envie este link para ${name.value.trim()}. Ao abrir, a pessoa cria a senha e entra.`));
+    actions.replaceChildren(btn("Concluir", () => d.close(), { variant: "primary" }));
+  } }, head, body, actions));
+  d.addEventListener("close", () => { if (made && state.route.page === "people" && !state.route.personId) renderPeople(true); }, { once: true });
+  d.showModal();
+  name.focus();
+}
+
+/** One person: their details, access, password link (guests), Claude subscription and removal. */
+async function renderPerson(id, lastTest) {
+  const back = iconLink("#/settings/people", "chevron-left", "Voltar para Pessoas");
+  if (!lastTest) setView(h("div", { class: "page-head" }, h("div", { class: "row" }, back, h("h1", { text: "Pessoa" }))), card({}, skeleton(4)));
+  let u, sub;
+  const rerender = (t) => renderPerson(id, t || true);
+  try {
+    u = await api("GET", `/api/users/${id}`);
+    sub = await claudeCredentialCards(lastTest === true ? null : lastTest, rerender, { base: `/api/users/${id}/claude-credential`, who: u.name });
+  } catch (e) { fail(e); return setView(errorCard(e, () => renderPerson(id))); }
+  if (state.route.personId !== id) return;
+  const me = u.id === state.me.user.id;
+
+  // Details
+  const name = h("input", { class: "input", required: true, maxLength: 120, value: u.name });
+  const email = h("input", { class: "input", type: "email", required: true, maxLength: 254, value: u.email });
+  const save = btn("Salvar", null, { variant: "primary", type: "submit", ic: "check" });
+  const details = h("form", { class: "card stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (await act(save, () => api("PATCH", `/api/users/${id}`, { name: name.value.trim(), email: email.value.trim() }), "Dados salvos.")) rerender();
+  } }, cardHead("Dados"), field("Nome", name), field("E-mail", email), h("div", {}, save));
+
+  // Access
+  const admin = h("input", { type: "checkbox", checked: u.isAdmin, disabled: me });
+  admin.addEventListener("change", async () => {
+    if (!(await act(null, () => api("PATCH", `/api/users/${id}`, { isAdmin: admin.checked }), admin.checked ? `${u.name} agora administra o servidor.` : `${u.name} deixou de administrar o servidor.`))) admin.checked = !admin.checked;
+  });
+  const access = me ? null : btn(u.disabled ? "Reativar" : "Desativar", async () => {
+    if (!u.disabled && !(await confirmDialog({ title: `Desativar ${u.name}?`, text: "A pessoa sai na hora de todas as sessões e não consegue entrar de novo até ser reativada. Os papéis nos projetos ficam guardados.", ok: "Desativar" }))) return;
+    if (await act(access, () => api("PATCH", `/api/users/${id}`, { disabled: !u.disabled }), u.disabled ? "Acesso reativado." : "Acesso desativado.")) rerender();
+  }, { variant: u.disabled ? "secondary" : "danger", size: "sm" });
+  const linkOut = h("div", { "aria-live": "polite" });
+  const linkBtn = u.guest ? btn(u.signedIn ? "Gerar link de nova senha" : "Gerar novo convite", async () => {
+    let r;
+    if (await act(linkBtn, async () => { r = await api("POST", `/api/users/${id}/password-link`); }))
+      linkOut.replaceChildren(passwordLinkBox(r, u.signedIn ? "Envie este link. A senha atual vale até a pessoa criar a nova." : "Envie este link. O anterior deixou de valer."));
+  }, { size: "sm", ic: "key" }) : null;
+  const accessCard = card({}, cardHead("Acesso", access),
+    h("dl", { class: "kv" },
+      h("dt", { text: "Situação" }), h("dd", {}, personAccessBadge(u)),
+      h("dt", { text: "Entra com" }), h("dd", { text: u.guest ? "E-mail e senha (convidado)" : "Login único (SSO)" }),
+      h("dt", { text: "Projetos" }), h("dd", { class: "num", text: String(u.projects) })),
+    h("label", { class: "check" }, admin, h("span", { text: "Administra o servidor" })),
+    linkBtn ? h("div", { class: "stack-sm" }, h("div", {}, linkBtn), linkOut) : null);
+
+  // Removal
+  const remove = me ? null : btn("Remover", async () => {
+    if (!(await confirmDialog({ title: `Remover ${u.name}?`, text: "A conta e a subscrição Claude dela são apagadas. Quem já participou de projetos não pode ser removido: desative o acesso.", ok: "Remover" }))) return;
+    if (await act(remove, () => api("DELETE", `/api/users/${id}`), "Pessoa removida.")) location.hash = "#/settings/people";
+  }, { variant: "danger", size: "sm", ic: "trash" });
+
+  setView(h("div", { class: "page-head" }, h("div", { class: "row" }, back, h("h1", { text: u.name }))),
+    details, accessCard, ...sub, remove ? card({}, cardHead("Remover pessoa", remove)) : null);
 }
 
 // ── Updates (server administrators) ──
@@ -1571,8 +1726,9 @@ function credentialBanner() {
 }
 
 /** This person's Claude subscription token: its state, a test, and the form to set it. */
-async function claudeCredentialCards(lastTest, rerender) {
-  const base = "/api/me/claude-credential";
+async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claude-credential", who = null } = {}) {
+  // who: the person's name when an administrator manages someone else's subscription.
+  const fails = who ? `O que ${who} iniciar nos projetos` : "O que você iniciar nos projetos";
   const c = await api("GET", base);
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
   const showTest = (t) => {
@@ -1581,13 +1737,13 @@ async function claudeCredentialCards(lastTest, rerender) {
       h("span", { class: "small", text: t.message }), t.detail ? disclosure("Detalhes", [codeBlock(t.detail, { copy: true, log: true })]) : null));
   };
   const testBtn = btn("Testar", () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
-    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: "Roda o Claude Code uma vez com o seu token (usa alguns tokens da assinatura)" });
+    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: `Roda o Claude Code uma vez com ${who ? "este" : "o seu"} token (usa alguns tokens da assinatura)` });
   const removeBtn = c.configured ? btn("Remover", async () => {
-    if (!(await confirmDialog({ title: "Remover o token?", text: "O que você iniciar nos projetos passa a falhar até um novo token ser salvo.", ok: "Remover token" }))) return;
+    if (!(await confirmDialog({ title: "Remover o token?", text: `${fails} passa a falhar até um novo token ser salvo.`, ok: "Remover token" }))) return;
     if (await act(removeBtn, () => api("DELETE", base), "Token removido.")) rerender();
   }, { variant: "danger", size: "sm" }) : null;
-  const current = card({}, cardHead("Sua subscrição", testBtn, removeBtn),
-    !c.configured ? alertBox("danger", "alert", "Nenhum token configurado", h("span", { class: "small", text: "O que você iniciar nos projetos falha até o token ser salvo." }))
+  const current = card({}, cardHead(who ? "Subscrição Claude" : "Sua subscrição", testBtn, removeBtn),
+    !c.configured ? alertBox("danger", "alert", "Nenhum token configurado", h("span", { class: "small", text: `${fails} falha até o token ser salvo.` }))
       : h("dl", { class: "kv" },
         h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint }),
         c.updatedAt ? [h("dt", { text: "Alterado" }), h("dd", { text: fmtDate(c.updatedAt) })] : null),
@@ -4821,6 +4977,7 @@ $("userMenu").addEventListener("keydown", (e) => {
 $("userMenu").addEventListener("click", (e) => { if (e.target.closest('a[role="menuitem"]')) closeUserMenu(false); });
 document.addEventListener("click", (e) => { if (!e.target.closest(".user-menu")) closeUserMenu(false); });
 $("ssoForm").addEventListener("submit", () => { $("ssoButton").setAttribute("aria-busy", "true"); });
+$("passwordBtn").addEventListener("click", () => { closeUserMenu(false); passwordDialog(); });
 
 if (loginError) {
   $("loginErrorText").textContent = loginError; $("loginError").hidden = false;

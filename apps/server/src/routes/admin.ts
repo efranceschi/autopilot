@@ -2,23 +2,28 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { PairRequest } from "@auto-pilot/protocol";
 import { requireAdmin, type AppContext } from "../app.js";
+import { PASSWORD_LINK_DAYS, hashToken, newToken } from "../auth.js";
 import { installCommands } from "./agent-install.js";
 import { audit } from "../steps-repo.js";
 import { MachineError } from "../runner/machine.js";
 import type { FastifyReply } from "fastify";
 import { likeAny } from "./search.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
+import { BAD_TOKEN, Token } from "./claude-subscription.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const Uuid = z.string().uuid();
 /** Accounts per page on the people page. */
 const USERS_PAGE = 50;
+const Name = z.string().trim().min(1).max(120);
+const Email = z.string().trim().max(254).email();
+const PersonPatch = z.object({ name: Name.optional(), email: Email.optional(), isAdmin: z.boolean().optional(), disabled: z.boolean().optional() });
 
 /**
  * Server administration: people, machines and the audit log. Only server
  * administrators reach these routes; projects have their own (routes/projects.ts).
  */
-export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, serverSettings, tlsIdentity }: AppContext) {
+export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, serverSettings, tlsIdentity, credentials }: AppContext) {
   // ---- execution ----
   /** How many tasks run at once on the whole server; each one is a Claude Code run. */
   app.get("/api/admin/execution", async (req, reply) => {
@@ -53,7 +58,9 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     const args = [likeAny(text)];
     const items = (
       await db.pool.query(
-        `SELECT id, email, name, is_admin AS "isAdmin", disabled_at IS NOT NULL AS disabled, created_at
+        `SELECT id, email, name, is_admin AS "isAdmin", disabled_at IS NOT NULL AS disabled, guest, created_at,
+                oidc_subject IS NOT NULL OR password_hash IS NOT NULL AS "signedIn",
+                EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.user_id = users.id) AS subscription
            FROM users WHERE ${where} ORDER BY name, email LIMIT ${USERS_PAGE} OFFSET $2`,
         [...args, offset],
       )
@@ -69,35 +76,191 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     return { items, total, offset, limit: USERS_PAGE, counts };
   });
 
+  /** One person: their account, whether they have a Claude subscription, and how many projects they reach. */
+  app.get<{ Params: { userId: string } }>("/api/users/:userId", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const u = await db.one(
+      `SELECT id, email, name, is_admin AS "isAdmin", disabled_at IS NOT NULL AS disabled, created_at AS "createdAt", guest,
+              oidc_subject IS NOT NULL OR password_hash IS NOT NULL AS "signedIn",
+              (SELECT expires_at FROM password_links l WHERE l.user_id = users.id AND l.used_at IS NULL AND l.expires_at > now()) AS "linkExpiresAt",
+              (SELECT count(*)::int FROM user_projects(users.id)) AS projects
+         FROM users WHERE id = $1`,
+      [req.params.userId],
+    );
+    if (!u) return reply.code(404).send({ error: "pessoa não encontrada" });
+    return { ...u, subscription: await credentials.status(req.params.userId) };
+  });
+
+  // ---- guests ----
+  /**
+   * A guest does not sign in through OIDC: the administrator shares a one-time
+   * link where the person chooses a password (routes/auth.ts). A new link is
+   * how a guest gets a new password; the old one keeps working until it is used.
+   */
+  async function passwordLink(c: { query: (sql: string, args: unknown[]) => Promise<{ rows: any[] }> }, userId: string, by: string) {
+    const token = newToken();
+    await c.query("DELETE FROM password_links WHERE user_id = $1 AND used_at IS NULL", [userId]);
+    const row = (
+      await c.query(
+        `INSERT INTO password_links(user_id, token_hash, created_by, expires_at) VALUES ($1, $2, $3, now() + interval '${PASSWORD_LINK_DAYS} days') RETURNING expires_at AS "expiresAt"`,
+        [userId, hashToken(token), by],
+      )
+    ).rows[0];
+    return { link: `${opts.publicUrl}/?senha=${token}`, expiresAt: row.expiresAt as Date };
+  }
+
+  app.post("/api/users/guests", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const body = z.object({ name: Name, email: Email, isAdmin: z.boolean().default(false) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "informe nome e um e-mail válido" });
+    try {
+      const r = await db.tx(null, async (c) => {
+        const id = (
+          await c.query<{ id: string }>("INSERT INTO users(email, name, is_admin, guest) VALUES ($1, $2, $3, true) RETURNING id", [
+            body.data.email,
+            body.data.name,
+            body.data.isAdmin,
+          ])
+        ).rows[0]!.id;
+        await audit(c, null, "guest.invited", { userId: req.user.id, target: body.data.email, detail: { admin: body.data.isAdmin } });
+        return { id, ...(await passwordLink(c, id, req.user.id)) };
+      });
+      return reply.code(201).send(r);
+    } catch (e) {
+      if ((e as { code?: string }).code === "23505") return reply.code(409).send({ error: "este e-mail já está cadastrado" });
+      throw e;
+    }
+  });
+
+  app.post<{ Params: { userId: string } }>("/api/users/:userId/password-link", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const r = await db.tx(null, async (c) => {
+      const u = (await c.query<{ guest: boolean; email: string }>("SELECT guest, email FROM users WHERE id = $1", [req.params.userId])).rows[0];
+      if (!u) return "not_found" as const;
+      if (!u.guest) return "oidc" as const;
+      await audit(c, null, "guest.password_link", { userId: req.user.id, target: u.email });
+      return passwordLink(c, req.params.userId, req.user.id);
+    });
+    if (r === "not_found") return reply.code(404).send({ error: "pessoa não encontrada" });
+    if (r === "oidc") return reply.code(409).send({ error: "esta pessoa entra pelo login único; a senha é trocada no provedor" });
+    return r;
+  });
+
   app.patch<{ Params: { userId: string } }>("/api/users/:userId", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    const body = z.object({ isAdmin: z.boolean().optional(), disabled: z.boolean().optional() }).safeParse(req.body);
+    const body = PersonPatch.safeParse(req.body);
     if (!body.success || !Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
     const target = req.params.userId;
     if (target === req.user.id && (body.data.isAdmin === false || body.data.disabled === true)) {
       return reply.code(409).send({ error: "peça a outro administrador para mudar o seu acesso" });
     }
-    const result = await db.tx(null, async (c) => {
-      // Serializes concurrent changes, so the server never ends up without an administrator.
-      await c.query("SELECT pg_advisory_xact_lock(4243)");
-      const cur = (await c.query("SELECT is_admin FROM users WHERE id = $1", [target])).rows[0];
-      if (!cur) return "not_found";
-      const losesAdmin = cur.is_admin && (body.data.isAdmin === false || body.data.disabled === true);
-      if (losesAdmin) {
-        const n = (await c.query("SELECT count(*)::int AS n FROM users WHERE is_admin AND disabled_at IS NULL")).rows[0].n;
-        if (n <= 1) return "last_admin";
-      }
-      if (body.data.isAdmin !== undefined) await c.query("UPDATE users SET is_admin = $2 WHERE id = $1", [target, body.data.isAdmin]);
-      if (body.data.disabled !== undefined) {
-        await c.query("UPDATE users SET disabled_at = CASE WHEN $2 THEN coalesce(disabled_at, now()) END WHERE id = $1", [target, body.data.disabled]);
-        if (body.data.disabled) await c.query("DELETE FROM sessions WHERE user_id = $1", [target]);
-      }
-      await audit(c, null, "user.changed", { userId: req.user.id, target, detail: body.data });
-      return "ok";
-    });
+    const result = await db
+      .tx(null, async (c) => {
+        // Serializes concurrent changes, so the server never ends up without an administrator.
+        await c.query("SELECT pg_advisory_xact_lock(4243)");
+        const cur = (await c.query("SELECT is_admin FROM users WHERE id = $1", [target])).rows[0];
+        if (!cur) return "not_found";
+        const losesAdmin = cur.is_admin && (body.data.isAdmin === false || body.data.disabled === true);
+        if (losesAdmin) {
+          const n = (await c.query("SELECT count(*)::int AS n FROM users WHERE is_admin AND disabled_at IS NULL")).rows[0].n;
+          if (n <= 1) return "last_admin";
+        }
+        if (body.data.name !== undefined) await c.query("UPDATE users SET name = $2 WHERE id = $1", [target, body.data.name]);
+        if (body.data.email !== undefined) await c.query("UPDATE users SET email = $2 WHERE id = $1", [target, body.data.email]);
+        if (body.data.isAdmin !== undefined) await c.query("UPDATE users SET is_admin = $2 WHERE id = $1", [target, body.data.isAdmin]);
+        if (body.data.disabled !== undefined) {
+          await c.query("UPDATE users SET disabled_at = CASE WHEN $2 THEN coalesce(disabled_at, now()) END WHERE id = $1", [target, body.data.disabled]);
+          if (body.data.disabled) await c.query("DELETE FROM sessions WHERE user_id = $1", [target]);
+        }
+        await audit(c, null, "user.changed", { userId: req.user.id, target, detail: body.data });
+        return "ok";
+      })
+      .catch((e) => {
+        if (e?.code === "23505") return "email_taken";
+        throw e;
+      });
     if (result === "not_found") return reply.code(404).send({ error: "pessoa não encontrada" });
     if (result === "last_admin") return reply.code(409).send({ error: "o servidor precisa de pelo menos um administrador" });
+    if (result === "email_taken") return reply.code(409).send({ error: "este e-mail já está cadastrado" });
     return { ok: true };
+  });
+
+  /**
+   * Removes an account for good. One that left a trace in a project (created
+   * it, asked for work, decided something) keeps it: deactivate it instead.
+   */
+  app.delete<{ Params: { userId: string } }>("/api/users/:userId", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    if (!Uuid.safeParse(req.params.userId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const target = req.params.userId;
+    if (target === req.user.id) return reply.code(409).send({ error: "peça a outro administrador para remover a sua conta" });
+    const result = await db
+      .tx(null, async (c) => {
+        await c.query("SELECT pg_advisory_xact_lock(4243)");
+        const cur = (await c.query<{ email: string; is_admin: boolean }>("SELECT email, is_admin FROM users WHERE id = $1", [target])).rows[0];
+        if (!cur) return "not_found";
+        if (cur.is_admin) {
+          const n = (await c.query("SELECT count(*)::int AS n FROM users WHERE is_admin AND disabled_at IS NULL AND id <> $1", [target])).rows[0].n;
+          if (n < 1) return "last_admin";
+        }
+        // Acted in a project: its history keeps naming them.
+        if ((await c.query("SELECT 1 FROM audit_log WHERE actor_user_id = $1 AND project_id IS NOT NULL LIMIT 1", [target])).rowCount) return "has_history";
+        await c.query("DELETE FROM users WHERE id = $1", [target]);
+        await audit(c, null, "user.deleted", { userId: req.user.id, target: cur.email });
+        return "ok";
+      })
+      .catch((e) => {
+        if (e?.code === "23503") return "has_history";
+        throw e;
+      });
+    if (result === "not_found") return reply.code(404).send({ error: "pessoa não encontrada" });
+    if (result === "last_admin") return reply.code(409).send({ error: "o servidor precisa de pelo menos um administrador" });
+    if (result === "has_history") return reply.code(409).send({ error: "esta pessoa tem histórico nos projetos: desative o acesso em vez de remover" });
+    return { ok: true };
+  });
+
+  // ---- a person's Claude subscription (set, test or remove it for them; the token is never shown) ----
+  const C = "/api/users/:userId/claude-credential";
+  /** The person, when the address names one that exists; answers 400/404 otherwise. */
+  async function person(req: { params: { userId: string } }, reply: FastifyReply) {
+    if (!Uuid.safeParse(req.params.userId).success) return void reply.code(400).send({ error: "dados inválidos" });
+    const u = await db.one<{ id: string }>("SELECT id FROM users WHERE id = $1", [req.params.userId]);
+    if (!u) return void reply.code(404).send({ error: "pessoa não encontrada" });
+    return u.id;
+  }
+
+  app.get<{ Params: { userId: string } }>(C, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (id) return credentials.status(id);
+  });
+
+  app.put<{ Params: { userId: string } }>(`${C}/token`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (!id) return;
+    const body = Token.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: BAD_TOKEN });
+    await credentials.saveToken(id, body.data.token, req.user.id);
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.set", { userId: req.user.id, target: id, detail: { kind: "oauth_token" } }));
+    return credentials.status(id);
+  });
+
+  app.delete<{ Params: { userId: string } }>(C, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (!id) return;
+    await credentials.clear(id);
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.removed", { userId: req.user.id, target: id }));
+    return credentials.status(id);
+  });
+
+  app.post<{ Params: { userId: string } }>(`${C}/test`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (id) return credentials.test(id);
   });
 
   // ---- machines ----

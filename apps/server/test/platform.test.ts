@@ -43,7 +43,7 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const c = srv.client();
       const { userId } = await c.signup("ana@example.com");
       const me = await c.get("/api/me");
-      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true }, cutoffs: expect.any(Object) });
+      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, cutoffs: expect.any(Object) });
       // Besides the account, only the cut-offs in force (they name the quality levels on the new-project form).
       expect(Object.keys(me.body)).toEqual(["user", "cutoffs"]);
       await c.post("/api/auth/logout");

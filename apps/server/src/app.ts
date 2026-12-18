@@ -102,6 +102,8 @@ export interface SessionUser {
   email: string;
   name: string;
   isAdmin: boolean;
+  /** Invited by an administrator; enters with e-mail and password, not OIDC. */
+  guest: boolean;
 }
 
 declare module "fastify" {
@@ -256,7 +258,7 @@ export async function buildServer(opts: ServerOptions) {
     const token = req.cookies[SESSION_COOKIE];
     if (token) {
       const u = await db.one<SessionUser>(
-        `SELECT u.id, u.email, u.name, u.is_admin AS "isAdmin" FROM sessions s JOIN users u ON u.id = s.user_id
+        `SELECT u.id, u.email, u.name, u.is_admin AS "isAdmin", u.guest FROM sessions s JOIN users u ON u.id = s.user_id
           WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`,
         [hashToken(token)],
       );
