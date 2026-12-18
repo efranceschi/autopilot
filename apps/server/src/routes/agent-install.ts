@@ -129,7 +129,7 @@ export class AgentBinaries {
             );
           throw new Error(
             `não há binário do agente para ${os}/${arch} na versão ${version}: ${(e as Error).message}, e o download da versão publicada falhou (${(d as Error).message}). ` +
-              "Instale o Go 1.24+ no servidor, ou gere os binários com 'pnpm build:agent' e aponte AUTOPILOT_AGENT_DIST para a pasta.",
+              "Instale o Go 1.27+ no servidor, ou gere os binários com 'pnpm build:agent' e aponte AUTOPILOT_AGENT_DIST para a pasta.",
           );
         }
       }
