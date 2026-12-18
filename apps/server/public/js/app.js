@@ -1459,7 +1459,8 @@ function commitList(commits, more) {
 let updatePoll = null;
 // ── Administração › Modelos e notas ──
 // Models per kind of work, when work escalates and the review cut-offs, for the whole server (server: tuning.ts).
-const MODEL_NAMES = { "": "Padrão do Claude Code", "claude-fable-5-2": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5" };
+// Levels, not names: each person's model provider says which model is each level.
+const MODEL_NAMES = { "": "Padrão do Claude Code", strong: "Forte", medium: "Médio", fast: "Rápido" };
 const QUALITY_LEVELS = [["prototype", "Protótipo"], ["standard", "Padrão"], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", "Segurança"], ["spec", "Especificação"], ["tests", "Testes"], ["testability", "Testabilidade"], ["a11y", "Acessibilidade"], ["default", "Demais dimensões"]];
 async function renderTuning() {

@@ -1,6 +1,6 @@
 /**
  * Global tuning that a server administrator may change on the Administração
- * page: which Claude model each kind of work uses, when work escalates (a
+ * page: which model level each kind of work uses, when work escalates (a
  * stronger model for corrections, how many rounds before a person decides)
  * and the review cut-offs. Kept in one row of server_settings and in memory,
  * so the engine and the runner read it without a query. The defaults are the
@@ -9,10 +9,16 @@
 import { z } from "zod";
 import type { StepEnvelope } from "@auto-pilot/protocol";
 import type { Db } from "./db/db.js";
+import { tierOf } from "./model-provider.js";
 
-/** Models offered on the page; "" is the model Claude Code picks by itself. */
-export const MODELS = ["", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] as const;
-const Model = z.string().trim().max(64).regex(/^[a-z0-9][a-z0-9.\-]*(\[1m\])?$|^$/, "modelo inválido");
+/**
+ * Levels offered on the page; "" is the model Claude Code picks by itself.
+ * Each person's model provider names its model for each level
+ * (model-provider.ts), so the same choice works on a subscription and on a
+ * gateway whose names differ.
+ */
+export const MODELS = ["", "strong", "medium", "fast"] as const;
+const Model = z.enum(MODELS);
 const Score = z.number().int().min(0).max(100);
 const Rounds = z.number().int().min(1).max(10);
 const Cut = z.object({ gate: Score, review: Score }).strict();
@@ -30,7 +36,7 @@ export const Tuning = z
 export type Tuning = z.infer<typeof Tuning>;
 
 export const DEFAULT_TUNING: Tuning = Object.freeze({
-  models: { docs: "", build: "", review: "", summary: "claude-haiku-5-5", auditDeep: "claude-opus-5-5", auditLight: "claude-haiku-5-5" },
+  models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" },
   escalation: { model: "", reviewRounds: 3, conflictRounds: 3 },
   cutoffs: { prototype: { gate: 70, review: 70 }, standard: { gate: 85, review: 80 }, premium: { gate: 92, review: 88 } },
   minimums: { default: 70, security: 90, spec: 85, tests: 80, testability: 80, a11y: 80 },
@@ -48,6 +54,9 @@ function merge(saved: unknown): Tuning {
   const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, any>;
   const out: any = {};
   for (const k of Object.keys(DEFAULT_TUNING) as (keyof Tuning)[]) out[k] = { ...DEFAULT_TUNING[k], ...(s[k] ?? {}) };
+  // Saved before the levels: an Anthropic model name becomes its level.
+  for (const group of [out.models, out.escalation])
+    for (const [k, v] of Object.entries(group)) if (typeof v === "string" && !(MODELS as readonly string[]).includes(v)) group[k] = tierOf(v) ?? "";
   const r = Tuning.safeParse(out);
   return r.success ? r.data : structuredClone(DEFAULT_TUNING);
 }

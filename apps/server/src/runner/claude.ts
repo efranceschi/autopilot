@@ -11,7 +11,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
-import { KINDS, MissingCredentialError, REJECTED_CREDENTIAL } from "../model-provider.js";
+import { KINDS, MissingCredentialError, modelFor, REJECTED_CREDENTIAL } from "../model-provider.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -153,7 +153,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const credential = found;
   if (credential) ctx.emit("status", `Model provider: ${KINDS[credential.kind ?? "subscription"].label} of whoever asked for this step`);
   const picked = o.model ?? ctx.claudeModel?.();
-  const model = credential?.model ? credential.model(picked) : picked;
+  const model = credential?.model ? credential.model(picked) : modelFor("subscription", KINDS.subscription.models, picked);
   if (model) ctx.emit("log", `modelo escolhido na administração: ${picked === model ? model : `${picked} → ${model}`}`);
   /** Only the Claude subscription has a plan whose limit the run waits for; a gateway's refusals fail the step. */
   const hasPlan = (credential?.kind ?? "subscription") === "subscription";
