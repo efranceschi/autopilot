@@ -1195,6 +1195,7 @@ window.I18N_EN = {
   "Remover regra": "Remove rule",
   "Remover a regra {0}": "Remove the rule {0}",
   "A branch padrão": "The default branch",
+  "A branch padrão ({0})": "The default branch ({0})",
   "Publicar as releases por pull request no GitHub (precisa do gh no agente)": "Publish releases by pull request on GitHub (requires gh on the agent)",
   "echo (teste de conexão)": "echo (connection test)",
   "Enviar passo": "Send step",

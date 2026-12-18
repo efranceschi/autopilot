@@ -19,7 +19,7 @@ import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
 import { checkoutChanges, detectBase, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
-import { baseConflict, DirtyCheckoutError, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
+import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
@@ -253,7 +253,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       const base = await db.tx(projectId, async (c) =>
         (await c.query<{ base: string | null }>("SELECT settings->>'baseBranch' AS base FROM projects WHERE id = $1", [projectId])).rows[0]?.base,
       );
-      await withLock(r, r.cwd, () => ensureRepo(r, r.cwd, base ?? undefined));
+      await withLock(r, r.cwd, () => ensureRepo(r, r.cwd, base || undefined));
       return null;
     } catch (e) {
       return e instanceof GitError ? e.message : null;
@@ -344,7 +344,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
         github: z.object({ enabled: z.boolean() }).optional(),
         // "Permitir sempre" rules; the page sends the list without the ones removed.
         allowRules: z.array(AllowRule).max(100).optional(),
-        baseBranch: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-")).optional(),
+        // Empty: the repository's default branch.
+        baseBranch: z.union([z.literal(""), z.string().trim().regex(/^[A-Za-z0-9._/-]{1,120}$/).refine((b) => !b.includes("..") && !b.startsWith("-"))]).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
@@ -541,7 +542,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       let range: string;
       if (rel.main_commit) range = `${rel.main_commit}^1..${rel.main_commit}`;
       else {
-        const base = await resolveBase(remote, remote.cwd, rel.base ?? undefined);
+        const base = await resolveBase(remote, remote.cwd, rel.base || undefined);
         range = `${base}...release/R${rel.seq}`;
       }
       return { diff: await diff(remote, remote.cwd, range, MAX_DIFF) };
@@ -710,6 +711,14 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     } catch (e) {
       return repoFailed(reply, e);
     }
+  });
+
+  /** The branches that can be picked as the base, and the one used when none is picked. */
+  app.get<Params>(`${P}/repo/branches`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const ctx = await repoContext(req.params.projectId, reply, 30_000);
+    if (!ctx) return;
+    return listBranches(ctx.remote, ctx.remote.cwd);
   });
 
   /** Brings the remote's commits into the base, by fast-forward only. */

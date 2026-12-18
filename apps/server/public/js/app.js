@@ -5072,11 +5072,29 @@ function settingsPermissions(l) {
     }, { variant: "ghost", size: "sm", ic: "trash", title: _t("Remover regra"), ariaLabel: _t("Remover a regra {0}", r.text) })));
   return card({ class: "stack" }, h("ul", { class: "plain-list stack-sm" }, ...ruleRows));
 }
+/**
+ * The base branch, picked from the repository's branches (read from the
+ * machine). Empty value: the repository's default branch. When the machine
+ * can't be reached, a text box takes the name instead.
+ */
+function baseBranchPicker(pid, saved, save) {
+  const opt = (value, text) => { const o = h("option", { value, selected: value === saved }); o.textContent = text; return o; };
+  const sel = onChange(h("select", { class: "select mono" }, opt("", _t("A branch padrão")), saved ? opt(saved, saved) : null), save);
+  api("GET", `/api/projects/${pid}/repo/branches`).then(({ branches, detected }) => {
+    const names = branches.includes(saved) || !saved ? branches : [saved, ...branches];
+    sel.replaceChildren(opt("", detected ? _t("A branch padrão ({0})", detected) : _t("A branch padrão")), ...names.map((b) => opt(b, b)));
+  }).catch(() => {
+    const input = onChange(h("input", { class: "input mono", placeholder: _t("A branch padrão"), value: saved }), (v) => save(v.trim()));
+    input.id = sel.id;
+    sel.replaceWith(input);
+  });
+  return sel;
+}
 /** The machine and folder, and the repository. */
 function settingsGeneral(l) {
   const pid = state.project.id, st = l.project.settings || {}, patch = settingsPatch;
   const out = [agentCard(pid)];
-  const baseIn = onChange(h("input", { class: "input mono", placeholder: _t("A branch padrão"), value: st.baseBranch || "" }), (v) => { if (v.trim()) patch({ baseBranch: v.trim() }, refreshLifecycle); });
+  const baseIn = baseBranchPicker(pid, st.baseBranch || "", (v) => patch({ baseBranch: v }, refreshLifecycle));
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
     h("div", { class: "form-grid" }, field(_t("Branch base"), baseIn)),
