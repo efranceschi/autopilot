@@ -30,7 +30,7 @@ const TONE = {
 };
 
 // ── State ──
-const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, orgs: [], projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -325,7 +325,7 @@ async function api(method, path, body) {
 }
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
 const myRoles = () => (state.project && state.project.myRoles) || [];
-/** What the server says this person may do in the open project (roles, organization administrator, on-call switch). */
+/** What the server says this person may do in the open project (roles, owner, on-call switch). */
 const can = (action) => isAdmin() || ((state.project && state.project.myActions) || []).includes(action);
 const canManage = () => can("manage_project");
 const canRunSteps = () => can("run_steps");
@@ -355,7 +355,6 @@ async function boot() {
   syncThemeMenu(); syncNavToggle();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
   try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
-  await refreshOrgs();
   connectWs();
   bellStart();
   planStart();
@@ -701,9 +700,8 @@ function parseRoute() {
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
   if (parts[0] === "projects") return { page: "projects" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines", settings: true };
-  if (parts[0] === "orgs") return parts[1] ? { page: "org", id: parts[1] } : { page: "orgs" };
-  // The Claude credential moved to each organization.
-  if (parts[0] === "claude" || (parts[0] === "settings" && parts[1] === "claude")) return { page: "orgs" };
+  // Each person's own Claude subscription (the old organization and server pages lead here too).
+  if (parts[0] === "claude" || parts[0] === "orgs" || (parts[0] === "settings" && parts[1] === "claude")) return { page: "claude" };
   // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
   const section = parts[0] === "settings" ? (parts[1] || "people") : parts[0];
   if (isAdmin() && (parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && SETTINGS.some((x) => x.id === section)) return { page: section, settings: true };
@@ -717,7 +715,7 @@ async function route() {
   // A dialog belongs to the page it opened on.
   for (const d of document.querySelectorAll("dialog[open]")) if (d.id !== "confirmDialog") d.close();
   for (const a of document.querySelectorAll("[data-nav]")) {
-    const on = a.dataset.nav === (r.page === "project" ? "projects" : r.page === "org" ? "orgs" : r.settings ? "settings" : r.page);
+    const on = a.dataset.nav === (r.page === "project" ? "projects" : r.settings ? "settings" : r.page);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   closeMenu(); closeUserMenu(false);
@@ -730,8 +728,7 @@ async function route() {
   if (r.page === "updates") return renderUpdates();
   if (r.page === "tuning") return renderTuning();
   if (r.page === "execution") return renderExecution();
-  if (r.page === "orgs") return renderOrgs();
-  if (r.page === "org") return renderOrg(r.id);
+  if (r.page === "claude") return renderClaude();
   if (sameProject) { renderProject(true); return openRouteStep(r); }
   await openProject(r.id);
   openRouteStep(r);
@@ -1021,14 +1018,14 @@ function projectsShown(ui) {
     blocked: (p) => p.engine === "blocked",
     quiet: (p) => !p.decision && !p.running && !p.queued && p.engine !== "blocked",
   }[ui.filter] || (() => true);
-  const list = state.projects.filter((p) => match(p) && (!ui.org || p.organization_id === ui.org) && (!q || norm(p.name).includes(q) || norm(p.key).includes(q)));
+  const list = state.projects.filter((p) => match(p) && (!q || norm(p.name).includes(q) || norm(p.key).includes(q)));
   // What needs the person first, then the latest activity.
   const needs = (p) => (p.decision ? 2 : 0) + (p.engine === "blocked" ? 1 : 0);
   return ui.sort === "name" ? list.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
     : list.sort((a, b) => needs(b) - needs(a) || +new Date(b.lastActivity || b.created_at || 0) - +new Date(a.lastActivity || a.created_at || 0));
 }
 function renderProjects() {
-  if (!state.projectsUi) state.projectsUi = { q: "", filter: "", org: "", sort: "activity", shown: PROJECTS_PAGE };
+  if (!state.projectsUi) state.projectsUi = { q: "", filter: "", sort: "activity", shown: PROJECTS_PAGE };
   const ui = state.projectsUi;
   // The agents and the project states may have changed since the list was loaded: refresh them.
   api("GET", "/api/projects").then((list) => {
@@ -1041,7 +1038,7 @@ function renderProjects() {
     }
     if (changed && state.route.page === "projects") draw();
   }).catch(() => {});
-  const canCreate = state.orgs.length > 0;
+  const canCreate = isAdmin();
   const formCard = canCreate ? newProjectForm() : null;
   if (formCard) formCard.hidden = true;
   const view = "list";
@@ -1063,24 +1060,18 @@ function renderProjects() {
     search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => set({ q: search.value }), 150); });
     const filter = h("select", { class: "select", "aria-label": "Mostrar projetos", onchange: () => set({ filter: filter.value }) },
       ...PROJECT_FILTERS.map(([v, label]) => h("option", { value: v, text: label, selected: ui.filter === v })));
-    const orgs = [...new Map(state.projects.map((p) => [p.organization_id, p.organization_name])).entries()];
-    const org = orgs.length > 1 ? h("select", { class: "select", "aria-label": "Organização", onchange: () => set({ org: org.value }) },
-      h("option", { value: "", text: "Todas as organizações" }), ...orgs.sort((a, b) => String(a[1]).localeCompare(String(b[1]), "pt-BR")).map(([id, name]) => h("option", { value: id, text: name, selected: ui.org === id }))) : null;
     const sort = h("select", { class: "select", "aria-label": "Ordem", onchange: () => set({ sort: sort.value }) },
       h("option", { value: "activity", text: "Atividade recente", selected: ui.sort === "activity" }), h("option", { value: "name", text: "Nome", selected: ui.sort === "name" }));
-    tools = h("div", { class: "toolbar", role: "search" }, search, filter, org, sort);
+    tools = h("div", { class: "toolbar", role: "search" }, search, filter, sort);
   }
   const head = h("div", { class: "page-head" },
     h("h1", { text: "Projetos" }),
     h("div", { class: "row" },
-      canCreate ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" })
-        : isAdmin() ? h("a", { class: "btn btn-primary", href: "#/orgs" }, icon("plus"), "Novo projeto") : null));
+      canCreate ? btn("Novo projeto", () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   if (state.projects.length) draw();
   const body = state.projects.length ? slot : card({}, topEmpty("folder", "Nenhum projeto ainda",
-    canCreate ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção."
-      : isAdmin() ? "Todo projeto pertence a uma organização. Crie a primeira organização e depois o projeto." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
-    canCreate ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" })
-      : isAdmin() ? h("a", { class: "btn btn-primary", href: "#/orgs" }, icon("plus"), "Criar organização") : null));
+    canCreate ? "Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção." : "Quando alguém adicionar você a um projeto, ele aparece aqui.",
+    canCreate ? btn("Criar projeto", () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, formCard, tools, body);
 }
 function newProjectForm() {
@@ -1091,14 +1082,11 @@ function newProjectForm() {
   key.addEventListener("input", () => { key.dataset.touched = "1"; });
   const keyField = field("Nome curto", key, "Letras minúsculas, números e hífen. Vira o nome das branches e pastas.");
   keyField.hidden = true;
-  // The organization is asked only when there is a choice.
-  const org = state.orgs.length > 1 ? h("select", { class: "select", required: true },
-    h("option", { value: "", text: "Escolha", disabled: true, selected: true }), ...state.orgs.map((o) => h("option", { value: o.id, text: o.name }))) : null;
   const submit = btn("Criar projeto", null, { variant: "primary", type: "submit" });
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
     if (!key.value) key.value = slug(name.value) || "projeto";
-    const body = { key: key.value, name: name.value, organizationId: org ? org.value : state.orgs[0].id };
+    const body = { key: key.value, name: name.value };
     let created = null;
     const ok = await act(submit, async () => {
       try { created = await api("POST", "/api/projects", body); }
@@ -1111,7 +1099,7 @@ function newProjectForm() {
     }, "Projeto criado.");
     if (ok) { if (created && created.id) location.hash = `#/p/${created.id}/overview`; else renderProjects(); }
   } }, cardHead("Novo projeto"),
-    h("div", { class: "form-grid" }, org ? field("Organização", org) : null, field("Nome", name), keyField),
+    h("div", { class: "form-grid" }, field("Nome", name), keyField),
     h("div", { class: "btn-group" }, submit, btn("Cancelar", () => { form.hidden = true; }, { variant: "ghost" })));
   return form;
 }
@@ -1293,7 +1281,7 @@ async function renderPeople(again) {
       td("Acesso", h("div", { class: "row" }, u.disabled ? badge("rejected", "Desativado") : badge("done", "Ativo"), access)));
   });
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
-    h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam organizações, pareiam agentes e veem a auditoria. Quem acessa cada projeto é decidido pelos administradores da organização." }))),
+    h("p", { class: "muted small", text: "Todas as contas deste servidor. Administradores criam projetos, pareiam agentes e veem a auditoria. Quem acessa cada projeto é decidido por quem o criou. Cada pessoa usa a própria subscrição Claude." }))),
     h("div", { class: "toolbar" }, searchForm, filter),
     card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Administrador", "Acesso"], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
       pager({ offset: page.offset, limit: page.limit, total: page.total, label: "pessoas", onpage: (o) => set({ offset: o }) })));
@@ -1565,58 +1553,50 @@ function renderUpdateProgress(head, s) {
   updatePoll = setTimeout(poll, 1500);
 }
 
-// ── Anthropic credential of an organization ──
-// Errors a step fails with when the organization has no credential, or the API refused it (anthropic-credential.ts).
-const CREDENTIAL_ERROR = /Sem credencial da Anthropic|A API da Anthropic recusou a credencial/;
-/** The organizations this person administers (all of them for a server administrator). */
-async function refreshOrgs() {
-  try { state.orgs = await api("GET", "/api/organizations"); } catch { state.orgs = []; }
-  for (const n of document.querySelectorAll("[data-orgs]")) n.hidden = !isAdmin() && !state.orgs.length;
-}
-const orgLink = () => state.project && state.project.organization ? `#/orgs/${state.project.organization.id}` : "#/orgs";
-/** What to do about a credential error: a link for the organization's administrators, who to ask for everyone else. */
+// ── Each person's own Claude subscription ──
+// Errors a step fails with when its payer has no token, or the API refused it (anthropic-credential.ts).
+const CREDENTIAL_ERROR = /Sem subscrição do Claude|A API da Anthropic recusou o token/;
+/** What to do about a credential error: the page with this person's own token. */
 function credentialFix(text) {
   if (!text || !CREDENTIAL_ERROR.test(text)) return null;
-  return can("manage_people") ? h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: orgLink() }, icon("key"), "Abrir a credencial do Claude"))
-    : h("span", { class: "small muted", text: "Peça a um administrador da organização para conferir a credencial do Claude." });
+  return h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), "Abrir minha subscrição Claude"));
 }
-/** The project's warning while its organization has no credential. */
+/** The project's warning while this person, who moves it, has no token of their own. */
 function credentialBanner() {
   const p = state.project;
-  if (!p || p.claude_ready !== false) return null;
-  if (!can("manage_people")) return h("p", { class: "small text-danger row" }, icon("key", "icon-sm"), "A organização está sem credencial do Claude: os passos vão falhar até um administrador dela configurá-la.");
-  return alertBox("danger", "key", `${p.organization.name} está sem credencial do Claude`,
-    h("span", { class: "small", text: "Os passos que usam o Claude vão falhar até ela ser configurada." }),
-    h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: orgLink() }, icon("key"), "Configurar credencial")));
+  if (!p || p.claude_ready !== false || !(can("run_steps") || can("confirm_checkpoints"))) return null;
+  return alertBox("danger", "key", "Você está sem subscrição Claude",
+    h("span", { class: "small", text: "O que você iniciar neste projeto vai falhar até você salvar o seu token." }),
+    h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/claude" }, icon("key"), "Configurar")));
 }
 
-/** The organization's Claude subscription token: its state, a test, and the form to set it. */
-async function claudeCredentialCards(orgId, lastTest, rerender) {
-  const base = `/api/organizations/${orgId}/claude-credential`;
+/** This person's Claude subscription token: its state, a test, and the form to set it. */
+async function claudeCredentialCards(lastTest, rerender) {
+  const base = "/api/me/claude-credential";
   const c = await api("GET", base);
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
   const showTest = (t) => {
     if (!t) return testOut.replaceChildren();
-    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? "Credencial funcionando" : "A credencial não funcionou",
+    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? "Token funcionando" : "O token não funcionou",
       h("span", { class: "small", text: t.message }), t.detail ? disclosure("Detalhes", [codeBlock(t.detail, { copy: true, log: true })]) : null));
   };
   const testBtn = btn("Testar", () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
-    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: "Roda o Claude Code uma vez com esta credencial (usa alguns tokens da assinatura)" });
+    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: "Roda o Claude Code uma vez com o seu token (usa alguns tokens da assinatura)" });
   const removeBtn = c.configured ? btn("Remover", async () => {
-    if (!(await confirmDialog({ title: "Remover o token?", text: "Os passos com Claude dos projetos desta organização passam a falhar até um novo token ser salvo.", ok: "Remover token" }))) return;
+    if (!(await confirmDialog({ title: "Remover o token?", text: "O que você iniciar nos projetos passa a falhar até um novo token ser salvo.", ok: "Remover token" }))) return;
     if (await act(removeBtn, () => api("DELETE", base), "Token removido.")) rerender();
   }, { variant: "danger", size: "sm" }) : null;
-  const current = card({}, cardHead("Credencial do Claude", testBtn, removeBtn),
-    !c.configured ? alertBox("danger", "alert", "Nenhuma credencial configurada", h("span", { class: "small", text: "Os passos que usam o Claude falham até o token ser salvo." }))
+  const current = card({}, cardHead("Sua subscrição", testBtn, removeBtn),
+    !c.configured ? alertBox("danger", "alert", "Nenhum token configurado", h("span", { class: "small", text: "O que você iniciar nos projetos falha até o token ser salvo." }))
       : h("dl", { class: "kv" },
         h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint }),
-        c.updatedAt ? [h("dt", { text: "Alterado" }), h("dd", { text: `${fmtDate(c.updatedAt)}${c.updatedBy ? ` por ${c.updatedBy}` : ""}` })] : null),
+        c.updatedAt ? [h("dt", { text: "Alterado" }), h("dd", { text: fmtDate(c.updatedAt) })] : null),
     testOut);
   showTest(lastTest);
 
   const steps = h("ol", { class: "stack-sm small prose", style: "padding-left:1.25em;margin:0" },
     h("li", {}, "Num computador com o Claude Code instalado, rode no terminal:", codeBlock("claude setup-token")),
-    h("li", { text: "Entre com a conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador." }),
+    h("li", { text: "Entre com a sua conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador." }),
     h("li", { text: "O comando mostra um token que começa com sk-ant-oat01- e vale por um ano. Copie a linha inteira e cole abaixo." }));
   const tokenInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false, placeholder: "sk-ant-oat01-…", required: true, minLength: 30 });
   const save = btn(c.configured ? "Trocar o token e testar" : "Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
@@ -1634,62 +1614,15 @@ async function claudeCredentialCards(orgId, lastTest, rerender) {
   return [current, form];
 }
 
-// ── Organizations ──
-async function renderOrgs() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: "Organizações" })), card({}, skeleton(3)));
-  await refreshOrgs();
-  if (state.route.page !== "orgs") return;
-  const name = h("input", { class: "input", required: true, maxLength: 80, autocomplete: "off" });
-  const create = btn("Criar organização", null, { variant: "primary", type: "submit" });
-  const form = isAdmin() ? h("form", { class: "card stack", hidden: state.orgs.length > 0, onsubmit: async (e) => {
-    e.preventDefault();
-    let org;
-    if (await act(create, async () => { org = await api("POST", "/api/organizations", { name: name.value.trim() }); }, "Organização criada.")) location.hash = `#/orgs/${org.id}`;
-  } }, cardHead("Nova organização"), field("Nome", name), h("div", {}, create)) : null;
-  const head = h("div", { class: "page-head" }, h("h1", { text: "Organizações" }),
-    isAdmin() && state.orgs.length ? btn("Nova organização", () => { form.hidden = !form.hidden; if (!form.hidden) name.focus(); }, { variant: "primary", ic: "plus" }) : null);
-  const list = state.orgs.length ? h("div", { class: "grid-2" }, ...state.orgs.map((o) => h("a", { class: "card card-interactive", href: `#/orgs/${o.id}` },
-    h("h2", { text: o.name }),
-    h("div", { class: "row" }, o.claudeReady ? badge("done", "Claude configurado") : badge("failed", "Sem credencial do Claude"),
-      h("span", { class: "xs muted", text: o.projects === 1 ? "1 projeto" : `${o.projects} projetos` })))))
-    : isAdmin() ? null : card({}, topEmpty("users", "Nenhuma organização", "Você não administra nenhuma organização."));
-  setView(head, form, list ? listFilter(list, { placeholder: "Nome da organização", label: "Buscar organizações" }) : null, list);
-}
-
-async function renderOrg(id, lastTest) {
-  setView(h("div", { class: "page-head" }, h("h1", { text: "Organização" })), card({}, skeleton(4)));
-  let creds;
-  try {
-    await refreshOrgs();
-    if (!state.orgs.some((o) => o.id === id)) throw Object.assign(new Error("organização não encontrada"), { status: 404 });
-    creds = await claudeCredentialCards(id, lastTest, (t) => renderOrg(id, t));
-  } catch (e) { fail(e); return setView(errorCard(e, () => renderOrg(id))); }
-  if (state.route.page !== "org" || state.route.id !== id) return;
-  const o = state.orgs.find((x) => x.id === id);
-  const del = isAdmin() && !o.projects ? btn("Excluir", async () => {
-    if (!(await confirmDialog({ title: `Excluir ${o.name}?`, text: "A organização e a credencial do Claude dela são apagadas.", ok: "Excluir" }))) return;
-    if (await act(del, () => api("DELETE", `/api/organizations/${id}`), "Organização excluída.")) location.hash = "#/orgs";
-  }, { variant: "danger", size: "sm" }) : null;
-  const head = h("div", { class: "page-head" }, h("div", {},
-    h("div", { class: "breadcrumb" }, h("a", { href: "#/orgs", text: "Organizações" })), h("h1", { text: o.name })), del);
-
-  // Administrators manage the credential, create projects and decide who has access to them.
-  const rows = o.admins.map((u) => {
-    const remove = btn("Remover", async () => {
-      if (await act(remove, () => api("DELETE", `/api/organizations/${id}/admins/${u.id}`), `${u.name} deixou de administrar ${o.name}.`)) renderOrg(id);
-    }, { size: "sm" });
-    return h("li", {}, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }),
-      h("div", { class: "grow" }, h("strong", { text: u.name }), h("div", { class: "xs muted", text: u.email })), remove);
-  });
-  const adminList = rows.length ? h("ul", { class: "list" }, ...rows) : null;
-  const admins = card({ class: "stack" }, cardHead("Administradores"),
-    adminList ? listFilter(adminList, { placeholder: "Nome ou e-mail", label: "Buscar administradores" }) : null, adminList,
-    peoplePicker({
-      load: (q) => api("GET", `/api/organizations/${id}/people?${new URLSearchParams({ q })}`),
-      submitLabel: "Adicionar",
-      add: async (p) => { await api("PUT", `/api/organizations/${id}/admins/${p.id}`, {}); toast(`${p.name} agora administra ${o.name}.`); renderOrg(id); },
-    }));
-  setView(head, ...creds, admins);
+/** "Subscrição Claude": what each person sees about their own token. The steps they cause run with it. */
+async function renderClaude(lastTest) {
+  const head = h("div", { class: "page-head" }, h("h1", { text: "Subscrição Claude" }));
+  setView(head, card({}, skeleton(4)));
+  let cards;
+  try { cards = await claudeCredentialCards(lastTest, (t) => renderClaude(t)); }
+  catch (e) { fail(e); return setView(head, errorCard(e, () => renderClaude())); }
+  if (state.route.page !== "claude") return;
+  setView(head, ...cards);
 }
 
 function errorCard(e, retry) {
@@ -1702,7 +1635,7 @@ function errorCard(e, retry) {
 // ── Project ──
 async function openProject(id) {
   const known = state.projects && state.projects.find((x) => x.id === id);
-  if (known) projectNav({ id, name: known.name, organization: known.organization || { name: "" } }, null, state.route.tab);
+  if (known) projectNav({ id, name: known.name }, null, state.route.tab);
   else setLocalNav(null);
   setView(skeleton(1), card({}, skeleton(5)));
   try {
@@ -1847,8 +1780,8 @@ function renderProject(keepScroll) {
 function projectNav(p, l, tab) {
   const listed = state.projects && state.projects.find((x) => x.id === p.id);
   setLocalNav({
-    sig: `${p.id}:${p.name}:${p.organization.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}`,
-    head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name })), h("span", { class: "xs muted", text: p.organization.name })),
+    sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}`,
+    head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name }))),
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
     items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key !== "issues"))
       .map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab || (key === "backlog" && tab === "issues"),
@@ -2012,7 +1945,7 @@ async function explainDialog(kind, ref) {
   }
   body.replaceChildren(text ? h("div", { class: "md-box" }, mdView(text))
     : h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "Não foi possível explicar agora." }),
-      h("span", { class: "small", text: "Confira se a organização tem um token Claude e tente de novo." }))));
+      h("span", { class: "small", text: "Confira se você salvou o seu token em Subscrição Claude e tente de novo." }))));
 }
 
 function renderCheckpoint(pid, cp) {
@@ -4608,7 +4541,7 @@ function tabSettings(l) {
   const body = { general: settingsGeneral, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
   return h("div", { class: "stack-lg settings-body" }, h("h2", { class: "h-section", text: sec.label }), ...[].concat(body).filter(Boolean));
 }
-/** Who has access, and whether they may act. Only the organization's administrators decide it. */
+/** Who has access, and whether they may act. Only the project's owner (and server administrators) decide it. */
 function settingsPeople() {
   const pid = state.project.id;
   const out = [];

@@ -34,8 +34,8 @@ export class Summaries {
     private readonly haiku: Haiku,
   ) {}
 
-  /** The summary for this material: kept, or written now. null when there is none. */
-  async get(projectId: string, key: string, m: SummaryMaterial): Promise<string | null> {
+  /** The summary for this material: kept, or written now with the reader's own subscription (`payer`). null when there is none. */
+  async get(projectId: string, key: string, m: SummaryMaterial, payer: string): Promise<string | null> {
     const material = m.material.slice(0, MAX_MATERIAL);
     const hash = createHash("sha256").update(m.ask).update(m.detailed ? "\0detailed\0" : "\0").update(m.style ?? "").update(material).digest("hex");
     const kept = await this.db.tx(projectId, async (c) =>
@@ -45,14 +45,14 @@ export class Summaries {
     const id = `${projectId}:${key}:${hash}`;
     let job = this.pending.get(id);
     if (!job) {
-      job = this.write(projectId, key, hash, m.ask, material, m.style ?? (m.detailed ? DETAILED(m.language) : PLAIN(m.language))).finally(() => this.pending.delete(id));
+      job = this.write(projectId, key, hash, m.ask, material, m.style ?? (m.detailed ? DETAILED(m.language) : PLAIN(m.language)), payer).finally(() => this.pending.delete(id));
       this.pending.set(id, job);
     }
     return job;
   }
 
-  private async write(projectId: string, key: string, hash: string, ask: string, material: string, style: string) {
-    const credential = await this.credentials.forRun(projectId);
+  private async write(projectId: string, key: string, hash: string, ask: string, material: string, style: string, payer: string) {
+    const credential = await this.credentials.forUser(payer);
     if (!credential) return null;
     let text: string | null;
     try {

@@ -374,7 +374,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     const built = await summaryMaterial(projectId, kind, ref);
     if (!built) return { text: null };
     const detailed = req.query.detail === "1";
-    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }) };
+    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, (req as Req).user.id) };
   });
 
   /** The data each summary is written from, as text; null when there is nothing to summarize. */

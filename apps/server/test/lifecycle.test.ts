@@ -373,6 +373,26 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     expect(l.project.phase).toBe("construction");
   });
 
+  it("each step is paid by whoever caused it, also when two people move the same project", async () => {
+    const { id, base, life } = await newProject("pagantes", { review: () => [], failOnce: "architecture" });
+    const ownerId = (await owner.get("/api/me")).body.user.id as string;
+    const devId = (await dev.get("/api/me")).body.user.id as string;
+    expect((await owner.put(`${base}/members/${devId}`, { roles: ["manager"] })).status).toBe(200);
+    await owner.post(`${base}/lifecycle/start`, { idea: "um projeto pago por duas pessoas", presence: "unattended" });
+    await until(async () => (await life()).project.engine === "blocked");
+    // The other person unblocks it: from here on, their own subscription pays.
+    expect((await dev.post(`${base}/lifecycle/resume`)).status).toBe(200);
+    await until(async () => (await life()).project.phase === "construction", 15000);
+    const steps = await env.db.tx(id, async (c) =>
+      (await c.query("SELECT type, input->>'kind' AS kind, state, created_by FROM steps WHERE project_id = $1 ORDER BY created_at", [id])).rows,
+    );
+    const failedAt = steps.findIndex((s) => s.kind === "architecture" && s.state === "failed");
+    expect(failedAt).toBeGreaterThan(0);
+    expect(steps.slice(0, failedAt + 1).every((s) => s.created_by === ownerId)).toBe(true);
+    expect(steps.slice(failedAt + 1).length).toBeGreaterThan(0);
+    expect(steps.slice(failedAt + 1).every((s) => s.created_by === devId)).toBe(true);
+  });
+
   it("keeps lifecycle data inside the project", async () => {
     const other = srv.client();
     await other.signup("intruso@example.com");

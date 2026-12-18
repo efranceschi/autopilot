@@ -1,5 +1,5 @@
 /**
- * How much of each organization's Claude subscription is used: the 5-hour
+ * How much of each person's Claude subscription is used: the 5-hour
  * session window and the weekly window, as the top bar shows them.
  *
  * Two sources, both free:
@@ -38,7 +38,7 @@ type Entry = PlanUsageReading & {
   lastAskAt?: number;
 };
 
-/** How often the usage endpoint is asked, at most, per organization. */
+/** How often the usage endpoint is asked, at most, per person. */
 const ASK_EVERY_MS = 5 * 60_000;
 const ASK_TIMEOUT_MS = 8_000;
 /** A refusal with no known reset time counts for this long. */
@@ -74,9 +74,9 @@ function isoFromSeconds(v: unknown) {
 }
 
 export class PlanUsage {
-  private readonly byOrg = new Map<string, Entry>();
-  /** Called when an organization's reading changed. */
-  onChange?: (organizationId: string) => void;
+  private readonly byUser = new Map<string, Entry>();
+  /** Called when a person's reading changed. */
+  onChange?: (userId: string) => void;
 
   constructor(
     private readonly opts: {
@@ -91,21 +91,21 @@ export class PlanUsage {
     return this.opts.now ? this.opts.now() : Date.now();
   }
 
-  get(organizationId: string): PlanUsageReading | null {
-    const e = this.byOrg.get(organizationId);
+  get(userId: string): PlanUsageReading | null {
+    const e = this.byUser.get(userId);
     if (!e || (!e.fiveHour && !e.sevenDay && !e.limited)) return null;
     // A window past its reset time has started over, whether or not a run has said so yet.
     const now = this.now();
     const fresh = (w: UsageWindow | null) => (w && w.resetsAt && Date.parse(w.resetsAt) <= now ? { utilization: 0, resetsAt: null } : w);
-    return { fiveHour: fresh(e.fiveHour), sevenDay: fresh(e.sevenDay), limited: e.limited && this.limitedUntil(organizationId) !== 0, updatedAt: e.updatedAt };
+    return { fiveHour: fresh(e.fiveHour), sevenDay: fresh(e.sevenDay), limited: e.limited && this.limitedUntil(userId) !== 0, updatedAt: e.updatedAt };
   }
 
   /**
    * While the plan refuses requests: when it takes them again (epoch ms), or
    * null when that time is not known. 0 when the plan is not at its limit.
    */
-  limitedUntil(organizationId: string): number | null {
-    const e = this.byOrg.get(organizationId);
+  limitedUntil(userId: string): number | null {
+    const e = this.byUser.get(userId);
     if (!e?.limited) return 0;
     const now = this.now();
     const full = [e.fiveHour, e.sevenDay].filter((w): w is UsageWindow => !!w && w.utilization >= 100);
@@ -115,23 +115,23 @@ export class PlanUsage {
     return until > now ? until : 0;
   }
 
-  private entry(organizationId: string) {
-    let e = this.byOrg.get(organizationId);
+  private entry(userId: string) {
+    let e = this.byUser.get(userId);
     if (!e) {
       e = { fiveHour: null, sevenDay: null, limited: false, updatedAt: new Date(this.now()).toISOString() };
-      this.byOrg.set(organizationId, e);
+      this.byUser.set(userId, e);
     }
     return e;
   }
 
-  /** A message of a Claude Code run of the organization: keeps the plan's state when it is a rate-limit event. */
-  observe(organizationId: string, msg: SDKMessage) {
-    if (msg.type === "rate_limit_event") this.observeInfo(organizationId, msg.rate_limit_info);
+  /** A message of a Claude Code run paid by the person: keeps the plan's state when it is a rate-limit event. */
+  observe(userId: string, msg: SDKMessage) {
+    if (msg.type === "rate_limit_event") this.observeInfo(userId, msg.rate_limit_info);
   }
 
-  observeInfo(organizationId: string, info: SDKRateLimitInfo) {
+  observeInfo(userId: string, info: SDKRateLimitInfo) {
     if (!info || typeof info !== "object") return;
-    const e = this.entry(organizationId);
+    const e = this.entry(userId);
     const before = JSON.stringify([e.fiveHour, e.sevenDay, e.limited]);
     const keep = (key: "fiveHour" | "sevenDay" | null, raw: RawWindow) => {
       if (!key) return;
@@ -149,11 +149,11 @@ export class PlanUsage {
     const limiting = windowKey(info.rateLimitType);
     if (limiting && e.limited && e[limiting]) e[limiting] = { ...e[limiting]!, utilization: 100 };
     e.updatedAt = new Date(this.now()).toISOString();
-    if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(organizationId);
+    if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(userId);
   }
 
   /** A body of the usage endpoint (utilization already 0-100). */
-  observeUsageApi(organizationId: string, body: unknown) {
+  observeUsageApi(userId: string, body: unknown) {
     const b = body as Record<string, { utilization?: unknown; resets_at?: unknown } | null | undefined>;
     const win = (w: { utilization?: unknown; resets_at?: unknown } | null | undefined): UsageWindow | null => {
       const u = percent(w?.utilization, false);
@@ -162,14 +162,14 @@ export class PlanUsage {
     const fiveHour = win(b?.five_hour);
     const sevenDay = win(b?.seven_day);
     if (!fiveHour && !sevenDay) return false;
-    const e = this.entry(organizationId);
+    const e = this.entry(userId);
     const before = JSON.stringify([e.fiveHour, e.sevenDay, e.limited]);
     if (fiveHour) e.fiveHour = fiveHour;
     if (sevenDay) e.sevenDay = sevenDay;
     e.limited = [fiveHour, sevenDay].some((w) => w && w.utilization >= 100);
     if (e.limited) e.limitedAt = this.now();
     e.updatedAt = new Date(this.now()).toISOString();
-    if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(organizationId);
+    if (JSON.stringify([e.fiveHour, e.sevenDay, e.limited]) !== before) this.onChange?.(userId);
     return true;
   }
 
@@ -178,8 +178,8 @@ export class PlanUsage {
    * minutes, and never again for a token it refused. Errors are swallowed:
    * the reading from the runs stays.
    */
-  async refresh(organizationId: string, token: string, tokenHint: string) {
-    const e = this.entry(organizationId);
+  async refresh(userId: string, token: string, tokenHint: string) {
+    const e = this.entry(userId);
     if (e.deniedFor === tokenHint) return;
     const now = this.now();
     if (e.lastAskAt && now - e.lastAskAt < ASK_EVERY_MS) return;
@@ -194,7 +194,7 @@ export class PlanUsage {
         e.deniedFor = tokenHint;
         return;
       }
-      if (res.ok) this.observeUsageApi(organizationId, await res.json());
+      if (res.ok) this.observeUsageApi(userId, await res.json());
     } catch {
       /* offline or slow: keep what there is */
     }

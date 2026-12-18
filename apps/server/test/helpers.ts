@@ -56,13 +56,8 @@ export async function freshDatabase() {
   };
 }
 
-/**
- * A running server on a random port, with its own mock OIDC provider, plus a tiny cookie-aware HTTP client per user.
- * The database gets one organization ("Teste"), so administrators create projects without choosing one;
- * `{ organization: false }` leaves it without any.
- */
-export async function startServer(db: Db, extra: Partial<ServerOptions> = {}, setup: { organization?: boolean } = {}) {
-  if (setup.organization !== false) await db.one("INSERT INTO organizations(name) VALUES ('Teste') ON CONFLICT DO NOTHING");
+/** A running server on a random port, with its own mock OIDC provider, plus a tiny cookie-aware HTTP client per user. */
+export async function startServer(db: Db, extra: Partial<ServerOptions> = {}) {
   const idp = await startMockIdp();
   const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", oidc: idp.options, ...extra };
   const server = await buildServer(opts);

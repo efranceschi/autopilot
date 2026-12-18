@@ -23,7 +23,7 @@ import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerTuningRoutes } from "./routes/tuning.js";
 import { loadTuning } from "./tuning.js";
-import { registerOrganizationRoutes } from "./routes/organizations.js";
+import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
 import { forgetNotifications } from "./notifications.js";
@@ -36,6 +36,7 @@ import { Engine } from "./lifecycle/engine.js";
 import { ServerSettings } from "./server-settings.js";
 import { TlsIdentitySource, type TlsProbe } from "./tls-identity.js";
 import { compactStepLogs, type PublicStep } from "./steps-repo.js";
+import { runAsPayer } from "./payer.js";
 
 export interface ServerOptions {
   db: Db;
@@ -132,11 +133,11 @@ export async function buildServer(opts: ServerOptions) {
     if (!opts.watchers || opts.others) forgetNotifications();
     const targets = opts.watchers && !opts.others ? [...ui].filter((t) => t.watching === projectId) : [...ui];
     if (!targets.length) return;
-    const { roles, orgAdmins } = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
+    const { roles, owners } = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
     const text = JSON.stringify(message);
     const other = opts.others ? JSON.stringify(opts.others) : null;
     for (const t of targets) {
-      if (!canProject(t.user.isAdmin || orgAdmins.has(t.user.id), roles.get(t.user.id) ?? [], "view")) continue;
+      if (!canProject(t.user.isAdmin || owners.has(t.user.id), roles.get(t.user.id) ?? [], "view")) continue;
       if (!opts.watchers || t.watching === projectId) t.ws.send(text);
       else if (other) t.ws.send(other);
     }
@@ -185,16 +186,17 @@ export async function buildServer(opts: ServerOptions) {
     onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }, { watchers: true }).catch(() => {}),
     onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     // A task waiting for a person frees its place: the engine starts the work that does not depend on it.
-    onWaiting: (projectId) => void engine.advance(projectId).catch((e) => app.log.error(e, "lifecycle engine failed")),
+    onWaiting: (projectId, stepId) => void engine.onStepWaiting(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     executors: opts.executors ?? defaultExecutors(),
     signingKey,
     maxConcurrentSteps: opts.maxConcurrentSteps,
     reconnectGraceMs: opts.reconnectGraceMs,
     askTimeoutMs: opts.askTimeoutMs,
-    claudeCredential: (projectId) => credentials.forRun(projectId),
+    claudeCredential: (projectId, stepId) => credentials.forStep(projectId, stepId),
+    // Explained with the subscription of whoever pays for the step that asks.
     explainPermission: !haiku ? undefined : async (projectId, step, ask) => {
-      const credential = await credentials.forRun(projectId);
-      if (!credential) return null;
+      const credential = await credentials.forStep(projectId, step.stepId);
+      if ("missing" in credential) return null;
       const input = (step.input ?? {}) as { task?: { key?: string; title?: string; description?: string }; language?: string };
       const recent = await db.tx(projectId, async (c) =>
         (await c.query<{ text: string }>("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'assistant_text' ORDER BY seq DESC LIMIT 4", [step.stepId])).rows.map((r) => r.text).reverse(),
@@ -261,6 +263,11 @@ export async function buildServer(opts: ServerOptions) {
       if (u) req.user = u;
     }
   });
+  // Whatever a person's request starts (a step, the steps the engine creates from it) is paid by their own Claude subscription.
+  app.addHook("preHandler", (req, _reply, done) => {
+    if (req.user) runAsPayer(req.user.id, done);
+    else done();
+  });
 
   app.get("/healthz", async () => ({ ok: true }));
 
@@ -304,7 +311,7 @@ export async function buildServer(opts: ServerOptions) {
   registerAgentInstallRoutes(ctx);
   registerUpdateRoutes(ctx);
   registerTuningRoutes(ctx);
-  registerOrganizationRoutes(ctx);
+  registerClaudeSubscriptionRoutes(ctx);
   registerNotificationRoutes(ctx);
   registerPlanUsageRoutes(ctx);
   registerFileRoutes(ctx);
@@ -396,21 +403,15 @@ export type AppContext = {
   summaries: Summaries | null;
 };
 
-/** The users' roles in the project, and which of them administer its organization. */
+/** The users' roles in the project, and who of them owns it (created it). */
 export async function projectRolesOf(db: Db, projectId: string, userIds: string[]) {
-  const { rows, admins } = await db.tx(projectId, async (c) => ({
+  const { rows, owner } = await db.tx(projectId, async (c) => ({
     rows: (await c.query("SELECT user_id, role FROM project_memberships WHERE project_id = $1 AND user_id = ANY($2)", [projectId, userIds])).rows,
-    admins: (
-      await c.query(
-        `SELECT oa.user_id FROM projects p JOIN organization_admins oa ON oa.organization_id = p.organization_id
-          WHERE p.id = $1 AND oa.user_id = ANY($2)`,
-        [projectId, userIds],
-      )
-    ).rows,
+    owner: (await c.query("SELECT created_by FROM projects WHERE id = $1", [projectId])).rows[0]?.created_by as string | undefined,
   }));
   const map = new Map<string, ProjectRole[]>();
   for (const r of rows) map.set(r.user_id, [...(map.get(r.user_id) ?? []), r.role]);
-  return { roles: map, orgAdmins: new Set<string>(admins.map((r) => r.user_id)) };
+  return { roles: map, owners: new Set<string>(owner ? [owner] : []) };
 }
 
 export function requireUser(req: FastifyRequest, reply: FastifyReply): req is FastifyRequest & { user: SessionUser } {
