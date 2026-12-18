@@ -1853,4 +1853,13 @@ window.I18N_EN = {
   "O Databricks recusou o login: {0}": "Databricks refused the sign-in: {0}",
   "O Databricks recusou o código: {0}. Clique em Entrar com Databricks de novo.": "Databricks refused the code: {0}. Click Sign in with Databricks again.",
   "Cole o endereço que apareceu no navegador.": "Paste the address the browser showed.",
+  "Nenhum agente roda este projeto.": "No agent runs this project.",
+  "Um administrador precisa escolher o agente deste projeto.": "An administrator needs to choose this project's agent.",
+  "Escolher um agente": "Choose an agent",
+  "Escolher o agente do projeto": "Choose the project's agent",
+  " (offline)": " (offline)",
+  "offline": "offline",
+  "Usar e continuar": "Use and continue",
+  " Rode o comando na máquina; esta tela avisa quando o agente conectar.": " Run the command on the machine; this screen tells you when the agent connects.",
+  "{0} conectou.": "{0} connected.",
 };

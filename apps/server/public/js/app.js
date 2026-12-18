@@ -1265,6 +1265,17 @@ function machineActivityPoke() {
     for (const m of ms) machineActivitySlots.get(m.id)?.replaceChildren(...[machineActivity(m)].filter(Boolean));
   }, 800);
 }
+/** How to install and pair an agent with a fresh pairing code (Agentes page and the project's "choose an agent" dialog). */
+function pairingSteps(c) {
+  return [
+    h("p", { class: "small", text: _t("Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git; não precisa de Claude Code.") }),
+    h("span", { class: "eyebrow", text: _t("Linux e macOS") }),
+    codeBlock(c.install.unix),
+    disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
+    disclosure(_t("Já tem o agente instalado?"), [codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`)]),
+    h("p", { class: "small muted", text: _t("O código vale 10 minutos e só pode ser usado uma vez.") }),
+  ];
+}
 async function renderMachines() {
   setView(h("div", { class: "page-head" }, h("h1", { text: _t("Agentes") })), card({}, skeleton(4)));
   let ms;
@@ -1299,13 +1310,7 @@ async function renderMachines() {
       const c = await api("POST", "/api/pairing-codes", {});
       pairOut.hidden = false;
       pairOut.replaceChildren(card({ class: "card-attention" }, cardHead(_t("Instale o agente na máquina que vai executar os passos")),
-        h("p", { class: "small", text: _t("Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git; não precisa de Claude Code.") }),
-        h("span", { class: "eyebrow", text: _t("Linux e macOS") }),
-        codeBlock(c.install.unix),
-        disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
-        disclosure(_t("Já tem o agente instalado?"), [codeBlock(`autopilot-agent pair ${c.serverUrl} ${c.code}`)]),
-        h("p", { class: "small muted", text: _t("O código vale 10 minutos e só pode ser usado uma vez.") }),
-        pairStatus, h("div", { class: "row-between" }, h("span"), done)));
+        ...pairingSteps(c), pairStatus, h("div", { class: "row-between" }, h("span"), done)));
       watchPairing(new Set(ms.map((m) => m.id)), Date.parse(c.expiresAt) || Date.now() + 600_000);
     });
   }, { variant: "primary", ic: "plus" }) : null;
@@ -2815,6 +2820,85 @@ function releaseChanges(rel) {
 // ── Uncommitted changes in the project's folder: they stop a release from being published ──
 const DIRTY_CHECKOUT = /alterações não salvas/i;
 const isDirtyCheckout = (l) => DIRTY_CHECKOUT.test(l.project.engine_note || "");
+// The engine stops a project that has no agent (engine.ts, workspace.ts); old wording included.
+const NO_AGENT = /Nenhuma máquina atribuída|Nenhum agente atribuído|O projeto não tem agente/;
+/** What to do when the project has no agent: an administrator picks one (or pairs a new one) and the project goes on. */
+function agentFix(note) {
+  if (!NO_AGENT.test(note || "") || !isAdmin()) return null;
+  return h("div", { class: "now-actions" }, btn(_t("Escolher um agente"), () => chooseAgentDialog(), { variant: "primary", ic: "server" }));
+}
+/**
+ * Picks the agent that runs this project and its folder there, then resumes the project.
+ * With no agent paired yet it shows how to install one, waits for it, and goes on with it.
+ */
+async function chooseAgentDialog() {
+  const pid = state.project.id;
+  let d = $("agentDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "agentDialog", "aria-labelledby": "agentTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: _t("Escolher o agente do projeto"), id: "agentTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(3));
+  const footer = h("div", { class: "dialog-actions" });
+  d.replaceChildren(head, body, footer);
+  d.showModal(); x.focus();
+  let watching = 0;
+  d.addEventListener("close", () => { watching++; }, { once: true });
+  let agents;
+  try { agents = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at); }
+  catch (e) { body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })); return; }
+
+  const choose = (preferred) => {
+    watching++;
+    const first = agents.find((a) => a.id === preferred) || agents.find((a) => a.online) || agents[0];
+    const sel = h("select", { class: "select" }, ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : _t(" (offline)")}`, selected: a.id === first.id })));
+    const picker = folderPicker(() => agents.find((a) => a.id === sel.value), state.project.key || "");
+    sel.addEventListener("change", () => picker.agentChanged());
+    const add = btn("", () => pair(), { variant: "ghost", ic: "plus", title: _t("Adicionar agente"), ariaLabel: _t("Adicionar agente") });
+    body.replaceChildren(h("div", { class: "form-grid" },
+      agents.length > 1 ? field(_t("Agente"), sel) : h("div", { class: "field" }, h("label", { text: _t("Agente") }),
+        h("div", { class: "row" }, h("strong", { text: first.hostname }), first.online ? null : h("span", { class: "muted", text: _t("offline") }), add)),
+      picker.field));
+    const go = btn(_t("Usar e continuar"), () => act(go, async () => {
+      const path = picker.value();
+      if (path && !(await picker.ensure(path))) return;
+      await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path: path || null });
+      await api("POST", `/api/projects/${pid}/lifecycle/resume`);
+      d.close(); toast(_t("Projeto retomado."));
+      await refreshLifecycle();
+    }), { variant: "primary", ic: "play" });
+    footer.hidden = false;
+    footer.replaceChildren(agents.length > 1 ? add : h("span"), go);
+    footer.classList.add("row-between");
+  };
+
+  const pair = async () => {
+    const me = ++watching;
+    footer.replaceChildren(); footer.classList.remove("row-between");
+    body.replaceChildren(skeleton(3));
+    let c;
+    try { c = await api("POST", "/api/pairing-codes", {}); }
+    catch (e) { body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })); return; }
+    if (me !== watching) return;
+    const status = h("p", { class: "small", role: "status", "aria-live": "polite" },
+      badge("pending", _t("Aguardando o agente…")), h("span", { class: "muted", text: _t(" Rode o comando na máquina; esta tela avisa quando o agente conectar.") }));
+    body.replaceChildren(h("p", { text: _t("Instale o agente na máquina que vai executar os passos") }), ...pairingSteps(c), status);
+    footer.hidden = !agents.length;
+    if (agents.length) footer.replaceChildren(btn(_t("Voltar"), () => choose(), { variant: "secondary" }));
+    const known = new Set(agents.map((a) => a.id));
+    const until = (Date.parse(c.expiresAt) || Date.now() + 600_000) + 60_000;
+    while (me === watching && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (me !== watching) return;
+      let list;
+      try { list = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at); } catch { continue; }
+      const fresh = list.find((m) => !known.has(m.id));
+      if (fresh && fresh.online) { agents = list; toast(_t("{0} conectou.", fresh.hostname)); choose(fresh.id); return; }
+      if (fresh) status.replaceChildren(badge("pending", _t("Pareado")), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), _t(" foi registrado; aguardando o agente conectar…")));
+    }
+    if (me === watching) status.replaceChildren(badge("failed", _t("Código expirado")), h("span", { class: "muted", text: _t(" Nenhum agente usou o código. Gere outro se precisar.") }));
+  };
+
+  if (agents.length) choose(); else pair();
+}
 function checkoutFix(l) {
   if (!isDirtyCheckout(l) || !can("resume")) return null;
   return h("div", {}, btn(_t("Resolver alterações"), () => checkoutDialog(), { variant: "primary", ic: "branch" }));
@@ -3110,9 +3194,10 @@ function nowCard(l, board) {
     const tasks = blockedTasks(l), t = tasks.length === 1 ? tasks[0] : null;
     const plain = humanFailure(note);
     const title = t ? _t("A tarefa “{0}” parou", t.title) : tasks.length > 1 ? _t("{0} tarefas pararam", tasks.length) : _t("O projeto parou");
-    const summary = haikuSummary("blocked", "", note);
+    const noAgent = NO_AGENT.test(note);
+    const summary = noAgent ? h("p", { class: "small", text: _t("Nenhum agente roda este projeto.") }) : haikuSummary("blocked", "", note);
     let actions = null;
-    const special = credentialFix(note) || conflictFix(l) || checkoutFix(l);
+    const special = agentFix(note) || credentialFix(note) || conflictFix(l) || checkoutFix(l);
     if (special) actions = special;
     else if (t && can("run_steps")) {
       const run = (b, action, msg) => act(b, async () => { await api("POST", `/api/projects/${pid}/tasks/${t.key}/action`, { action }); await refreshLifecycle(); }, msg);
@@ -3122,14 +3207,15 @@ function nowCard(l, board) {
       actions = h("div", { class: "now-actions" }, retry, h("div", { class: "btn-row" }, done, skip));
     } else if (can("resume")) actions = h("div", { class: "now-actions" }, primaryAction(l));
     const who = CREDENTIAL_ERROR.test(note) ? (can("resume") ? _t("Depois de configurar a credencial, clique em Continuar.") : _t("Depois que a credencial for configurada, quem gerencia o projeto clica em Continuar."))
+      : noAgent && !isAdmin() ? _t("Um administrador precisa escolher o agente deste projeto.")
       : actions ? null : _t("Quem gerencia o projeto precisa decidir como seguir.");
     return h("section", { class: "now-card now-danger", role: "alert" },
       h("h2", { class: "now-title" }, icon("alert"), h("span", { text: title })),
       summary || h("p", { class: "small", text: plain }),
       actions, who ? h("p", { class: "small muted", text: who }) : null,
-      h("div", { class: "row" }, explainButton("blocked"),
+      h("div", { class: "row" }, noAgent ? null : explainButton("blocked"),
         t ? iconLink(`#/p/${pid}/task/${t.key}`, "list", _t("Abrir a tarefa")) : null,
-        plain !== note ? btn("", () => blockedDetails(note), { variant: "ghost", ic: "info", title: _t("Detalhes"), ariaLabel: _t("Detalhes do bloqueio") }) : null));
+        plain !== note && !noAgent ? btn("", () => blockedDetails(note), { variant: "ghost", ic: "info", title: _t("Detalhes"), ariaLabel: _t("Detalhes do bloqueio") }) : null));
   }
   const pending = pendingCount(l);
   if (pending) return h("section", { class: "now-card now-attention" },
