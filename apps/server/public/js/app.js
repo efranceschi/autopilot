@@ -2859,7 +2859,9 @@ async function chooseAgentDialog() {
       picker.field));
     const go = btn(_t("Usar e continuar"), () => act(go, async () => {
       const path = picker.value();
-      if (path && !(await picker.ensure(path))) return;
+      if (!path) { picker.input.focus(); throw new Error(_t("Escolha uma pasta só deste projeto.")); }
+      await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path, check: true });
+      if (!(await picker.ensure(path))) return;
       await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path: path || null });
       await api("POST", `/api/projects/${pid}/lifecycle/resume`);
       d.close(); toast(_t("Projeto retomado."));
@@ -4819,7 +4821,7 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
 function folderPicker(agentOf, initial) {
   const listId = "folderList", inputId = "folderInput", hintId = "folderHint";
   const input = h("input", { class: "input mono", id: inputId, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId,
-    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: _t("(a pasta liberada no agente)"), value: initial });
+    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: _t("pasta-do-projeto"), value: initial });
   const list = h("ul", { class: "combo-list", id: listId, role: "listbox", "aria-label": _t("Pastas no agente"), hidden: true });
   const hint = h("span", { class: "hint", id: hintId });
   const cache = new Map(); // "<agent>|<parent>" -> Promise<listing>
@@ -4828,7 +4830,7 @@ function folderPicker(agentOf, initial) {
   const clean = (v) => v.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   const split = (v) => { const i = v.lastIndexOf("/"); return i < 0 ? ["", v] : [v.slice(0, i + 1), v.slice(i + 1)]; };
   const norm = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const defaultHint = () => "";
+  const defaultHint = () => (input.value.trim() ? "" : _t("Escolha uma pasta só deste projeto."));
 
   function listing(agent, parent) {
     const k = `${agent.id}|${parent}`;
@@ -4846,17 +4848,19 @@ function folderPicker(agentOf, initial) {
     if (i >= 0 && list.children[i]) { input.setAttribute("aria-activedescendant", optionId(i)); list.children[i].scrollIntoView({ block: "nearest" }); }
     else input.removeAttribute("aria-activedescendant");
   }
+  let picked = () => {};
   function pick(name) {
     const [parent] = split(input.value.trim());
     input.value = parent + name;
     open(false);
+    picked();
     hint.textContent = _t("Pasta que já existe no agente. Digite / para entrar nela.");
   }
   /** What the agent says about the folder being typed: suggestions and whether it is new. */
   async function draw() {
     const agent = agentOf(), mine = ++seq;
     if (!agent) { open(false); hint.textContent = _t("Escolha o agente para ver as pastas dele."); return; }
-    if (!agent.online) { open(false); hint.textContent = _t("{0} está offline: não dá para ver as pastas agora. Vazio, o projeto usa a pasta liberada no agente.", agent.hostname); return; }
+    if (!agent.online) { open(false); hint.textContent = _t("{0} está offline: não dá para ver as pastas agora.", agent.hostname); return; }
     const [parent, prefix] = split(input.value.trim());
     let r;
     try { r = await listing(agent, parent); }
@@ -4876,7 +4880,7 @@ function folderPicker(agentOf, initial) {
     open(matches.length > 0 && !(matches.length === 1 && exact) && document.activeElement === input);
     highlight(-1);
     const typed = clean(input.value);
-    if (!typed) hint.textContent = _t("Vazio: o projeto usa a própria pasta liberada, {0}.", r.root);
+    if (!typed) hint.textContent = _t("Escolha uma pasta só deste projeto dentro de {0}.", r.root);
     else if (!r.exists) hint.textContent = _t("Pasta nova: {0} ainda não existe. Ao salvar, você confirma a criação.", parent.replace(/\/$/, ""));
     else if (exact) hint.textContent = _t("Pasta que já existe no agente.");
     else if (prefix) hint.textContent = _t("Pasta nova: ao salvar, você confirma a criação no agente.");
@@ -4897,6 +4901,7 @@ function folderPicker(agentOf, initial) {
     input,
     field: h("div", { class: "field" }, h("label", { for: inputId, text: _t("Pasta do projeto no agente") }), h("div", { class: "combo" }, input, list), hint),
     value: () => clean(input.value),
+    onPick(fn) { picked = fn; },
     agentChanged() { cache.clear(); seq++; open(false); hint.textContent = defaultHint(); },
     /** True when the folder exists, or the person agreed to create it (and it was created). */
     async ensure(path) {
@@ -4938,28 +4943,41 @@ function agentCard(pid) {
       ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : " (offline)"}`, selected: cur && cur.id === a.id })));
     const picker = folderPicker(() => agents.find((a) => a.id === sel.value), (cur && cur.path) || "");
     sel.addEventListener("change", () => picker.agentChanged());
-    // Saves on change. Moving the project to another agent or folder changes where the agent writes, so it asks first.
+    // Saved with the button, so a typed folder is never lost. Moving the project to another agent or folder
+    // changes where the agent writes, so it asks first.
     let saved = { machineId: (cur && cur.id) || "", path: (cur && cur.path) || "" };
+    const next = () => ({ machineId: sel.value, path: picker.value() });
+    const dirty = () => { const n = next(); return n.machineId !== saved.machineId || n.path !== saved.path; };
+    const saveBtn = btn(_t("Salvar"), () => save(), { variant: "primary", ic: "check" });
+    // The folder only means something once an agent is chosen.
+    const sync = () => { saveBtn.disabled = !dirty(); picker.field.hidden = !sel.value; };
     const save = async () => {
-      const next = { machineId: sel.value, path: picker.value() };
-      if (next.machineId === saved.machineId && next.path === saved.path) return;
-      if (saved.machineId && !(await confirmDialog({ title: _t("Mudar onde o projeto roda?"), text: _t("Os próximos passos passam a escrever no novo agente ou pasta. Os passos que estão rodando terminam onde começaram."), ok: _t("Mudar"), danger: false }))) {
-        sel.value = saved.machineId; return;
-      }
-      await act(null, async () => {
+      const n = next();
+      if (!dirty()) return;
+      if (n.machineId && !n.path) { picker.input.focus(); toast(_t("Escolha uma pasta só deste projeto."), "error"); return; }
+      if (saved.machineId && !(await confirmDialog({ title: _t("Mudar onde o projeto roda?"), text: _t("Os próximos passos passam a escrever no novo agente ou pasta. Os passos que estão rodando terminam onde começaram."), ok: _t("Mudar"), danger: false }))) return;
+      await act(saveBtn, async () => {
         // A folder the agent does not have yet is created only after the person confirms it.
-        if (next.machineId && next.path && !(await picker.ensure(next.path))) return;
-        await api("PUT", `/api/projects/${pid}/agent`, { machineId: next.machineId || null, path: next.path || null });
-        saved = next;
-      }, _t("Salvo."));
+        if (n.machineId) await api("PUT", `/api/projects/${pid}/agent`, { machineId: n.machineId, path: n.path, check: true });
+        if (n.machineId && !(await picker.ensure(n.path))) return;
+        await api("PUT", `/api/projects/${pid}/agent`, { machineId: n.machineId || null, path: n.machineId ? n.path : null });
+        saved = n;
+        toast(_t("Salvo."));
+      });
+      sync();
     };
-    sel.addEventListener("change", save);
-    picker.input.addEventListener("change", save);
+    sel.addEventListener("change", sync);
+    picker.input.addEventListener("input", sync);
+    picker.input.addEventListener("change", sync);
+    picker.onPick(sync);
+    picker.input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.defaultPrevented && dirty()) { e.preventDefault(); save(); } });
+    sync();
     // With one agent there is nothing to choose: it is picked and only the folder shows.
     const one = agents.length === 1 && cur && cur.id === agents[0].id;
     const form = h("div", { class: "stack" },
       agents.length ? null : h("p", { class: "small row" }, _t("Nenhum agente pareado ainda."), iconLink("#/machines", "plus", _t("Adicionar agente"))),
-      h("div", { class: "form-grid" }, one ? null : field(_t("Agente"), sel), picker.field));
+      h("div", { class: "form-grid" }, one ? null : field(_t("Agente"), sel), picker.field),
+      agents.length ? h("div", { class: "row" }, saveBtn) : null);
     box.lastChild.replaceWith(form);
   })();
   return box;

@@ -9,6 +9,7 @@ import { hashToken, newToken } from "../auth.js";
 import { canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { EVENT_TAIL_LIST, FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
 import { PEOPLE_PAGE, likeAny } from "./search.js";
+import { conflictMessage, folderConflict, normalizeFolder } from "../project-folder.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["manager", "product_owner", "approver", "developer", "viewer"]);
@@ -524,6 +525,8 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const body = z
       .object({
         machineId: z.string().uuid().nullable(),
+        /** Only checks the folder, before the page asks to create it on the agent. */
+        check: z.boolean().optional(),
         path: z
           .string()
           .trim()
@@ -537,7 +540,31 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
       return reply.code(400).send({ error: body.success ? "dados inválidos" : (body.error.issues[0]?.message ?? "dados inválidos") });
     }
     const { machineId } = body.data;
-    const path = body.data.path ? body.data.path : null;
+    const path = body.data.path ? normalizeFolder(body.data.path) || null : null;
+    if (machineId) {
+      // Each project has a folder of its own on the agent: not the shared folder, not another project's.
+      if (!path) return reply.code(400).send({ error: conflictMessage({ reason: "root" }) });
+      let root: string | null = null;
+      if (relay.isOnline(machineId)) {
+        try {
+          root = (await relay.call(machineId, null, "folders", { path: "" }, { signal: AbortSignal.timeout(15_000) })).root || null;
+        } catch {
+          root = null; // an old or busy agent: relative paths are still compared
+        }
+      }
+      const others = await db.tx(null, async (c) =>
+        (
+          await c.query<{ name: string; path: string | null }>(
+            `SELECT p.name, mp.path FROM machine_projects mp JOIN user_projects($3) p ON p.id = mp.project_id
+              WHERE mp.machine_id = $1 AND mp.project_id <> $2`,
+            [machineId, req.params.projectId, req.user.id],
+          )
+        ).rows,
+      );
+      const conflict = folderConflict(path, root, others);
+      if (conflict) return reply.code(400).send({ error: conflictMessage(conflict) });
+    }
+    if (body.data.check) return { ok: true };
     const ok = await db.tx(null, async (c) => {
       const p = await c.query("SELECT 1 FROM user_projects($1) WHERE id = $2", [req.user.id, req.params.projectId]);
       if (!p.rowCount) return false;

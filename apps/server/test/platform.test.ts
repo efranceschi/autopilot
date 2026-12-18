@@ -277,6 +277,8 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const agentPath = `/api/projects/${projectId}/agent`;
       expect((await users.dev!.c.put(agentPath, { machineId: cfg.agentId, path: "clientes/loja" })).status).toBe(403);
       expect((await owner.put(agentPath, { machineId: cfg.agentId, path: "../fora" })).status).toBe(400);
+      // A folder of its own: never the whole shared folder.
+      for (const path of [null, "", ".", "/"]) expect((await owner.put(agentPath, { machineId: cfg.agentId, path })).status).toBe(400);
       expect((await owner.put(agentPath, { machineId: cfg.agentId, path: " clientes/loja " })).status).toBe(200);
       expect((await users.viewer!.c.get(agentPath)).body.agent).toMatchObject({ id: cfg.agentId, path: "clientes/loja" });
       const listed = (await owner.get(`/api/machines`)).body.find((m: { id: string }) => m.id === cfg.agentId);
@@ -292,6 +294,16 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
       expect(await agentOf()).toMatchObject({ id: cfg.agentId, online: true });
+
+      // Another project on the same agent never takes this one's folder, nor a folder inside or around it.
+      const other = (await owner.post("/api/projects", { key: "vizinho", name: "Vizinho" })).body;
+      const otherPath = `/api/projects/${other.id}/agent`;
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: root })).body.error).toMatch(/pasta liberada/);
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: join(root, "clientes", "loja") })).body.error).toBe("a pasta já é do projeto Todo");
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/loja/api" })).body.error).toBe("a pasta está dentro da pasta do projeto Todo");
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes", check: true })).body.error).toBe("a pasta contém a pasta do projeto Todo");
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/vizinho" })).status).toBe(200);
+      expect((await owner.put(otherPath, { machineId: null })).status).toBe(200);
 
       // Choosing the folder: the agent's folders are suggested, a new one is created only when asked.
       const folders = `/api/machines/${cfg.agentId}/folders`;
