@@ -126,6 +126,36 @@ Para expor o servidor fora da rede local, coloque-o atrás de um proxy com TLS e
 
 **Certificado que as máquinas não reconhecem** (autoassinado ou de uma CA interna): nada muda para quem instala. O servidor olha o próprio certificado conectando-se ao endereço público (ou a `AUTOPILOT_TLS_PROBE=host:porta`, se o servidor não alcança o próprio endereço). Se ele não é de uma CA pública, o comando de instalação da página Agentes já leva a chave do certificado (`curl --pinnedpubkey` e `--tls-pin`): o download só aceita esse certificado e o agente guarda a chave em `tlsPins`, sem tocar na lista de CAs da máquina. A verificação nunca é desligada: o agente aceita o que a máquina confia (inclusive `SSL_CERT_FILE`) ou uma chave fixada. Quando o certificado muda, o agente pergunta ao servidor em `GET /api/agents/tls-trust`, que responde a chave atual numa declaração assinada com a chave Ed25519 que o agente fixou no pareamento; o agente só aceita se a chave for a da própria conexão, então ninguém no meio do caminho consegue se passar pelo servidor. Agentes de antes deste recurso recebem, uma vez e sem ninguém clicar, o pedido de atualização (quem usa `--updates manual` continua decidindo). No Windows, o comando confere o certificado no Windows PowerShell 5.1; no PowerShell 7 instale a CA ou use um certificado público.
 
+### Com Docker
+
+O `Dockerfile` na raiz gera a imagem do servidor, já com os binários do agente para todos os sistemas (o Go só entra na etapa de build). Em `docker/` há um exemplo com Postgres para cada modo de login; escolha um e suba a partir da raiz do repositório:
+
+| Exemplo | Login | Para quem |
+| --- | --- | --- |
+| `docker/localhost` | nenhum (`AUTOPILOT_AUTH=none`) | uma pessoa, no próprio computador |
+| `docker/senha` | e-mail e senha (`AUTOPILOT_AUTH=password`) | um servidor sem provedor de identidade |
+| `docker/oidc` | OpenID Connect (`AUTOPILOT_AUTH=oidc`) | uma equipe com Google, Entra ID, Keycloak, Authentik... |
+
+```bash
+# sem login, só nesta máquina: abra http://127.0.0.1:8787
+docker compose -f docker/localhost/compose.yaml up -d --build
+
+# e-mail e senha: a tela de login pede a conta de administrador no primeiro acesso
+cp docker/senha/.env.example docker/senha/.env     # troque as senhas e o endereço
+docker compose -f docker/senha/compose.yaml up -d --build
+
+# OIDC: registre o redirect <AUTOPILOT_PUBLIC_URL>/api/auth/oidc/callback no provedor
+cp docker/oidc/.env.example docker/oidc/.env       # provedor, senhas e endereço
+docker compose -f docker/oidc/compose.yaml up -d --build
+```
+
+- **Sem login** usa a rede do computador (`network_mode: host`), porque o servidor só atende pedidos vindos de `127.0.0.1` e, com a porta publicada do jeito comum, eles chegariam pela rede interna do Docker. Funciona no Linux; no Docker Desktop (macOS, Windows), ligue *Enable host networking* em Settings > Resources > Network. O Postgres fica em `127.0.0.1:55432`.
+- **`AUTOPILOT_PUBLIC_URL`** precisa ser o endereço exato que as pessoas abrem no navegador e que as máquinas alcançam: o servidor recusa pedidos de outra origem. Fora da rede local, ponha um proxy com TLS na frente e use `https://`.
+- O banco é criado no primeiro start do Postgres por `docker/postgres/init.sh`, com as senhas do `.env` (só letras, números, `-` e `_`, porque entram no endereço de conexão). Trocar as senhas depois exige mudar os papéis no banco à mão.
+- O volume `data` guarda a chave que as máquinas fixam no pareamento e a chave que cifra os tokens do Claude: faça backup dele junto com o do banco (volume `db`). Perder o `data` obriga a parear de novo todas as máquinas e salvar de novo os tokens.
+- Na imagem, a atualização pela interface fica desligada (`AUTOPILOT_UPDATES=off`): para atualizar, faça `git pull` e rode o mesmo `docker compose ... up -d --build`. As migrações rodam quando o servidor sobe.
+- As demais variáveis (`AUTOPILOT_MAX_STEPS`, `AUTOPILOT_LOG_RETENTION_DAYS`...) entram em `environment:` no `compose.yaml`.
+
 ## Credencial do Claude
 
 O Claude roda no servidor com a assinatura do Claude (Pro ou Max) de quem causou cada passo, por meio de um token de longa duração. As máquinas só executam as ferramentas e não precisam de login. Para configurar, cada pessoa abre **Subscrição Claude** no menu da conta e segue os passos:
