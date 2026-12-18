@@ -2140,6 +2140,11 @@ function projectNav(p, l, tab) {
 // The one primary action of the project page, top right (sticky at the bottom on phones).
 function primaryAction(l) {
   const pid = state.project.id, pr = l.project;
+  // Paused: one button, Retomar. Lifting the pause also resumes a blocked project.
+  if (pr.settings && pr.settings.paused && can("resume") && pr.engine !== "idle" && pr.engine !== "done") {
+    const b = btn(_t("Retomar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/unpause`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
+    b.classList.add("sticky-mobile"); return b;
+  }
   if (pr.engine === "blocked" && can("resume")) {
     const b = btn(_t("Continuar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
     b.classList.add("sticky-mobile"); return b;
@@ -2202,14 +2207,10 @@ function choiceDialog({ title, options }) {
     d.showModal();
   });
 }
-/** Pausar / Retomar: the brake of the project. Pausing lets what runs finish, or stops it now. */
+/** Pausar: the brake of the project. Pausing lets what runs finish, or stops it now. Retomar is the primary action. */
 function pauseButton(l) {
   const pr = l.project, pid = state.project.id;
-  if (!can("resume") || pr.engine === "idle" || pr.engine === "done") return null;
-  if (pr.settings && pr.settings.paused) {
-    const b = btn(_t("Retomar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/unpause`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
-    return b;
-  }
+  if (!can("resume") || pr.engine === "idle" || pr.engine === "done" || (pr.settings && pr.settings.paused)) return null;
   const b = btn(_t("Pausar"), async () => {
     const running = [...state.steps.values()].some(isActive);
     const how = running ? await choiceDialog({ title: _t("Pausar o projeto?"), options: [
@@ -3166,7 +3167,7 @@ function overviewLayout(l) {
   const board = constructionBoard(l);
   const head = h("div", { class: "ov-head" },
     h("h1", { class: "ov-title" }, h("span", { text: p.name, title: p.name }), projectStateBadge(l), budgetChip(l)),
-    h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l)));
+    h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l) || primaryAction(l)));
   const say = instructionBox(l, { compact: true });
   const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
     head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine(), say);
