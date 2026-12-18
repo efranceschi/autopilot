@@ -435,9 +435,10 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
       if (!m.rowCount) return false;
       const found = await c.query("SELECT count(*)::int AS n FROM user_projects($1) WHERE id = ANY($2)", [req.user.id, ids]);
       if (found.rows[0].n !== ids.length) return false;
-      await c.query("DELETE FROM machine_projects WHERE machine_id = $1", [req.params.machineId]);
+      // Projects that stay keep their folder there.
+      await c.query("DELETE FROM machine_projects WHERE machine_id = $1 AND NOT (project_id = ANY($2))", [req.params.machineId, ids]);
       for (const pid of ids) {
-        await c.query("INSERT INTO machine_projects(machine_id, project_id) VALUES ($1,$2)", [req.params.machineId, pid]);
+        await c.query("INSERT INTO machine_projects(machine_id, project_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.params.machineId, pid]);
       }
       await audit(c, null, "machine.projects_set", { userId: req.user.id, target: req.params.machineId, detail: { projectIds: ids } });
       return true;
