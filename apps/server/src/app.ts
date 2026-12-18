@@ -35,7 +35,7 @@ import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
 import { ServerSettings } from "./server-settings.js";
 import { TlsIdentitySource, type TlsProbe } from "./tls-identity.js";
-import { compactStepLogs, type PublicStep } from "./steps-repo.js";
+import { audit, compactStepLogs, type PublicStep } from "./steps-repo.js";
 import { runAsPayer } from "./payer.js";
 
 export interface ServerOptions {
@@ -57,8 +57,16 @@ export interface ServerOptions {
    * (default): only the very first account. Password sign-up no longer exists.
    */
   signup?: "open" | "first-user" | "closed";
-  /** OpenID Connect provider: the only way to create accounts. */
+  /** OpenID Connect provider (used when `auth` is "oidc"). */
   oidc?: OidcOptions;
+  /**
+   * How people sign in (AUTOPILOT_AUTH). "oidc": the OIDC provider, plus guests
+   * with a password. "password": e-mail and password for everyone; the first
+   * account is made on the sign-in page. "none": no sign-in, every request is
+   * the server's first administrator; only for a server bound to localhost.
+   * Default: "oidc" with a provider, "password" without.
+   */
+  auth?: AuthMode;
   heartbeatSec?: number;
   logger?: boolean;
   /** PKCS#8 PEM of the Ed25519 key that signs calls to machines. Default: a fresh key (machines paired with another key refuse it). */
@@ -95,6 +103,17 @@ export interface ServerOptions {
   credentialProbe?: CredentialProbe;
   /** The small model that writes plain-words summaries (permission requests, failures, reviews, conflicts). Default: Claude Haiku with the project's credential; false turns them off. */
   haiku?: Haiku | false;
+}
+
+export type AuthMode = "oidc" | "password" | "none";
+export const authModeOf = (opts: Pick<ServerOptions, "auth" | "oidc">): AuthMode => opts.auth ?? (opts.oidc ? "oidc" : "password");
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+/** Whether a host name or address (as in a Host header, without the port, or a socket address) is this machine. */
+export function isLoopback(host: string | undefined) {
+  if (!host) return false;
+  const h = host.toLowerCase().replace(/^::ffff:/, "");
+  return LOOPBACK_HOSTS.has(h) || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
 export interface SessionUser {
@@ -247,6 +266,28 @@ export async function buildServer(opts: ServerOptions) {
     return payload;
   });
 
+  const authMode = authModeOf(opts);
+  /** Without sign-in, everyone is the first active administrator (made on the first request of an empty server). */
+  const localUser = async () => {
+    const pick = `SELECT id, email, name, is_admin AS "isAdmin", guest FROM users WHERE is_admin AND disabled_at IS NULL ORDER BY created_at, id LIMIT 1`;
+    const found = await db.one<SessionUser>(pick);
+    if (found) return found;
+    return db.tx(null, async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock(4243)");
+      const again = (await c.query<SessionUser>(pick)).rows[0];
+      if (again) return again;
+      const u = (
+        await c.query<SessionUser>(
+          `INSERT INTO users(email, name, is_admin) VALUES ('local@localhost', 'Você', true)
+           ON CONFLICT (email) DO UPDATE SET is_admin = true, disabled_at = NULL
+           RETURNING id, email, name, is_admin AS "isAdmin", guest`,
+        )
+      ).rows[0]!;
+      await audit(c, null, "user.joined", { userId: u.id, target: u.email, detail: { via: "none", admin: true } });
+      return u;
+    });
+  };
+
   // Session from cookie.
   app.addHook("onRequest", async (req, reply) => {
     if (!req.url.startsWith("/api/") && !req.url.startsWith("/v1/ui")) return;
@@ -254,6 +295,14 @@ export async function buildServer(opts: ServerOptions) {
     if (req.method !== "GET" && req.method !== "HEAD") {
       const origin = req.headers.origin;
       if (origin && origin !== publicOrigin) return reply.code(403).send({ error: "cross-origin request refused" });
+    }
+    if (authMode === "none") {
+      // No sign-in: only this machine may talk to the server, and by a local name (not a rebound DNS name).
+      const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+      if (!isLoopback(req.socket.remoteAddress) || !isLoopback(host)) return reply.code(403).send({ error: "sem login, o servidor só atende em localhost" });
+      const u = await localUser();
+      if (u) req.user = u;
+      return;
     }
     const token = req.cookies[SESSION_COOKIE];
     if (token) {

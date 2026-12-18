@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { PairRequest } from "@auto-pilot/protocol";
-import { requireAdmin, type AppContext } from "../app.js";
+import { authModeOf, requireAdmin, type AppContext } from "../app.js";
 import { PASSWORD_LINK_DAYS, hashToken, newToken } from "../auth.js";
 import { installCommands } from "./agent-install.js";
 import { audit } from "../steps-repo.js";
@@ -24,6 +24,7 @@ const PersonPatch = z.object({ name: Name.optional(), email: Email.optional(), i
  * administrators reach these routes; projects have their own (routes/projects.ts).
  */
 export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, serverSettings, tlsIdentity, credentials }: AppContext) {
+  const mode = authModeOf(opts);
   // ---- execution ----
   /** How many tasks run at once on the whole server; each one is a Claude Code run. */
   app.get("/api/admin/execution", async (req, reply) => {
@@ -112,15 +113,18 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
 
   app.post("/api/users/guests", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
+    if (mode === "none") return reply.code(409).send({ error: "este servidor não usa login: só quem está nesta máquina entra" });
     const body = z.object({ name: Name, email: Email, isAdmin: z.boolean().default(false) }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "informe nome e um e-mail válido" });
     try {
       const r = await db.tx(null, async (c) => {
         const id = (
-          await c.query<{ id: string }>("INSERT INTO users(email, name, is_admin, guest) VALUES ($1, $2, $3, true) RETURNING id", [
+          // With passwords for everyone, the person is not a guest: if the server moves to OIDC, they enter through it.
+          await c.query<{ id: string }>("INSERT INTO users(email, name, is_admin, guest) VALUES ($1, $2, $3, $4) RETURNING id", [
             body.data.email,
             body.data.name,
             body.data.isAdmin,
+            mode === "oidc",
           ])
         ).rows[0]!.id;
         await audit(c, null, "guest.invited", { userId: req.user.id, target: body.data.email, detail: { admin: body.data.isAdmin } });
@@ -139,11 +143,13 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     const r = await db.tx(null, async (c) => {
       const u = (await c.query<{ guest: boolean; email: string }>("SELECT guest, email FROM users WHERE id = $1", [req.params.userId])).rows[0];
       if (!u) return "not_found" as const;
-      if (!u.guest) return "oidc" as const;
+      if (mode === "none") return "none" as const;
+      if (mode === "oidc" && !u.guest) return "oidc" as const;
       await audit(c, null, "guest.password_link", { userId: req.user.id, target: u.email });
       return passwordLink(c, req.params.userId, req.user.id);
     });
     if (r === "not_found") return reply.code(404).send({ error: "pessoa não encontrada" });
+    if (r === "none") return reply.code(409).send({ error: "este servidor não usa login" });
     if (r === "oidc") return reply.code(409).send({ error: "esta pessoa entra pelo login único; a senha é trocada no provedor" });
     return r;
   });

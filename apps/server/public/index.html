@@ -52,13 +52,21 @@
       <form id="ssoForm" class="stack" action="/api/auth/oidc/start" method="get">
         <input type="hidden" name="invite" id="ssoInvite" disabled>
         <button class="btn btn-primary" id="ssoButton">Entrar com SSO</button>
-        <button type="button" class="btn btn-ghost" id="guestToggle" aria-expanded="false" aria-controls="guestForm">Entrar como convidado</button>
+        <button type="button" class="btn btn-ghost" id="guestToggle" hidden aria-expanded="false" aria-controls="guestForm">Entrar como convidado</button>
       </form>
-      <!-- Guests (invited by an administrator) enter with e-mail and the password they chose. -->
+      <!-- E-mail and password: guests with OIDC, everyone when the server runs with AUTOPILOT_AUTH=password. -->
       <form id="guestForm" class="stack" hidden>
         <div class="field"><label for="guestEmail">E-mail</label><input class="input" id="guestEmail" type="email" autocomplete="username" required></div>
         <div class="field"><label for="guestPassword">Senha</label><input class="input" id="guestPassword" type="password" autocomplete="current-password" required></div>
         <button class="btn btn-primary" id="guestButton">Entrar</button>
+      </form>
+      <!-- AUTOPILOT_AUTH=password: the first account on an empty server, or an account from a project invite. -->
+      <form id="accountForm" class="stack" hidden>
+        <div class="field"><label for="accountName">Nome</label><input class="input" id="accountName" autocomplete="name" maxlength="120" required></div>
+        <div class="field"><label for="accountEmail">E-mail</label><input class="input" id="accountEmail" type="email" autocomplete="username" maxlength="254" required></div>
+        <div class="field"><label for="accountPassword">Senha</label><input class="input" id="accountPassword" type="password" autocomplete="new-password" minlength="10" maxlength="200" required aria-describedby="accountHint"><span class="hint" id="accountHint">Pelo menos 10 caracteres.</span></div>
+        <div class="field"><label for="accountAgain">Repita a senha</label><input class="input" id="accountAgain" type="password" autocomplete="new-password" required></div>
+        <button class="btn btn-primary" id="accountButton">Criar conta e entrar</button>
       </form>
       <!-- The guest's invitation or new-password link (?senha=...). -->
       <form id="passwordForm" class="stack" hidden>
@@ -125,7 +133,7 @@
         </div>
         <div class="menu-group" role="group" aria-label="Conta">
           <a href="#/claude" role="menuitem" data-nav="claude" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-key"/></svg>Subscrição Claude</a>
-          <button role="menuitem" id="passwordBtn" data-guest hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-lock"/></svg>Trocar senha</button>
+          <button role="menuitem" id="passwordBtn" data-password hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-lock"/></svg>Trocar senha</button>
           <a href="#/settings" role="menuitem" data-nav="settings" data-admin tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg>Administração</a>
         </div>
         <div class="menu-group" role="group" aria-labelledby="menuThemeLabel">
@@ -134,7 +142,7 @@
           <button role="menuitemradio" data-theme-pick="light" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sun"/></svg>Claro</button>
           <button role="menuitemradio" data-theme-pick="dark" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-moon"/></svg>Escuro</button>
         </div>
-        <div class="menu-group" role="group" aria-label="Sessão">
+        <div class="menu-group" role="group" aria-label="Sessão" data-login>
           <button role="menuitem" id="logoutBtn" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-logout"/></svg>Sair</button>
         </div>
       </div>
