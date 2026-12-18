@@ -22,7 +22,7 @@ import {
 import { closeIssue, GitHubError, mergePr, openOrUpdatePr, prStatus, pushRef } from "./github.js";
 import { catchUpBase } from "./repo-sync.js";
 import type { z } from "zod";
-import type { Executor, StepContext } from "./executor.js";
+import { addUsage, type Executor, type StepContext, type StepUsage } from "./executor.js";
 import {
   addWorktree,
   changedFiles,
@@ -64,11 +64,6 @@ function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T
 }
 
 
-type Usage = { costUsd?: number; durationMs?: number; turns?: number } | undefined;
-function addUsage(a: Usage, b: Usage): Usage {
-  if (!a || !b) return a ?? b;
-  return { costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0), durationMs: (a.durationMs ?? 0) + (b.durationMs ?? 0), turns: (a.turns ?? 0) + (b.turns ?? 0) };
-}
 
 function resolvePrompt(input: z.infer<typeof ImplementInput>, files: string[]) {
   const { task } = input;
@@ -136,7 +131,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       const escaped = (await dirtyFiles(ctx, ws).catch(() => [])).filter((f) => !dirtyBefore.has(f));
       if (escaped.length) ctx.emit("log", `aviso: a pasta do projeto ganhou alterações fora de commit durante ${task.key}: ${escaped.slice(0, 10).join(", ")}`);
       await withLock(ctx, ws, () => commitWorktree(ctx, dir, `${task.key}: ${task.title}`));
-      let usage: Usage = r.usage;
+      let usage: StepUsage | undefined = r.usage;
       // Tasks run side by side: when the release moved on and touched the same
       // lines, the task brings the release into its own worktree and Claude, who
       // knows what the task is for, resolves the conflict there. Only what it

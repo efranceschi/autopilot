@@ -9,7 +9,7 @@ import { MachineError } from "../runner/machine.js";
 import type { FastifyReply } from "fastify";
 import { likeAny } from "./search.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
-import { BAD_TOKEN, Token } from "./claude-subscription.js";
+import { BAD_TOKEN, saveProvider, Token } from "./claude-subscription.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const Uuid = z.string().uuid();
@@ -61,7 +61,7 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
       await db.pool.query(
         `SELECT id, email, name, is_admin AS "isAdmin", disabled_at IS NOT NULL AS disabled, guest, created_at,
                 oidc_subject IS NOT NULL OR password_hash IS NOT NULL AS "signedIn",
-                EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.user_id = users.id) AS subscription
+                EXISTS (SELECT 1 FROM model_provider ac WHERE ac.user_id = users.id) AS subscription
            FROM users WHERE ${where} ORDER BY name, email LIMIT ${USERS_PAGE} OFFSET $2`,
         [...args, offset],
       )
@@ -241,6 +241,16 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     if (!requireAdmin(req, reply)) return;
     const id = await person(req, reply);
     if (id) return credentials.status(id);
+  });
+
+  app.put<{ Params: { userId: string } }>(C, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (!id) return;
+    const saved = await saveProvider(credentials, id, req.body, req.user.id, reply);
+    if (!saved) return;
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.set", { userId: req.user.id, target: id, detail: { kind: saved.kind } }));
+    return credentials.status(id);
   });
 
   app.put<{ Params: { userId: string } }>(`${C}/token`, async (req, reply) => {

@@ -940,6 +940,13 @@ async function renderDashboard(again) {
   if (!again) focusMain();
 }
 const money = (n) => `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
+/** Tokens of steps paid by a gateway or an API key, which have no cost here. */
+const tokensText = (n) => {
+  n = Number(n) || 0;
+  if (n >= 1e6) return _t("{0} mi tokens", (n / 1e6).toFixed(1).replace(".", DECIMAL));
+  if (n >= 1e3) return _t("{0} mil tokens", Math.round(n / 1e3));
+  return `${n} tokens`;
+};
 const ago = (d) => d ? _t("há {0}", elapsed(d)) : "–";
 function tile({ label, value, hint, tone, ic, href }) {
   const inner = [h("span", { class: "tile-head" }, icon(ic), h("span", { text: label })), h("strong", { class: "tile-value num", text: String(value) }), hint ? h("span", { class: "xs muted", text: hint }) : null];
@@ -1410,7 +1417,7 @@ async function renderPeople(again) {
       u.isAdmin ? h("span", { class: "badge badge-muted", text: _t("Administrador") }) : null,
       u.guest && authMode() === "oidc" ? h("span", { class: "badge badge-muted", text: _t("Convidado") }) : null)),
     td(_t("E-mail"), u.email),
-    td(_t("Subscrição"), u.subscription ? badge("done", _t("Configurada")) : badge("rejected", _t("Sem token"))),
+    td(_t("Provedor"), u.subscription ? badge("done", _t("Configurado")) : badge("rejected", _t("Sem provedor"))),
     td(_t("Acesso"), personAccessBadge(u)),
     td("", iconLink(personHref(u.id), "edit", _t("Editar {0}", u.name)), "num")));
   const add = authMode() === "none" ? null : btn("", () => inviteDialog(), { variant: "primary", ic: "plus", title: _t("Convidar pessoa"), ariaLabel: _t("Convidar pessoa") });
@@ -1420,7 +1427,7 @@ async function renderPeople(again) {
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Pessoas") }),
     h("p", { class: "muted small", text: lead })), add),
     h("div", { class: "toolbar" }, searchForm, filter),
-    card({ class: "card-flush" }, rows.length ? table([_t("Nome"), _t("E-mail"), _t("Subscrição"), _t("Acesso"), ""], rows) : empty("users", _t("Ninguém encontrado"), ui.q ? _t("Tente outro nome ou e-mail.") : null),
+    card({ class: "card-flush" }, rows.length ? table([_t("Nome"), _t("E-mail"), _t("Provedor"), _t("Acesso"), ""], rows) : empty("users", _t("Ninguém encontrado"), ui.q ? _t("Tente outro nome ou e-mail.") : null),
       pager({ offset: page.offset, limit: page.limit, total: page.total, label: _t("pessoas"), onpage: (o) => set({ offset: o }) })));
   if (again && ui.q && document.activeElement === document.body) search.focus();
 }
@@ -1457,7 +1464,7 @@ function inviteDialog() {
   name.focus();
 }
 
-/** One person: their details, access, password link (guests), Claude subscription and removal. */
+/** One person: their details, access, password link (guests), model provider and removal. */
 async function renderPerson(id, lastTest) {
   const back = iconLink("#/settings/people", "chevron-left", _t("Voltar para Pessoas"));
   if (!lastTest) setView(h("div", { class: "page-head" }, h("div", { class: "row" }, back, h("h1", { text: _t("Pessoa") }))), card({}, skeleton(4)));
@@ -1504,7 +1511,7 @@ async function renderPerson(id, lastTest) {
 
   // Removal
   const remove = me ? null : btn(_t("Remover"), async () => {
-    if (!(await confirmDialog({ title: _t("Remover {0}?", u.name), text: _t("A conta e a subscrição Claude dela são apagadas. Quem já participou de projetos não pode ser removido: desative o acesso."), ok: _t("Remover") }))) return;
+    if (!(await confirmDialog({ title: _t("Remover {0}?", u.name), text: _t("A conta e o provedor de modelos dela são apagados. Quem já participou de projetos não pode ser removido: desative o acesso."), ok: _t("Remover") }))) return;
     if (await act(remove, () => api("DELETE", `/api/users/${id}`), _t("Pessoa removida."))) location.hash = "#/settings/people";
   }, { variant: "danger", size: "sm", ic: "trash" });
 
@@ -1528,7 +1535,8 @@ function commitList(commits, more) {
 let updatePoll = null;
 // ── Administração › Modelos e notas ──
 // Models per kind of work, when work escalates and the review cut-offs, for the whole server (server: tuning.ts).
-const MODEL_NAMES = { "": _t("Padrão do Claude Code"), "claude-fable-5-2": "Fable 5.2", "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5" };
+// Levels, not names: each person's model provider says which model is each level.
+const MODEL_NAMES = { "": _t("Padrão do Claude Code"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
 const QUALITY_LEVELS = [["prototype", _t("Protótipo")], ["standard", _t("Padrão")], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
 async function renderTuning() {
@@ -1777,71 +1785,178 @@ function renderUpdateProgress(head, s) {
   updatePoll = setTimeout(poll, 1500);
 }
 
-// ── Each person's own Claude subscription ──
-// Errors a step fails with when its payer has no token, or the API refused it (anthropic-credential.ts).
-const CREDENTIAL_ERROR = /Sem subscrição do Claude|A API da Anthropic recusou o token/;
-/** What to do about a credential error: the page with this person's own token. */
+// ── Each person's own model provider (subscription, API key or gateway) ──
+// Errors a step fails with when its payer has no provider, or it refused the token (model-provider.ts); old wording included.
+const CREDENTIAL_ERROR = /Sem provedor de modelos|O provedor de modelos recusou|Sem subscrição do Claude|A API da Anthropic recusou o token/;
+/** What to do about a credential error: the page with this person's own provider. */
 function credentialFix(text) {
   if (!text || !CREDENTIAL_ERROR.test(text)) return null;
-  return h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), _t("Abrir minha subscrição Claude")));
+  return h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), _t("Abrir meu provedor de modelos")));
 }
-/** The project's warning while this person, who moves it, has no token of their own. */
+/** The project's warning while this person, who moves it, has no provider of their own. */
 function credentialBanner() {
   const p = state.project;
   if (!p || p.claude_ready !== false || !(can("run_steps") || can("confirm_checkpoints"))) return null;
-  return alertBox("danger", "key", _t("Você está sem subscrição Claude"),
-    h("span", { class: "small", text: _t("O que você iniciar neste projeto vai falhar até você salvar o seu token.") }),
+  return alertBox("danger", "key", _t("Você está sem provedor de modelos"),
+    h("span", { class: "small", text: _t("O que você iniciar neste projeto vai falhar até você configurar o seu.") }),
     h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/claude" }, icon("key"), _t("Configurar"))));
 }
 
-/** This person's Claude subscription token: its state, a test, and the form to set it. */
+const LEVEL_NAMES = [["strong", _t("Modelo forte")], ["medium", _t("Modelo médio")], ["fast", _t("Modelo rápido")]];
+/** Per kind: what the token is called and what it looks like. */
+const TOKEN_FIELD = {
+  subscription: ["Token", "sk-ant-oat01-…"],
+  anthropic_api: [_t("Chave da API"), "sk-ant-api03-…"],
+  databricks: [_t("Token de acesso pessoal"), "dapi…"],
+  litellm: [_t("Chave"), "sk-…"],
+  custom: ["Token", ""],
+};
+const URL_FIELD = {
+  databricks: [_t("Endereço do workspace"), "dbc-1234.cloud.databricks.com"],
+  litellm: [_t("Endereço"), "https://litellm.exemplo.com"],
+  custom: [_t("Endereço"), "https://gateway.exemplo.com"],
+};
+
+/** This person's model provider: its state, a test, and the form to set or change it. */
 async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claude-credential", who = null } = {}) {
-  // who: the person's name when an administrator manages someone else's subscription.
+  // who: the person's name when an administrator manages someone else's provider.
   const fails = who ? _t("O que {0} iniciar nos projetos", who) : _t("O que você iniciar nos projetos");
-  const c = await api("GET", base);
+  const [c, kinds] = await Promise.all([api("GET", base), api("GET", "/api/model-provider-kinds")]);
+  const kindOf = (k) => kinds.find((x) => x.kind === k) || kinds[0];
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
   const showTest = (t) => {
     if (!t) return testOut.replaceChildren();
-    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Token funcionando") : _t("O token não funcionou"),
+    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
       h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null));
   };
   const testBtn = btn(_t("Testar"), () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
-    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code uma vez com {0} token (usa alguns tokens da assinatura)", who ? _t("este") : _t("o seu")) });
+    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code uma vez por este provedor (usa alguns tokens)") });
   const removeBtn = c.configured ? btn(_t("Remover"), async () => {
-    if (!(await confirmDialog({ title: _t("Remover o token?"), text: _t("{0} passa a falhar até um novo token ser salvo.", fails), ok: _t("Remover token") }))) return;
-    if (await act(removeBtn, () => api("DELETE", base), _t("Token removido."))) rerender();
+    if (!(await confirmDialog({ title: _t("Remover o provedor?"), text: _t("{0} passa a falhar até um novo provedor ser salvo.", fails), ok: _t("Remover provedor") }))) return;
+    if (await act(removeBtn, () => api("DELETE", base), _t("Provedor removido."))) rerender();
   }, { variant: "danger", size: "sm" }) : null;
-  const current = card({}, cardHead(who ? _t("Subscrição Claude") : _t("Sua subscrição"), testBtn, removeBtn),
-    !c.configured ? alertBox("danger", "alert", _t("Nenhum token configurado"), h("span", { class: "small", text: _t("{0} falha até o token ser salvo.", fails) }))
+  const k = c.configured ? kindOf(c.kind) : null;
+  const oauth = c.configured && c.auth === "oauth";
+  // Databricks with OAuth: the person signs in themselves (never an administrator for them).
+  const signIn = h("div", { class: "stack-sm", "aria-live": "polite" });
+  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), testBtn, removeBtn),
+    oauth && c.expired ? alertBox("danger", "key", _t("O login do Databricks expirou"),
+      h("span", { class: "small", text: who ? _t("Os passos de {0} esperam até {1} entrar de novo.", who, who) : _t("Os seus passos esperam e continuam sozinhos depois que você entrar de novo.") }),
+      who ? null : h("div", {}, btn(_t("Entrar com Databricks"), (e) => beginSignIn(e.currentTarget, c.baseUrl, c.models), { variant: "primary", size: "sm", ic: "key" }))) : null,
+    !c.configured ? alertBox("danger", "alert", _t("Nenhum provedor configurado"), h("span", { class: "small", text: _t("{0} falha até o provedor ser salvo.", fails) }))
       : h("dl", { class: "kv" },
-        h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint }),
-        c.updatedAt ? [h("dt", { text: _t("Alterado") }), h("dd", { text: fmtDate(c.updatedAt) })] : null),
+        h("dt", { text: _t("Tipo") }), h("dd", { text: k.label }),
+        k.gateway ? [h("dt", { text: _t("Endereço") }), h("dd", { class: "mono", text: c.baseUrl })] : null,
+        oauth ? [h("dt", { text: _t("Acesso") }), h("dd", { text: _t("Login OAuth") })] : [h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint })],
+        k.gateway ? [h("dt", { text: _t("Modelos") }), h("dd", { class: "mono", text: LEVEL_NAMES.map(([l]) => c.models[l]).join(" · ") })] : null,
+        c.check && !lastTest ? [h("dt", { text: _t("Último teste") }), h("dd", {}, badge(c.check.ok ? "done" : "rejected", c.check.ok ? _t("Funcionou") : _t("Falhou"), { title: c.check.note || "" }), " ", fmtDate(c.check.at))] : null),
     testOut);
   showTest(lastTest);
 
+  /** Opens the Databricks sign-in and waits for the address the browser lands on. */
+  async function beginSignIn(button, baseUrl, models) {
+    // Opened now, while the click still counts, so the browser does not block it.
+    const win = window.open("", "_blank");
+    let url;
+    try { url = (await api("POST", `${base}/oauth/start`, { baseUrl, models })).url; }
+    catch (err) { if (win) win.close(); return fail(err); }
+    if (win) { win.opener = null; win.location.href = url; }
+    const address = h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, placeholder: "http://localhost:8020/?code=…" });
+    const done = btn(_t("Concluir"), null, { variant: "primary", type: "submit", ic: "check" });
+    signIn.replaceChildren(h("form", { class: "stack-sm", onsubmit: async (e) => {
+      e.preventDefault();
+      const ok = await act(done, () => api("POST", `${base}/oauth/finish`, { address: address.value.trim() }), _t("Login feito. Testando…"));
+      if (!ok) return;
+      let t;
+      try { t = await api("POST", `${base}/test`, {}); } catch (err) { t = { ok: false, message: humanError(err)[0] }; }
+      rerender(t);
+    } },
+      alertBox("info", "info", _t("Entre no Databricks na aba que abriu"),
+        h("span", { class: "small", text: _t("No fim, a aba mostra uma página de erro em localhost. É o esperado: copie o endereço dessa página e cole aqui.") }),
+        win ? null : h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: url, target: "_blank", rel: "noopener" }, icon("key"), _t("Abrir o login")))),
+      field(_t("Endereço da página"), address),
+      h("div", {}, done)));
+    signIn.scrollIntoView({ block: "nearest" });
+    address.focus();
+  }
+
+  // The form: the kind decides the fields. Only the fields of the chosen kind are shown.
+  let kind = c.configured ? c.kind : "subscription";
+  const kindSelect = h("select", { class: "select" }, ...kinds.map((x) => h("option", { value: x.kind, text: x.label, selected: x.kind === kind })));
+  const tokenInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false });
+  const urlInput = h("input", { class: "input mono", autocomplete: "off", spellcheck: false });
+  const modelInputs = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, maxLength: 200 })]));
+  const fields = h("div", { class: "stack" });
+  // Databricks: sign in with OAuth, or paste a personal token.
+  let auth = oauth ? "oauth" : c.configured && c.kind === "databricks" ? "token" : "oauth";
+  const authPick = h("div", { class: "segmented", role: "group", "aria-label": _t("Como entrar") },
+    ...[["oauth", _t("Entrar com Databricks")], ["token", _t("Token pessoal")]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "data-auth": id, "aria-pressed": String(auth === id),
+      onclick: () => { auth = id; drawFields(); } }, label)));
   const steps = h("ol", { class: "stack-sm small prose", style: "padding-left:1.25em;margin:0" },
     h("li", {}, _t("Num computador com o Claude Code instalado, rode no terminal:"), codeBlock("claude setup-token")),
     h("li", { text: _t("Entre com a sua conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador.") }),
     h("li", { text: _t("O comando mostra um token que começa com sk-ant-oat01- e vale por um ano. Copie a linha inteira e cole abaixo.") }));
-  const tokenInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false, placeholder: "sk-ant-oat01-…", required: true, minLength: 30 });
-  const save = btn(c.configured ? _t("Trocar o token e testar") : _t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
+  const drawFields = () => {
+    const spec = kindOf(kind);
+    const same = c.configured && c.kind === kind;
+    const [tokenLabel, tokenPh] = TOKEN_FIELD[kind] || TOKEN_FIELD.custom;
+    const signsIn = kind === "databricks" && auth === "oauth" && !who;
+    for (const b of authPick.children) b.setAttribute("aria-pressed", String(b.dataset.auth === auth));
+    // The saved token stays when the kind does not change and the field is left empty.
+    tokenInput.required = !same || (kind === "databricks" && auth === "token" && oauth);
+    tokenInput.placeholder = same && !tokenInput.required ? _t("Deixe vazio para manter o atual") : tokenPh;
+    tokenInput.value = "";
+    const models = same ? c.models : spec.models;
+    for (const [l] of LEVEL_NAMES) modelInputs[l].value = models[l];
+    let urlField = null;
+    if (spec.gateway) {
+      const [urlLabel, urlPh] = URL_FIELD[kind] || URL_FIELD.custom;
+      urlInput.placeholder = urlPh;
+      urlInput.required = true;
+      urlInput.value = same ? c.baseUrl : "";
+      urlField = field(urlLabel, urlInput);
+    }
+    save.replaceChildren(icon(signsIn && !(oauth && !c.expired) ? "key" : "check"), signsIn && !(oauth && !c.expired) ? _t("Entrar com Databricks") : _t("Salvar e testar"));
+    fields.replaceChildren(...[
+      kind === "subscription" ? steps : null,
+      kind === "databricks" && !who ? field(_t("Como entrar"), authPick) : null,
+      urlField,
+      signsIn ? null : field(tokenLabel, tokenInput),
+      spec.gateway ? h("div", { class: "form-grid" }, ...LEVEL_NAMES.map(([l, name]) => field(name, modelInputs[l]))) : null].filter(Boolean));
+  };
+  const save = btn(_t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
+  kindSelect.addEventListener("change", () => { kind = kindSelect.value; drawFields(); });
+  drawFields();
+
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    const ok = await act(save, () => api("PUT", `${base}/token`, { token: tokenInput.value.trim() }), _t("Token salvo. Testando…"));
+    if (c.configured && c.kind !== kind && !(await confirmDialog({ title: _t("Trocar de provedor?"), text: _t("{0} deixa de ser usado. {1} passa a rodar por {2}.", kindOf(c.kind).label, fails, kindOf(kind).label), ok: _t("Trocar"), danger: false }))) return;
+    const spec = kindOf(kind);
+    const models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
+    // A new Databricks sign-in; one already signed in just saves the address and models.
+    if (kind === "databricks" && auth === "oauth" && !who && !(oauth && !c.expired)) return beginSignIn(save, urlInput.value.trim(), models);
+    const body = { kind, token: tokenInput.value.trim() || undefined };
+    if (spec.gateway) {
+      body.baseUrl = urlInput.value.trim();
+      body.models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
+    }
+    const ok = await act(save, () => api("PUT", base, body), _t("Provedor salvo. Testando…"));
     if (!ok) return;
     let t;
     try { t = await api("POST", `${base}/test`, {}); } catch (err) { t = { ok: false, message: humanError(err)[0] }; }
     rerender(t);
   } },
-    cardHead(c.configured ? _t("Trocar o token") : _t("Gerar o token da assinatura")), steps,
-    field("Token", tokenInput),
-    h("div", {}, save));
+    cardHead(c.configured ? _t("Trocar o provedor") : _t("Configurar o provedor")),
+    field(_t("Tipo"), kindSelect),
+    fields,
+    h("div", {}, save),
+    signIn);
   return [current, form];
 }
 
-/** "Subscrição Claude": what each person sees about their own token. The steps they cause run with it. */
+/** "Provedor de modelos": what each person sees about their own provider. The steps they cause run with it. */
 async function renderClaude(lastTest) {
-  const head = h("div", { class: "page-head" }, h("h1", { text: _t("Subscrição Claude") }));
+  const head = h("div", { class: "page-head" }, h("h1", { text: _t("Provedor de modelos") }));
   setView(head, card({}, skeleton(4)));
   let cards;
   try { cards = await claudeCredentialCards(lastTest, (t) => renderClaude(t)); }
@@ -2059,10 +2174,14 @@ function costsDialog(l) {
   let d = $("costsDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "costsDialog", "aria-labelledby": "costsTitle" }); document.body.append(d); }
   const total = l.costs.reduce((n, c) => n + Number(c.costUsd), 0);
-  const { head } = dialogHead(d, { title: _t("Custos: {0}", money(total)), id: "costsTitle" });
+  const tokens = l.costs.reduce((n, c) => n + Number(c.tokens || 0), 0);
+  const { head } = dialogHead(d, { title: _t("Custos: {0}", [total || !tokens ? money(total) : null, tokens ? tokensText(tokens) : null].filter(Boolean).join(" · ")), id: "costsTitle" });
+  // Money is only what the Claude subscription paid; gateways and API keys count tokens.
   const rows = l.costs.map((c) => h("tr", {}, td(_t("Etapa"), stageName(l, c.stage)),
-    td(_t("Passos"), String(c.steps), "num"), td(_t("Custo"), money(c.costUsd), "num"), td(_t("Tempo"), `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
-  d.replaceChildren(head, h("div", { class: "dialog-body" }, l.costs.length ? table([_t("Etapa"), { label: _t("Passos"), num: true }, { label: _t("Custo"), num: true }, { label: _t("Tempo"), num: true }], rows) : empty("gauge", _t("Nada gasto ainda"), "")));
+    td(_t("Passos"), String(c.steps), "num"), td(_t("Custo"), money(c.costUsd), "num"), tokens ? td("Tokens", tokensText(c.tokens).replace(/ tokens$/, ""), "num") : null,
+    td(_t("Tempo"), `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
+  const cols = [_t("Etapa"), { label: _t("Passos"), num: true }, { label: _t("Custo"), num: true }, tokens ? { label: "Tokens", num: true } : null, { label: _t("Tempo"), num: true }].filter(Boolean);
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, l.costs.length ? table(cols, rows) : empty("gauge", _t("Nada gasto ainda"), "")));
   d.showModal();
 }
 /** A dialog with a few choices; resolves to the chosen id, or null when closed. */
@@ -2170,7 +2289,7 @@ async function explainDialog(kind, ref) {
   }
   body.replaceChildren(text ? h("div", { class: "md-box" }, mdView(text))
     : h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: _t("Não foi possível explicar agora.") }),
-      h("span", { class: "small", text: _t("Confira se você salvou o seu token em Subscrição Claude e tente de novo.") }))));
+      h("span", { class: "small", text: _t("Confira o seu provedor de modelos e tente de novo.") }))));
 }
 
 function renderCheckpoint(pid, cp) {
@@ -3054,10 +3173,11 @@ function phaseRail(l) {
 /** Costs, decisions already taken and every stage: history, one click away. */
 function overviewTools(l) {
   const spent = l.costs.reduce((n, c) => n + Number(c.costUsd || 0), 0);
+  const tokens = l.costs.reduce((n, c) => n + Number(c.tokens || 0), 0);
   const history = l.checkpoints.filter((c) => c.status !== "open");
   const tool = (ic, label, title, onclick) => { const b = h("button", { type: "button", class: "btn btn-ghost btn-sm ov-tool num", title, onclick }, icon(ic, "icon-sm"), label); return b; };
   return h("div", { class: "ov-tools" },
-    spent ? tool("gauge", money(spent), _t("Custos por etapa"), () => costsDialog(l)) : null,
+    spent || tokens ? tool("gauge", spent ? money(spent) : tokensText(tokens), _t("Custos por etapa"), () => costsDialog(l)) : null,
     history.length ? tool("check-circle", _t("Decisões · {0}", history.length), _t("Decisões tomadas"), () => decisionsDialog(l)) : null,
     l.stages.length ? tool("layers", _t("Etapas"), _t("Todas as etapas"), () => stagesDialog(l)) : null);
 }

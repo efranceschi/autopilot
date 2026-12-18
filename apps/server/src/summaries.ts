@@ -7,8 +7,9 @@
  */
 import { createHash } from "node:crypto";
 import type { Db } from "./db/db.js";
-import type { AnthropicCredentials } from "./anthropic-credential.js";
+import type { ModelProviders } from "./model-provider.js";
 import { DETAILED, PLAIN, type Haiku } from "./runner/explain.js";
+import { tuning } from "./tuning.js";
 
 export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask" | "command";
 
@@ -30,7 +31,7 @@ export class Summaries {
   private readonly pending = new Map<string, Promise<string | null>>();
   constructor(
     private readonly db: Db,
-    private readonly credentials: AnthropicCredentials,
+    private readonly credentials: ModelProviders,
     private readonly haiku: Haiku,
   ) {}
 
@@ -56,7 +57,7 @@ export class Summaries {
     if (!credential) return null;
     let text: string | null;
     try {
-      text = await this.haiku(credential.env, [ask, style, "", "<material>", material, "</material>"].join("\n"), credential.observe);
+      text = await this.haiku(credential.env, [ask, style, "", "<material>", material, "</material>"].join("\n"), credential.observe, credential.model?.(tuning().models.summary || undefined));
     } finally {
       await credential.dispose();
     }

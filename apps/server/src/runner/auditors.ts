@@ -334,7 +334,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   const skipped: string[] = [];
   const summary: string[] = [];
   let floor: z.infer<typeof FloorOutput> | undefined;
-  const usage = { costUsd: 0, durationMs: 0, turns: 0 };
+  const usage = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
   results.forEach((r, i) => {
     const a = team[i]!;
     if (r.status === "rejected") {
@@ -357,6 +357,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     usage.costUsd += u?.costUsd ?? 0;
     usage.durationMs = Math.max(usage.durationMs, u?.durationMs ?? 0);
     usage.turns += u?.turns ?? 0;
+    usage.tokens += u?.tokens ?? 0;
     if (a.floor) floor = o as z.infer<typeof FloorOutput>;
     if (!o.applicable && !a.floor) skipped.push(...a.dimensions);
     for (const f of o.findings) findings.push({ ...f, dimension: a.dimensions.includes(f.dimension) ? f.dimension : a.dimensions[0]!, artifact: "code" } as Finding);

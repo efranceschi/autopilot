@@ -18,7 +18,7 @@ const EVENT_TEXT = {
   "checkpoint.decided_by_policy": (d) => ({ ic: "sparkle", title: _t("Decisão automática{0}", d.detail.stage ? ` em ${d.detail.stage}` : ""), body: d.detail.decision }),
 };
 /** Conditions that hold now, with no moment they started. */
-const STATE_ONLY = new Set(["credential_missing", "machines_offline"]);
+const STATE_ONLY = new Set(["credential_missing", "credential_expired", "machines_offline"]);
 const stepName = (t) => STEP_TYPE[t] || t;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** Icon, title, optional detail and where the notification leads. */
@@ -31,7 +31,8 @@ function notifText(n) {
     case "permission": return { ic: "shield", title: _t("Autorizar um comando"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
     case "blocked": return { ic: "alert", title: _t("Projeto bloqueado"), body: d.note || _t("Veja o motivo e continue o ciclo."), href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: _t("Falhou: {0}", stepName(d.stepType)), body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
-    case "credential_missing": return { ic: "key", title: _t("Você está sem subscrição Claude"), body: _t("O que você iniciar nos projetos não roda até o seu token ser salvo."), href: "#/claude" };
+    case "credential_missing": return { ic: "key", title: _t("Você está sem provedor de modelos"), body: _t("O que você iniciar nos projetos não roda até o seu provedor ser configurado."), href: "#/claude" };
+    case "credential_expired": return { ic: "key", title: _t("Entre de novo no Databricks"), body: _t("O seu login expirou. Os seus passos esperam e continuam sozinhos depois."), href: "#/claude" };
     case "machines_offline": return { ic: "server", title: _t("Nenhum agente online"), body: _t("{0} na fila{1}", plural(d.queued, _t("passo esperando"), _t("passos esperando")), d.machines ? "" : _t(" · nenhum agente pareado")), href: "#/machines" };
     case "server_update": return { ic: "refresh", title: _t("Nova versão do Auto Pilot"), body: `${plural(d.behind, _t("commit novo"), _t("commits novos"))}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
     case "update_failed": return { ic: "alert", title: _t("A atualização do servidor falhou"), body: d.rolledBack ? `Voltou para a versão anterior. ${d.error || ""}`.trim() : d.error, href: "#/settings/updates" };

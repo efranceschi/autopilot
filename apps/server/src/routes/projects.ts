@@ -36,7 +36,7 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
       await c.query(
         `SELECT p.id, p.key, p.name, p.description, p.created_at, p.archived_at, p.settings,
                 p.created_by = $2 AS owner,
-                EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.user_id = $2) AS claude_ready
+                EXISTS (SELECT 1 FROM model_provider ac WHERE ac.user_id = $2) AS claude_ready
            FROM projects p WHERE p.id = $1`,
         [projectId, req.user.id],
       )

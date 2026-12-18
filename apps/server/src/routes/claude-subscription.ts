@@ -1,21 +1,36 @@
+import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
-import { OAUTH_TOKEN } from "../anthropic-credential.js";
+import { BAD_OAUTH_TOKEN, KINDS, OAUTH_TOKEN, ProviderInput, ProviderInputError } from "../model-provider.js";
 import { audit } from "../steps-repo.js";
 
-export const BAD_TOKEN = "token inválido: cole a linha sk-ant-oat01-... que o claude setup-token mostra";
+export const BAD_TOKEN = BAD_OAUTH_TOKEN;
 export const Token = z.object({ token: z.string().trim().max(500).regex(OAUTH_TOKEN) });
 
 /**
- * Each person's own Claude subscription: the long-lived token their steps run
- * with. The person sets it here; server administrators may also set, test or
- * remove it for them (routes/admin.ts). Nobody ever reads the token back.
+ * Each person's own model provider (their Claude subscription, a Claude API
+ * key or a gateway): what their steps run with. The person sets it here;
+ * server administrators may also set, test or remove it for them
+ * (routes/admin.ts). Nobody ever reads the token back.
  */
 export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppContext) {
   const C = "/api/me/claude-credential";
 
   app.get(C, async (req, reply) => {
     if (!requireUser(req, reply)) return;
+    return credentials.status(req.user.id);
+  });
+
+  app.get("/api/model-provider-kinds", async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    return Object.entries(KINDS).map(([kind, k]) => ({ kind, ...k }));
+  });
+
+  app.put(C, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const saved = await saveProvider(credentials, req.user.id, req.body, req.user.id, reply);
+    if (!saved) return;
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.set", { userId: req.user.id, target: req.user.id, detail: { kind: saved.kind } }));
     return credentials.status(req.user.id);
   });
 
@@ -35,8 +50,53 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     return credentials.status(req.user.id);
   });
 
+  // Databricks sign-in with OAuth: start gives the Databricks page to open; finish takes the address the browser landed on.
+  const SignInStart = z.object({ baseUrl: z.string().trim().max(500), models: ProviderInput.shape.models }).strict();
+  app.post(`${C}/oauth/start`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = SignInStart.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
+    try {
+      return credentials.startSignIn(req.user.id, body.data);
+    } catch (e) {
+      if (!(e instanceof ProviderInputError)) throw e;
+      return reply.code(400).send({ error: e.message });
+    }
+  });
+
+  app.post(`${C}/oauth/finish`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = z.object({ address: z.string().trim().min(1).max(8000) }).strict().safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "Cole o endereço que apareceu no navegador." });
+    try {
+      await credentials.finishSignIn(req.user.id, body.data.address);
+    } catch (e) {
+      if (!(e instanceof ProviderInputError)) throw e;
+      return reply.code(400).send({ error: e.message });
+    }
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.set", { userId: req.user.id, target: req.user.id, detail: { kind: "databricks", auth: "oauth" } }));
+    return credentials.status(req.user.id);
+  });
+
   app.post(`${C}/test`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     return credentials.test(req.user.id);
   });
+}
+
+/** Validates and saves a provider; answers 400 with the reason and returns null when it is off. */
+export async function saveProvider(credentials: AppContext["credentials"], userId: string, body: unknown, by: string, reply: FastifyReply) {
+  const input = ProviderInput.safeParse(body);
+  if (!input.success) {
+    reply.code(400).send({ error: input.error.issues[0]?.message ?? "dados inválidos" });
+    return null;
+  }
+  try {
+    await credentials.save(userId, input.data, by);
+  } catch (e) {
+    if (!(e instanceof ProviderInputError)) throw e;
+    reply.code(400).send({ error: e.message });
+    return null;
+  }
+  return input.data;
 }

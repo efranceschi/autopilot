@@ -9,7 +9,7 @@
  * and "info" are news. `pending` marks what stays until it is dealt with,
  * read or not.
  */
-import type { AnthropicCredentials } from "./anthropic-credential.js";
+import type { ModelProviders } from "./model-provider.js";
 import type { SessionUser } from "./app.js";
 import type { Db } from "./db/db.js";
 import { canProject, policyOf, type ProjectRole } from "./permissions.js";
@@ -54,7 +54,7 @@ interface Sources {
   db: Db;
   relay: Relay;
   updater?: Updater;
-  credentials: AnthropicCredentials;
+  credentials: ModelProviders;
 }
 
 const iso = (d: Date | string) => new Date(d).toISOString();
@@ -137,9 +137,12 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
   }
 
   // Someone who moves projects without their own Claude subscription: the steps they cause would fail.
-  if ((acts || (!mine.length && user.isAdmin)) && !(await credentials.status(user.id)).configured) {
+  const provider = await credentials.status(user.id);
+  if ((acts || (!mine.length && user.isAdmin)) && !provider.configured) {
     out.push({ key: "credential:missing", type: "credential_missing", severity: "important", pending: true, at: iso(new Date()), data: {} });
   }
+  // The Databricks sign-in ended: their steps wait until they sign in again.
+  if (provider.expired) out.push({ key: "credential:expired", type: "credential_expired", severity: "important", pending: true, at: iso(new Date()), data: {} });
   if (user.isAdmin) {
     if (queuedSteps > 0) {
       const machines = (await db.pool.query("SELECT id FROM machines WHERE removed_at IS NULL AND revoked_at IS NULL")).rows as { id: string }[];

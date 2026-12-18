@@ -17,7 +17,7 @@ describe("tuning defaults", () => {
     expect(cutoffs("standard")).toEqual({ gate: 85, review: 80 });
     expect(tuning().escalation.reviewRounds).toBe(3);
     expect(modelForStep(step("implement_task"))).toBeUndefined();
-    expect(tuning().models.summary).toBe("claude-haiku-5-5");
+    expect(tuning().models.summary).toBe("fast");
   });
 });
 
@@ -41,8 +41,8 @@ describe.skipIf(!pgUp)("tuning settings", () => {
   });
 
   const changed = (): Tuning => ({
-    models: { docs: "claude-opus-5-5", build: "claude-sonnet-5-5", review: "claude-fable-5-2", summary: "claude-haiku-5-5", auditDeep: "claude-fable-5-2", auditLight: "" },
-    escalation: { model: "claude-opus-5-5", reviewRounds: 5, conflictRounds: 2 },
+    models: { docs: "strong", build: "medium", review: "strong", summary: "fast", auditDeep: "strong", auditLight: "" },
+    escalation: { model: "strong", reviewRounds: 5, conflictRounds: 2 },
     cutoffs: { prototype: { gate: 60, review: 60 }, standard: { gate: 90, review: 75 }, premium: { gate: 95, review: 90 } },
     minimums: { default: 65, security: 95, spec: 85, tests: 70, testability: 80, a11y: 80 },
   });
@@ -68,7 +68,9 @@ describe.skipIf(!pgUp)("tuning settings", () => {
     zero.escalation.reviewRounds = 0;
     expect((await admin.put("/api/admin/tuning", zero)).status).toBe(400);
     const model = changed();
-    model.models.build = "opus; rm -rf /";
+    (model.models as Record<string, string>).build = "opus; rm -rf /";
+    expect((await admin.put("/api/admin/tuning", model)).status).toBe(400);
+    (model.models as Record<string, string>).build = "claude-opus-5-5";
     expect((await admin.put("/api/admin/tuning", model)).status).toBe(400);
   });
 
@@ -76,13 +78,13 @@ describe.skipIf(!pgUp)("tuning settings", () => {
     const r = await admin.put("/api/admin/tuning", changed());
     expect(r.status).toBe(200);
     expect(cutoffs("standard")).toEqual({ gate: 90, review: 75 });
-    expect(modelForStep(step("write_artifact"))).toBe("claude-opus-5-5");
-    expect(modelForStep(step("implement_task", { task: { kind: "feature" } }))).toBe("claude-sonnet-5-5");
-    expect(modelForStep(step("qa_gate"))).toBe("claude-fable-5-2");
+    expect(modelForStep(step("write_artifact"))).toBe("strong");
+    expect(modelForStep(step("implement_task", { task: { kind: "feature" } }))).toBe("medium");
+    expect(modelForStep(step("qa_gate"))).toBe("strong");
     // Corrections escalate: a fix task, a document revised after review, a retry.
-    expect(modelForStep(step("implement_task", { task: { kind: "fix" } }))).toBe("claude-opus-5-5");
-    expect(modelForStep(step("write_plan", { findings: [{ id: "x" }] }))).toBe("claude-opus-5-5");
-    expect(modelForStep(step("qa_gate", {}, 2))).toBe("claude-opus-5-5");
+    expect(modelForStep(step("implement_task", { task: { kind: "fix" } }))).toBe("strong");
+    expect(modelForStep(step("write_plan", { findings: [{ id: "x" }] }))).toBe("strong");
+    expect(modelForStep(step("qa_gate", {}, 2))).toBe("strong");
     // The new minimums count in the score.
     const finding: Finding = { id: "F1", dimension: "tests", severity: "medium", title: "t", detail: "", artifact: "code" } as any;
     expect(scoreReview(["tests"], [finding, { ...finding, id: "F2" }, { ...finding, id: "F3" }, { ...finding, id: "F4" }], 50).passed).toBe(false);
@@ -92,6 +94,15 @@ describe.skipIf(!pgUp)("tuning settings", () => {
 
     await loadTuning(env.db);
     expect(tuning()).toEqual(changed());
+  });
+
+  it("reads model names saved before the levels as their levels", async () => {
+    await env.db.pool.query(
+      `UPDATE server_settings SET value = jsonb_set(jsonb_set(jsonb_set(value, '{models,docs}', '"claude-fable-5-2"'), '{models,build}', '"claude-sonnet-5-5[1m]"'), '{escalation,model}', '"claude-haiku-5-5"') WHERE key = 'tuning'`,
+    );
+    await loadTuning(env.db);
+    expect(tuning().models).toMatchObject({ docs: "strong", build: "medium" });
+    expect(tuning().escalation.model).toBe("fast");
   });
 
   it("resets to the original numbers", async () => {

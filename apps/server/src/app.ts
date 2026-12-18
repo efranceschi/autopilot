@@ -22,14 +22,14 @@ import { AgentBinaries, agentBinariesFromEnv, registerAgentInstallRoutes } from 
 import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerTuningRoutes } from "./routes/tuning.js";
-import { loadTuning } from "./tuning.js";
+import { loadTuning, tuning } from "./tuning.js";
 import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
 import { forgetNotifications } from "./notifications.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
-import { AnthropicCredentials, SecretBox, type CredentialProbe } from "./anthropic-credential.js";
+import { ModelProviders, SecretBox, type CredentialProbe } from "./model-provider.js";
 import type { PlanUsage } from "./plan-usage.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
 import { Engine } from "./lifecycle/engine.js";
@@ -183,7 +183,7 @@ export async function buildServer(opts: ServerOptions) {
     const rows = (await db.pool.query<{ project_id: string }>("SELECT project_id FROM machine_projects WHERE machine_id = $1", [machineId])).rows;
     for (const r of rows) await broadcast(r.project_id, { type: "agent", projectId: r.project_id, machineId, online });
   };
-  const credentials = new AnthropicCredentials(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
+  const credentials = new ModelProviders(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
     baseUrl: opts.anthropicBaseUrl,
     env: opts.anthropicEnv,
     probe: opts.credentialProbe,
@@ -224,7 +224,7 @@ export async function buildServer(opts: ServerOptions) {
       );
       const task = input.task?.title ? `${input.task.key ?? ""} ${input.task.title}`.trim() : step.type;
       try {
-        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }), credential.observe);
+        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }), credential.observe, credential.model?.(tuning().models.summary || undefined));
       } finally {
         await credential.dispose();
       }
@@ -444,7 +444,7 @@ export type AppContext = {
   opts: ServerOptions;
   publicOrigin: string;
   updater?: Updater;
-  credentials: AnthropicCredentials;
+  credentials: ModelProviders;
   agentBins: AgentBinaries;
   agentUpdates: AgentUpdates;
   serverSettings: ServerSettings;
