@@ -1,0 +1,51 @@
+# Auto Pilot sem login, só para esta máquina (AUTOPILOT_AUTH=none).
+#
+#   docker compose -f docker/localhost/compose.yaml up -d --build
+#   abra http://127.0.0.1:8787
+#
+# Sem login, o servidor só atende pedidos vindos de 127.0.0.1. Por isso ele usa a
+# rede do próprio computador (network_mode: host): com a porta publicada do jeito
+# comum, os pedidos chegariam pela rede interna do Docker e seriam recusados.
+# Funciona no Linux; no Docker Desktop (macOS, Windows), ligue "Enable host
+# networking" em Settings > Resources > Network.
+name: autopilot-localhost
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: postgres
+      AUTOPILOT_DB_OWNER_PASSWORD: owner
+      AUTOPILOT_DB_APP_PASSWORD: app
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ../postgres/init.sh:/docker-entrypoint-initdb.d/autopilot.sh:ro
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d autopilot"]
+      interval: 2s
+      retries: 30
+
+  server:
+    build: ../..
+    image: autopilot
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      AUTOPILOT_AUTH: none
+      HOST: 127.0.0.1
+      PORT: 8787
+      DATABASE_URL: postgres://autopilot_app:app@127.0.0.1:55432/autopilot
+      DATABASE_OWNER_URL: postgres://autopilot_owner:owner@127.0.0.1:55432/autopilot
+    volumes:
+      - data:/app/data
+
+volumes:
+  db:
+  data:

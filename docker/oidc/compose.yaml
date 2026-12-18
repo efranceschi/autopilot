@@ -1,0 +1,53 @@
+# Auto Pilot com login OpenID Connect (AUTOPILOT_AUTH=oidc): Google, Entra ID, Keycloak, Authentik...
+#
+#   cp docker/oidc/.env.example docker/oidc/.env    # preencha o provedor e troque as senhas
+#   docker compose -f docker/oidc/compose.yaml up -d --build
+#
+# No provedor, registre o redirect <AUTOPILOT_PUBLIC_URL>/api/auth/oidc/callback.
+# A primeira pessoa que entrar vira administradora.
+name: autopilot-oidc
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env}
+      AUTOPILOT_DB_OWNER_PASSWORD: ${AUTOPILOT_DB_OWNER_PASSWORD:?defina no .env}
+      AUTOPILOT_DB_APP_PASSWORD: ${AUTOPILOT_DB_APP_PASSWORD:?defina no .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ../postgres/init.sh:/docker-entrypoint-initdb.d/autopilot.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d autopilot"]
+      interval: 2s
+      retries: 30
+
+  server:
+    build: ../..
+    image: autopilot
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      AUTOPILOT_AUTH: oidc
+      AUTOPILOT_PUBLIC_URL: ${AUTOPILOT_PUBLIC_URL:?defina no .env}
+      AUTOPILOT_OIDC_ISSUER: ${AUTOPILOT_OIDC_ISSUER:?defina no .env}
+      AUTOPILOT_OIDC_CLIENT_ID: ${AUTOPILOT_OIDC_CLIENT_ID:?defina no .env}
+      AUTOPILOT_OIDC_CLIENT_SECRET: ${AUTOPILOT_OIDC_CLIENT_SECRET:-}
+      AUTOPILOT_OIDC_LABEL: ${AUTOPILOT_OIDC_LABEL:-}
+      AUTOPILOT_OIDC_ALLOWED_DOMAINS: ${AUTOPILOT_OIDC_ALLOWED_DOMAINS:-}
+      AUTOPILOT_SIGNUP: ${AUTOPILOT_SIGNUP:-first-user}
+      AUTOPILOT_OIDC_TRUST_EMAIL: ${AUTOPILOT_OIDC_TRUST_EMAIL:-}
+      DATABASE_URL: postgres://autopilot_app:${AUTOPILOT_DB_APP_PASSWORD}@db/autopilot
+      DATABASE_OWNER_URL: postgres://autopilot_owner:${AUTOPILOT_DB_OWNER_PASSWORD}@db/autopilot
+    ports:
+      - "${AUTOPILOT_PORT:-8787}:8787"
+    volumes:
+      - data:/app/data
+
+volumes:
+  db:
+  data:
