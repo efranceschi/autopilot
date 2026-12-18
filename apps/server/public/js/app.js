@@ -1767,16 +1767,49 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     if (await act(removeBtn, () => api("DELETE", base), "Provedor removido.")) rerender();
   }, { variant: "danger", size: "sm" }) : null;
   const k = c.configured ? kindOf(c.kind) : null;
+  const oauth = c.configured && c.auth === "oauth";
+  // Databricks with OAuth: the person signs in themselves (never an administrator for them).
+  const signIn = h("div", { class: "stack-sm", "aria-live": "polite" });
   const current = card({}, cardHead(who ? "Provedor de modelos" : "Seu provedor", testBtn, removeBtn),
+    oauth && c.expired ? alertBox("danger", "key", "O login do Databricks expirou",
+      h("span", { class: "small", text: who ? `Os passos de ${who} esperam até ${who} entrar de novo.` : "Os seus passos esperam e continuam sozinhos depois que você entrar de novo." }),
+      who ? null : h("div", {}, btn("Entrar com Databricks", (e) => beginSignIn(e.currentTarget, c.baseUrl, c.models), { variant: "primary", size: "sm", ic: "key" }))) : null,
     !c.configured ? alertBox("danger", "alert", "Nenhum provedor configurado", h("span", { class: "small", text: `${fails} falha até o provedor ser salvo.` }))
       : h("dl", { class: "kv" },
         h("dt", { text: "Tipo" }), h("dd", { text: k.label }),
         k.gateway ? [h("dt", { text: "Endereço" }), h("dd", { class: "mono", text: c.baseUrl })] : null,
-        h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint }),
+        oauth ? [h("dt", { text: "Acesso" }), h("dd", { text: "Login OAuth" })] : [h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint })],
         k.gateway ? [h("dt", { text: "Modelos" }), h("dd", { class: "mono", text: LEVEL_NAMES.map(([l]) => c.models[l]).join(" · ") })] : null,
         c.check && !lastTest ? [h("dt", { text: "Último teste" }), h("dd", {}, badge(c.check.ok ? "done" : "rejected", c.check.ok ? "Funcionou" : "Falhou", { title: c.check.note || "" }), " ", fmtDate(c.check.at))] : null),
     testOut);
   showTest(lastTest);
+
+  /** Opens the Databricks sign-in and waits for the address the browser lands on. */
+  async function beginSignIn(button, baseUrl, models) {
+    // Opened now, while the click still counts, so the browser does not block it.
+    const win = window.open("", "_blank");
+    let url;
+    try { url = (await api("POST", `${base}/oauth/start`, { baseUrl, models })).url; }
+    catch (err) { if (win) win.close(); return fail(err); }
+    if (win) { win.opener = null; win.location.href = url; }
+    const address = h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, placeholder: "http://localhost:8020/?code=…" });
+    const done = btn("Concluir", null, { variant: "primary", type: "submit", ic: "check" });
+    signIn.replaceChildren(h("form", { class: "stack-sm", onsubmit: async (e) => {
+      e.preventDefault();
+      const ok = await act(done, () => api("POST", `${base}/oauth/finish`, { address: address.value.trim() }), "Login feito. Testando…");
+      if (!ok) return;
+      let t;
+      try { t = await api("POST", `${base}/test`, {}); } catch (err) { t = { ok: false, message: humanError(err)[0] }; }
+      rerender(t);
+    } },
+      alertBox("info", "info", "Entre no Databricks na aba que abriu",
+        h("span", { class: "small", text: "No fim, a aba mostra uma página de erro em localhost. É o esperado: copie o endereço dessa página e cole aqui." }),
+        win ? null : h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: url, target: "_blank", rel: "noopener" }, icon("key"), "Abrir o login"))),
+      field("Endereço da página", address),
+      h("div", {}, done)));
+    signIn.scrollIntoView({ block: "nearest" });
+    address.focus();
+  }
 
   // The form: the kind decides the fields. Only the fields of the chosen kind are shown.
   let kind = c.configured ? c.kind : "subscription";
@@ -1785,6 +1818,11 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   const urlInput = h("input", { class: "input mono", autocomplete: "off", spellcheck: false });
   const modelInputs = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, maxLength: 200 })]));
   const fields = h("div", { class: "stack" });
+  // Databricks: sign in with OAuth, or paste a personal token.
+  let auth = oauth ? "oauth" : c.configured && c.kind === "databricks" ? "token" : "oauth";
+  const authPick = h("div", { class: "segmented", role: "group", "aria-label": "Como entrar" },
+    ...[["oauth", "Entrar com Databricks"], ["token", "Token pessoal"]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "data-auth": id, "aria-pressed": String(auth === id),
+      onclick: () => { auth = id; drawFields(); } }, label)));
   const steps = h("ol", { class: "stack-sm small prose", style: "padding-left:1.25em;margin:0" },
     h("li", {}, "Num computador com o Claude Code instalado, rode no terminal:", codeBlock("claude setup-token")),
     h("li", { text: "Entre com a sua conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador." }),
@@ -1793,9 +1831,11 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     const spec = kindOf(kind);
     const same = c.configured && c.kind === kind;
     const [tokenLabel, tokenPh] = TOKEN_FIELD[kind] || TOKEN_FIELD.custom;
+    const signsIn = kind === "databricks" && auth === "oauth" && !who;
+    for (const b of authPick.children) b.setAttribute("aria-pressed", String(b.dataset.auth === auth));
     // The saved token stays when the kind does not change and the field is left empty.
-    tokenInput.required = !same;
-    tokenInput.placeholder = same ? "Deixe vazio para manter o atual" : tokenPh;
+    tokenInput.required = !same || (kind === "databricks" && auth === "token" && oauth);
+    tokenInput.placeholder = same && !tokenInput.required ? "Deixe vazio para manter o atual" : tokenPh;
     tokenInput.value = "";
     const models = same ? c.models : spec.models;
     for (const [l] of LEVEL_NAMES) modelInputs[l].value = models[l];
@@ -1807,20 +1847,25 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
       urlInput.value = same ? c.baseUrl : "";
       urlField = field(urlLabel, urlInput);
     }
+    save.replaceChildren(icon(signsIn && !(oauth && !c.expired) ? "key" : "check"), signsIn && !(oauth && !c.expired) ? "Entrar com Databricks" : "Salvar e testar");
     fields.replaceChildren(...[
       kind === "subscription" ? steps : null,
+      kind === "databricks" && !who ? field("Como entrar", authPick) : null,
       urlField,
-      field(tokenLabel, tokenInput),
+      signsIn ? null : field(tokenLabel, tokenInput),
       spec.gateway ? h("div", { class: "form-grid" }, ...LEVEL_NAMES.map(([l, name]) => field(name, modelInputs[l]))) : null].filter(Boolean));
   };
+  const save = btn("Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
   kindSelect.addEventListener("change", () => { kind = kindSelect.value; drawFields(); });
   drawFields();
 
-  const save = btn("Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
     if (c.configured && c.kind !== kind && !(await confirmDialog({ title: "Trocar de provedor?", text: `${kindOf(c.kind).label} deixa de ser usado. ${fails} passa a rodar por ${kindOf(kind).label}.`, ok: "Trocar", danger: false }))) return;
     const spec = kindOf(kind);
+    const models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
+    // A new Databricks sign-in; one already signed in just saves the address and models.
+    if (kind === "databricks" && auth === "oauth" && !who && !(oauth && !c.expired)) return beginSignIn(save, urlInput.value.trim(), models);
     const body = { kind, token: tokenInput.value.trim() || undefined };
     if (spec.gateway) {
       body.baseUrl = urlInput.value.trim();
@@ -1835,7 +1880,8 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     cardHead(c.configured ? "Trocar o provedor" : "Configurar o provedor"),
     field("Tipo", kindSelect),
     fields,
-    h("div", {}, save));
+    h("div", {}, save),
+    signIn);
   return [current, form];
 }
 

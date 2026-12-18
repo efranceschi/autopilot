@@ -11,7 +11,8 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
-import { KINDS, MissingCredentialError, modelFor, REJECTED_CREDENTIAL } from "../model-provider.js";
+import { OAUTH_EXPIRED } from "../databricks-oauth.js";
+import { KINDS, MissingCredentialError, modelFor, REJECTED_CREDENTIAL, type ProviderSession } from "../model-provider.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -158,6 +159,17 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   /** Only the Claude subscription has a plan whose limit the run waits for; a gateway's refusals fail the step. */
   const hasPlan = (credential?.kind ?? "subscription") === "subscription";
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
+  // OAuth (Databricks): the access token lasts an hour and steps last longer, so Claude Code
+  // reads it from a file the server keeps fresh (apiKeyHelper) instead of getting it once.
+  const oauth = credential?.oauth;
+  const tokenFile = oauth ? await oauth.tokenFile() : undefined;
+  let env = credential?.env;
+  let settings: { apiKeyHelper: string } | undefined;
+  if (tokenFile) {
+    env = { ...credential!.env, CLAUDE_CODE_API_KEY_HELPER_TTL_MS: "60000" };
+    delete env.ANTHROPIC_AUTH_TOKEN;
+    settings = { apiKeyHelper: `cat '${tokenFile.path}'` };
+  }
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
     const system = systemPrompt(root, platform, await projectInstructions(ctx, root));
@@ -166,13 +178,16 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
     const spent = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
     /** Why the next round continues the conversation: the plan's limit or the turns ran out. */
-    let resumeWhy: "plan" | "turns" = "plan";
+    let resumeWhy: "plan" | "turns" | "login" = "plan";
     let planWaits = 0;
+    /** Rounds cut by a 401 whose token was renewed: a gateway that keeps refusing a fresh token fails the step. */
+    let reauths = 0;
     let extensions = 0;
     for (;;) {
       // The plan is at its limit already: wait for it before starting (when its payer lets steps go on by themselves).
       const autoResume = credential?.autoResume !== false;
       if (autoResume) await waitForPlan(ctx, credential?.limitedUntil?.() ?? 0);
+      if (oauth && tokenFile) await waitForLogin(ctx, oauth, tokenFile.refresh);
       const roundAbort = new AbortController();
       if (abortController.signal.aborted) roundAbort.abort();
       abortController.signal.addEventListener("abort", () => roundAbort.abort(), { once: true });
@@ -180,8 +195,10 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       const limit: { hit: boolean; until?: number } = { hit: false };
       /** The round used all its turns without finishing: it goes on in the same conversation. */
       let outOfTurns = false;
+      /** OAuth: the gateway refused the token; renew it (or wait for a new sign-in) and go on. */
+      let reauth = false;
       const run = query({
-        prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : CONTINUE_PROMPT) : prompt,
+        prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : resumeWhy === "login" ? CONTINUE_LOGIN_PROMPT : CONTINUE_PROMPT) : prompt,
         options: {
           cwd: scratch,
           maxTurns: ctx.step.limits.maxTurns,
@@ -196,7 +213,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
           outputFormat: { type: "json_schema", schema: outputSchema(output) },
           stderr,
-          env: credential?.env,
+          env,
+          ...(settings ? { settings } : {}),
           settingSources: [],
           model,
           systemPrompt: system,
@@ -222,6 +240,11 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
             const why = msg.no_response ? `no response in ${msg.no_response.waited_ms} ms` : `HTTP ${msg.error_status ?? "?"} ${msg.error ?? ""}`;
             ctx.emit("log", `API call failed (${why}); retry ${msg.attempt}/${msg.max_retries} in ${Math.round(msg.retry_delay_ms / 1000)} s`);
             // A refused credential does not get better by retrying: fail now, with the way out.
+            if (msg.error_status === 401 && oauth) {
+              roundAbort.abort();
+              reauth = true;
+              break;
+            }
             if (msg.error_status === 401) {
               roundAbort.abort();
               throw new Error(`${REJECTED_CREDENTIAL}\n\nHTTP 401 ${msg.error ?? ""}`.trim());
@@ -290,13 +313,22 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         }
       } catch (e) {
         const err = e as Error;
-        if (!abortController.signal.aborted && (limit.hit || (hasPlan && planLimitReached(err.message)))) limit.hit = true;
+        if (reauth && !abortController.signal.aborted) {
+          // The round was cut on purpose: the token is renewed below.
+        } else if (!abortController.signal.aborted && (limit.hit || (hasPlan && planLimitReached(err.message)))) limit.hit = true;
         else {
           // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
           if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;
           if (credentialRejected(err.message) && !err.message.startsWith(REJECTED_CREDENTIAL)) err.message = `${REJECTED_CREDENTIAL}\n\n${err.message}`;
           throw err;
         }
+      }
+      if (reauth) {
+        if (reauths++ >= MAX_REAUTHS) throw Object.assign(new Error(`${REJECTED_CREDENTIAL}\n\nO gateway recusou o token mesmo renovado.`), { usage: { ...spent } });
+        ctx.emit("status", "O Databricks recusou o token: renovando o login e continuando a mesma conversa");
+        if (await oauth!.renew()) await tokenFile!.refresh();
+        resumeWhy = "login";
+        continue;
       }
       if (outOfTurns) {
         extensions++;
@@ -314,6 +346,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       ctx.emit("status", sessionId ? "Plano Claude renovado: continuando de onde parou" : "Plano Claude renovado: começando de novo");
     }
   } finally {
+    await tokenFile?.stop();
     await credential?.dispose();
     await rm(scratch, { recursive: true, force: true });
   }
@@ -325,6 +358,13 @@ const CONTINUE_PROMPT =
 /** What Claude is told when its conversation goes on after it used all the turns of a round. */
 const CONTINUE_TURNS_PROMPT =
   "Você usou todos os passos desta rodada e ganhou mais. Continue exatamente de onde parou, sem refazer o que já está feito. Priorize terminar: conclua o essencial, rode os testes uma vez e entregue a resposta estruturada pedida.";
+/** What Claude is told when its conversation goes on after the provider's sign-in was renewed. */
+const CONTINUE_LOGIN_PROMPT =
+  "O acesso ao modelo foi interrompido e já foi renovado. Continue exatamente de onde parou, sem refazer o que já está feito, e termine a tarefa com a resposta estruturada pedida.";
+/** How many times in a row a run renews a refused OAuth token before failing. */
+const MAX_REAUTHS = 3;
+/** How often a run waiting for a new sign-in checks for it. */
+const LOGIN_POLL_MS = 60_000;
 /** How many more rounds of turns one run gets when it runs out of turns while working. */
 export const MAX_TURN_EXTENSIONS = 3;
 /** The error of a step stopped by the plan's limit when its payer turned "Retomar sozinho" off. */
@@ -350,6 +390,27 @@ export async function waitForPlan(ctx: StepContext, until: number | null) {
   const ms = Math.max(30_000, at - Date.now() + 60_000);
   const when = new Date(Date.now() + ms).toLocaleString("pt-BR", { timeZone: process.env.TZ, dateStyle: "short", timeStyle: "short" });
   ctx.emit("status", `Limite do plano Claude atingido: o passo espera a renovação e continua por volta de ${when}`);
+  if (ctx.idle) return ctx.idle(ms);
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    ctx.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("step cancelled"))), { once: true });
+  });
+}
+
+/**
+ * Waits while the payer's OAuth session is over (a new sign-in is needed):
+ * the step's clock stops and its place goes to other steps meanwhile. Then the
+ * token file gets the new token.
+ */
+export async function waitForLogin(ctx: StepContext, oauth: ProviderSession, refresh: () => Promise<void>) {
+  if (!(await oauth.expired())) return;
+  ctx.emit("status", OAUTH_EXPIRED);
+  while (await oauth.expired()) await pause(ctx, LOGIN_POLL_MS);
+  await refresh();
+  ctx.emit("status", "Login do Databricks renovado: continuando");
+}
+
+async function pause(ctx: StepContext, ms: number) {
   if (ctx.idle) return ctx.idle(ms);
   await new Promise<void>((resolve, reject) => {
     const t = setTimeout(resolve, ms);

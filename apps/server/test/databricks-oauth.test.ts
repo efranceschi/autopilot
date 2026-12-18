@@ -1,0 +1,278 @@
+/**
+ * Databricks sign-in with OAuth (U2M), with Databricks' own public client and
+ * PKCE: the person pastes back the localhost address the browser landed on,
+ * the server renews the hour-long access token by itself (one renewal at a
+ * time, since each refresh token works once), a long step reads the current
+ * token through Claude Code's apiKeyHelper, and a step whose session ended
+ * waits for a new sign-in and goes on with the same conversation.
+ */
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { CLIENT_ID, readPasted, REDIRECT_URI, startSignIn } from "../src/databricks-oauth.js";
+import type { RunCredential } from "../src/model-provider.js";
+import { runClaude } from "../src/runner/claude.js";
+import type { StepContext } from "../src/runner/executor.js";
+import { Client, freshDatabase, postgresAvailable, startServer } from "./helpers.js";
+
+describe("the sign-in's address and the pasted one", () => {
+  it("asks Databricks' own client for a code, with PKCE", () => {
+    const s = startSignIn("https://dbc-1.cloud.databricks.com");
+    const u = new URL(s.url);
+    expect(`${u.origin}${u.pathname}`).toBe("https://dbc-1.cloud.databricks.com/oidc/v1/authorize");
+    expect(Object.fromEntries(u.searchParams)).toMatchObject({
+      client_id: CLIENT_ID,
+      response_type: "code",
+      redirect_uri: REDIRECT_URI,
+      scope: "all-apis offline_access",
+      state: s.state,
+      code_challenge_method: "S256",
+      code_challenge: createHash("sha256").update(s.verifier).digest("base64url"),
+    });
+    expect(startSignIn("https://x").state).not.toBe(s.state);
+  });
+
+  it("reads the code from the whole address or its query, and says what is wrong", () => {
+    expect(readPasted(" http://localhost:8020/?code=dcod-1&state=abc ")).toEqual({ code: "dcod-1", state: "abc" });
+    expect(readPasted("?code=dcod-1&state=abc")).toEqual({ code: "dcod-1", state: "abc" });
+    expect(readPasted("code=dcod-1&state=abc")).toEqual({ code: "dcod-1", state: "abc" });
+    expect(() => readPasted("http://localhost:8020/?error=access_denied&error_description=Nope")).toThrow(/recusou o login: Nope/);
+    expect(() => readPasted("http://localhost:8020/")).toThrow(/não tem o código/);
+  });
+});
+
+const pgUp = await postgresAvailable();
+
+/**
+ * A Databricks workspace: its OAuth token endpoint (codes, single-use refresh
+ * tokens) and its AI Gateway in the Anthropic Messages format, which takes
+ * only the newest access token.
+ */
+async function fakeWorkspace() {
+  const w = {
+    challenges: new Map<string, string>(),
+    /** Refresh tokens still good. */
+    refresh: new Set<string>(),
+    access: "",
+    n: 0,
+    /** Refreshes made, and gateway requests with the token they carried. */
+    refreshes: 0,
+    asked: [] as { auth?: string; apiKey?: string }[],
+    /** Access tokens revoked on the Databricks side: the gateway refuses them. */
+    revoked: new Set<string>(),
+    /** Refreshes fail as for a session that ended. */
+    sessionOver: false,
+  };
+  const issue = () => {
+    w.n++;
+    w.access = `dbx-access-${w.n}`;
+    const refresh = `dbx-refresh-${w.n}`;
+    w.refresh.add(refresh);
+    return { access_token: w.access, refresh_token: refresh, expires_in: 3600, token_type: "Bearer" };
+  };
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", async () => {
+      const url = req.url ?? "";
+      const json = (status: number, body: object) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
+      if (url === "/oidc/v1/token") {
+        const f: Record<string, string> = Object.fromEntries(new URLSearchParams(raw));
+        if (f.client_id !== CLIENT_ID) return json(400, { error: "invalid_client" });
+        if (f.grant_type === "authorization_code") {
+          const challenge = w.challenges.get(f.code ?? "");
+          w.challenges.delete(f.code ?? "");
+          if (!challenge || f.redirect_uri !== REDIRECT_URI || createHash("sha256").update(f.code_verifier ?? "").digest("base64url") !== challenge)
+            return json(400, { error: "invalid_grant", error_description: "bad code" });
+          return json(200, issue());
+        }
+        if (f.grant_type === "refresh_token") {
+          w.refreshes++;
+          // Slow enough that two renewals at once would both use the same token.
+          await new Promise((r) => setTimeout(r, 50));
+          if (w.sessionOver || !w.refresh.delete(f.refresh_token ?? "")) return json(400, { error: "invalid_grant", error_description: "refresh token is invalid" });
+          return json(200, issue());
+        }
+        return json(400, { error: "unsupported_grant_type" });
+      }
+      if (url.startsWith("/ai-gateway/anthropic/v1/messages")) {
+        w.asked.push({ auth: req.headers.authorization, apiKey: req.headers["x-api-key"] as string | undefined });
+        if (w.revoked.has(w.access) || req.headers.authorization !== `Bearer ${w.access}`) {
+          return json(401, { type: "error", error: { type: "authentication_error", message: "Invalid access token" } });
+        }
+        let body: any = {};
+        try {
+          body = JSON.parse(raw);
+        } catch {}
+        const last = body.messages?.at(-1);
+        const answered = Array.isArray(last?.content) && last.content.some((b: any) => b.type === "tool_result");
+        const wantsTool = !answered && (body.tools ?? []).some((t: any) => t.name === "StructuredOutput");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const ev = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+        ev("message_start", { message: { id: "msg_1", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+        if (wantsTool) {
+          ev("content_block_start", { index: 0, content_block: { type: "tool_use", id: `toolu_${w.asked.length}`, name: "StructuredOutput", input: {} } });
+          ev("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: '{"ok": true}' } });
+        } else {
+          ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+          ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: "ok" } });
+        }
+        ev("content_block_stop", { index: 0 });
+        ev("message_delta", { delta: { stop_reason: wantsTool ? "tool_use" : "end_turn" }, usage: { output_tokens: 2 } });
+        ev("message_stop", {});
+        return res.end();
+      }
+      json(404, {});
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return Object.assign(w, {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: () => new Promise<void>((r) => server.close(() => r())),
+  });
+}
+
+describe.skipIf(!pgUp)("Databricks with OAuth", () => {
+  let env: Awaited<ReturnType<typeof freshDatabase>>;
+  let srv: Awaited<ReturnType<typeof startServer>>;
+  let ws: Awaited<ReturnType<typeof fakeWorkspace>>;
+  let home: string;
+  let me: Client;
+  let meId: string;
+  const models = { strong: "system.ai.claude-opus-5-5", medium: "system.ai.claude-sonnet-5-5", fast: "system.ai.claude-haiku-5-5" };
+
+  beforeAll(async () => {
+    env = await freshDatabase();
+    ws = await fakeWorkspace();
+    home = await mkdtemp(join(tmpdir(), "autopilot-oauth-"));
+    srv = await startServer(env.db, { anthropicEnv: { PATH: process.env.PATH, HOME: home } });
+    me = srv.client();
+    meId = (await me.signup("eu@example.com")).userId;
+  });
+  afterAll(async () => {
+    await srv?.app.close().catch(() => {});
+    await ws?.close();
+    await env?.drop();
+    if (home) await rm(home, { recursive: true, force: true });
+  });
+
+  /** The person's whole sign-in: open the page, sign in at Databricks, paste the address back. */
+  async function signIn() {
+    const start = await me.post("/api/me/claude-credential/oauth/start", { baseUrl: ws.url, models });
+    expect(start.status).toBe(200);
+    const u = new URL(start.body.url);
+    expect(u.origin).toBe(ws.url);
+    const code = `dcod-${Math.random().toString(36).slice(2)}`;
+    ws.challenges.set(code, u.searchParams.get("code_challenge")!);
+    return me.post("/api/me/claude-credential/oauth/finish", { address: `${REDIRECT_URI}/?code=${code}&state=${u.searchParams.get("state")}` });
+  }
+
+  it("refuses an address from another sign-in, or with no sign-in started", async () => {
+    expect((await me.post("/api/me/claude-credential/oauth/finish", { address: `${REDIRECT_URI}/?code=x&state=y` })).body.error).toMatch(/não foi iniciado/);
+    await me.post("/api/me/claude-credential/oauth/start", { baseUrl: ws.url, models });
+    expect((await me.post("/api/me/claude-credential/oauth/finish", { address: `${REDIRECT_URI}/?code=x&state=other` })).body.error).toMatch(/outro login/);
+    expect((await me.post("/api/me/claude-credential/oauth/start", { baseUrl: "ftp://x", models })).status).toBe(400);
+  });
+
+  it("signs in, keeps the tokens hidden and runs with the access token", async () => {
+    const r = await signIn();
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ configured: true, kind: "databricks", auth: "oauth", expired: false, baseUrl: `${ws.url}/ai-gateway/anthropic`, tokenHint: "OAuth" });
+    expect(JSON.stringify(r.body)).not.toContain("dbx-");
+    const run = (await srv.credentials.forUser(meId)) as RunCredential;
+    expect(run.env).toMatchObject({ ANTHROPIC_BASE_URL: `${ws.url}/ai-gateway/anthropic`, ANTHROPIC_AUTH_TOKEN: ws.access, ANTHROPIC_DEFAULT_OPUS_MODEL: models.strong });
+    expect(run.oauth).toBeDefined();
+    // A wrong code is refused with the way out.
+    const start = await me.post("/api/me/claude-credential/oauth/start", { baseUrl: ws.url, models });
+    const bad = await me.post("/api/me/claude-credential/oauth/finish", { address: `${REDIRECT_URI}/?code=nope&state=${new URL(start.body.url).searchParams.get("state")}` });
+    expect(bad.body.error).toMatch(/recusou o código.*Entrar com Databricks de novo/);
+    // Changing the models keeps the sign-in.
+    expect((await me.put("/api/me/claude-credential", { kind: "databricks", models: { ...models, fast: "a.b.haiku" } })).body).toMatchObject({ auth: "oauth", models: { fast: "a.b.haiku" } });
+    expect((await me.put("/api/me/claude-credential", { kind: "databricks", baseUrl: "https://other.cloud.databricks.com" })).body.error).toMatch(/outro workspace/);
+  });
+
+  it("Testar goes through the gateway with the access token", async () => {
+    const t = await me.post("/api/me/claude-credential/test");
+    expect(t.body).toMatchObject({ ok: true });
+    expect(ws.asked.at(-1)).toMatchObject({ auth: `Bearer ${ws.access}` });
+  }, 180_000);
+
+  it("renews the access token before it ends, one renewal at a time", async () => {
+    const before = ws.access;
+    expect(await srv.credentials.accessToken(meId)).toBe(before);
+    expect(ws.refreshes).toBe(0);
+    await env.db.pool.query("UPDATE model_provider SET oauth_expires_at = now() + interval '1 minute' WHERE user_id = $1", [meId]);
+    // Several runs at once: each refresh token works once, and none is wasted.
+    const got = await Promise.all(Array.from({ length: 4 }, () => srv.credentials.accessToken(meId)));
+    expect(new Set(got)).toEqual(new Set([ws.access]));
+    expect(ws.access).not.toBe(before);
+    expect(ws.refreshes).toBe(1);
+    expect((await me.get("/api/me/claude-credential")).body.expired).toBe(false);
+  });
+
+  /** A step's context, enough for runClaude with no tools. */
+  function stepContext(onIdle: () => Promise<void> = async () => {}) {
+    const statuses: string[] = [];
+    const idled: number[] = [];
+    const ctx = {
+      step: { limits: { maxTurns: 5 } },
+      machine: { call: async () => { throw new Error("no file"); } },
+      cwd: "/w",
+      path: posix,
+      signal: new AbortController().signal,
+      emit: (kind: string, text: string) => kind === "status" && statuses.push(text),
+      claudeCredential: () => srv.credentials.forUser(meId),
+      idle: async (ms: number) => {
+        idled.push(ms);
+        await onIdle();
+      },
+    } as unknown as StepContext;
+    return { ctx, statuses, idled };
+  }
+
+  it("a step reads the token through apiKeyHelper, and a refused token is renewed and the conversation goes on", async () => {
+    const from = ws.asked.length;
+    ws.revoked.add(ws.access);
+    const { ctx, statuses } = stepContext();
+    const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
+    expect(out.output).toEqual({ ok: true });
+    expect(statuses.some((s) => /renovando o login/.test(s))).toBe(true);
+    const asked = ws.asked.slice(from);
+    expect(asked[0]?.auth).toMatch(/^Bearer dbx-access-/);
+    expect(asked.at(-1)).toMatchObject({ auth: `Bearer ${ws.access}` });
+  }, 180_000);
+
+  it("when the session ends, the person is told, the step waits for a new sign-in and goes on", async () => {
+    ws.sessionOver = true;
+    ws.revoked.add(ws.access);
+    let signedIn = false;
+    const { ctx, statuses, idled } = stepContext(async () => {
+      // The bell tells the person; they sign in again while the step waits.
+      const n = (await me.get("/api/notifications")).body.items as { type: string }[];
+      expect(n.map((x) => x.type)).toContain("credential_expired");
+      expect((await me.get("/api/me/claude-credential")).body.expired).toBe(true);
+      ws.sessionOver = false;
+      expect((await signIn()).status).toBe(200);
+      signedIn = true;
+    });
+    const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
+    expect(out.output).toEqual({ ok: true });
+    expect(signedIn).toBe(true);
+    expect(idled.length).toBe(1);
+    expect(statuses.some((s) => /expirou/.test(s))).toBe(true);
+    expect(statuses.some((s) => /renovado: continuando/.test(s))).toBe(true);
+    expect((await me.get("/api/notifications")).body.items.map((x: { type: string }) => x.type)).not.toContain("credential_expired");
+  }, 240_000);
+
+  it("a personal token replaces the sign-in", async () => {
+    const v = await me.put("/api/me/claude-credential", { kind: "databricks", token: "dapi-abc", baseUrl: ws.url });
+    expect(v.body).toMatchObject({ auth: "token", tokenHint: "…-abc" });
+    expect(v.body).not.toHaveProperty("expired");
+    expect(((await srv.credentials.forUser(meId)) as RunCredential).oauth).toBeUndefined();
+  });
+});

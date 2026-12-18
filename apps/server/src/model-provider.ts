@@ -13,9 +13,13 @@
  * server's environment are never used.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { Db } from "./db/db.js";
+import { exchangeCode, OAuthError, PENDING_MS, readPasted, refreshTokens, startSignIn, workspaceOf } from "./databricks-oauth.js";
 import { PlanUsage } from "./plan-usage.js";
 
 /** Variables that pick the credential, address or models of a Claude Code process: never inherited from the server. */
@@ -168,6 +172,10 @@ export interface CredentialStatus {
   /** The subscription token kept its old name; other kinds say their kind. */
   source: "oauth_token" | Exclude<ProviderKind, "subscription"> | null;
   kind?: ProviderKind;
+  /** How the person signs in to the provider: a token they pasted, or OAuth (Databricks). */
+  auth?: "token" | "oauth";
+  /** OAuth only: the session ended and only a new sign-in brings it back. */
+  expired?: boolean;
   baseUrl?: string | null;
   models?: ProviderModels;
   tokenHint?: string;
@@ -194,7 +202,22 @@ export interface RunCredential {
   autoResume?: boolean;
   /** Who pays: the person whose provider runs it. */
   userId?: string;
+  /** Signed in with OAuth: the access token lasts an hour and the server renews it. */
+  oauth?: ProviderSession;
   dispose(): Promise<void>;
+}
+
+/** An OAuth provider's session as a run sees it. */
+export interface ProviderSession {
+  /** Whether the session ended (a new sign-in is needed). */
+  expired(): Promise<boolean>;
+  /** Gets a new access token now; false when the session ended. */
+  renew(): Promise<boolean>;
+  /**
+   * A file that always holds a valid access token while the run lives, for
+   * Claude Code's apiKeyHelper (it reads the token again every few minutes).
+   */
+  tokenFile(): Promise<{ path: string; refresh(): Promise<void>; stop(): Promise<void> }>;
 }
 
 export interface CredentialTestResult {
@@ -220,7 +243,25 @@ type Row = {
   check_note: string | null;
   updated_at: Date;
   updated_by: string | null;
+  auth: "token" | "oauth";
+  oauth_refresh_enc: string | null;
+  oauth_expires_at: Date | null;
+  oauth_expired_at: Date | null;
 };
+
+/** A sign-in in progress: what it saves when the person pastes the address back. */
+interface PendingSignIn {
+  state: string;
+  verifier: string;
+  workspace: string;
+  baseUrl: string;
+  models: ProviderModels;
+  by: string;
+  at: number;
+}
+
+/** The access token is renewed when it has less than this left. */
+const RENEW_BEFORE_MS = 10 * 60_000;
 
 export function tokenHint(token: string) {
   return token.length > 24 ? `${token.slice(0, 14)}…${token.slice(-4)}` : `…${token.slice(-4)}`;
@@ -317,10 +358,15 @@ export class ModelProviders {
       probe?: CredentialProbe;
       /** Where the plan's usage is kept (default: a new one asking the real API). */
       usage?: PlanUsage;
+      /** For the Databricks sign-in (tests point it at a fake). */
+      fetch?: typeof fetch;
     } = {},
   ) {
     this.usage = opts.usage ?? new PlanUsage({ baseUrl: opts.baseUrl });
   }
+
+  /** Databricks sign-ins started and not finished yet, per person. */
+  private readonly pending = new Map<string, PendingSignIn>();
 
   private get env() {
     return this.opts.env ?? process.env;
@@ -329,7 +375,8 @@ export class ModelProviders {
   private async row(userId: string) {
     return this.db.one<Row>(
       `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast,
-              checked_at, check_ok, check_note, updated_at, updated_by
+              checked_at, check_ok, check_note, updated_at, updated_by,
+              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at
          FROM model_provider WHERE user_id = $1`,
       [userId],
     );
@@ -342,6 +389,8 @@ export class ModelProviders {
       configured: true,
       source: r.kind === "subscription" ? "oauth_token" : r.kind,
       kind: r.kind,
+      auth: r.auth,
+      ...(r.auth === "oauth" ? { expired: !!r.oauth_expired_at } : {}),
       baseUrl: r.base_url,
       models: { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast },
       tokenHint: r.secret_hint,
@@ -364,6 +413,7 @@ export class ModelProviders {
     const kind = input.kind;
     const spec = KINDS[kind];
     const before = await this.row(userId);
+    if (before?.auth === "oauth" && kind === before.kind && !input.token?.trim()) return this.saveOAuthSettings(userId, before, input, by);
     const token = input.token?.trim() || (before?.kind === kind ? this.box.open(before.secret_enc) : "");
     if (!token) throw new ProviderInputError(kind === "subscription" ? BAD_OAUTH_TOKEN : kind === "anthropic_api" ? BAD_API_KEY : "informe o token");
     if (kind === "subscription" && !OAUTH_TOKEN.test(token)) throw new ProviderInputError(BAD_OAUTH_TOKEN);
@@ -379,9 +429,152 @@ export class ModelProviders {
       `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        ON CONFLICT (user_id) DO UPDATE SET kind = $2, base_url = $3, secret_enc = $4, secret_hint = $5, model_strong = $6, model_medium = $7,
-              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL`,
+              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
+              auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL`,
       [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by],
     );
+  }
+
+  /** A Databricks provider signed in with OAuth: new models or address keep the sign-in, unless the workspace changed. */
+  private async saveOAuthSettings(userId: string, before: Row, input: ProviderInput, by: string) {
+    const baseUrl = normalizeBaseUrl(before.kind, input.baseUrl ?? before.base_url ?? "");
+    if (!baseUrl) throw new ProviderInputError(BAD_URL);
+    if (workspaceOf(baseUrl) !== workspaceOf(before.base_url!)) throw new ProviderInputError("outro workspace: entre com Databricks de novo");
+    const m = input.models ?? { strong: before.model_strong, medium: before.model_medium, fast: before.model_fast };
+    await this.db.pool.query(
+      `UPDATE model_provider SET base_url = $2, model_strong = $3, model_medium = $4, model_fast = $5, updated_by = $6, updated_at = now(),
+              checked_at = NULL, check_ok = NULL, check_note = NULL
+        WHERE user_id = $1`,
+      [userId, baseUrl, m.strong, m.medium, m.fast, by],
+    );
+  }
+
+  /**
+   * Starts the person's Databricks sign-in: returns the Databricks page to
+   * open. The provider is saved when they paste the address back (finishSignIn).
+   */
+  startSignIn(userId: string, input: { baseUrl?: string; models?: ProviderModels }) {
+    const baseUrl = normalizeBaseUrl("databricks", input.baseUrl ?? "");
+    if (!baseUrl) throw new ProviderInputError(BAD_URL);
+    const workspace = workspaceOf(baseUrl);
+    const s = startSignIn(workspace);
+    for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS) this.pending.delete(k);
+    this.pending.set(userId, { state: s.state, verifier: s.verifier, workspace, baseUrl, models: input.models ?? KINDS.databricks.models, by: userId, at: Date.now() });
+    return { url: s.url };
+  }
+
+  /**
+   * Finishes the sign-in with the address the browser landed on, and saves
+   * the provider. Throws ProviderInputError with a sentence for the person.
+   */
+  async finishSignIn(userId: string, pasted: string) {
+    const p = this.pending.get(userId);
+    if (!p || Date.now() - p.at > PENDING_MS) throw new ProviderInputError("O login demorou demais ou não foi iniciado. Clique em Entrar com Databricks de novo.");
+    let got: { code: string; state: string };
+    try {
+      got = readPasted(pasted);
+    } catch (e) {
+      throw new ProviderInputError((e as Error).message);
+    }
+    if (got.state !== p.state) throw new ProviderInputError("Este endereço é de outro login. Clique em Entrar com Databricks de novo e cole o endereço que aparecer.");
+    this.pending.delete(userId);
+    let t;
+    try {
+      t = await exchangeCode(p.workspace, got.code, p.verifier, this.opts.fetch);
+    } catch (e) {
+      throw new ProviderInputError(e instanceof OAuthError ? `O Databricks recusou o código: ${e.message}. Clique em Entrar com Databricks de novo.` : (e as Error).message);
+    }
+    if (!t.refreshToken) throw new ProviderInputError("O Databricks não devolveu um token de renovação.");
+    await this.db.pool.query(
+      `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at,
+                                   auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at)
+       VALUES ($1, 'databricks', $2, $3, 'OAuth', $4, $5, $6, $7, now(), 'oauth', $8, $9, NULL)
+       ON CONFLICT (user_id) DO UPDATE SET kind = 'databricks', base_url = $2, secret_enc = $3, secret_hint = 'OAuth', model_strong = $4,
+              model_medium = $5, model_fast = $6, updated_by = $7, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
+              auth = 'oauth', oauth_refresh_enc = $8, oauth_expires_at = $9, oauth_expired_at = NULL`,
+      [userId, p.baseUrl, this.box.seal(t.accessToken), p.models.strong, p.models.medium, p.models.fast, p.by, this.box.seal(t.refreshToken), t.expiresAt],
+    );
+  }
+
+  /**
+   * The person's current OAuth access token, renewed first when it is about to
+   * end (or always, with force). One renewal at a time per person: the row is
+   * locked while Databricks answers, and the new refresh token is saved before
+   * the lock goes, since each refresh token may work only once. Null: the
+   * session ended (a new sign-in is needed).
+   */
+  async accessToken(userId: string, force = false): Promise<string | null> {
+    const c = await this.db.pool.connect();
+    try {
+      await c.query("BEGIN");
+      const r = (
+        await c.query<Row>(
+          "SELECT kind, base_url, secret_enc, auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at FROM model_provider WHERE user_id = $1 FOR UPDATE",
+          [userId],
+        )
+      ).rows[0];
+      if (!r || r.auth !== "oauth" || r.oauth_expired_at) {
+        await c.query("COMMIT");
+        return null;
+      }
+      if (!force && r.oauth_expires_at && r.oauth_expires_at.getTime() - Date.now() > RENEW_BEFORE_MS) {
+        await c.query("COMMIT");
+        return this.box.open(r.secret_enc);
+      }
+      try {
+        const t = await refreshTokens(workspaceOf(r.base_url!), this.box.open(r.oauth_refresh_enc!), this.opts.fetch);
+        await c.query(
+          "UPDATE model_provider SET secret_enc = $2, oauth_refresh_enc = coalesce($3, oauth_refresh_enc), oauth_expires_at = $4 WHERE user_id = $1",
+          [userId, this.box.seal(t.accessToken), t.refreshToken ? this.box.seal(t.refreshToken) : null, t.expiresAt],
+        );
+        await c.query("COMMIT");
+        return t.accessToken;
+      } catch (e) {
+        if (!(e instanceof OAuthError)) throw e;
+        // The refresh token is spent, revoked or past the session's end: only a new sign-in helps.
+        await c.query("UPDATE model_provider SET oauth_expired_at = now() WHERE user_id = $1", [userId]);
+        await c.query("COMMIT");
+        return null;
+      }
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+
+  /** The run's view of an OAuth session. */
+  private session(userId: string): ProviderSession {
+    return {
+      expired: async () => !!(await this.row(userId))?.oauth_expired_at,
+      renew: async () => (await this.accessToken(userId, true)) !== null,
+      tokenFile: async () => {
+        const dir = await mkdtemp(join(tmpdir(), "autopilot-token-"));
+        await chmod(dir, 0o700);
+        const path = join(dir, "token");
+        let last = "";
+        const write = async () => {
+          const t = await this.accessToken(userId).catch(() => null);
+          if (t && t !== last) {
+            await writeFile(path, t, { mode: 0o600 });
+            last = t;
+          }
+        };
+        await write();
+        if (!last) await writeFile(path, "expired", { mode: 0o600 });
+        const timer = setInterval(() => void write(), 60_000);
+        timer.unref();
+        return {
+          path,
+          refresh: write,
+          stop: async () => {
+            clearInterval(timer);
+            await rm(dir, { recursive: true, force: true });
+          },
+        };
+      },
+    };
   }
 
   async clear(userId: string) {
@@ -389,11 +582,11 @@ export class ModelProviders {
   }
 
   /** The environment Claude Code gets for this provider. */
-  private runEnv(r: Row) {
+  private runEnv(r: Row, oauthToken?: string | null) {
     const env: Record<string, string> = {};
     // Only the person's provider: a credential in the server's environment is never passed on.
     for (const [k, v] of Object.entries(this.env)) if (v !== undefined && !CREDENTIAL_VARS.includes(k)) env[k] = v;
-    const token = this.box.open(r.secret_enc);
+    const token = r.auth === "oauth" ? (oauthToken ?? this.box.open(r.secret_enc)) : this.box.open(r.secret_enc);
     if (!KINDS[r.kind].gateway) {
       if (this.opts.baseUrl) env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
       if (r.kind === "subscription") env.CLAUDE_CODE_OAUTH_TOKEN = token;
@@ -422,10 +615,10 @@ export class ModelProviders {
   async forUser(userId: string): Promise<RunCredential | null> {
     const r = await this.row(userId);
     if (!r) return null;
-    const env = this.runEnv(r);
+    const env = this.runEnv(r, r.auth === "oauth" ? await this.accessToken(userId) : undefined);
     const models = { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast };
     const base = { kind: r.kind, userId, env, model: (picked: string | undefined) => modelFor(r.kind, models, picked), dispose: async () => {} };
-    if (r.kind !== "subscription") return { ...base, source: r.kind };
+    if (r.kind !== "subscription") return { ...base, source: r.kind, ...(r.auth === "oauth" ? { oauth: this.session(userId) } : {}) };
     const autoResume = (await this.db.one<{ on: boolean }>("SELECT plan_auto_resume AS on FROM users WHERE id = $1", [userId]))?.on ?? true;
     return { ...base, source: "oauth_token", observe: (m) => this.usage.observe(userId, m), limitedUntil: () => this.usage.limitedUntil(userId), autoResume };
   }
@@ -457,6 +650,11 @@ export class ModelProviders {
     const run = await this.forUser(userId);
     const r = await this.row(userId);
     if (!run || !r) return { ok: false, message: "Nenhum provedor configurado." };
+    if (run.oauth && (await run.oauth.expired())) {
+      const message = "O login do Databricks expirou. Clique em Entrar com Databricks.";
+      await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = false, check_note = $2 WHERE user_id = $1", [userId, message]);
+      return { ok: false, message };
+    }
     const probe = this.opts.probe ?? claudeCodeProbe;
     const models = KINDS[r.kind].gateway ? [...new Set([r.model_fast, r.model_medium, r.model_strong])] : [r.model_fast];
     let result: CredentialTestResult = { ok: false, message: "" };

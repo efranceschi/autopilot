@@ -18,7 +18,7 @@ const EVENT_TEXT = {
   "checkpoint.decided_by_policy": (d) => ({ ic: "sparkle", title: `Decisão automática${d.detail.stage ? ` em ${d.detail.stage}` : ""}`, body: d.detail.decision }),
 };
 /** Conditions that hold now, with no moment they started. */
-const STATE_ONLY = new Set(["credential_missing", "machines_offline"]);
+const STATE_ONLY = new Set(["credential_missing", "credential_expired", "machines_offline"]);
 const stepName = (t) => STEP_TYPE[t] || t;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** Icon, title, optional detail and where the notification leads. */
@@ -32,6 +32,7 @@ function notifText(n) {
     case "blocked": return { ic: "alert", title: "Projeto bloqueado", body: d.note || "Veja o motivo e continue o ciclo.", href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: `Falhou: ${stepName(d.stepType)}`, body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
     case "credential_missing": return { ic: "key", title: "Você está sem provedor de modelos", body: "O que você iniciar nos projetos não roda até o seu provedor ser configurado.", href: "#/claude" };
+    case "credential_expired": return { ic: "key", title: "Entre de novo no Databricks", body: "O seu login expirou. Os seus passos esperam e continuam sozinhos depois.", href: "#/claude" };
     case "machines_offline": return { ic: "server", title: "Nenhum agente online", body: `${plural(d.queued, "passo esperando", "passos esperando")} na fila${d.machines ? "" : " · nenhum agente pareado"}`, href: "#/machines" };
     case "server_update": return { ic: "refresh", title: "Nova versão do Auto Pilot", body: `${plural(d.behind, "commit novo", "commits novos")}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
     case "update_failed": return { ic: "alert", title: "A atualização do servidor falhou", body: d.rolledBack ? `Voltou para a versão anterior. ${d.error || ""}`.trim() : d.error, href: "#/settings/updates" };

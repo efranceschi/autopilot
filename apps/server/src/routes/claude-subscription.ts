@@ -50,6 +50,34 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     return credentials.status(req.user.id);
   });
 
+  // Databricks sign-in with OAuth: start gives the Databricks page to open; finish takes the address the browser landed on.
+  const SignInStart = z.object({ baseUrl: z.string().trim().max(500), models: ProviderInput.shape.models }).strict();
+  app.post(`${C}/oauth/start`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = SignInStart.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
+    try {
+      return credentials.startSignIn(req.user.id, body.data);
+    } catch (e) {
+      if (!(e instanceof ProviderInputError)) throw e;
+      return reply.code(400).send({ error: e.message });
+    }
+  });
+
+  app.post(`${C}/oauth/finish`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = z.object({ address: z.string().trim().min(1).max(8000) }).strict().safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "Cole o endereço que apareceu no navegador." });
+    try {
+      await credentials.finishSignIn(req.user.id, body.data.address);
+    } catch (e) {
+      if (!(e instanceof ProviderInputError)) throw e;
+      return reply.code(400).send({ error: e.message });
+    }
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.set", { userId: req.user.id, target: req.user.id, detail: { kind: "databricks", auth: "oauth" } }));
+    return credentials.status(req.user.id);
+  });
+
   app.post(`${C}/test`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     return credentials.test(req.user.id);
