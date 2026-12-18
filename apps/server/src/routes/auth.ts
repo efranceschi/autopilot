@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { tuning } from "../tuning.js";
 import { z } from "zod";
 import { LoginThrottle, PASSWORD_MAX, PASSWORD_MIN, SESSION_COOKIE, SESSION_TTL_MS, hashPassword, hashToken, newToken, verifyPassword } from "../auth.js";
-import { requireUser, type AppContext } from "../app.js";
+import { authModeOf, requireUser, type AppContext } from "../app.js";
 import { OidcProvider, type OidcIdentity } from "../oidc.js";
 import { audit } from "../steps-repo.js";
 
@@ -13,7 +13,10 @@ class InviteRefused extends Error {}
 
 export function registerAuthRoutes({ app, db, opts }: AppContext) {
   const secure = opts.publicUrl.startsWith("https://");
-  const oidc = opts.oidc ? new OidcProvider(opts.oidc) : null;
+  const mode = authModeOf(opts);
+  const oidc = mode === "oidc" && opts.oidc ? new OidcProvider(opts.oidc) : null;
+  /** Who may enter with e-mail and password: everyone in "password" mode, only guests with OIDC. */
+  const passwordsFor = mode === "password" ? "true" : "u.guest";
   // Read at request time: tests learn the port only after listen().
   const redirectUri = () => new URL("/api/auth/oidc/callback", opts.publicUrl).href;
 
@@ -32,13 +35,18 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     });
   }
 
-  // Everyone enters through OIDC (see /api/auth/oidc/*), except guests an administrator invited (below). No sign-up with a password.
+  // No open sign-up: OIDC (by policy), the first account, invites and administrators make accounts.
   for (const path of ["/api/auth/signup", "/api/auth/login"]) {
-    app.post(path, async (_req, reply) => reply.code(403).send({ error: "entre pelo login OIDC" }));
+    app.post(path, async (_req, reply) => reply.code(403).send({ error: mode === "oidc" ? "entre pelo login OIDC" : "entre com e-mail e senha" }));
   }
 
+  const noAccounts = async () => !(await db.one("SELECT 1 FROM users LIMIT 1"));
+
   app.get("/api/auth/config", async () => ({
+    mode,
     oidc: oidc ? { label: oidc.label } : null,
+    // With passwords, an empty server asks for its first (administrator) account.
+    setup: mode === "password" && (await noAccounts()),
   }));
 
   // ---- guests: e-mail and a password they chose through their link ----
@@ -47,12 +55,13 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   const BAD_PASSWORD = `a senha precisa ter de ${PASSWORD_MIN} a ${PASSWORD_MAX} caracteres`;
 
   app.post("/api/auth/guest/login", async (req, reply) => {
+    if (mode === "none") return reply.code(404).send({ error: "este servidor não usa login" });
     const body = z.object({ email: z.string().trim().max(254), password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     const key = body.data.email.toLowerCase();
     if (throttle.blocked(key)) return reply.code(429).send({ error: "muitas tentativas; espere 15 minutos" });
     const u = await db.one<{ id: string; password_hash: string | null }>(
-      "SELECT id, password_hash FROM users WHERE email = $1 AND guest AND disabled_at IS NULL",
+      `SELECT id, password_hash FROM users u WHERE email = $1 AND ${passwordsFor} AND disabled_at IS NULL`,
       [body.data.email],
     );
     // Same work whether or not the account exists.
@@ -70,7 +79,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     return db.one<{ id: string; user_id: string; name: string; email: string; first: boolean }>(
       `SELECT l.id, l.user_id, u.name, u.email, u.password_hash IS NULL AS first
          FROM password_links l JOIN users u ON u.id = l.user_id
-        WHERE l.token_hash = $1 AND l.used_at IS NULL AND l.expires_at > now() AND u.guest AND u.disabled_at IS NULL`,
+        WHERE l.token_hash = $1 AND l.used_at IS NULL AND l.expires_at > now() AND ${passwordsFor} AND u.disabled_at IS NULL`,
       [hashToken(token)],
     );
   }
@@ -108,7 +117,8 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   /** A guest changes their own password, knowing the current one. */
   app.put("/api/me/password", async (req, reply) => {
     if (!requireUser(req, reply)) return;
-    if (!req.user.guest) return reply.code(409).send({ error: "a sua senha é a do login único (SSO)" });
+    if (mode === "none") return reply.code(409).send({ error: "este servidor não usa login" });
+    if (mode === "oidc" && !req.user.guest) return reply.code(409).send({ error: "a sua senha é a do login único (SSO)" });
     const body = z.object({ current: z.string().max(PASSWORD_MAX), password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     if (!Password.safeParse(body.data.password).success) return reply.code(400).send({ error: BAD_PASSWORD });
@@ -122,6 +132,75 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
       await c.query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", [req.user!.id, keep]);
       await audit(c, null, "guest.password_changed", { userId: req.user!.id, target: req.user!.email });
     });
+    return { ok: true };
+  });
+
+  // ---- "password" mode: the first account, and accounts made from a project invite ----
+  const Name = z.string().trim().min(1).max(120);
+  const Email = z.string().trim().toLowerCase().email().max(254);
+
+  /** Creates a password account (joining the invite's project, if any); the very first account administers the server. */
+  async function createPasswordAccount(email: string, name: string, password: string, inviteToken: string | null) {
+    const hash = await hashPassword(password);
+    return db
+      .tx(null, async (c) => {
+        await c.query("SELECT pg_advisory_xact_lock(4243)");
+        const first = !(await c.query("SELECT 1 FROM users LIMIT 1")).rowCount;
+        if (!first && !inviteToken) return { error: "a conta de administrador já foi criada; entre com e-mail e senha" };
+        const user = (
+          await c.query<{ id: string; is_admin: boolean }>(
+            "INSERT INTO users(email, name, password_hash, is_admin) VALUES ($1, $2, $3, $4) RETURNING id, is_admin",
+            [email, name, hash, first],
+          )
+        ).rows[0]!;
+        let projectId: string | null = null;
+        if (inviteToken) {
+          projectId = (await c.query("SELECT accept_invite($1, $2) AS project", [hashToken(inviteToken), user.id])).rows[0]?.project ?? null;
+          if (!projectId) throw new InviteRefused(); // rolls the new user back
+        }
+        await audit(c, projectId, "user.joined", { userId: user.id, target: email, detail: { via: "password", invited: !!inviteToken, admin: user.is_admin } });
+        return { userId: user.id };
+      })
+      .catch((e) => {
+        if (e instanceof InviteRefused) return { error: "convite inválido, expirado ou de outro e-mail" };
+        if (e?.code === "23505") return { error: "este e-mail já está cadastrado; entre com e-mail e senha" };
+        throw e;
+      });
+  }
+
+  app.post("/api/auth/setup", async (req, reply) => {
+    if (mode !== "password") return reply.code(404).send({ error: "este servidor não usa contas com senha" });
+    const body = z.object({ name: Name, email: Email, password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "informe nome e um e-mail válido" });
+    if (!Password.safeParse(body.data.password).success) return reply.code(400).send({ error: BAD_PASSWORD });
+    const r = await createPasswordAccount(body.data.email, body.data.name, body.data.password, null);
+    if ("error" in r) return reply.code(409).send({ error: r.error });
+    await startSession(req, reply, r.userId);
+    return { ok: true };
+  });
+
+  /** A project invite, for the sign-in page: the invited e-mail and whether it already has an account. */
+  app.get("/api/auth/invite", async (req, reply) => {
+    if (mode !== "password") return reply.code(404).send({ error: "este servidor não usa contas com senha" });
+    const q = z.object({ token: LinkToken }).safeParse(req.query);
+    const inv = q.success
+      ? await db.one<{ email: string; has_account: boolean }>("SELECT email, has_account FROM invite_email($1)", [hashToken(q.data.token)])
+      : undefined;
+    if (!inv) return reply.code(404).send({ error: "convite inválido ou expirado; peça um novo a quem convidou" });
+    return { email: inv.email, hasAccount: inv.has_account };
+  });
+
+  /** Someone invited to a project creates their account (the invited e-mail, a name and a password) and joins it. */
+  app.post("/api/auth/invite", async (req, reply) => {
+    if (mode !== "password") return reply.code(404).send({ error: "este servidor não usa contas com senha" });
+    const body = z.object({ token: LinkToken, name: Name, password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    if (!Password.safeParse(body.data.password).success) return reply.code(400).send({ error: BAD_PASSWORD });
+    const inv = await db.one<{ email: string }>("SELECT email FROM invite_email($1)", [hashToken(body.data.token)]);
+    if (!inv) return reply.code(404).send({ error: "convite inválido ou expirado; peça um novo a quem convidou" });
+    const r = await createPasswordAccount(inv.email, body.data.name, body.data.password, body.data.token);
+    if ("error" in r) return reply.code(409).send({ error: r.error });
+    await startSession(req, reply, r.userId);
     return { ok: true };
   });
 
@@ -208,7 +287,8 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
       if (byEmail.disabled) return { error: "conta desativada" };
       if (byEmail.guest) return { error: "esta conta é de convidado: entre com e-mail e senha" };
       if (byEmail.oidc_issuer) return { error: "este e-mail já está ligado a outra identidade" };
-      await db.one("UPDATE users SET oidc_issuer = $1, oidc_subject = $2 WHERE id = $3", [id.issuer, id.subject, byEmail.id]);
+      // A password from "password" mode stops working: OIDC accounts never have one.
+      await db.one("UPDATE users SET oidc_issuer = $1, oidc_subject = $2, password_hash = NULL WHERE id = $3", [id.issuer, id.subject, byEmail.id]);
       if (inviteToken) await db.one("SELECT accept_invite($1, $2)", [hashToken(inviteToken), byEmail.id]);
       return { userId: byEmail.id };
     }
@@ -260,7 +340,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   app.get("/api/me", async (req, reply) => {
     if (!requireUser(req, reply)) return;
     // The cut-offs in force name the quality levels on the new-project form.
-    return { user: req.user, cutoffs: tuning().cutoffs };
+    return { user: req.user, auth: mode, cutoffs: tuning().cutoffs };
   });
 
   app.post("/api/invites/accept", async (req, reply) => {

@@ -324,6 +324,11 @@ async function api(method, path, body) {
   return j;
 }
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
+/** How this server signs people in (AUTOPILOT_AUTH): "oidc", "password" or "none". */
+const authMode = () => (state.me && state.me.auth) || "oidc";
+/** Whether a person enters with e-mail and password: everyone in "password" mode, only guests with OIDC. */
+const usesPassword = (u) => authMode() === "password" || (authMode() === "oidc" && !!u.guest);
+const hasPassword = () => !!state.me && usesPassword(state.me.user);
 const myRoles = () => (state.project && state.project.myRoles) || [];
 /** What the server says this person may do in the open project (roles, owner, on-call switch). */
 const can = (action) => isAdmin() || ((state.project && state.project.myActions) || []).includes(action);
@@ -337,6 +342,8 @@ const fmtDate = (d) => d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "sho
 const params = new URLSearchParams(location.search);
 const invite = params.get("invite");
 const loginError = params.get("login_error");
+/** Set on a browser where a guest has signed in, so its sign-in page offers the password form. */
+const GUEST_KEY = "autopilot.guest";
 /** A guest's invitation or new-password link. */
 const passwordToken = params.get("senha");
 
@@ -358,7 +365,8 @@ async function boot() {
   $("adminBadge").hidden = !isAdmin();
   syncThemeMenu(); syncNavToggle();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
-  for (const n of document.querySelectorAll("[data-guest]")) n.hidden = !state.me.user.guest;
+  for (const n of document.querySelectorAll("[data-password]")) n.hidden = !hasPassword();
+  for (const n of document.querySelectorAll("[data-login]")) n.hidden = state.me.auth === "none";
   try { state.projects = await api("GET", "/api/projects"); } catch (e) { state.projects = []; fail(e); }
   connectWs();
   bellStart();
@@ -369,24 +377,75 @@ async function boot() {
 async function showAuth() {
   $("authView").hidden = false; $("appView").hidden = true;
   const cfg = await api("GET", "/api/auth/config").catch(() => ({}));
+  const back = "/" + (invite ? `?invite=${encodeURIComponent(invite)}` : "") + location.hash;
+  $("guestForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const ok = await act($("guestButton"), () => api("POST", "/api/auth/guest/login", { email: $("guestEmail").value.trim(), password: $("guestPassword").value }));
+    if (!ok) return;
+    if (cfg.mode === "oidc") localStorage.setItem(GUEST_KEY, "1");
+    location.replace(back);
+  };
+  if (cfg.mode === "password") return showPasswordAuth(cfg);
   const b = $("ssoButton");
   if (cfg.oidc) b.textContent = `Entrar com ${cfg.oidc.label}`;
   else { b.disabled = true; b.textContent = "SSO não configurado"; b.title = "Peça ao administrador do servidor para configurar o login OIDC."; }
+  // Guests enter with a password only through their own address (?convidado) or on a browser where they already did:
+  // the sign-in page of everyone else offers just the SSO.
   const toggle = $("guestToggle");
+  toggle.hidden = !(params.has("convidado") || localStorage.getItem(GUEST_KEY));
+  if (params.has("convidado")) { $("guestForm").hidden = false; toggle.setAttribute("aria-expanded", "true"); }
   toggle.onclick = () => {
     const open = $("guestForm").hidden;
     $("guestForm").hidden = !open; toggle.setAttribute("aria-expanded", String(open));
     if (open) $("guestEmail").focus();
   };
-  $("guestForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const ok = await act($("guestButton"), () => api("POST", "/api/auth/guest/login", { email: $("guestEmail").value.trim(), password: $("guestPassword").value }));
-    if (ok) location.replace("/" + location.hash);
-  };
   if (invite) {
     $("ssoTitle").textContent = "Aceitar convite"; $("ssoLead").textContent = "Entre com a conta do e-mail convidado para participar do projeto.";
     $("ssoInvite").value = invite; $("ssoInvite").disabled = false;
   }
+}
+
+/**
+ * E-mail and password for everyone (AUTOPILOT_AUTH=password). An empty server asks for its
+ * administrator; an invite link to someone without an account creates it with the invited e-mail.
+ */
+async function showPasswordAuth(cfg) {
+  $("ssoForm").hidden = true;
+  const login = () => {
+    $("ssoLead").textContent = "Use o seu e-mail e a sua senha.";
+    $("guestForm").hidden = false; $("guestEmail").focus();
+  };
+  const account = (title, lead, { email, submit }) => {
+    $("ssoTitle").textContent = title; $("ssoLead").textContent = lead;
+    $("accountEmail").value = email || ""; $("accountEmail").readOnly = !!email;
+    $("accountForm").hidden = false; $("accountName").focus();
+    $("accountForm").onsubmit = async (e) => {
+      e.preventDefault();
+      if ($("accountPassword").value !== $("accountAgain").value) { toast("As senhas não são iguais.", "error"); $("accountAgain").focus(); return; }
+      const body = { name: $("accountName").value.trim(), password: $("accountPassword").value };
+      if (await act($("accountButton"), () => submit(body))) location.replace("/" + location.hash);
+    };
+  };
+  if (cfg.setup) {
+    return account("Criar a conta de administrador", "É a primeira conta deste servidor.", {
+      submit: (body) => api("POST", "/api/auth/setup", { ...body, email: $("accountEmail").value.trim() }),
+    });
+  }
+  if (invite) {
+    let inv;
+    try { inv = await api("GET", `/api/auth/invite?token=${encodeURIComponent(invite)}`); }
+    catch (e) { $("loginErrorText").textContent = humanError(e)[0]; $("loginError").hidden = false; return login(); }
+    if (!inv.hasAccount) {
+      return account("Aceitar convite", "Crie a sua conta para participar do projeto.", {
+        email: inv.email, submit: (body) => api("POST", "/api/auth/invite", { ...body, token: invite }),
+      });
+    }
+    $("ssoTitle").textContent = "Aceitar convite";
+    login();
+    $("guestEmail").value = inv.email; $("guestPassword").focus();
+    return;
+  }
+  login();
 }
 
 /** The page a guest's link opens: they choose a password and enter with it. */
@@ -413,7 +472,9 @@ async function showPasswordLink() {
     e.preventDefault();
     if ($("passwordNew").value !== $("passwordAgain").value) { toast("As senhas não são iguais.", "error"); $("passwordAgain").focus(); return; }
     const ok = await act($("passwordButton"), () => api("POST", "/api/auth/password-link", { token, password: $("passwordNew").value }));
-    if (ok) location.replace("/");
+    if (!ok) return;
+    localStorage.setItem(GUEST_KEY, "1");
+    location.replace("/");
   };
 }
 
@@ -1319,7 +1380,7 @@ const personHref = (id) => `#/settings/people/${id}`;
 /** Where a person stands, in one badge: disabled, waiting for their first login, or active. */
 function personAccessBadge(u) {
   if (u.disabled) return badge("rejected", "Desativado");
-  if (!u.signedIn) return badge("waiting", u.guest ? "Convite pendente" : "Nunca entrou");
+  if (!u.signedIn) return badge("waiting", usesPassword(u) ? "Convite pendente" : "Nunca entrou");
   return badge("done", "Ativo");
 }
 async function renderPeople(again) {
@@ -1342,14 +1403,17 @@ async function renderPeople(again) {
     td("Nome", h("div", { class: "row" }, h("span", { class: "avatar", "aria-hidden": "true", text: initials(u.name) }),
       h("a", { href: personHref(u.id), text: u.name }),
       u.isAdmin ? h("span", { class: "badge badge-muted", text: "Administrador" }) : null,
-      u.guest ? h("span", { class: "badge badge-muted", text: "Convidado" }) : null)),
+      u.guest && authMode() === "oidc" ? h("span", { class: "badge badge-muted", text: "Convidado" }) : null)),
     td("E-mail", u.email),
     td("Subscrição", u.subscription ? badge("done", "Configurada") : badge("rejected", "Sem token")),
     td("Acesso", personAccessBadge(u)),
     td("", iconLink(personHref(u.id), "edit", `Editar ${u.name}`), "num")));
-  const add = btn("", () => inviteDialog(), { variant: "primary", ic: "plus", title: "Convidar pessoa", ariaLabel: "Convidar pessoa" });
+  const add = authMode() === "none" ? null : btn("", () => inviteDialog(), { variant: "primary", ic: "plus", title: "Convidar pessoa", ariaLabel: "Convidar pessoa" });
+  const lead = { oidc: "Quem entra pelo login único (SSO) ganha a conta no primeiro acesso. Convidados entram com e-mail e senha.",
+    password: "Cada pessoa entra com e-mail e senha. Convide para gerar o link onde ela cria a senha.",
+    none: "Este servidor roda sem login: quem usa esta máquina entra como administrador." }[authMode()];
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
-    h("p", { class: "muted small", text: "Quem entra pelo login único (SSO) ganha a conta no primeiro acesso. Convidados entram com e-mail e senha." })), add),
+    h("p", { class: "muted small", text: lead })), add),
     h("div", { class: "toolbar" }, searchForm, filter),
     card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Subscrição", "Acesso", ""], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
       pager({ offset: page.offset, limit: page.limit, total: page.total, label: "pessoas", onpage: (o) => set({ offset: o }) })));
@@ -1420,7 +1484,7 @@ async function renderPerson(id, lastTest) {
     if (await act(access, () => api("PATCH", `/api/users/${id}`, { disabled: !u.disabled }), u.disabled ? "Acesso reativado." : "Acesso desativado.")) rerender();
   }, { variant: u.disabled ? "secondary" : "danger", size: "sm" });
   const linkOut = h("div", { "aria-live": "polite" });
-  const linkBtn = u.guest ? btn(u.signedIn ? "Gerar link de nova senha" : "Gerar novo convite", async () => {
+  const linkBtn = usesPassword(u) ? btn(u.signedIn ? "Gerar link de nova senha" : "Gerar novo convite", async () => {
     let r;
     if (await act(linkBtn, async () => { r = await api("POST", `/api/users/${id}/password-link`); }))
       linkOut.replaceChildren(passwordLinkBox(r, u.signedIn ? "Envie este link. A senha atual vale até a pessoa criar a nova." : "Envie este link. O anterior deixou de valer."));
@@ -1428,7 +1492,7 @@ async function renderPerson(id, lastTest) {
   const accessCard = card({}, cardHead("Acesso", access),
     h("dl", { class: "kv" },
       h("dt", { text: "Situação" }), h("dd", {}, personAccessBadge(u)),
-      h("dt", { text: "Entra com" }), h("dd", { text: u.guest ? "E-mail e senha (convidado)" : "Login único (SSO)" }),
+      h("dt", { text: "Entra com" }), h("dd", { text: authMode() === "none" ? "Sem login (localhost)" : !usesPassword(u) ? "Login único (SSO)" : u.guest && authMode() === "oidc" ? "E-mail e senha (convidado)" : "E-mail e senha" }),
       h("dt", { text: "Projetos" }), h("dd", { class: "num", text: String(u.projects) })),
     h("label", { class: "check" }, admin, h("span", { text: "Administra o servidor" })),
     linkBtn ? h("div", { class: "stack-sm" }, h("div", {}, linkBtn), linkOut) : null);
