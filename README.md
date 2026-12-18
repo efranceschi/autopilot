@@ -128,7 +128,7 @@ Para expor o servidor fora da rede local, coloque-o atrás de um proxy com TLS e
 
 ### Com Docker
 
-O `Dockerfile` na raiz gera a imagem do servidor, já com os binários do agente para todos os sistemas (o Go só entra na etapa de build). Em `docker/` há um exemplo com Postgres para cada modo de login; escolha um e suba a partir da raiz do repositório:
+O `Dockerfile` na raiz gera a imagem do servidor: só o ambiente (Node, pnpm e git). No primeiro start, o container clona o Auto Pilot do git para um volume, e a página **Atualizações** funciona como num servidor comum (veja abaixo). Em `docker/` há um exemplo com Postgres para cada modo de login; escolha um e suba a partir da raiz do repositório:
 
 | Exemplo | Login | Para quem |
 | --- | --- | --- |
@@ -153,7 +153,8 @@ docker compose -f docker/oidc/compose.yaml up -d --build
 - **`AUTOPILOT_PUBLIC_URL`** precisa ser o endereço exato que as pessoas abrem no navegador e que as máquinas alcançam: o servidor recusa pedidos de outra origem. Fora da rede local, ponha um proxy com TLS na frente e use `https://`.
 - O banco é criado no primeiro start do Postgres por `docker/postgres/init.sh`, com as senhas do `.env` (só letras, números, `-` e `_`, porque entram no endereço de conexão). Trocar as senhas depois exige mudar os papéis no banco à mão.
 - O volume `data` guarda a chave que as máquinas fixam no pareamento e a chave que cifra os tokens do Claude: faça backup dele junto com o do banco (volume `db`). Perder o `data` obriga a parear de novo todas as máquinas e salvar de novo os tokens.
-- Na imagem, a atualização pela interface fica desligada (`AUTOPILOT_UPDATES=off`): para atualizar, faça `git pull` e rode o mesmo `docker compose ... up -d --build`. As migrações rodam quando o servidor sobe.
+- **Atualizações**: o código fica no volume `code`, clonado de `AUTOPILOT_GIT_URL` (padrão, este repositório) no branch `AUTOPILOT_GIT_BRANCH` (padrão `main`). A página Atualizações avança esse clone, instala as dependências e sai com o código 75; o Docker sobe o container de novo (`restart: unless-stopped`) já na versão nova, e uma versão que não sobe volta sozinha para a anterior. Reconstruir a imagem não muda a versão do Auto Pilot, só o ambiente. Para recomeçar do zero do git, apague o volume `code` (os dados ficam no `db` e no `data`). O primeiro start precisa de acesso ao GitHub e ao npm.
+- Os binários do agente vêm da release que o GitHub Actions publica para cada versão (a imagem não tem o Go).
 - As demais variáveis (`AUTOPILOT_MAX_STEPS`, `AUTOPILOT_LOG_RETENTION_DAYS`...) entram em `environment:` no `compose.yaml`.
 
 ## Credencial do Claude
