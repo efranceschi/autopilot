@@ -1,6 +1,6 @@
 module github.com/efranceschi/autopilot/apps/agent
 
-go 1.24
+go 1.27
 
 require (
 	github.com/bmatcuk/doublestar/v4 v4.10.7
