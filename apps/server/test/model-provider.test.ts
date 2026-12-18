@@ -207,7 +207,7 @@ describe.skipIf(!pgUp)("each person's model provider", () => {
     // Claude Code asks again without the refused beta: no setting needed for such gateways.
     expect((await me.put("/api/me/claude-credential", { kind: "custom", token: "dapi-good-token", baseUrl: `${gw.url}/strict` })).status).toBe(200);
     expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: true });
-    const strict = gw.seen.filter((s) => s.url.startsWith("/strict"));
+    const strict = gw.seen.filter((s) => s.url.startsWith("/strict/v1/messages"));
     expect(strict[0]).toMatchObject({ betas: true });
     expect(strict.at(-1)).toMatchObject({ betas: false });
   }, 180_000);

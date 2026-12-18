@@ -59,7 +59,7 @@ export async function freshDatabase() {
 /** A running server on a random port, with its own mock OIDC provider, plus a tiny cookie-aware HTTP client per user. */
 export async function startServer(db: Db, extra: Partial<ServerOptions> = {}) {
   const idp = await startMockIdp();
-  const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", oidc: idp.options, ...extra };
+  const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", oidc: idp.options, signInPort: null, ...extra };
   const server = await buildServer(opts);
   server.app.addHook("onClose", () => idp.close());
   await server.app.listen({ port: 0, host: "127.0.0.1" });

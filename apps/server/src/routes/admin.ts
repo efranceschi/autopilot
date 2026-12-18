@@ -9,7 +9,7 @@ import { MachineError } from "../runner/machine.js";
 import type { FastifyReply } from "fastify";
 import { likeAny } from "./search.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
-import { BAD_TOKEN, saveProvider, Token } from "./claude-subscription.js";
+import { BAD_TOKEN, saveProvider, testProvider, Token } from "./claude-subscription.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const Uuid = z.string().uuid();
@@ -276,7 +276,13 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
   app.post<{ Params: { userId: string } }>(`${C}/test`, async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const id = await person(req, reply);
-    if (id) return credentials.test(id);
+    if (id) return testProvider(credentials, id, req, reply);
+  });
+
+  app.get<{ Params: { userId: string } }>(`${C}/models`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (id) return credentials.listModels(id);
   });
 
   // ---- machines ----

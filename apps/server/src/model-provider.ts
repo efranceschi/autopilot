@@ -14,12 +14,13 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { Db } from "./db/db.js";
-import { exchangeCode, OAuthError, PENDING_MS, readPasted, refreshTokens, startSignIn, workspaceOf } from "./databricks-oauth.js";
+import { callbackPage, exchangeCode, OAuthError, PENDING_MS, readPasted, refreshTokens, startSignIn, workspaceOf } from "./databricks-oauth.js";
 import { PlanUsage } from "./plan-usage.js";
 
 /** Variables that pick the credential, address or models of a Claude Code process: never inherited from the server. */
@@ -80,6 +81,76 @@ export type ProviderModels = Record<Tier, string>;
 const ANTHROPIC_MODELS: ProviderModels = { strong: "claude-opus-5-5", medium: "claude-sonnet-5-5", fast: "claude-haiku-5-5" };
 
 /** What each kind needs and how it starts. The page reads the same list (GET /api/model-provider-kinds). */
+/** One check of Testar, as it starts and ends (id: access, reply, or a level). */
+export interface TestStep {
+  id: "access" | "reply" | Tier;
+  state: "running" | "ok" | "fail";
+  model?: string;
+  note?: string;
+}
+
+/**
+ * The model names a gateway offers. Databricks: Claude model services in
+ * system.ai; others: the Anthropic-style /v1/models list.
+ */
+export async function listModelsAt(kind: ProviderKind, baseUrl: string, token: string, f: typeof fetch = fetch): Promise<string[]> {
+  const names: string[] = [];
+  const get = async (url: string, headers: Record<string, string>) => {
+    let res: Response;
+    try {
+      res = await f(url, { headers: { accept: "application/json", ...headers }, signal: AbortSignal.timeout(20_000) });
+    } catch (e) {
+      throw new Error(`Não consegui falar com o provedor: ${(e as Error).message}`);
+    }
+    if (!res.ok) throw new Error(`O provedor não listou os modelos (HTTP ${res.status}).`);
+    return (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  };
+  if (kind === "databricks") {
+    const workspace = workspaceOf(baseUrl);
+    let page = "";
+    for (let i = 0; i < 20; i++) {
+      const q = new URLSearchParams({ parent: "schemas/system.ai", page_size: "1000", ...(page ? { page_token: page } : {}) });
+      const body = await get(`${workspace}/api/2.1/unity-catalog/model-services?${q}`, { authorization: `Bearer ${token}` });
+      for (const m of (body.model_services as { name?: unknown }[] | undefined) ?? []) {
+        const name = typeof m.name === "string" ? m.name.replace(/^model-services\//, "") : "";
+        if (/claude/i.test(name)) names.push(name);
+      }
+      page = typeof body.next_page_token === "string" ? body.next_page_token : "";
+      if (!page) break;
+    }
+  } else {
+    const body = await get(`${baseUrl.replace(/\/+$/, "")}/v1/models?limit=1000`, {
+      authorization: `Bearer ${token}`, "x-api-key": token, "anthropic-version": "2023-06-01",
+    });
+    for (const m of (body.data as { id?: unknown }[] | undefined) ?? []) if (typeof m.id === "string") names.push(m.id);
+  }
+  return [...new Set(names)].sort();
+}
+
+/**
+ * Picks a model per level from a gateway's list: the newest Opus (or Fable)
+ * for strong, Sonnet for medium, Haiku for fast. Keeps the current name for
+ * a level with no match.
+ */
+export function pickModels(names: string[], current: ProviderModels): ProviderModels {
+  const newest = (re: RegExp) => names.filter((n) => re.test(n)).sort(byVersion).at(-1);
+  return {
+    strong: newest(/fable/i) ?? newest(/opus/i) ?? current.strong,
+    medium: newest(/sonnet/i) ?? current.medium,
+    fast: newest(/haiku/i) ?? current.fast,
+  };
+}
+
+function byVersion(a: string, b: string) {
+  const v = (s: string) => (s.match(/\d+/g) ?? []).map(Number);
+  const x = v(a), y = v(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? -1) - (y[i] ?? -1);
+    if (d) return d;
+  }
+  return a.localeCompare(b);
+}
+
 export const KINDS: Record<ProviderKind, { label: string; gateway: boolean; models: ProviderModels }> = {
   subscription: { label: "Subscrição Claude", gateway: false, models: ANTHROPIC_MODELS },
   anthropic_api: { label: "Chave da API Anthropic", gateway: false, models: ANTHROPIC_MODELS },
@@ -251,6 +322,8 @@ type Row = {
 
 /** A sign-in in progress: what it saves when the person pastes the address back. */
 interface PendingSignIn {
+  /** Models the person chose before signing in; none: picked from the workspace's list. */
+  chosen?: ProviderModels;
   state: string;
   verifier: string;
   workspace: string;
@@ -358,8 +431,13 @@ export class ModelProviders {
       probe?: CredentialProbe;
       /** Where the plan's usage is kept (default: a new one asking the real API). */
       usage?: PlanUsage;
-      /** For the Databricks sign-in (tests point it at a fake). */
+      /** For the Databricks sign-in and the model lists (tests point it at a fake). */
       fetch?: typeof fetch;
+      /**
+       * Where this machine catches the Databricks sign-in's return (localhost:8020, the only address
+       * Databricks' own client sends it to); null: never (the person pastes the address).
+       */
+      signInPort?: number | null;
     } = {},
   ) {
     this.usage = opts.usage ?? new PlanUsage({ baseUrl: opts.baseUrl });
@@ -367,6 +445,10 @@ export class ModelProviders {
 
   /** Databricks sign-ins started and not finished yet, per person. */
   private readonly pending = new Map<string, PendingSignIn>();
+  /** How each person's last sign-in ended, for the page waiting on it. */
+  private readonly signInResult = new Map<string, { ok: boolean; error?: string }>();
+  /** Listens on localhost:8020 while sign-ins are open, when the browser runs on this machine. */
+  private catcher: http.Server | null = null;
 
   private get env() {
     return this.opts.env ?? process.env;
@@ -424,7 +506,11 @@ export class ModelProviders {
       baseUrl = normalizeBaseUrl(kind, input.baseUrl ?? (before?.kind === kind ? (before.base_url ?? "") : ""));
       if (!baseUrl) throw new ProviderInputError(BAD_URL);
     }
-    const models = input.models ?? (before?.kind === kind ? { strong: before.model_strong, medium: before.model_medium, fast: before.model_fast } : spec.models);
+    let models = input.models ?? (before?.kind === kind ? { strong: before.model_strong, medium: before.model_medium, fast: before.model_fast } : spec.models);
+    if (!input.models && before?.kind !== kind && spec.gateway && baseUrl) {
+      const listed = await listModelsAt(kind, baseUrl, token, this.opts.fetch ?? fetch).catch(() => null);
+      if (listed?.length) models = pickModels(listed, models);
+    }
     await this.db.pool.query(
       `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
@@ -453,14 +539,79 @@ export class ModelProviders {
    * Starts the person's Databricks sign-in: returns the Databricks page to
    * open. The provider is saved when they paste the address back (finishSignIn).
    */
-  startSignIn(userId: string, input: { baseUrl?: string; models?: ProviderModels }) {
+  async startSignIn(userId: string, input: { baseUrl?: string; models?: ProviderModels }) {
     const baseUrl = normalizeBaseUrl("databricks", input.baseUrl ?? "");
     if (!baseUrl) throw new ProviderInputError(BAD_URL);
     const workspace = workspaceOf(baseUrl);
     const s = startSignIn(workspace);
     for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS) this.pending.delete(k);
-    this.pending.set(userId, { state: s.state, verifier: s.verifier, workspace, baseUrl, models: input.models ?? KINDS.databricks.models, by: userId, at: Date.now() });
-    return { url: s.url };
+    this.signInResult.delete(userId);
+    this.pending.set(userId, {
+      state: s.state, verifier: s.verifier, workspace, baseUrl, chosen: input.models,
+      models: input.models ?? KINDS.databricks.models, by: userId, at: Date.now(),
+    });
+    return { url: s.url, auto: await this.catchSignIns() };
+  }
+
+  /** How the person's sign-in is going: still open, done, or refused (with why). */
+  signInStatus(userId: string) {
+    const r = this.signInResult.get(userId);
+    if (r) return { done: r.ok, error: r.error ?? null };
+    return { done: false, error: this.pending.has(userId) ? null : "O login demorou demais ou não foi iniciado. Clique em Entrar com Databricks de novo." };
+  }
+
+  /**
+   * Listens on localhost:8020 while sign-ins are open: when the person's
+   * browser runs on this machine, Databricks sends it back here and the
+   * sign-in finishes by itself. False when the port is taken or turned off.
+   */
+  private async catchSignIns(): Promise<boolean> {
+    const port = this.opts.signInPort === undefined ? 8020 : this.opts.signInPort;
+    if (port === null) return false;
+    if (this.catcher) return true;
+    const server = http.createServer((req, res) => void this.caught(req, res));
+    const ok = await new Promise<boolean>((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!ok) return false;
+    this.catcher = server;
+    server.unref();
+    // Closes once no sign-in is open.
+    const timer = setInterval(() => {
+      for (const [k, p] of this.pending) if (Date.now() - p.at > PENDING_MS) this.pending.delete(k);
+      if (this.pending.size) return;
+      clearInterval(timer);
+      this.catcher = null;
+      server.close();
+    }, 30_000);
+    timer.unref();
+    return true;
+  }
+
+  private async caught(req: http.IncomingMessage, res: http.ServerResponse) {
+    // The page speaks English unless the browser prefers Portuguese (the person's Auto Pilot language is not known here).
+    const pt = /^pt\b/i.test(req.headers["accept-language"] ?? "");
+    const page = (status: number, ok: boolean, text: string) => {
+      res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(callbackPage(ok, text, pt ? "pt-BR" : "en"));
+    };
+    const q = new URL(req.url ?? "/", "http://localhost").searchParams;
+    const state = q.get("state");
+    const owner = [...this.pending].find(([, p]) => p.state === state)?.[0];
+    if (!owner) return page(400, false, pt ? "Este login não foi iniciado no Auto Pilot ou já terminou." : "This sign-in was not started in Auto Pilot or is already over.");
+    try {
+      await this.finishSignIn(owner, `http://localhost/?${q}`);
+      page(200, true, pt ? "Login concluído. Pode fechar esta aba e voltar ao Auto Pilot." : "Signed in. You can close this tab and go back to Auto Pilot.");
+    } catch (e) {
+      page(400, false, (e as Error).message);
+    }
+  }
+
+  /** Stops catching sign-ins (the server is closing). */
+  close() {
+    this.catcher?.close();
+    this.catcher = null;
   }
 
   /**
@@ -468,6 +619,16 @@ export class ModelProviders {
    * the provider. Throws ProviderInputError with a sentence for the person.
    */
   async finishSignIn(userId: string, pasted: string) {
+    try {
+      await this.finishSignInOnce(userId, pasted);
+      this.signInResult.set(userId, { ok: true });
+    } catch (e) {
+      if (e instanceof ProviderInputError) this.signInResult.set(userId, { ok: false, error: e.message });
+      throw e;
+    }
+  }
+
+  private async finishSignInOnce(userId: string, pasted: string) {
     const p = this.pending.get(userId);
     if (!p || Date.now() - p.at > PENDING_MS) throw new ProviderInputError("O login demorou demais ou não foi iniciado. Clique em Entrar com Databricks de novo.");
     let got: { code: string; state: string };
@@ -485,6 +646,10 @@ export class ModelProviders {
       throw new ProviderInputError(e instanceof OAuthError ? `O Databricks recusou o código: ${e.message}. Clique em Entrar com Databricks de novo.` : (e as Error).message);
     }
     if (!t.refreshToken) throw new ProviderInputError("O Databricks não devolveu um token de renovação.");
+    if (!p.chosen) {
+      const listed = await listModelsAt("databricks", p.baseUrl, t.accessToken, this.opts.fetch ?? fetch).catch(() => null);
+      if (listed?.length) p.models = pickModels(listed, p.models);
+    }
     await this.db.pool.query(
       `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at,
                                    auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at)
@@ -642,30 +807,55 @@ export class ModelProviders {
   }
 
   /**
-   * Checks the person's provider the way runs use it, and keeps the result. A
-   * gateway is tried with each of its three models, since each is a name the
-   * person typed.
+   * The models the person's gateway offers, for the page's lists. Empty for
+   * subscriptions and API keys (the level names are enough there).
    */
-  async test(userId: string): Promise<CredentialTestResult> {
+  async listModels(userId: string): Promise<{ models: string[]; error: string | null }> {
+    const r = await this.row(userId);
+    if (!r || !KINDS[r.kind].gateway || !r.base_url) return { models: [], error: null };
+    try {
+      const token = r.auth === "oauth" ? await this.accessToken(userId) : this.box.open(r.secret_enc);
+      if (!token) return { models: [], error: "O login do Databricks expirou. Clique em Entrar com Databricks." };
+      return { models: await listModelsAt(r.kind, r.base_url, token, this.opts.fetch ?? fetch), error: null };
+    } catch (e) {
+      return { models: [], error: (e as Error).message };
+    }
+  }
+
+  /**
+   * Checks the person's provider the way runs use it, and keeps the result. A
+   * gateway is tried with each of its three models. onStep tells the page
+   * each check as it starts and ends.
+   */
+  async test(userId: string, onStep: (s: TestStep) => void = () => {}): Promise<CredentialTestResult> {
     const run = await this.forUser(userId);
     const r = await this.row(userId);
     if (!run || !r) return { ok: false, message: "Nenhum provedor configurado." };
+    onStep({ id: "access", state: "running" });
     if (run.oauth && (await run.oauth.expired())) {
       const message = "O login do Databricks expirou. Clique em Entrar com Databricks.";
+      onStep({ id: "access", state: "fail", note: message });
       await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = false, check_note = $2 WHERE user_id = $1", [userId, message]);
       return { ok: false, message };
     }
+    onStep({ id: "access", state: "ok" });
     const probe = this.opts.probe ?? claudeCodeProbe;
-    const models = KINDS[r.kind].gateway ? [...new Set([r.model_fast, r.model_medium, r.model_strong])] : [r.model_fast];
+    const tiers: Tier[] = KINDS[r.kind].gateway ? ["fast", "medium", "strong"] : ["fast"];
+    const tried = new Map<string, CredentialTestResult>();
     let result: CredentialTestResult = { ok: false, message: "" };
-    for (const model of models) {
-      result = await probe(run.env, run.observe, model);
+    for (const tier of tiers) {
+      const model = { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast }[tier];
+      const id = tiers.length > 1 ? tier : "reply";
+      onStep({ id, state: "running", model });
+      result = tried.get(model) ?? (await probe(run.env, run.observe, model));
+      tried.set(model, result);
+      onStep({ id, state: result.ok ? "ok" : "fail", model, ...(result.ok ? {} : { note: result.message }) });
       if (!result.ok) {
-        if (models.length > 1) result = { ...result, message: `${model}: ${result.message}` };
+        if (tiers.length > 1) result = { ...result, message: `${model}: ${result.message}` };
         break;
       }
     }
-    if (result.ok && models.length > 1) result = { ok: true, message: `O Claude Code respondeu por este provedor com os modelos ${models.join(", ")}.` };
+    if (result.ok && tiers.length > 1) result = { ok: true, message: `O Claude Code respondeu por este provedor com os modelos ${[...tried.keys()].join(", ")}.` };
     await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = $2, check_note = $3 WHERE user_id = $1", [userId, result.ok, result.message]);
     return result;
   }

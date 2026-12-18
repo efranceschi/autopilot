@@ -112,3 +112,12 @@ export function exchangeCode(workspace: string, code: string, verifier: string, 
 export function refreshTokens(workspace: string, refreshToken: string, f: Fetch = fetch) {
   return tokenRequest(workspace, { grant_type: "refresh_token", refresh_token: refreshToken }, f);
 }
+
+/** The small page the browser lands on when this machine catches the sign-in. */
+export function callbackPage(ok: boolean, text: string, lang = "pt-BR") {
+  const esc = text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return `<!doctype html><html lang="${lang}"><meta charset="utf-8"><title>Auto Pilot</title>
+<body style="font:16px system-ui,sans-serif;display:grid;place-items:center;height:90vh;margin:0;color:#1f2937">
+<div style="max-width:520px;text-align:center"><div style="font-size:40px">${ok ? "&#10003;" : "&#9888;"}</div><p>${esc}</p></div>
+<script>${ok ? "setTimeout(() => window.close(), 1500)" : ""}</script></body>`;
+}
