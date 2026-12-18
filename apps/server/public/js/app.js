@@ -3246,15 +3246,27 @@ function phaseRail(l) {
   const items = order.filter((ph, i) => i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
     const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
     const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph) : [];
+    const counted = stages.filter((st) => st.status !== "skipped");
+    const count = counted.length ? _t("{0} de {1}", counted.filter((st) => st.status === "done").length, counted.length) : null;
     return h("li", { class: `rail-step${done ? " rail-done" : cur ? " rail-current" : ""}`, "aria-current": cur ? "step" : null },
       h("span", { class: "rail-dot", "aria-hidden": "true" }, done ? icon("check", "icon-sm") : null),
-      h("div", { class: "rail-body" }, h("span", { class: "rail-name", text: PHASES[ph] }),
+      h("div", { class: "rail-body" },
+        h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : null),
         where && cur ? h("span", { class: "xs muted", text: where }) : null,
-        stages.length ? h("ol", { class: "rail-stages" }, ...stages.map((st) => h("li", {},
-          badge(st.status, st.label, { title: `${STATUS[st.status]}${st.forced ? _t(" (aceito sem passar)") : ""}${st.error ? ": " + st.error : ""}` }),
-          st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null))) : null));
+        stages.length ? h("ol", { class: "rail-stages" }, ...stages.map(stageRow)) : null));
   });
   return h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+}
+const STAGE_MARK = { done: "check", failed: "x", waiting: "hand" };
+/** One stage of the current phase: a mark on the line, its name, a word when it needs attention, and its executions. */
+function stageRow(st) {
+  const s = STATUS[st.status] ? st.status : "pending";
+  const mark = s === "running" ? h("span", { class: "pulse", "aria-hidden": "true" }) : STAGE_MARK[s] ? icon(STAGE_MARK[s]) : null;
+  return h("li", { class: `rail-stage st-${s}`, title: `${STATUS[s]}${st.forced ? _t(" (aceito sem passar)") : ""}${st.error ? ": " + st.error : ""}` },
+    h("span", { class: "st-mark", "aria-hidden": "true" }, mark),
+    h("span", { class: "st-label", text: st.label }),
+    ["running", "waiting", "failed"].includes(s) ? h("span", { class: "st-state", text: STATUS[s] }) : h("span", { class: "visually-hidden", text: STATUS[s] }),
+    st.kind !== "checkpoint" && s !== "pending" && s !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null);
 }
 /** Costs, decisions already taken and every stage: history, one click away. */
 function overviewTools(l) {
