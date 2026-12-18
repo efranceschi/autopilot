@@ -81,7 +81,7 @@ async function remoteGit(r: Remote, cwd: string, args: string[], o: { approved?:
 }
 
 /** When each project's remote was last read (kept in memory: a restart only reads it again). */
-const fetched = new Map<string, { at: number; error: string | null }>();
+const fetched = new Map<string, { at: number; base: string; error: string | null }>();
 const FETCH_EVERY_MS = 5 * 60 * 1000;
 
 const hasRemote = async (r: Remote, ws: string) => (await tryGit(r, ws, "config", "--get", "remote.origin.url")) !== null;
@@ -103,10 +103,28 @@ export async function fetchBase(r: Remote, ws: string, base: string, timeoutMs =
 async function readRemote(key: string, r: Remote, ws: string, base: string, timeoutMs?: number) {
   try {
     await fetchBase(r, ws, base, timeoutMs);
-    fetched.set(key, { at: Date.now(), error: null });
+    fetched.set(key, { at: Date.now(), base, error: null });
   } catch (e) {
-    fetched.set(key, { at: Date.now(), error: (e as Error).message });
+    fetched.set(key, { at: Date.now(), base, error: (e as Error).message });
   }
+}
+
+/**
+ * The branches a person can pick as the base: the local ones and those only
+ * the remote has (as last read), without Auto Pilot's own release and task
+ * branches. `detected` is the one used when none is picked.
+ */
+export async function listBranches(r: Remote, ws: string): Promise<{ branches: string[]; detected: string }> {
+  const detected = await detectBase(r, ws);
+  const refs = (await tryGit(r, ws, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")) ?? "";
+  const names = new Set<string>();
+  for (const ref of refs.split("\n")) {
+    const name = ref.startsWith("refs/heads/") ? ref.slice(11) : ref.startsWith("refs/remotes/origin/") ? ref.slice(20) : "";
+    if (!name || name === "HEAD" || /^(release|task)\//.test(name)) continue;
+    names.add(name);
+  }
+  const branches = [...names].sort((a, b) => a.localeCompare(b));
+  return { branches, detected };
 }
 
 /**
@@ -124,7 +142,7 @@ export async function repoStatus(r: Remote, ws: string, o: { key: string; base?:
   if (!(await hasRemote(r, ws))) return status;
   status.remote = true;
   const last = fetched.get(o.key);
-  if (o.refresh || !last || Date.now() - last.at > FETCH_EVERY_MS) await readRemote(o.key, r, ws, base, 60_000);
+  if (o.refresh || !last || last.base !== base || Date.now() - last.at > FETCH_EVERY_MS) await readRemote(o.key, r, ws, base, 60_000);
   const f = fetched.get(o.key)!;
   status.fetchedAt = new Date(f.at).toISOString();
   status.fetchError = f.error;
@@ -170,7 +188,7 @@ export type PullResult = "updated" | "current" | "diverged" | "no_remote_branch"
 export async function pullBase(r: Remote, ws: string, key: string, base: string): Promise<{ result: PullResult; commits: number }> {
   if (!(await hasRemote(r, ws))) throw new GitError("o projeto não tem repositório remoto");
   const found = await fetchBase(r, ws, base);
-  fetched.set(key, { at: Date.now(), error: null });
+  fetched.set(key, { at: Date.now(), base, error: null });
   if (!found) return { result: "no_remote_branch", commits: 0 };
   return withLock(r, ws, async () => {
     const local = await head(r, ws, `refs/heads/${base}`);
@@ -194,7 +212,7 @@ const isAncestor = async (r: Remote, ws: string, a: string, b: string) => (await
 export async function mergeBase(r: Remote, ws: string, key: string, base: string, who: string) {
   if (!(await hasRemote(r, ws))) throw new GitError("o projeto não tem repositório remoto");
   if (!(await fetchBase(r, ws, base))) throw new GitError(`o remoto não tem a branch ${base}`);
-  fetched.set(key, { at: Date.now(), error: null });
+  fetched.set(key, { at: Date.now(), base, error: null });
   return withLock(r, ws, async () => {
     if ((await currentBranch(r, ws)) === base && (await dirtyFiles(r, ws)).length) throw new DirtyCheckoutError("a pasta do projeto tem alterações não salvas");
     const local = await head(r, ws, `refs/heads/${base}`);
@@ -249,7 +267,7 @@ export async function resolveBaseConflict(
 export async function pushBase(r: Remote, ws: string, key: string, base: string) {
   if (!(await hasRemote(r, ws))) throw new GitError("o projeto não tem repositório remoto");
   await remoteGit(r, ws, ["push", "--follow-tags", "--porcelain", "origin", `refs/heads/${base}:refs/heads/${base}`], { approved: true, timeoutMs: 5 * 60 * 1000 });
-  fetched.set(key, { at: Date.now(), error: null });
+  fetched.set(key, { at: Date.now(), base, error: null });
   // The push also moved origin/<base> here; read it again in case the remote had more.
   await fetchBase(r, ws, base).catch(() => {});
 }
