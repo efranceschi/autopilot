@@ -146,7 +146,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       // Cost and time per stage, from what the machines reported.
       const costs = (
         await c.query(
-          `SELECT stage, steps, round(cost_usd, 4)::float AS "costUsd", duration_ms AS "durationMs"
+          `SELECT stage, steps, round(cost_usd, 4)::float AS "costUsd", duration_ms AS "durationMs", tokens::float AS tokens
              FROM step_costs WHERE project_id = $1 AND steps > 0 ORDER BY cost_usd DESC, stage`,
           [projectId],
         )

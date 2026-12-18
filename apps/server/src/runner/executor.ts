@@ -53,9 +53,32 @@ export interface StepContext {
   claudeModel?: () => string | undefined;
 }
 
+/**
+ * What a step spent. `costUsd` is money only for the Claude subscription's
+ * steps; a gateway or an API key reports `tokens` and no cost.
+ */
+export interface StepUsage {
+  costUsd?: number;
+  durationMs?: number;
+  turns?: number;
+  /** Input, output and cache tokens together. */
+  tokens?: number;
+}
+
 export interface StepOutcome {
   output: unknown;
-  usage?: { costUsd?: number; durationMs?: number; turns?: number };
+  usage?: StepUsage;
+}
+
+/** Two runs of one step, one after the other. */
+export function addUsage(a: StepUsage | undefined, b: StepUsage | undefined): StepUsage | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0),
+    durationMs: (a.durationMs ?? 0) + (b.durationMs ?? 0),
+    turns: (a.turns ?? 0) + (b.turns ?? 0),
+    tokens: (a.tokens ?? 0) + (b.tokens ?? 0),
+  };
 }
 
 export type Executor = (ctx: StepContext) => Promise<StepOutcome>;

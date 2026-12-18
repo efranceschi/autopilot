@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { modelFor, normalizeBaseUrl, tierOf, type RunCredential } from "../src/model-provider.js";
-import { Client, freshDatabase, postgresAvailable, startServer } from "./helpers.js";
+import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer } from "./helpers.js";
 
 describe("gateway address", () => {
   it("takes https, or http only to this machine or a container next to it", () => {
@@ -211,4 +211,16 @@ describe.skipIf(!pgUp)("each person's model provider", () => {
     expect(strict[0]).toMatchObject({ betas: true });
     expect(strict.at(-1)).toMatchObject({ betas: false });
   }, 180_000);
+
+  it("steps of a gateway count tokens per stage and no money, so the budget only sees the subscription", async () => {
+    await makeAdmin(env.db, meId);
+    const pid = (await me.post("/api/projects", { key: "tok", name: "Tokens" })).body.id as string;
+    const machine = (await env.db.one<{ id: string }>("INSERT INTO machines(hostname, public_key, paired_by) VALUES ('m', 'k', $1) RETURNING id", [meId]))!.id;
+    const step = (usage: object) =>
+      env.db.tx(pid, (c) => c.query("INSERT INTO steps(project_id, machine_id, type, stage, created_by, usage) VALUES ($1,$2,'echo','build',$3,$4)", [pid, machine, meId, JSON.stringify(usage)]));
+    await step({ costUsd: 0, durationMs: 60_000, turns: 3, tokens: 1_200_000 });
+    await step({ costUsd: 0.5, durationMs: 60_000, turns: 3, tokens: 30_000 });
+    const costs = (await me.get(`/api/projects/${pid}/lifecycle`)).body.costs;
+    expect(costs).toMatchObject([{ stage: "build", steps: 2, costUsd: 0.5, tokens: 1_230_000 }]);
+  });
 });

@@ -164,7 +164,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
-    const spent = { costUsd: 0, durationMs: 0, turns: 0 };
+    const spent = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
     /** Why the next round continues the conversation: the plan's limit or the turns ran out. */
     let resumeWhy: "plan" | "turns" = "plan";
     let planWaits = 0;
@@ -250,14 +250,22 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               else ctx.emit("tool_result", sub + resultSummary(name, resultText(block.content), isError));
             }
           } else if (msg.type === "result") {
-            const usage = { costUsd: spent.costUsd + msg.total_cost_usd, durationMs: spent.durationMs + msg.duration_ms, turns: spent.turns + msg.num_turns };
+            const u = msg.usage;
+            const tokens = (u?.input_tokens ?? 0) + (u?.output_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+            // Money only for the subscription: Claude Code prices other providers at Anthropic's list prices, which are not what they charge.
+            const usage = {
+              costUsd: spent.costUsd + (hasPlan ? msg.total_cost_usd : 0),
+              durationMs: spent.durationMs + msg.duration_ms,
+              turns: spent.turns + msg.num_turns,
+              tokens: spent.tokens + tokens,
+            };
             const said = msg.subtype === "success" ? msg.result : (msg.errors ?? []).join("; ");
             if (limit.hit || (hasPlan && msg.is_error && planLimitReached(said))) {
               limit.hit = true;
               Object.assign(spent, usage);
               break;
             }
-            ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, US$ ${msg.total_cost_usd.toFixed(4)}`);
+            ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, ${tokens} tokens${hasPlan ? `, US$ ${msg.total_cost_usd.toFixed(4)}` : ""}`);
             // Out of turns while still working: a big task, not a stuck one. The step's clock still bounds it.
             if (msg.subtype === "error_max_turns" && sessionId && extensions < MAX_TURN_EXTENSIONS) {
               outOfTurns = true;

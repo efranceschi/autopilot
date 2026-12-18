@@ -876,6 +876,13 @@ async function renderDashboard(again) {
   if (!again) focusMain();
 }
 const money = (n) => `US$ ${(Number(n) || 0).toFixed(2).replace(".", ",")}`;
+/** Tokens of steps paid by a gateway or an API key, which have no cost here. */
+const tokensText = (n) => {
+  n = Number(n) || 0;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(".", ",")} mi tokens`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)} mil tokens`;
+  return `${n} tokens`;
+};
 const ago = (d) => d ? `há ${elapsed(d)}` : "–";
 function tile({ label, value, hint, tone, ic, href }) {
   const inner = [h("span", { class: "tile-head" }, icon(ic), h("span", { text: label })), h("strong", { class: "tile-value num", text: String(value) }), hint ? h("span", { class: "xs muted", text: hint }) : null];
@@ -2052,10 +2059,14 @@ function costsDialog(l) {
   let d = $("costsDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "costsDialog", "aria-labelledby": "costsTitle" }); document.body.append(d); }
   const total = l.costs.reduce((n, c) => n + Number(c.costUsd), 0);
-  const { head } = dialogHead(d, { title: `Custos: ${money(total)}`, id: "costsTitle" });
+  const tokens = l.costs.reduce((n, c) => n + Number(c.tokens || 0), 0);
+  const { head } = dialogHead(d, { title: `Custos: ${[total || !tokens ? money(total) : null, tokens ? tokensText(tokens) : null].filter(Boolean).join(" · ")}`, id: "costsTitle" });
+  // Money is only what the Claude subscription paid; gateways and API keys count tokens.
   const rows = l.costs.map((c) => h("tr", {}, td("Etapa", stageName(l, c.stage)),
-    td("Passos", String(c.steps), "num"), td("Custo", money(c.costUsd), "num"), td("Tempo", `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
-  d.replaceChildren(head, h("div", { class: "dialog-body" }, l.costs.length ? table(["Etapa", { label: "Passos", num: true }, { label: "Custo", num: true }, { label: "Tempo", num: true }], rows) : empty("gauge", "Nada gasto ainda", "")));
+    td("Passos", String(c.steps), "num"), td("Custo", money(c.costUsd), "num"), tokens ? td("Tokens", tokensText(c.tokens).replace(/ tokens$/, ""), "num") : null,
+    td("Tempo", `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
+  const cols = ["Etapa", { label: "Passos", num: true }, { label: "Custo", num: true }, tokens ? { label: "Tokens", num: true } : null, { label: "Tempo", num: true }].filter(Boolean);
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, l.costs.length ? table(cols, rows) : empty("gauge", "Nada gasto ainda", "")));
   d.showModal();
 }
 /** A dialog with a few choices; resolves to the chosen id, or null when closed. */
@@ -3047,10 +3058,11 @@ function phaseRail(l) {
 /** Costs, decisions already taken and every stage: history, one click away. */
 function overviewTools(l) {
   const spent = l.costs.reduce((n, c) => n + Number(c.costUsd || 0), 0);
+  const tokens = l.costs.reduce((n, c) => n + Number(c.tokens || 0), 0);
   const history = l.checkpoints.filter((c) => c.status !== "open");
   const tool = (ic, label, title, onclick) => { const b = h("button", { type: "button", class: "btn btn-ghost btn-sm ov-tool num", title, onclick }, icon(ic, "icon-sm"), label); return b; };
   return h("div", { class: "ov-tools" },
-    spent ? tool("gauge", money(spent), "Custos por etapa", () => costsDialog(l)) : null,
+    spent || tokens ? tool("gauge", spent ? money(spent) : tokensText(tokens), "Custos por etapa", () => costsDialog(l)) : null,
     history.length ? tool("check-circle", `Decisões · ${history.length}`, "Decisões tomadas", () => decisionsDialog(l)) : null,
     l.stages.length ? tool("layers", "Etapas", "Todas as etapas", () => stagesDialog(l)) : null);
 }
