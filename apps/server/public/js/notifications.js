@@ -5,17 +5,17 @@
 const bell = { data: null, error: null, timer: null, pending: null, known: null, loading: null, again: false };
 
 const EVENT_TEXT = {
-  "lifecycle.phase": (d) => ({ ic: "layers", title: `Entrou na fase ${PHASES[d.detail.phase] || d.detail.phase || "seguinte"}` }),
-  "lifecycle.planning_done": () => ({ ic: "check-circle", title: "Planejamento concluído" }),
-  "lifecycle.construction_done": () => ({ ic: "check-circle", title: "Construção concluída" }),
-  "lifecycle.blocked": (d) => ({ ic: "alert", title: "O projeto ficou bloqueado", body: d.detail.error || d.detail.note }),
-  "milestone.closed": (d) => ({ ic: "check-circle", title: d.detail.forced ? "Marco fechado sem passar no gate" : "Marco fechado", tab: "backlog" }),
-  "release.approved": () => ({ ic: "tag", title: "Release aprovada", tab: "backlog" }),
-  "release.rejected": (d) => ({ ic: "tag", title: "Release rejeitada", body: d.detail.note, tab: "backlog" }),
-  "release.released": (d) => ({ ic: "tag", title: d.detail.tag ? `Release ${d.detail.tag} publicada` : "Release publicada", tab: "backlog" }),
-  "task.blocked": (d) => ({ ic: "alert", title: d.detail.key ? `Tarefa ${d.detail.key} bloqueada` : "Tarefa bloqueada", body: d.detail.error, tab: "backlog" }),
-  "issue.reported": (d) => ({ ic: "bug", title: d.detail.key ? `Nova issue ${d.detail.key}` : "Nova issue", tab: "issues" }),
-  "checkpoint.decided_by_policy": (d) => ({ ic: "sparkle", title: `Decisão automática${d.detail.stage ? ` em ${d.detail.stage}` : ""}`, body: d.detail.decision }),
+  "lifecycle.phase": (d) => ({ ic: "layers", title: _t("Entrou na fase {0}", PHASES[d.detail.phase] || d.detail.phase || _t("seguinte")) }),
+  "lifecycle.planning_done": () => ({ ic: "check-circle", title: _t("Planejamento concluído") }),
+  "lifecycle.construction_done": () => ({ ic: "check-circle", title: _t("Construção concluída") }),
+  "lifecycle.blocked": (d) => ({ ic: "alert", title: _t("O projeto ficou bloqueado"), body: d.detail.error || d.detail.note }),
+  "milestone.closed": (d) => ({ ic: "check-circle", title: d.detail.forced ? _t("Marco fechado sem passar no gate") : _t("Marco fechado"), tab: "backlog" }),
+  "release.approved": () => ({ ic: "tag", title: _t("Release aprovada"), tab: "backlog" }),
+  "release.rejected": (d) => ({ ic: "tag", title: _t("Release rejeitada"), body: d.detail.note, tab: "backlog" }),
+  "release.released": (d) => ({ ic: "tag", title: d.detail.tag ? _t("Release {0} publicada", d.detail.tag) : _t("Release publicada"), tab: "backlog" }),
+  "task.blocked": (d) => ({ ic: "alert", title: d.detail.key ? _t("Tarefa {0} bloqueada", d.detail.key) : _t("Tarefa bloqueada"), body: d.detail.error, tab: "backlog" }),
+  "issue.reported": (d) => ({ ic: "bug", title: d.detail.key ? _t("Nova issue {0}", d.detail.key) : _t("Nova issue"), tab: "issues" }),
+  "checkpoint.decided_by_policy": (d) => ({ ic: "sparkle", title: _t("Decisão automática{0}", d.detail.stage ? ` em ${d.detail.stage}` : ""), body: d.detail.decision }),
 };
 /** Conditions that hold now, with no moment they started. */
 const STATE_ONLY = new Set(["credential_missing", "credential_expired", "machines_offline"]);
@@ -27,15 +27,15 @@ function notifText(n) {
   const d = n.data || {};
   switch (n.type) {
     case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind }).title, body: d.stage && !/^(release|gate):/.test(d.stage) ? stageName({}, d.stage) : "", href: `#/inbox/${n.projectId}/decision/` };
-    case "question": return { ic: "hand", title: "Responder perguntas", body: stepName(d.stepType), href: `#/inbox/${n.projectId}/question/${d.stepId || ""}` };
-    case "permission": return { ic: "shield", title: "Autorizar um comando", body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
-    case "blocked": return { ic: "alert", title: "Projeto bloqueado", body: d.note || "Veja o motivo e continue o ciclo.", href: p("overview") };
-    case "step_failed": return { ic: "x-circle", title: `Falhou: ${stepName(d.stepType)}`, body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
-    case "credential_missing": return { ic: "key", title: "Você está sem provedor de modelos", body: "O que você iniciar nos projetos não roda até o seu provedor ser configurado.", href: "#/claude" };
-    case "credential_expired": return { ic: "key", title: "Entre de novo no Databricks", body: "O seu login expirou. Os seus passos esperam e continuam sozinhos depois.", href: "#/claude" };
-    case "machines_offline": return { ic: "server", title: "Nenhum agente online", body: `${plural(d.queued, "passo esperando", "passos esperando")} na fila${d.machines ? "" : " · nenhum agente pareado"}`, href: "#/machines" };
-    case "server_update": return { ic: "refresh", title: "Nova versão do Auto Pilot", body: `${plural(d.behind, "commit novo", "commits novos")}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
-    case "update_failed": return { ic: "alert", title: "A atualização do servidor falhou", body: d.rolledBack ? `Voltou para a versão anterior. ${d.error || ""}`.trim() : d.error, href: "#/settings/updates" };
+    case "question": return { ic: "hand", title: _t("Responder perguntas"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/question/${d.stepId || ""}` };
+    case "permission": return { ic: "shield", title: _t("Autorizar um comando"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
+    case "blocked": return { ic: "alert", title: _t("Projeto bloqueado"), body: d.note || _t("Veja o motivo e continue o ciclo."), href: p("overview") };
+    case "step_failed": return { ic: "x-circle", title: _t("Falhou: {0}", stepName(d.stepType)), body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
+    case "credential_missing": return { ic: "key", title: _t("Você está sem provedor de modelos"), body: _t("O que você iniciar nos projetos não roda até o seu provedor ser configurado."), href: "#/claude" };
+    case "credential_expired": return { ic: "key", title: _t("Entre de novo no Databricks"), body: _t("O seu login expirou. Os seus passos esperam e continuam sozinhos depois."), href: "#/claude" };
+    case "machines_offline": return { ic: "server", title: _t("Nenhum agente online"), body: _t("{0} na fila{1}", plural(d.queued, _t("passo esperando"), _t("passos esperando")), d.machines ? "" : _t(" · nenhum agente pareado")), href: "#/machines" };
+    case "server_update": return { ic: "refresh", title: _t("Nova versão do Auto Pilot"), body: `${plural(d.behind, _t("commit novo"), _t("commits novos"))}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
+    case "update_failed": return { ic: "alert", title: _t("A atualização do servidor falhou"), body: d.rolledBack ? `Voltou para a versão anterior. ${d.error || ""}`.trim() : d.error, href: "#/settings/updates" };
     case "event": {
       const f = EVENT_TEXT[d.action];
       const x = f ? f(d) : { ic: "info", title: d.action };
@@ -67,7 +67,7 @@ function alertNew() {
     for (const n of fresh.slice(0, 3)) {
       const x = notifText(n);
       toast(`${x.title}${n.projectName ? ` · ${n.projectName}` : ""}`, "attention", x.body || undefined);
-      announce(`Nova notificação: ${x.title}`);
+      announce(_t("Nova notificação: {0}", x.title));
     }
   }
   bell.known = new Set(keys);
@@ -81,7 +81,7 @@ function drawBell() {
   count.hidden = !needs && !unread;
   count.textContent = needs ? (needs > 99 ? "99+" : String(needs)) : "";
   count.dataset.tone = needs ? "needs" : "dot";
-  const label = needs ? `${plural(needs, "item precisa", "itens precisam")} de você` : unread ? `Notificações, ${plural(unread, "novidade", "novidades")}` : "Notificações";
+  const label = needs ? _t("{0} de você", plural(needs, _t("item precisa"), _t("itens precisam"))) : unread ? _t("Notificações, {0}", plural(unread, _t("novidade"), _t("novidades"))) : _t("Notificações");
   $("bellBtn").setAttribute("aria-label", label);
   $("bellBtn").title = label;
   pageTitle.needs = needs;
@@ -95,8 +95,8 @@ function notifItem(n) {
     h("span", { class: "notif-main" },
       h("strong", { class: "small", text: x.title }),
       x.body ? h("span", { class: `xs muted notif-detail${x.mono ? " mono" : ""}`, text: x.body }) : null,
-      h("span", { class: "xs muted", text: [n.projectName, STATE_ONLY.has(n.type) ? "" : n.pending ? `desde ${fmtDate(n.at)}` : ago(n.at)].filter(Boolean).join(" · ") })),
-    n.read ? null : h("span", { class: "notif-unread", title: "Não lida" }, h("span", { class: "visually-hidden", text: "não lida" })));
+      h("span", { class: "xs muted", text: [n.projectName, STATE_ONLY.has(n.type) ? "" : n.pending ? _t("desde {0}", fmtDate(n.at)) : ago(n.at)].filter(Boolean).join(" · ") })),
+    n.read ? null : h("span", { class: "notif-unread", title: _t("Não lida") }, h("span", { class: "visually-hidden", text: _t("não lida") })));
   a.addEventListener("click", () => {
     if (!n.read) {
       n.read = true; bell.data.unread = Math.max(0, bell.data.unread - 1);
@@ -117,17 +117,17 @@ function drawNotifPanel() {
   const d = bell.data;
   $("notifReadAll").disabled = !d || !d.unread;
   if (!d) {
-    body.replaceChildren(bell.error ? h("div", { class: "notif-empty" }, icon("alert"), h("span", { class: "small", text: "Não foi possível carregar as notificações." }),
-      btn("Tentar de novo", (e) => act(e.currentTarget, loadNotifications), { size: "sm" })) : h("div", { class: "notif-empty" }, skeleton(3)));
+    body.replaceChildren(bell.error ? h("div", { class: "notif-empty" }, icon("alert"), h("span", { class: "small", text: _t("Não foi possível carregar as notificações.") }),
+      btn(_t("Tentar de novo"), (e) => act(e.currentTarget, loadNotifications), { size: "sm" })) : h("div", { class: "notif-empty" }, skeleton(3)));
     return;
   }
   if (!d.items.length) {
-    body.replaceChildren(h("div", { class: "notif-empty" }, icon("bell"), h("strong", { class: "small", text: "Tudo em dia" }), h("span", { class: "xs muted", text: "Avisamos aqui quando algo precisar de você ou quando houver novidades." })));
+    body.replaceChildren(h("div", { class: "notif-empty" }, icon("bell"), h("strong", { class: "small", text: _t("Tudo em dia") }), h("span", { class: "xs muted", text: _t("Avisamos aqui quando algo precisar de você ou quando houver novidades.") })));
     return;
   }
   body.replaceChildren(...[
-    notifSection("Precisa de atenção", d.items.filter((n) => n.pending)),
-    notifSection("Novidades", d.items.filter((n) => !n.pending)),
+    notifSection(_t("Precisa de atenção"), d.items.filter((n) => n.pending)),
+    notifSection(_t("Novidades"), d.items.filter((n) => !n.pending)),
   ].filter(Boolean));
 }
 
@@ -161,7 +161,7 @@ $("notifPanel").addEventListener("keydown", (e) => { if (e.key === "Escape") { e
 $("notifReadAll").addEventListener("click", async (e) => {
   const b = e.currentTarget;
   b.disabled = true; b.setAttribute("aria-busy", "true");
-  try { await api("POST", "/api/notifications/read", { all: true }); announce("Notificações marcadas como lidas."); }
+  try { await api("POST", "/api/notifications/read", { all: true }); announce(_t("Notificações marcadas como lidas.")); }
   catch (err) { fail(err); }
   finally { b.removeAttribute("aria-busy"); }
   await loadNotifications();

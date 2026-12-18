@@ -1,0 +1,45 @@
+# Auto Pilot com login por e-mail e senha (AUTOPILOT_AUTH=password).
+#
+#   cp docker/senha/.env.example docker/senha/.env    # e troque as senhas
+#   docker compose -f docker/senha/compose.yaml up -d --build
+#
+# No primeiro acesso, a tela de login pede a conta de administrador.
+name: autopilot-senha
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env}
+      AUTOPILOT_DB_OWNER_PASSWORD: ${AUTOPILOT_DB_OWNER_PASSWORD:?defina no .env}
+      AUTOPILOT_DB_APP_PASSWORD: ${AUTOPILOT_DB_APP_PASSWORD:?defina no .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ../postgres/init.sh:/docker-entrypoint-initdb.d/autopilot.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d autopilot"]
+      interval: 2s
+      retries: 30
+
+  server:
+    build: ../..
+    image: autopilot
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      AUTOPILOT_AUTH: password
+      AUTOPILOT_PUBLIC_URL: ${AUTOPILOT_PUBLIC_URL:?defina no .env}
+      DATABASE_URL: postgres://autopilot_app:${AUTOPILOT_DB_APP_PASSWORD}@db/autopilot
+      DATABASE_OWNER_URL: postgres://autopilot_owner:${AUTOPILOT_DB_OWNER_PASSWORD}@db/autopilot
+    ports:
+      - "${AUTOPILOT_PORT:-8787}:8787"
+    volumes:
+      - data:/app/data
+
+volumes:
+  db:
+  data:
