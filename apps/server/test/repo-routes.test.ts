@@ -159,4 +159,23 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
     expect(sh(origin, "tag", "-l")).toBe("v0.1.0");
     expect((await owner.get(`${base}/repo`)).body).toMatchObject({ ahead: 0, behind: 0, releases: 0 });
   });
+
+  it("lists the branches that can be the base, and goes back to the default", { timeout: 60_000 }, async () => {
+    sh(seed, "checkout", "-q", "-b", "develop");
+    sh(seed, "push", "-q", "origin", "develop");
+    sh(seed, "checkout", "-q", "main");
+    sh(ws, "fetch", "-q", "origin");
+    sh(ws, "branch", "-q", "feature/x");
+    sh(ws, "branch", "-q", "release/R9");
+    sh(ws, "branch", "-q", "task/T1");
+    expect((await viewer.get(`${base}/repo/branches`)).body).toEqual({ branches: ["develop", "feature/x", "main"], detected: "main" });
+    await shoot("06-branch-base", async (page) => {
+      await page.goto(`${srv.base}/#/p/${base.split("/").pop()}/settings`);
+      await page.waitForSelector("select.select.mono option[value=develop]", { state: "attached", timeout: 20_000 });
+    });
+    expect((await owner.patch(`${base}/settings`, { baseBranch: "develop" })).status).toBe(200);
+    expect((await owner.get(`${base}/repo`)).body).toMatchObject({ base: "develop" });
+    expect((await owner.patch(`${base}/settings`, { baseBranch: "" })).status).toBe(200);
+    expect((await owner.get(`${base}/repo`)).body).toMatchObject({ base: "main" });
+  });
 });
