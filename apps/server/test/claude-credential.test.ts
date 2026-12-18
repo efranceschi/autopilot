@@ -155,4 +155,80 @@ describe.skipIf(!pgUp)("each person's own Claude subscription", () => {
     expect((await other.get(`/api/projects/${pid}`)).body.myActions).toContain("manage_people");
     expect((await admin.get(`/api/projects/${pid}`)).body.myActions).toContain("manage_people");
   });
+  it("a server administrator sets, tests and removes someone's subscription, never reading it back", async () => {
+    const C = `/api/users/${thirdId}/claude-credential`;
+    expect((await other.put(`${C}/token`, { token: TOKEN })).status).toBe(403);
+    expect((await admin.get(C)).body).toEqual({ configured: false, source: null });
+    expect((await admin.put(`${C}/token`, { token: "curto" })).status).toBe(400);
+    expect((await admin.put(`/api/users/00000000-0000-4000-8000-000000000000/claude-credential/token`, { token: TOKEN })).status).toBe(404);
+    const v = await admin.put(`${C}/token`, { token: TOKEN });
+    expect(v.body).toMatchObject({ configured: true, tokenHint: "sk-ant-oat01-A…wxyz" });
+    expect(JSON.stringify(v.body)).not.toContain(TOKEN);
+    // It is that person's own subscription now: their page shows it, their steps use it.
+    expect((await third.get("/api/me/claude-credential")).body).toMatchObject({ configured: true });
+    expect((await admin.get("/api/me/claude-credential")).body).toMatchObject({ configured: false });
+    expect((await admin.post(`${C}/test`)).body).toEqual({ ok: true, message: "ok" });
+    expect(probed.at(-1)?.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN);
+    expect((await admin.get(`/api/users/${thirdId}`)).body).toMatchObject({ subscription: { configured: true } });
+    expect((await admin.get(`/api/users?q=terceira`)).body.items[0]).toMatchObject({ subscription: true });
+    expect((await admin.del(C)).body).toEqual({ configured: false, source: null });
+    expect((await third.get("/api/me/claude-credential")).body).toEqual({ configured: false, source: null });
+  });
+
+  it("a server administrator invites guests, edits and removes people", async () => {
+    expect((await other.post("/api/users/guests", { name: "X", email: "x@example.com" })).status).toBe(403);
+    expect((await admin.post("/api/users/guests", { name: "", email: "nada" })).status).toBe(400);
+    const made = await admin.post("/api/users/guests", { name: "Convidada", email: "convidada@fora.com" });
+    expect(made.status).toBe(201);
+    const id = made.body.id as string;
+    const token = new URL(made.body.link).searchParams.get("senha")!;
+    expect((await admin.post("/api/users/guests", { name: "Outra", email: "CONVIDADA@fora.com" })).status).toBe(409);
+    expect((await admin.get(`/api/users/${id}`)).body).toMatchObject({ name: "Convidada", guest: true, signedIn: false, linkExpiresAt: expect.any(String) });
+
+    // No password yet: nobody enters. The link says who it is for and sets the password once.
+    const g = srv.client();
+    expect((await g.post("/api/auth/guest/login", { email: "convidada@fora.com", password: "" })).status).toBe(401);
+    expect((await g.get(`/api/auth/password-link?token=${token}`)).body).toEqual({ name: "Convidada", email: "convidada@fora.com", first: true });
+    expect((await g.post("/api/auth/password-link", { token, password: "curta" })).status).toBe(400);
+    expect((await g.post("/api/auth/password-link", { token, password: "uma senha boa" })).status).toBe(200);
+    expect((await g.get("/api/me")).body.user).toMatchObject({ id, guest: true });
+    expect((await srv.client().post("/api/auth/password-link", { token, password: "outra senha boa" })).status).toBe(404);
+    // E-mail and password from now on; never through OIDC.
+    const g2 = srv.client();
+    expect((await g2.post("/api/auth/guest/login", { email: "convidada@fora.com", password: "errada errada" })).status).toBe(401);
+    expect((await g2.post("/api/auth/guest/login", { email: "Convidada@fora.com", password: "uma senha boa" })).status).toBe(200);
+    expect(decodeURIComponent(await srv.client().oidcLogin("convidada@fora.com"))).toContain("convidado");
+    // OIDC accounts have no password to enter with, nor a password link.
+    expect((await srv.client().post("/api/auth/guest/login", { email: "outra@example.com", password: "" })).status).toBe(401);
+    expect((await admin.post(`/api/users/${otherId}/password-link`)).status).toBe(409);
+
+    // The guest changes their password; a new link from the administrator replaces a forgotten one.
+    expect((await g.put("/api/me/password", { current: "errada errada", password: "nova senha boa" })).status).toBe(403);
+    expect((await g.put("/api/me/password", { current: "uma senha boa", password: "nova senha boa" })).status).toBe(200);
+    expect((await g.get("/api/me")).status).toBe(200);
+    expect((await g2.get("/api/me")).status).toBe(401);
+    expect((await other.put("/api/me/password", { current: "", password: "nova senha boa" })).status).toBe(409);
+    const again = (await admin.post(`/api/users/${id}/password-link`)).body;
+    const t2 = new URL(again.link).searchParams.get("senha")!;
+    expect((await srv.client().get(`/api/auth/password-link?token=${t2}`)).body.first).toBe(false);
+    expect((await srv.client().post("/api/auth/password-link", { token: t2, password: "terceira senha" })).status).toBe(200);
+    expect((await g.get("/api/me")).status).toBe(401);
+
+    // Too many wrong passwords: refused for a while, even the right one.
+    const b = srv.client();
+    for (let i = 0; i < 5; i++) expect((await b.post("/api/auth/guest/login", { email: "convidada@fora.com", password: "chute chute" })).status).toBe(401);
+    expect((await b.post("/api/auth/guest/login", { email: "convidada@fora.com", password: "terceira senha" })).status).toBe(429);
+
+    // Name, e-mail and administrator in one go; an e-mail in use is refused.
+    expect((await admin.patch(`/api/users/${id}`, { email: "outra@example.com" })).status).toBe(409);
+    expect((await admin.patch(`/api/users/${id}`, { name: "Nova", email: "nova2@fora.com", isAdmin: true })).status).toBe(200);
+    expect((await admin.get(`/api/users/${id}`)).body).toMatchObject({ name: "Nova", email: "nova2@fora.com", isAdmin: true, signedIn: true });
+    // Nobody removes their own account; someone with a trace in a project is deactivated instead.
+    expect((await admin.del(`/api/users/${adminId}`)).status).toBe(409);
+    const withHistory = await admin.del(`/api/users/${otherId}`);
+    expect(withHistory.status).toBe(409);
+    expect(withHistory.body.error).toMatch(/desative/);
+    expect((await admin.del(`/api/users/${id}`)).status).toBe(200);
+    expect((await admin.get(`/api/users/${id}`)).status).toBe(404);
+  });
 });

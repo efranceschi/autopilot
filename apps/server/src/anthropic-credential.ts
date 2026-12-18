@@ -180,11 +180,12 @@ export class AnthropicCredentials {
     return { configured: true, source: "oauth_token", tokenHint: r.oauth_token_hint, updatedAt: r.updated_at.toISOString() };
   }
 
-  async saveToken(userId: string, token: string) {
+  /** `by`: who saved it (the person, or a server administrator for them). */
+  async saveToken(userId: string, token: string, by = userId) {
     await this.db.pool.query(
-      `INSERT INTO anthropic_credential (user_id, oauth_token_enc, oauth_token_hint, updated_by, updated_at) VALUES ($1, $2, $3, $1, now())
-       ON CONFLICT (user_id) DO UPDATE SET oauth_token_enc = $2, oauth_token_hint = $3, updated_by = $1, updated_at = now()`,
-      [userId, this.box.seal(token), tokenHint(token)],
+      `INSERT INTO anthropic_credential (user_id, oauth_token_enc, oauth_token_hint, updated_by, updated_at) VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (user_id) DO UPDATE SET oauth_token_enc = $2, oauth_token_hint = $3, updated_by = $4, updated_at = now()`,
+      [userId, this.box.seal(token), tokenHint(token), by],
     );
   }
 

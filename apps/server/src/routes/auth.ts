@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { tuning } from "../tuning.js";
 import { z } from "zod";
-import { SESSION_COOKIE, SESSION_TTL_MS, hashToken, newToken } from "../auth.js";
+import { LoginThrottle, PASSWORD_MAX, PASSWORD_MIN, SESSION_COOKIE, SESSION_TTL_MS, hashPassword, hashToken, newToken, verifyPassword } from "../auth.js";
 import { requireUser, type AppContext } from "../app.js";
 import { OidcProvider, type OidcIdentity } from "../oidc.js";
 import { audit } from "../steps-repo.js";
@@ -32,7 +32,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     });
   }
 
-  // Only OIDC (see /api/auth/oidc/*): no password sign-up or login, also for accounts made before it.
+  // Everyone enters through OIDC (see /api/auth/oidc/*), except guests an administrator invited (below). No sign-up with a password.
   for (const path of ["/api/auth/signup", "/api/auth/login"]) {
     app.post(path, async (_req, reply) => reply.code(403).send({ error: "entre pelo login OIDC" }));
   }
@@ -40,6 +40,90 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   app.get("/api/auth/config", async () => ({
     oidc: oidc ? { label: oidc.label } : null,
   }));
+
+  // ---- guests: e-mail and a password they chose through their link ----
+  const throttle = new LoginThrottle();
+  const Password = z.string().min(PASSWORD_MIN).max(PASSWORD_MAX);
+  const BAD_PASSWORD = `a senha precisa ter de ${PASSWORD_MIN} a ${PASSWORD_MAX} caracteres`;
+
+  app.post("/api/auth/guest/login", async (req, reply) => {
+    const body = z.object({ email: z.string().trim().max(254), password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const key = body.data.email.toLowerCase();
+    if (throttle.blocked(key)) return reply.code(429).send({ error: "muitas tentativas; espere 15 minutos" });
+    const u = await db.one<{ id: string; password_hash: string | null }>(
+      "SELECT id, password_hash FROM users WHERE email = $1 AND guest AND disabled_at IS NULL",
+      [body.data.email],
+    );
+    // Same work whether or not the account exists.
+    if (!(await verifyPassword(body.data.password, u?.password_hash)) || !u) {
+      throttle.fail(key);
+      return reply.code(401).send({ error: "e-mail ou senha incorretos" });
+    }
+    throttle.clear(key);
+    await startSession(req, reply, u.id);
+    return { ok: true };
+  });
+
+  /** The open link of a guest (invitation or new password): who it is for. */
+  async function openLink(token: string) {
+    return db.one<{ id: string; user_id: string; name: string; email: string; first: boolean }>(
+      `SELECT l.id, l.user_id, u.name, u.email, u.password_hash IS NULL AS first
+         FROM password_links l JOIN users u ON u.id = l.user_id
+        WHERE l.token_hash = $1 AND l.used_at IS NULL AND l.expires_at > now() AND u.guest AND u.disabled_at IS NULL`,
+      [hashToken(token)],
+    );
+  }
+  const LinkToken = z.string().min(20).max(200);
+
+  app.get("/api/auth/password-link", async (req, reply) => {
+    const q = z.object({ token: LinkToken }).safeParse(req.query);
+    const link = q.success ? await openLink(q.data.token) : undefined;
+    if (!link) return reply.code(404).send({ error: "link inválido ou expirado; peça um novo ao administrador" });
+    return { name: link.name, email: link.email, first: link.first };
+  });
+
+  /** Sets the guest's password, ends their other sessions and signs them in. */
+  app.post("/api/auth/password-link", async (req, reply) => {
+    const body = z.object({ token: LinkToken, password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    if (!Password.safeParse(body.data.password).success) return reply.code(400).send({ error: BAD_PASSWORD });
+    const link = await openLink(body.data.token);
+    if (!link) return reply.code(404).send({ error: "link inválido ou expirado; peça um novo ao administrador" });
+    const hash = await hashPassword(body.data.password);
+    const used = await db.tx(null, async (c) => {
+      const r = await c.query("UPDATE password_links SET used_at = now() WHERE id = $1 AND used_at IS NULL", [link.id]);
+      if (!r.rowCount) return false;
+      await c.query("UPDATE users SET password_hash = $2 WHERE id = $1", [link.user_id, hash]);
+      await c.query("DELETE FROM sessions WHERE user_id = $1", [link.user_id]);
+      await audit(c, null, link.first ? "guest.joined" : "guest.password_set", { userId: link.user_id, target: link.email });
+      return true;
+    });
+    if (!used) return reply.code(404).send({ error: "link inválido ou expirado; peça um novo ao administrador" });
+    throttle.clear(link.email.toLowerCase());
+    await startSession(req, reply, link.user_id);
+    return { ok: true };
+  });
+
+  /** A guest changes their own password, knowing the current one. */
+  app.put("/api/me/password", async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!req.user.guest) return reply.code(409).send({ error: "a sua senha é a do login único (SSO)" });
+    const body = z.object({ current: z.string().max(PASSWORD_MAX), password: z.string().max(PASSWORD_MAX) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    if (!Password.safeParse(body.data.password).success) return reply.code(400).send({ error: BAD_PASSWORD });
+    const u = await db.one<{ password_hash: string | null }>("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
+    if (!(await verifyPassword(body.data.current, u?.password_hash))) return reply.code(403).send({ error: "a senha atual não confere" });
+    const hash = await hashPassword(body.data.password);
+    const keep = hashToken(req.cookies[SESSION_COOKIE] ?? "");
+    await db.tx(null, async (c) => {
+      await c.query("UPDATE users SET password_hash = $2 WHERE id = $1", [req.user!.id, hash]);
+      // Other browsers signed in with the old password leave.
+      await c.query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", [req.user!.id, keep]);
+      await audit(c, null, "guest.password_changed", { userId: req.user!.id, target: req.user!.email });
+    });
+    return { ok: true };
+  });
 
   const OidcStartQuery = z.object({
     invite: z.string().min(20).max(200).optional(),
@@ -116,12 +200,13 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     if (!id.emailVerified) return { error: "o provedor não confirmou o e-mail" };
 
     // An account from before OIDC with the same verified e-mail: from now on it enters only through OIDC.
-    const byEmail = await db.one<{ id: string; disabled: boolean; oidc_issuer: string | null }>(
-      "SELECT id, disabled_at IS NOT NULL AS disabled, oidc_issuer FROM users WHERE email = $1",
+    const byEmail = await db.one<{ id: string; disabled: boolean; oidc_issuer: string | null; guest: boolean }>(
+      "SELECT id, disabled_at IS NOT NULL AS disabled, oidc_issuer, guest FROM users WHERE email = $1",
       [id.email],
     );
     if (byEmail) {
       if (byEmail.disabled) return { error: "conta desativada" };
+      if (byEmail.guest) return { error: "esta conta é de convidado: entre com e-mail e senha" };
       if (byEmail.oidc_issuer) return { error: "este e-mail já está ligado a outra identidade" };
       await db.one("UPDATE users SET oidc_issuer = $1, oidc_subject = $2 WHERE id = $3", [id.issuer, id.subject, byEmail.id]);
       if (inviteToken) await db.one("SELECT accept_invite($1, $2)", [hashToken(inviteToken), byEmail.id]);
