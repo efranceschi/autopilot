@@ -5,12 +5,12 @@
 // Uses app.js's helpers (h, icon, state, $, TABS, SETTINGS, isAdmin, openTask).
 
 const SHORTCUTS = [
-  ["Ctrl K", "Ir para qualquer lugar"],
-  ["g d", "Painel"],
-  ["g p", "Projetos"],
-  ["j / k", "Próxima / anterior decisão no Painel"],
-  ["Ctrl Enter", "Enviar o texto que você está escrevendo"],
-  ["?", "Esta lista"],
+  ["Ctrl K", _t("Ir para qualquer lugar")],
+  ["g d", _t("Painel")],
+  ["g p", _t("Projetos")],
+  ["j / k", _t("Próxima / anterior decisão no Painel")],
+  ["Ctrl Enter", _t("Enviar o texto que você está escrevendo")],
+  ["?", _t("Esta lista")],
 ];
 
 const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -21,16 +21,16 @@ function paletteItems(q) {
   const key = /^t-?(\d{1,7})$/i.exec(q.trim());
   if (key && state.project) {
     const k = `T-${key[1].padStart(3, "0")}`;
-    items.push({ ic: "list", label: `Abrir a tarefa ${k}`, hint: state.project.name, run: () => openTask(k) });
+    items.push({ ic: "list", label: _t("Abrir a tarefa {0}", k), hint: state.project.name, run: () => openTask(k) });
   }
-  for (const p of state.projects || []) if (p.decision) items.push({ ic: "hand", label: `Decidir: ${p.name}`, hint: "Esperando você", href: `#/p/${p.id}/overview`, tone: "attention" });
-  items.push({ ic: "dashboard", label: "Painel", href: "#/" }, { ic: "folder", label: "Projetos", href: "#/projects" });
+  for (const p of state.projects || []) if (p.decision) items.push({ ic: "hand", label: _t("Decidir: {0}", p.name), hint: _t("Esperando você"), href: `#/p/${p.id}/overview`, tone: "attention" });
+  items.push({ ic: "dashboard", label: _t("Painel"), href: "#/" }, { ic: "folder", label: _t("Projetos"), href: "#/projects" });
   if (state.project && state.route && state.route.page === "project") {
     for (const [k, label, ic] of TABS) items.push({ ic, label, hint: state.project.name, href: `#/p/${state.project.id}/${k}` });
   }
-  for (const p of state.projects || []) items.push({ ic: "folder", label: p.name, hint: "Projeto", href: `#/p/${p.id}` });
-  if (isAdmin()) for (const x of SETTINGS) items.push({ ic: x.ic, label: x.label, hint: "Administração", href: `#/settings/${x.id}` });
-  items.push({ ic: "plus", label: "Novo projeto", hint: "Ação", run: () => { location.hash = "#/projects"; setTimeout(() => { const b = [...document.querySelectorAll(".page-head .btn-primary")].find((x) => /Novo projeto/.test(x.textContent)); if (b) b.click(); }, 300); } });
+  for (const p of state.projects || []) items.push({ ic: "folder", label: p.name, hint: _t("Projeto"), href: `#/p/${p.id}` });
+  if (isAdmin()) for (const x of SETTINGS) items.push({ ic: x.ic, label: x.label, hint: _t("Administração"), href: `#/settings/${x.id}` });
+  items.push({ ic: "plus", label: _t("Novo projeto"), hint: _t("Ação"), run: () => { location.hash = "#/projects"; setTimeout(() => { const b = [...document.querySelectorAll(".page-head .btn-primary")].find((x) => /Novo projeto/.test(x.textContent)); if (b) b.click(); }, 300); } });
   if (!nq) return items.slice(0, 12);
   return items.filter((i) => norm(`${i.label} ${i.hint || ""}`).includes(nq)).slice(0, 12);
 }
@@ -38,11 +38,11 @@ function paletteItems(q) {
 function openPalette() {
   let d = $("paletteDialog");
   if (!d) {
-    d = h("dialog", { class: "dialog palette", id: "paletteDialog", "aria-label": "Ir para" });
+    d = h("dialog", { class: "dialog palette", id: "paletteDialog", "aria-label": _t("Ir para") });
     document.body.append(d);
   }
-  const input = h("input", { class: "input palette-input", type: "text", placeholder: "Ir para um projeto, página, decisão ou tarefa (T-005)", "aria-label": "Buscar", role: "combobox", "aria-expanded": "true", "aria-controls": "paletteList", autocomplete: "off" });
-  const list = h("ul", { class: "palette-list", id: "paletteList", role: "listbox", "aria-label": "Resultados" });
+  const input = h("input", { class: "input palette-input", type: "text", placeholder: _t("Ir para um projeto, página, decisão ou tarefa (T-005)"), "aria-label": _t("Buscar"), role: "combobox", "aria-expanded": "true", "aria-controls": "paletteList", autocomplete: "off" });
+  const list = h("ul", { class: "palette-list", id: "paletteList", role: "listbox", "aria-label": _t("Resultados") });
   let items = [], at = 0;
   const go = (i) => {
     const it = items[i];
@@ -55,7 +55,7 @@ function openPalette() {
     at = Math.min(at, Math.max(0, items.length - 1));
     list.replaceChildren(...(items.length ? items.map((it, i) => h("li", { id: `pal-${i}`, role: "option", class: "palette-item", "aria-selected": String(i === at), onclick: () => go(i), onmousemove: () => { if (at !== i) { at = i; mark(); } } },
       icon(it.ic, it.tone ? `icon-${it.tone}` : ""), h("span", { class: "grow", text: it.label }), it.hint ? h("span", { class: "xs muted", text: it.hint }) : null))
-      : [h("li", { class: "palette-empty small muted", text: "Nada encontrado." })]));
+      : [h("li", { class: "palette-empty small muted", text: _t("Nada encontrado.") })]));
     mark();
   };
   const mark = () => {
@@ -79,7 +79,7 @@ function openPalette() {
 function shortcutsDialog() {
   let d = $("shortcutsDialog");
   if (!d) { d = h("dialog", { class: "dialog", id: "shortcutsDialog", "aria-labelledby": "shortcutsTitle" }); document.body.append(d); }
-  const { head, x } = dialogHead(d, { title: "Atalhos do teclado", id: "shortcutsTitle" });
+  const { head, x } = dialogHead(d, { title: _t("Atalhos do teclado"), id: "shortcutsTitle" });
   d.replaceChildren(head, h("div", { class: "dialog-body" }, h("dl", { class: "kv" }, ...SHORTCUTS.flatMap(([k, t]) => [h("dt", {}, ...k.split(" ").map((p) => (p === "/" ? " / " : h("kbd", { text: p })))), h("dd", { text: t })]))));
   d.showModal(); x.focus();
 }

@@ -4,7 +4,7 @@
 // each starts over. Uses the helpers in app.js.
 const plan = { data: null, timer: null, loading: null, pending: null };
 
-const PLAN_WINDOWS = [["fiveHour", "Sessão de 5 horas"], ["sevenDay", "Semana"]];
+const PLAN_WINDOWS = [["fiveHour", _t("Sessão de 5 horas")], ["sevenDay", _t("Semana")]];
 /** 0-100 → its tone: calm, getting close, at the limit. */
 const planTone = (p, limited) => (limited || p >= 90 ? "danger" : p >= 70 ? "warning" : "ok");
 function planReset(iso) {
@@ -12,9 +12,9 @@ function planReset(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime()) || d.getTime() < Date.now()) return "";
   const sameDay = d.toDateString() === new Date().toDateString();
-  const when = sameDay ? d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleString("pt-BR", { weekday: "short", hour: "2-digit", minute: "2-digit" });
-  return `Renova ${sameDay ? "às " : ""}${when}`;
+  const when = sameDay ? d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString(LOCALE, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return _t("Renova {0}{1}", sameDay ? _t("às ") : "", when);
 }
 /** This person's subscription, as one entry (none while they have no token). */
 const planEntries = () => (plan.data && plan.data.configured ? [plan.data] : []);
@@ -65,7 +65,7 @@ function drawPlan() {
   btn.dataset.tone = peak ? planTone(peak.p, peak.limited) : "none";
   const parts = [];
   for (const [k, label] of PLAN_WINDOWS) if (win(k)) parts.push(`${label.toLowerCase()} ${Math.round(win(k).utilization)}%`);
-  const label = peak && peak.limited ? "Plano Claude no limite" : parts.length ? `Plano Claude: ${parts.join(", ")}` : pct === null ? "Uso do plano Claude" : `Plano Claude: ${pct}% usado`;
+  const label = peak && peak.limited ? _t("Plano Claude no limite") : parts.length ? _t("Plano Claude: {0}", parts.join(", ")) : pct === null ? _t("Uso do plano Claude") : _t("Plano Claude: {0}% usado", pct);
   btn.title = label; btn.setAttribute("aria-label", label);
 }
 
@@ -81,15 +81,15 @@ function planMeter(label, w) {
 /** "Retomar sozinho": after the plan's limit resets, the steps this person pays for go on where they stopped. */
 function planResumeSwitch(o) {
   const b = h("button", { type: "button", class: "switch plan-switch", role: "switch", "aria-checked": String(!!o.autoResume),
-    title: "Quando o plano renovar, os passos continuam de onde pararam" },
-    h("span", { class: "switch-label", text: "Retomar sozinho" }), h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })));
+    title: _t("Quando o plano renovar, os passos continuam de onde pararam") },
+    h("span", { class: "switch-label", text: _t("Retomar sozinho") }), h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })));
   b.addEventListener("click", async () => {
     const on = !o.autoResume;
     b.disabled = true;
     try {
       await api("PUT", "/api/plan-usage/auto-resume", { on });
       o.autoResume = on;
-      announce(on ? "Retomar sozinho ligado." : "Retomar sozinho desligado.");
+      announce(on ? _t("Retomar sozinho ligado.") : _t("Retomar sozinho desligado."));
     } catch (e) { fail(e); }
     drawPlanPanel();
     const again = $("planBody").querySelector(".plan-switch");
@@ -102,11 +102,11 @@ function drawPlanPanel() {
   $("planBody").replaceChildren(...planEntries().map((o) => {
     const u = o.usage;
     const kids = [];
-    if (!u) kids.push(h("p", { class: "small muted plan-empty", text: "Aparece depois do próximo passo com Claude." }));
+    if (!u) kids.push(h("p", { class: "small muted plan-empty", text: _t("Aparece depois do próximo passo com Claude.") }));
     else {
-      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), o.autoResume ? "Limite atingido. Os passos com Claude esperam a renovação." : "Limite atingido. Os passos com Claude param até serem rodados de novo."));
+      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), o.autoResume ? _t("Limite atingido. Os passos com Claude esperam a renovação.") : _t("Limite atingido. Os passos com Claude param até serem rodados de novo.")));
       for (const [k, label] of PLAN_WINDOWS) if (u[k]) kids.push(planMeter(label, u[k]));
-      kids.push(h("span", { class: "xs muted", text: `Atualizado ${ago(u.updatedAt)}` }));
+      kids.push(h("span", { class: "xs muted", text: _t("Atualizado {0}", ago(u.updatedAt)) }));
     }
     kids.push(planResumeSwitch(o));
     return h("section", { class: "plan-org-block" }, ...kids);
