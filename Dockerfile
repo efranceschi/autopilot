@@ -8,7 +8,7 @@
 
 # 1. Dependências e binários do agente (Go só nesta etapa)
 FROM node:22-bookworm-slim AS build
-COPY --from=golang:1.24-bookworm /usr/local/go /usr/local/go
+COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 RUN corepack enable
 WORKDIR /app
