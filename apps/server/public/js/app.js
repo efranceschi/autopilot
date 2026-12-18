@@ -1344,14 +1344,14 @@ async function renderPeople(again) {
       u.isAdmin ? h("span", { class: "badge badge-muted", text: "Administrador" }) : null,
       u.guest ? h("span", { class: "badge badge-muted", text: "Convidado" }) : null)),
     td("E-mail", u.email),
-    td("Subscrição", u.subscription ? badge("done", "Configurada") : badge("rejected", "Sem token")),
+    td("Provedor", u.subscription ? badge("done", "Configurado") : badge("rejected", "Sem provedor")),
     td("Acesso", personAccessBadge(u)),
     td("", iconLink(personHref(u.id), "edit", `Editar ${u.name}`), "num")));
   const add = btn("", () => inviteDialog(), { variant: "primary", ic: "plus", title: "Convidar pessoa", ariaLabel: "Convidar pessoa" });
   setView(h("div", { class: "page-head" }, h("div", {}, h("h1", { text: "Pessoas" }),
     h("p", { class: "muted small", text: "Quem entra pelo login único (SSO) ganha a conta no primeiro acesso. Convidados entram com e-mail e senha." })), add),
     h("div", { class: "toolbar" }, searchForm, filter),
-    card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Subscrição", "Acesso", ""], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
+    card({ class: "card-flush" }, rows.length ? table(["Nome", "E-mail", "Provedor", "Acesso", ""], rows) : empty("users", "Ninguém encontrado", ui.q ? "Tente outro nome ou e-mail." : null),
       pager({ offset: page.offset, limit: page.limit, total: page.total, label: "pessoas", onpage: (o) => set({ offset: o }) })));
   if (again && ui.q && document.activeElement === document.body) search.focus();
 }
@@ -1388,7 +1388,7 @@ function inviteDialog() {
   name.focus();
 }
 
-/** One person: their details, access, password link (guests), Claude subscription and removal. */
+/** One person: their details, access, password link (guests), model provider and removal. */
 async function renderPerson(id, lastTest) {
   const back = iconLink("#/settings/people", "chevron-left", "Voltar para Pessoas");
   if (!lastTest) setView(h("div", { class: "page-head" }, h("div", { class: "row" }, back, h("h1", { text: "Pessoa" }))), card({}, skeleton(4)));
@@ -1435,7 +1435,7 @@ async function renderPerson(id, lastTest) {
 
   // Removal
   const remove = me ? null : btn("Remover", async () => {
-    if (!(await confirmDialog({ title: `Remover ${u.name}?`, text: "A conta e a subscrição Claude dela são apagadas. Quem já participou de projetos não pode ser removido: desative o acesso.", ok: "Remover" }))) return;
+    if (!(await confirmDialog({ title: `Remover ${u.name}?`, text: "A conta e o provedor de modelos dela são apagados. Quem já participou de projetos não pode ser removido: desative o acesso.", ok: "Remover" }))) return;
     if (await act(remove, () => api("DELETE", `/api/users/${id}`), "Pessoa removida.")) location.hash = "#/settings/people";
   }, { variant: "danger", size: "sm", ic: "trash" });
 
@@ -1709,71 +1709,132 @@ function renderUpdateProgress(head, s) {
   updatePoll = setTimeout(poll, 1500);
 }
 
-// ── Each person's own Claude subscription ──
-// Errors a step fails with when its payer has no token, or the API refused it (anthropic-credential.ts).
-const CREDENTIAL_ERROR = /Sem subscrição do Claude|A API da Anthropic recusou o token/;
-/** What to do about a credential error: the page with this person's own token. */
+// ── Each person's own model provider (subscription, API key or gateway) ──
+// Errors a step fails with when its payer has no provider, or it refused the token (model-provider.ts); old wording included.
+const CREDENTIAL_ERROR = /Sem provedor de modelos|O provedor de modelos recusou|Sem subscrição do Claude|A API da Anthropic recusou o token/;
+/** What to do about a credential error: the page with this person's own provider. */
 function credentialFix(text) {
   if (!text || !CREDENTIAL_ERROR.test(text)) return null;
-  return h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), "Abrir minha subscrição Claude"));
+  return h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: "#/claude" }, icon("key"), "Abrir meu provedor de modelos"));
 }
-/** The project's warning while this person, who moves it, has no token of their own. */
+/** The project's warning while this person, who moves it, has no provider of their own. */
 function credentialBanner() {
   const p = state.project;
   if (!p || p.claude_ready !== false || !(can("run_steps") || can("confirm_checkpoints"))) return null;
-  return alertBox("danger", "key", "Você está sem subscrição Claude",
-    h("span", { class: "small", text: "O que você iniciar neste projeto vai falhar até você salvar o seu token." }),
+  return alertBox("danger", "key", "Você está sem provedor de modelos",
+    h("span", { class: "small", text: "O que você iniciar neste projeto vai falhar até você configurar o seu." }),
     h("div", {}, h("a", { class: "btn btn-primary btn-sm", href: "#/claude" }, icon("key"), "Configurar")));
 }
 
-/** This person's Claude subscription token: its state, a test, and the form to set it. */
+const LEVEL_NAMES = [["strong", "Modelo forte"], ["medium", "Modelo médio"], ["fast", "Modelo rápido"]];
+/** Per kind: what the token is called and what it looks like. */
+const TOKEN_FIELD = {
+  subscription: ["Token", "sk-ant-oat01-…"],
+  anthropic_api: ["Chave da API", "sk-ant-api03-…"],
+  databricks: ["Token de acesso pessoal", "dapi…"],
+  litellm: ["Chave", "sk-…"],
+  custom: ["Token", ""],
+};
+const URL_FIELD = {
+  databricks: ["Endereço do workspace", "dbc-1234.cloud.databricks.com"],
+  litellm: ["Endereço", "https://litellm.exemplo.com"],
+  custom: ["Endereço", "https://gateway.exemplo.com"],
+};
+
+/** This person's model provider: its state, a test, and the form to set or change it. */
 async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claude-credential", who = null } = {}) {
-  // who: the person's name when an administrator manages someone else's subscription.
+  // who: the person's name when an administrator manages someone else's provider.
   const fails = who ? `O que ${who} iniciar nos projetos` : "O que você iniciar nos projetos";
-  const c = await api("GET", base);
+  const [c, kinds] = await Promise.all([api("GET", base), api("GET", "/api/model-provider-kinds")]);
+  const kindOf = (k) => kinds.find((x) => x.kind === k) || kinds[0];
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
   const showTest = (t) => {
     if (!t) return testOut.replaceChildren();
-    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? "Token funcionando" : "O token não funcionou",
+    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? "Provedor funcionando" : "O provedor não funcionou",
       h("span", { class: "small", text: t.message }), t.detail ? disclosure("Detalhes", [codeBlock(t.detail, { copy: true, log: true })]) : null));
   };
   const testBtn = btn("Testar", () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
-    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: `Roda o Claude Code uma vez com ${who ? "este" : "o seu"} token (usa alguns tokens da assinatura)` });
+    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: "Roda o Claude Code uma vez por este provedor (usa alguns tokens)" });
   const removeBtn = c.configured ? btn("Remover", async () => {
-    if (!(await confirmDialog({ title: "Remover o token?", text: `${fails} passa a falhar até um novo token ser salvo.`, ok: "Remover token" }))) return;
-    if (await act(removeBtn, () => api("DELETE", base), "Token removido.")) rerender();
+    if (!(await confirmDialog({ title: "Remover o provedor?", text: `${fails} passa a falhar até um novo provedor ser salvo.`, ok: "Remover provedor" }))) return;
+    if (await act(removeBtn, () => api("DELETE", base), "Provedor removido.")) rerender();
   }, { variant: "danger", size: "sm" }) : null;
-  const current = card({}, cardHead(who ? "Subscrição Claude" : "Sua subscrição", testBtn, removeBtn),
-    !c.configured ? alertBox("danger", "alert", "Nenhum token configurado", h("span", { class: "small", text: `${fails} falha até o token ser salvo.` }))
+  const k = c.configured ? kindOf(c.kind) : null;
+  const current = card({}, cardHead(who ? "Provedor de modelos" : "Seu provedor", testBtn, removeBtn),
+    !c.configured ? alertBox("danger", "alert", "Nenhum provedor configurado", h("span", { class: "small", text: `${fails} falha até o provedor ser salvo.` }))
       : h("dl", { class: "kv" },
+        h("dt", { text: "Tipo" }), h("dd", { text: k.label }),
+        k.gateway ? [h("dt", { text: "Endereço" }), h("dd", { class: "mono", text: c.baseUrl })] : null,
         h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint }),
-        c.updatedAt ? [h("dt", { text: "Alterado" }), h("dd", { text: fmtDate(c.updatedAt) })] : null),
+        k.gateway ? [h("dt", { text: "Modelos" }), h("dd", { class: "mono", text: LEVEL_NAMES.map(([l]) => c.models[l]).join(" · ") })] : null,
+        c.check && !lastTest ? [h("dt", { text: "Último teste" }), h("dd", {}, badge(c.check.ok ? "done" : "rejected", c.check.ok ? "Funcionou" : "Falhou", { title: c.check.note || "" }), " ", fmtDate(c.check.at))] : null),
     testOut);
   showTest(lastTest);
 
+  // The form: the kind decides the fields. Only the fields of the chosen kind are shown.
+  let kind = c.configured ? c.kind : "subscription";
+  const kindSelect = h("select", { class: "select" }, ...kinds.map((x) => h("option", { value: x.kind, text: x.label, selected: x.kind === kind })));
+  const tokenInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false });
+  const urlInput = h("input", { class: "input mono", autocomplete: "off", spellcheck: false });
+  const modelInputs = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, maxLength: 200 })]));
+  const fields = h("div", { class: "stack" });
   const steps = h("ol", { class: "stack-sm small prose", style: "padding-left:1.25em;margin:0" },
     h("li", {}, "Num computador com o Claude Code instalado, rode no terminal:", codeBlock("claude setup-token")),
     h("li", { text: "Entre com a sua conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador." }),
     h("li", { text: "O comando mostra um token que começa com sk-ant-oat01- e vale por um ano. Copie a linha inteira e cole abaixo." }));
-  const tokenInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false, placeholder: "sk-ant-oat01-…", required: true, minLength: 30 });
-  const save = btn(c.configured ? "Trocar o token e testar" : "Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
+  const drawFields = () => {
+    const spec = kindOf(kind);
+    const same = c.configured && c.kind === kind;
+    const [tokenLabel, tokenPh] = TOKEN_FIELD[kind] || TOKEN_FIELD.custom;
+    // The saved token stays when the kind does not change and the field is left empty.
+    tokenInput.required = !same;
+    tokenInput.placeholder = same ? "Deixe vazio para manter o atual" : tokenPh;
+    tokenInput.value = "";
+    const models = same ? c.models : spec.models;
+    for (const [l] of LEVEL_NAMES) modelInputs[l].value = models[l];
+    let urlField = null;
+    if (spec.gateway) {
+      const [urlLabel, urlPh] = URL_FIELD[kind] || URL_FIELD.custom;
+      urlInput.placeholder = urlPh;
+      urlInput.required = true;
+      urlInput.value = same ? c.baseUrl : "";
+      urlField = field(urlLabel, urlInput);
+    }
+    fields.replaceChildren(...[
+      kind === "subscription" ? steps : null,
+      urlField,
+      field(tokenLabel, tokenInput),
+      spec.gateway ? h("div", { class: "form-grid" }, ...LEVEL_NAMES.map(([l, name]) => field(name, modelInputs[l]))) : null].filter(Boolean));
+  };
+  kindSelect.addEventListener("change", () => { kind = kindSelect.value; drawFields(); });
+  drawFields();
+
+  const save = btn("Salvar e testar", null, { variant: "primary", type: "submit", ic: "check" });
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    const ok = await act(save, () => api("PUT", `${base}/token`, { token: tokenInput.value.trim() }), "Token salvo. Testando…");
+    if (c.configured && c.kind !== kind && !(await confirmDialog({ title: "Trocar de provedor?", text: `${kindOf(c.kind).label} deixa de ser usado. ${fails} passa a rodar por ${kindOf(kind).label}.`, ok: "Trocar", danger: false }))) return;
+    const spec = kindOf(kind);
+    const body = { kind, token: tokenInput.value.trim() || undefined };
+    if (spec.gateway) {
+      body.baseUrl = urlInput.value.trim();
+      body.models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
+    }
+    const ok = await act(save, () => api("PUT", base, body), "Provedor salvo. Testando…");
     if (!ok) return;
     let t;
     try { t = await api("POST", `${base}/test`, {}); } catch (err) { t = { ok: false, message: humanError(err)[0] }; }
     rerender(t);
   } },
-    cardHead(c.configured ? "Trocar o token" : "Gerar o token da assinatura"), steps,
-    field("Token", tokenInput),
+    cardHead(c.configured ? "Trocar o provedor" : "Configurar o provedor"),
+    field("Tipo", kindSelect),
+    fields,
     h("div", {}, save));
   return [current, form];
 }
 
-/** "Subscrição Claude": what each person sees about their own token. The steps they cause run with it. */
+/** "Provedor de modelos": what each person sees about their own provider. The steps they cause run with it. */
 async function renderClaude(lastTest) {
-  const head = h("div", { class: "page-head" }, h("h1", { text: "Subscrição Claude" }));
+  const head = h("div", { class: "page-head" }, h("h1", { text: "Provedor de modelos" }));
   setView(head, card({}, skeleton(4)));
   let cards;
   try { cards = await claudeCredentialCards(lastTest, (t) => renderClaude(t)); }
@@ -2102,7 +2163,7 @@ async function explainDialog(kind, ref) {
   }
   body.replaceChildren(text ? h("div", { class: "md-box" }, mdView(text))
     : h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: "Não foi possível explicar agora." }),
-      h("span", { class: "small", text: "Confira se você salvou o seu token em Subscrição Claude e tente de novo." }))));
+      h("span", { class: "small", text: "Confira o seu provedor de modelos e tente de novo." }))));
 }
 
 function renderCheckpoint(pid, cp) {

@@ -38,12 +38,12 @@ describe("credential errors", () => {
     await expect(runClaude(ctx, "oi", z.object({}), { tools: [], autoAnswer: true })).rejects.toThrow(MISSING_CREDENTIAL);
     // The payer has no token: the error names them.
     const named = { ...ctx, claudeCredential: async () => ({ missing: true, name: "Ana" }) } as unknown as StepContext;
-    await expect(runClaude(named, "oi", z.object({}), { tools: [], autoAnswer: true })).rejects.toThrow(/Ana precisa salvar o token/);
+    await expect(runClaude(named, "oi", z.object({}), { tools: [], autoAnswer: true })).rejects.toThrow(/Ana precisa configurar o próprio provedor/);
   });
 
   it("names the errors the page links to", () => {
-    expect(MISSING_CREDENTIAL).toMatch(/^Sem subscrição do Claude/);
-    expect(REJECTED_CREDENTIAL).toMatch(/^A API da Anthropic recusou o token/);
+    expect(MISSING_CREDENTIAL).toMatch(/^Sem provedor de modelos/);
+    expect(REJECTED_CREDENTIAL).toMatch(/^O provedor de modelos recusou o token/);
   });
 });
 

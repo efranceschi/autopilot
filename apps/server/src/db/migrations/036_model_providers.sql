@@ -15,8 +15,6 @@ ALTER TABLE model_provider
   ADD COLUMN model_strong text NOT NULL DEFAULT 'claude-opus-5-5',
   ADD COLUMN model_medium text NOT NULL DEFAULT 'claude-sonnet-5-5',
   ADD COLUMN model_fast text NOT NULL DEFAULT 'claude-haiku-5-5',
-  -- The gateway refuses Claude Code's pre-release request fields: runs turn them off (found by Testar).
-  ADD COLUMN compat boolean NOT NULL DEFAULT false,
   -- The last Testar.
   ADD COLUMN checked_at timestamptz,
   ADD COLUMN check_ok boolean,

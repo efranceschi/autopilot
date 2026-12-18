@@ -46,13 +46,13 @@ const CREDENTIAL_VARS = [
 ];
 
 /** Text of the error a step fails with when its payer has no provider; the UI links it to the page. */
-export const MISSING_CREDENTIAL = "Sem subscrição do Claude configurada para quem pediu este passo.";
+export const MISSING_CREDENTIAL = "Sem provedor de modelos configurado para quem pediu este passo.";
 export const missingCredential = (name?: string | null) =>
-  `${MISSING_CREDENTIAL} ${name ? `${name} precisa` : "A pessoa precisa"} salvar o token da própria subscrição em Subscrição Claude (menu da conta) e clicar em Continuar.`;
+  `${MISSING_CREDENTIAL} ${name ? `${name} precisa` : "A pessoa precisa"} configurar o próprio provedor em Provedor de modelos (menu da conta) e clicar em Continuar.`;
 
 /** Prefix of the error of a run the API refused for its credential. */
 export const REJECTED_CREDENTIAL =
-  "A API da Anthropic recusou o token da subscrição de quem pediu este passo. Confira o token em Subscrição Claude (o botão Testar mostra o motivo).";
+  "O provedor de modelos recusou o token de quem pediu este passo. Confira em Provedor de modelos (o botão Testar mostra o motivo).";
 
 export class MissingCredentialError extends Error {
   readonly code = "missing_anthropic_credential";
@@ -215,7 +215,6 @@ type Row = {
   model_strong: string;
   model_medium: string;
   model_fast: string;
-  compat: boolean;
   checked_at: Date | null;
   check_ok: boolean | null;
   check_note: string | null;
@@ -251,18 +250,31 @@ export function modelFor(kind: ProviderKind, models: ProviderModels, picked: str
   return models[tier];
 }
 
+/** The structured answer Testar asks for: a step's output comes the same way (a tool call). */
+const PROBE_SCHEMA = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false };
+
 /**
- * The real test: one tiny turn of Claude Code, no tools, the way a step runs
- * it. Uses a few tokens of the provider.
+ * The real test: one tiny turn of Claude Code, no tools of ours, the way a
+ * step runs it: the answer must come as structured output, which Claude Code
+ * asks the model for with a tool call. Uses a few tokens of the provider.
  */
 export const claudeCodeProbe: CredentialProbe = async (env, observe, model) => {
   const abortController = new AbortController();
-  const timer = setTimeout(() => abortController.abort(), 60_000);
+  const timer = setTimeout(() => abortController.abort(), 90_000);
   let stderr = "";
   try {
     for await (const m of query({
-      prompt: "Responda apenas: ok",
-      options: { env, model, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: (d) => void (stderr = (stderr + d).slice(-2000)) },
+      prompt: "Isto é um teste de conexão. Responda com ok = true na resposta estruturada.",
+      options: {
+        env,
+        model,
+        abortController,
+        maxTurns: 3,
+        tools: [],
+        settingSources: [],
+        outputFormat: { type: "json_schema", schema: PROBE_SCHEMA },
+        stderr: (d) => void (stderr = (stderr + d).slice(-2000)),
+      },
     })) {
       observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {
@@ -270,17 +282,18 @@ export const claudeCodeProbe: CredentialProbe = async (env, observe, model) => {
         return { ok: false, message: "O provedor recusou o token (401).", detail: m.error ?? undefined };
       }
       if (m.type === "result") {
-        if (m.subtype === "success") {
-          const used = Object.keys(m.modelUsage ?? {})[0];
+        const used = Object.keys(m.modelUsage ?? {})[0] ?? model;
+        if (m.subtype === "success" && (m.structured_output as { ok?: unknown } | undefined)?.ok === true)
           return { ok: true, message: `O Claude Code respondeu por este provedor${used ? ` (modelo ${used})` : ""}.` };
-        }
+        if (m.subtype === "success")
+          return { ok: false, message: `O modelo${used ? ` ${used}` : ""} respondeu, mas não devolveu a resposta estruturada que os passos usam.`, detail: m.result.slice(0, 500) };
         return { ok: false, message: "O Claude Code não conseguiu responder por este provedor.", detail: [m.subtype, ...(m.errors ?? [])].join(": ") };
       }
     }
     return { ok: false, message: "O Claude Code terminou sem resposta.", detail: stderr || undefined };
   } catch (e) {
     const msg = (e as Error).message;
-    return { ok: false, message: abortController.signal.aborted ? "O Claude Code não respondeu em 60 segundos." : "O Claude Code falhou ao iniciar.", detail: `${msg}\n${stderr}`.trim() };
+    return { ok: false, message: abortController.signal.aborted ? "O Claude Code não respondeu em 90 segundos." : "O Claude Code falhou ao iniciar.", detail: `${msg}\n${stderr}`.trim() };
   } finally {
     clearTimeout(timer);
   }
@@ -315,7 +328,7 @@ export class ModelProviders {
 
   private async row(userId: string) {
     return this.db.one<Row>(
-      `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, compat,
+      `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast,
               checked_at, check_ok, check_note, updated_at, updated_by
          FROM model_provider WHERE user_id = $1`,
       [userId],
@@ -362,14 +375,12 @@ export class ModelProviders {
       if (!baseUrl) throw new ProviderInputError(BAD_URL);
     }
     const models = input.models ?? (before?.kind === kind ? { strong: before.model_strong, medium: before.model_medium, fast: before.model_fast } : spec.models);
-    // Same address and kind: the gateway's quirks found by Testar still hold.
-    const compat = !!before && before.kind === kind && before.base_url === baseUrl && before.compat;
     await this.db.pool.query(
-      `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, compat, updated_by, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+      `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        ON CONFLICT (user_id) DO UPDATE SET kind = $2, base_url = $3, secret_enc = $4, secret_hint = $5, model_strong = $6, model_medium = $7,
-              model_fast = $8, compat = $9, updated_by = $10, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL`,
-      [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, compat, by],
+              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL`,
+      [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by],
     );
   }
 
@@ -398,7 +409,6 @@ export class ModelProviders {
     env.ANTHROPIC_DEFAULT_HAIKU_MODEL = r.model_fast;
     // Everything goes to the gateway: no telemetry or update checks elsewhere.
     env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
-    if (r.compat) env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = "1";
     if (r.kind === "databricks") {
       // As Databricks documents for Claude Code on its AI Gateway.
       env.ANTHROPIC_CUSTOM_HEADERS = "x-databricks-use-coding-agent-mode: true";
@@ -438,11 +448,26 @@ export class ModelProviders {
     return (await this.forUser(row.id)) ?? { missing: true, name: row.name };
   }
 
-  /** Checks the person's provider the way runs use it, and keeps the result. */
+  /**
+   * Checks the person's provider the way runs use it, and keeps the result. A
+   * gateway is tried with each of its three models, since each is a name the
+   * person typed.
+   */
   async test(userId: string): Promise<CredentialTestResult> {
     const run = await this.forUser(userId);
-    if (!run) return { ok: false, message: "Nenhum provedor configurado." };
-    const result = await (this.opts.probe ?? claudeCodeProbe)(run.env, run.observe, run.model?.("fast"));
+    const r = await this.row(userId);
+    if (!run || !r) return { ok: false, message: "Nenhum provedor configurado." };
+    const probe = this.opts.probe ?? claudeCodeProbe;
+    const models = KINDS[r.kind].gateway ? [...new Set([r.model_fast, r.model_medium, r.model_strong])] : [r.model_fast];
+    let result: CredentialTestResult = { ok: false, message: "" };
+    for (const model of models) {
+      result = await probe(run.env, run.observe, model);
+      if (!result.ok) {
+        if (models.length > 1) result = { ...result, message: `${model}: ${result.message}` };
+        break;
+      }
+    }
+    if (result.ok && models.length > 1) result = { ok: true, message: `O Claude Code respondeu por este provedor com os modelos ${models.join(", ")}.` };
     await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = $2, check_note = $3 WHERE user_id = $1", [userId, result.ok, result.message]);
     return result;
   }
