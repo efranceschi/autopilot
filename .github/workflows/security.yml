@@ -1,0 +1,39 @@
+# Audita as dependências contra vulnerabilidades conhecidas: em todo PR,
+# em todo push na main e toda segunda-feira (falhas novas aparecem sem
+# mudança no código). Quebra o check com severidade alta ou crítica.
+name: Segurança
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pnpm-audit:
+    name: Dependências do servidor e da web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm audit --audit-level high
+
+  govulncheck:
+    name: Dependências do agente
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/agent/go.mod
+          check-latest: true
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: cd apps/agent && govulncheck ./...
