@@ -19,6 +19,7 @@ import {
 import type { z } from "zod";
 import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
+import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { cutoffs, scoreReview, type Preset } from "./scoring.js";
@@ -114,7 +115,7 @@ export class Engine {
 
   constructor(private readonly deps: EngineDeps) {
     this.construction = new Construction({
-      createStep: (c, projectId, stage, type, input, meta) => this.createStep(c, projectId, stage, type, input, meta),
+      createStep: (c, projectId, stage, type, input, meta, payer) => this.createStep(c, projectId, stage, type, input, meta, payer),
       sources: (c, projectId) => latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]),
       openCheckpoint: (c, projectId, stage, kind, summary, decided) => openCheckpoint(c, projectId, stage, kind, summary, decided),
       maxParallel: () => this.deps.maxParallel?.() ?? 6,
@@ -506,8 +507,21 @@ export class Engine {
     await audit(c, projectId, "lifecycle.reopened", { target: projectId, detail: { issue: issue.key } });
   }
 
-  /** Called by the relay when a step reaches a final state. */
+  /** Called by the relay when a step reaches a final state. What starts next is paid by whoever paid for this step. */
   async onStepFinal(projectId: string, stepId: string) {
+    return withPayer(await this.payerOfStep(projectId, stepId), () => this.stepFinal(projectId, stepId));
+  }
+
+  /** A step waits for a person: the work that does not depend on it goes on, paid by whoever paid for that step. */
+  async onStepWaiting(projectId: string, stepId: string) {
+    return withPayer(await this.payerOfStep(projectId, stepId), () => this.advance(projectId));
+  }
+
+  private async payerOfStep(projectId: string, stepId: string) {
+    return this.deps.db.tx(projectId, async (c) => (await c.query("SELECT created_by FROM steps WHERE id = $1", [stepId])).rows[0]?.created_by as string | null | undefined);
+  }
+
+  private async stepFinal(projectId: string, stepId: string) {
     let drawn = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
@@ -696,7 +710,7 @@ export class Engine {
   }
 
   /** Creates a step on the project's machine (an online one first). Returns null and blocks the project when there is none. */
-  private async createStep(c: Client, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null> {
+  private async createStep(c: Client, projectId: string, stage: string, type: string, input: object, meta: object, payer?: string): Promise<string | null> {
     const p = { id: projectId };
     // A spending limit (settings.budget.limitUsd): no new step past it; the project waits for a person.
     const limit = Number((await c.query("SELECT settings->'budget'->>'limitUsd' AS l FROM projects WHERE id = $1", [projectId])).rows[0]?.l ?? 0);
@@ -729,9 +743,10 @@ export class Engine {
     }
     const id = (
       await c.query(
-        `INSERT INTO steps(project_id, machine_id, type, input, stage, stage_meta)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-        [p.id, machineId, type, JSON.stringify(input), stage, JSON.stringify(meta)],
+        // Its payer: the task's requester, else the person (or step) that caused it, else the project's latest payer.
+        `INSERT INTO steps(project_id, machine_id, type, input, stage, stage_meta, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6, coalesce($7::uuid, project_payer($1))) RETURNING id`,
+        [p.id, machineId, type, JSON.stringify(input), stage, JSON.stringify(meta), payer ?? currentPayer() ?? null],
       )
     ).rows[0].id as string;
     const label = STAGES.find((x) => x.key === stage)?.label;

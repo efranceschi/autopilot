@@ -63,17 +63,20 @@ const iso = (d: Date | string) => new Date(d).toISOString();
 async function collect({ db, relay, updater, credentials }: Sources, user: SessionUser): Promise<Omit<Notification, "read">[]> {
   const out: Omit<Notification, "read">[] = [];
   const mine = (await db.pool.query("SELECT * FROM user_projects($1)", [user.id])).rows as {
-    id: string; key: string; name: string; my_roles: ProjectRole[]; org_admin: boolean;
+    id: string; key: string; name: string; my_roles: ProjectRole[]; owner: boolean;
   }[];
   let queuedSteps = 0;
+  /** Whether this person moves some project (their subscription would pay for the steps). */
+  let acts = false;
   // Every project's sources in one call (not a transaction per project).
   const rows = new Map(
     (await db.pool.query("SELECT * FROM user_notification_sources($1, $2, $3)", [user.id, WINDOW_DAYS, Object.keys(EVENT_SEVERITY)])).rows.map((x) => [x.id as string, x]),
   );
   for (const p of mine) {
-    // Server and organization administrators may do everything in the project.
-    const admin = user.isAdmin || p.org_admin;
+    // Server administrators and the project's owner may do everything in it.
+    const admin = user.isAdmin || p.owner;
     if (!canProject(admin, p.my_roles, "view")) continue;
+    if (canProject(admin, p.my_roles, "run_steps") || canProject(admin, p.my_roles, "confirm_checkpoints")) acts = true;
     const ref = { projectId: p.id, projectKey: p.key, projectName: p.name };
     const x = rows.get(p.id);
     if (!x) continue;
@@ -133,18 +136,9 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
     }
   }
 
-  // Each organization the user administers that has no Claude credential.
-  const orgs = (
-    await db.pool.query<{ id: string; name: string }>(
-      `SELECT o.id, o.name::text AS name FROM organizations o
-        WHERE NOT EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.organization_id = o.id)
-          AND ($2 OR EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = o.id AND oa.user_id = $1))
-        ORDER BY o.name`,
-      [user.id, user.isAdmin],
-    )
-  ).rows;
-  for (const o of orgs) {
-    out.push({ key: `credential:missing:${o.id}`, type: "credential_missing", severity: "important", pending: true, at: iso(new Date()), data: { organizationId: o.id, organizationName: o.name } });
+  // Someone who moves projects without their own Claude subscription: the steps they cause would fail.
+  if ((acts || (!mine.length && user.isAdmin)) && !(await credentials.status(user.id)).configured) {
+    out.push({ key: "credential:missing", type: "credential_missing", severity: "important", pending: true, at: iso(new Date()), data: {} });
   }
   if (user.isAdmin) {
     if (queuedSteps > 0) {

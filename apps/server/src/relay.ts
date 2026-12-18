@@ -20,7 +20,7 @@ import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from 
 import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type PermissionRisk, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
-import type { RunCredential } from "./anthropic-credential.js";
+import type { RunCredentialOrMissing } from "./anthropic-credential.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
 
 export const HEARTBEAT_SEC = 15;
@@ -62,9 +62,8 @@ export interface RelayOptions {
   reconnectGraceMs?: number;
   /** How long a question or permission waits for a person before the step times out (default 24 h). */
   askTimeoutMs?: number;
-  /** The Anthropic credential for one Claude run; null when the server has none. */
-  /** The Claude credential for a run of the project (its organization's). */
-  claudeCredential?: (projectId: string) => Promise<RunCredential | null>;
+  /** The Claude credential for a step's run: the subscription of whoever pays for it. */
+  claudeCredential?: (projectId: string, stepId: string) => Promise<RunCredentialOrMissing>;
   /** A machine connected (true) or went away (false). */
   onMachineStatus?: (machineId: string, online: boolean) => void;
 }
@@ -795,7 +794,7 @@ export class Relay {
           }
           return (await ask("permission", { tool, detail, risk })).allow === true;
         },
-        claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId)),
+        claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId, s.stepId)),
         // Waiting for the plan's limit to reset: no clock, no place, back in line after.
         idle: async (ms) => {
           theClock.pause();

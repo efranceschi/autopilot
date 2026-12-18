@@ -1,6 +1,6 @@
 // ── Plan usage (top bar) ──
-// How much of the Claude subscription is used: the 5-hour session and the
-// week. The ring shows the fuller of the two; the panel shows both and when
+// How much of this person's own Claude subscription is used: the 5-hour
+// session and the week. The ring shows the fuller of the two; the panel shows both and when
 // each starts over. Uses the helpers in app.js.
 const plan = { data: null, timer: null, loading: null, pending: null };
 
@@ -16,7 +16,9 @@ function planReset(iso) {
     : d.toLocaleString("pt-BR", { weekday: "short", hour: "2-digit", minute: "2-digit" });
   return `Renova ${sameDay ? "às " : ""}${when}`;
 }
-/** The fuller window of all organizations, the one that would stop the runs first. */
+/** This person's subscription, as one entry (none while they have no token). */
+const planEntries = () => (plan.data && plan.data.configured ? [plan.data] : []);
+/** The fuller window, the one that would stop the runs first. */
 function planPeak(orgs) {
   let peak = null;
   for (const o of orgs) {
@@ -43,7 +45,7 @@ async function loadPlan() {
 }
 
 function drawPlan() {
-  const orgs = plan.data ? plan.data.organizations : [];
+  const orgs = planEntries();
   const peak = orgs.length ? planPeak(orgs) : null;
   // No reading yet: the ring would only say "–", so it stays out of the bar until there is one.
   $("plan").hidden = !peak;
@@ -76,33 +78,30 @@ function planMeter(label, w) {
     planReset(w.resetsAt) ? h("span", { class: "xs muted", text: planReset(w.resetsAt) }) : null);
 }
 
-/** "Retomar sozinho": after the plan's limit resets, the steps go on where they stopped. Only the organization's administrators switch it. */
+/** "Retomar sozinho": after the plan's limit resets, the steps this person pays for go on where they stopped. */
 function planResumeSwitch(o) {
-  const b = h("button", { type: "button", class: "switch plan-switch", role: "switch", "aria-checked": String(!!o.autoResume), disabled: !o.canManage,
-    title: o.canManage ? "Quando o plano renovar, os passos continuam de onde pararam" : "Só um administrador da organização muda" },
+  const b = h("button", { type: "button", class: "switch plan-switch", role: "switch", "aria-checked": String(!!o.autoResume),
+    title: "Quando o plano renovar, os passos continuam de onde pararam" },
     h("span", { class: "switch-label", text: "Retomar sozinho" }), h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })));
   b.addEventListener("click", async () => {
     const on = !o.autoResume;
     b.disabled = true;
     try {
-      await api("PUT", `/api/organizations/${o.id}/plan-auto-resume`, { on });
+      await api("PUT", "/api/plan-usage/auto-resume", { on });
       o.autoResume = on;
       announce(on ? "Retomar sozinho ligado." : "Retomar sozinho desligado.");
     } catch (e) { fail(e); }
     drawPlanPanel();
-    const again = $("planBody").querySelector(`.plan-org-block:nth-child(${[...plan.data.organizations].indexOf(o) + 1}) .plan-switch`);
+    const again = $("planBody").querySelector(".plan-switch");
     if (again) again.focus();
   });
   return b;
 }
 
 function drawPlanPanel() {
-  const orgs = plan.data ? plan.data.organizations : [];
-  const many = orgs.length > 1;
-  $("planBody").replaceChildren(...orgs.map((o) => {
+  $("planBody").replaceChildren(...planEntries().map((o) => {
     const u = o.usage;
     const kids = [];
-    if (many) kids.push(h("h3", { class: "plan-org", text: o.name }));
     if (!u) kids.push(h("p", { class: "small muted plan-empty", text: "Aparece depois do próximo passo com Claude." }));
     else {
       if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), o.autoResume ? "Limite atingido. Os passos com Claude esperam a renovação." : "Limite atingido. Os passos com Claude param até serem rodados de novo."));

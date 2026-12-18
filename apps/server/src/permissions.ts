@@ -1,7 +1,7 @@
 /**
  * Who may do what. Server administrators may do everything in every
- * project, and an organization's administrators in every project of the
- * organization; everyone else acts through their roles in each project.
+ * project, and a project's owner (who created it) in that project; everyone
+ * else acts through their roles in each project.
  * Access is granted as "viewer" (follows the project) or "manager" (may take
  * every action); the other roles come from the specification's table.
  */
@@ -19,13 +19,13 @@ export const PROJECT_ACTIONS = [
   /** Unblock a stopped project ("Continuar"). */
   "resume",
   "manage_project",
-  /** Grant and remove access to the project: administrators only (server or organization). */
+  /** Grant and remove access to the project: the project's owner and server administrators only. */
   "manage_people",
 ] as const;
 export type ProjectAction = (typeof PROJECT_ACTIONS)[number];
 
 /** Server-wide actions, reserved to administrators. */
-export const ADMIN_ACTIONS = ["manage_users", "manage_machines", "create_organizations", "view_audit"] as const;
+export const ADMIN_ACTIONS = ["manage_users", "manage_machines", "view_audit"] as const;
 export type AdminAction = (typeof ADMIN_ACTIONS)[number];
 
 const MATRIX: Record<ProjectRole, readonly ProjectAction[]> = {
@@ -58,8 +58,8 @@ export interface ProjectPolicy {
 const ONCALL: readonly ProjectAction[] = ["authorize_sensitive", "resume"];
 
 /**
- * `isAdmin`: a server administrator, or an administrator of the project's
- * organization (both may do everything in the project).
+ * `isAdmin`: a server administrator, or the project's owner (both may do
+ * everything in the project).
  */
 export function canProject(isAdmin: boolean, projectRoles: readonly ProjectRole[], action: ProjectAction, policy: ProjectPolicy = {}) {
   if (isAdmin) return true;

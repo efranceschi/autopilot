@@ -13,6 +13,7 @@ import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, OrganizeOutp
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
+import { currentPayer } from "../payer.js";
 import { autonomyPolicy } from "./autonomy.js";
 import { applyOrganize, organizeInput } from "./planning.js";
 import { cutoffs, dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
@@ -45,7 +46,8 @@ const baseOf = (p: ConstructionProject) => (p.settings.baseBranch ? { baseBranch
 
 /** What the engine gives this module. */
 export interface Host {
-  createStep(c: Client, projectId: string, stage: string, type: string, input: object, meta: object): Promise<string | null>;
+  /** `payer`: who pays for the step (default: the person or step that caused it). */
+  createStep(c: Client, projectId: string, stage: string, type: string, input: object, meta: object, payer?: string): Promise<string | null>;
   sources(c: Client, projectId: string): Promise<{ kind: string; version: number; content: string }[]>;
   openCheckpoint(c: Client, projectId: string, stage: string, kind: "rounds_exhausted" | "release", summary: string, decided?: { decision: string; note: string }): Promise<void>;
   setEngine(c: Client, projectId: string, engine: "running" | "waiting" | "blocked" | "done", note: string | null): Promise<void>;
@@ -199,7 +201,7 @@ export class Construction {
         sources,
         commands: p.settings.commands ?? {},
       };
-      const id = await this.host.createStep(c, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key });
+      const id = await this.host.createStep(c, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key }, t.requested_by ?? undefined);
       if (!id) return { dispatch, stop: true };
       await c.query("UPDATE tasks SET status = 'doing', blocked_reason = NULL, started_at = coalesce(started_at, now()) WHERE id = $1", [t.id]);
       dispatch.push(id);
@@ -572,8 +574,9 @@ export class Construction {
     const note = a.note?.trim();
     switch (a.action) {
       case "retry":
-        await c.query("UPDATE tasks SET status = 'todo', blocked_reason = NULL, description = $2 WHERE id = $1", [
-          t.id, note ? `${t.description}\n\nNota de quem pediu de novo: ${note}`.trim() : t.description,
+        // Whoever asks for another try pays for it.
+        await c.query("UPDATE tasks SET status = 'todo', blocked_reason = NULL, description = $2, requested_by = $3 WHERE id = $1", [
+          t.id, note ? `${t.description}\n\nNota de quem pediu de novo: ${note}`.trim() : t.description, userId,
         ]);
         break;
       case "done":
@@ -608,9 +611,9 @@ export class Construction {
     return null;
   }
 
-  /** Blocked tasks of the open milestone get another try. */
+  /** Blocked tasks of the open milestone get another try, paid by whoever unblocked the project. */
   async resume(c: Client, projectId: string) {
-    await c.query("UPDATE tasks SET status = 'todo' WHERE project_id = $1 AND status = 'blocked'", [projectId]);
+    await c.query("UPDATE tasks SET status = 'todo', requested_by = coalesce($2, requested_by) WHERE project_id = $1 AND status = 'blocked'", [projectId, currentPayer() ?? null]);
   }
 
   // ---- internals ---------------------------------------------------------------
@@ -802,11 +805,12 @@ async function insertTask(
   t: { title: string; description: string; kind: "fix" | "feature"; origin: object; issueId?: string; cls?: string },
 ) {
   const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
+  // Who asked for it pays for building it: an issue's reporter, else the person (or step) that caused it now.
   return (
     await c.query(
-      `INSERT INTO tasks(project_id, milestone_id, key, seq, title, description, class, kind, origin, issue_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-      [projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null],
+      `INSERT INTO tasks(project_id, milestone_id, key, seq, title, description, class, kind, origin, issue_id, requested_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, coalesce((SELECT reported_by FROM issues WHERE id = $10), $11)) RETURNING id`,
+      [projectId, milestoneId, `T-${String(n).padStart(3, "0")}`, n, t.title, t.description, t.cls ?? "current", t.kind, JSON.stringify(t.origin), t.issueId ?? null, currentPayer() ?? null],
     )
   ).rows[0].id as string;
 }

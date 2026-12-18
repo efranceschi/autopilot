@@ -147,9 +147,11 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
-  const credential = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
-  if (credential === null) throw new MissingCredentialError();
-  if (credential) ctx.emit("status", "Anthropic credential: the organization's subscription token");
+  const found = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
+  if (found === null) throw new MissingCredentialError();
+  if (found && "missing" in found) throw new MissingCredentialError(found.name);
+  const credential = found;
+  if (credential) ctx.emit("status", "Anthropic credential: the subscription token of whoever asked for this step");
   const model = o.model ?? ctx.claudeModel?.();
   if (model) ctx.emit("log", `modelo escolhido na administração: ${model}`);
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
@@ -165,7 +167,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     let planWaits = 0;
     let extensions = 0;
     for (;;) {
-      // The plan is at its limit already: wait for it before starting (when the organization lets steps go on by themselves).
+      // The plan is at its limit already: wait for it before starting (when its payer lets steps go on by themselves).
       const autoResume = credential?.autoResume !== false;
       if (autoResume) await waitForPlan(ctx, credential?.limitedUntil?.() ?? 0);
       const roundAbort = new AbortController();
@@ -314,7 +316,7 @@ const CONTINUE_TURNS_PROMPT =
   "Você usou todos os passos desta rodada e ganhou mais. Continue exatamente de onde parou, sem refazer o que já está feito. Priorize terminar: conclua o essencial, rode os testes uma vez e entregue a resposta estruturada pedida.";
 /** How many more rounds of turns one run gets when it runs out of turns while working. */
 export const MAX_TURN_EXTENSIONS = 3;
-/** The error of a step stopped by the plan's limit when the organization turned "Retomar sozinho" off. */
+/** The error of a step stopped by the plan's limit when its payer turned "Retomar sozinho" off. */
 export const PLAN_LIMIT_STOPPED = "O limite de uso do plano Claude foi atingido. A retomada automática está desligada: rode o passo de novo depois que o plano renovar.";
 /** How many times one run waits for the plan before giving up. */
 const MAX_PLAN_WAITS = 6;

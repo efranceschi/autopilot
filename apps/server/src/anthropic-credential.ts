@@ -1,9 +1,9 @@
 /**
- * The credential Claude runs use, one per organization: a long-lived token of
- * a Claude subscription, made with `claude setup-token` and handed to Claude
- * Code as CLAUDE_CODE_OAUTH_TOKEN. An administrator of the organization sets
- * it on the organization's page; it is stored encrypted, with a key that lives
- * outside the database. A project runs with its organization's token only:
+ * The credential Claude runs use, one per person: a long-lived token of their
+ * own Claude subscription, made with `claude setup-token` and handed to Claude
+ * Code as CLAUDE_CODE_OAUTH_TOKEN. Each person sets theirs on their own page;
+ * it is stored encrypted, with a key that lives outside the database. A step
+ * runs with the token of the person who pays for it (see payer.ts):
  * credentials in the server's environment are never used.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -28,18 +28,19 @@ const CREDENTIAL_VARS = [
   "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-/** Text of the error a step fails with when there is no credential; the UI links it to the page. */
-export const MISSING_CREDENTIAL =
-  "Sem credencial da Anthropic na organização do projeto: um administrador da organização precisa configurá-la em Organizações antes de os passos com Claude rodarem.";
+/** Text of the error a step fails with when its payer has no token; the UI links it to the page. */
+export const MISSING_CREDENTIAL = "Sem subscrição do Claude configurada para quem pediu este passo.";
+export const missingCredential = (name?: string | null) =>
+  `${MISSING_CREDENTIAL} ${name ? `${name} precisa` : "A pessoa precisa"} salvar o token da própria subscrição em Subscrição Claude (menu da conta) e clicar em Continuar.`;
 
 /** Prefix of the error of a run the API refused for its credential. */
 export const REJECTED_CREDENTIAL =
-  "A API da Anthropic recusou a credencial da organização. Um administrador da organização precisa conferi-la em Organizações (o botão Testar mostra o motivo).";
+  "A API da Anthropic recusou o token da subscrição de quem pediu este passo. Confira o token em Subscrição Claude (o botão Testar mostra o motivo).";
 
 export class MissingCredentialError extends Error {
   readonly code = "missing_anthropic_credential";
-  constructor() {
-    super(MISSING_CREDENTIAL);
+  constructor(name?: string | null) {
+    super(missingCredential(name));
   }
 }
 
@@ -68,7 +69,7 @@ export class SecretBox {
 
 export interface CredentialStatus {
   configured: boolean;
-  /** The organization's saved token, or nothing. */
+  /** The person's saved token, or nothing. */
   source: "oauth_token" | null;
   tokenHint?: string;
   updatedAt?: string;
@@ -84,8 +85,10 @@ export interface RunCredential {
   observe?: (msg: SDKMessage) => void;
   /** While the plan is at its limit: when it takes requests again (epoch ms), null if unknown; 0 when it is not. */
   limitedUntil?: () => number | null;
-  /** Whether a run that hits the plan's limit waits for the reset and goes on (the organization's choice). */
+  /** Whether a run that hits the plan's limit waits for the reset and goes on (the payer's choice). */
   autoResume?: boolean;
+  /** Who pays: the person whose subscription runs it. */
+  userId?: string;
   dispose(): Promise<void>;
 }
 
@@ -140,8 +143,11 @@ export const claudeCodeProbe: CredentialProbe = async (env, observe) => {
   }
 };
 
+/** The credential a run gets, or why there is none: its payer has not saved a token. */
+export type RunCredentialOrMissing = RunCredential | { missing: true; name: string | null };
+
 export class AnthropicCredentials {
-  /** The plan's usage per organization, as the runs and the usage endpoint report it. */
+  /** The plan's usage per person, as the runs and the usage endpoint report it. */
   readonly usage: PlanUsage;
   constructor(
     private readonly db: Db,
@@ -164,61 +170,69 @@ export class AnthropicCredentials {
     return this.opts.env ?? process.env;
   }
 
-  private async row(organizationId: string) {
-    return this.db.one<Row>(
-      "SELECT oauth_token_enc, oauth_token_hint, updated_at, updated_by FROM anthropic_credential WHERE organization_id = $1",
-      [organizationId],
-    );
+  private async row(userId: string) {
+    return this.db.one<Row>("SELECT oauth_token_enc, oauth_token_hint, updated_at, updated_by FROM anthropic_credential WHERE user_id = $1", [userId]);
   }
 
-  async status(organizationId: string): Promise<CredentialStatus> {
-    const r = await this.row(organizationId);
+  async status(userId: string): Promise<CredentialStatus> {
+    const r = await this.row(userId);
     if (!r) return { configured: false, source: null };
-    const by = r.updated_by ? (await this.db.one<{ name: string }>("SELECT name FROM users WHERE id = $1", [r.updated_by]))?.name ?? null : null;
-    return { configured: true, source: "oauth_token", tokenHint: r.oauth_token_hint, updatedAt: r.updated_at.toISOString(), updatedBy: by };
+    return { configured: true, source: "oauth_token", tokenHint: r.oauth_token_hint, updatedAt: r.updated_at.toISOString() };
   }
 
-  async saveToken(organizationId: string, token: string, userId: string) {
+  async saveToken(userId: string, token: string) {
     await this.db.pool.query(
-      `INSERT INTO anthropic_credential (organization_id, oauth_token_enc, oauth_token_hint, updated_by, updated_at) VALUES ($1, $2, $3, $4, now())
-       ON CONFLICT (organization_id) DO UPDATE SET oauth_token_enc = $2, oauth_token_hint = $3, updated_by = $4, updated_at = now()`,
-      [organizationId, this.box.seal(token), tokenHint(token), userId],
+      `INSERT INTO anthropic_credential (user_id, oauth_token_enc, oauth_token_hint, updated_by, updated_at) VALUES ($1, $2, $3, $1, now())
+       ON CONFLICT (user_id) DO UPDATE SET oauth_token_enc = $2, oauth_token_hint = $3, updated_by = $1, updated_at = now()`,
+      [userId, this.box.seal(token), tokenHint(token)],
     );
   }
 
-  async clear(organizationId: string) {
-    await this.db.pool.query("DELETE FROM anthropic_credential WHERE organization_id = $1", [organizationId]);
+  async clear(userId: string) {
+    await this.db.pool.query("DELETE FROM anthropic_credential WHERE user_id = $1", [userId]);
   }
 
-  /** The organization's credential as a Claude run gets it, or null when it has none. */
-  async forOrganization(organizationId: string): Promise<RunCredential | null> {
-    const r = await this.row(organizationId);
+  /** The person's credential as a Claude run gets it, or null when they have none. */
+  async forUser(userId: string): Promise<RunCredential | null> {
+    const r = await this.row(userId);
     if (!r) return null;
     const env: Record<string, string> = {};
-    // Only the organization's token: a credential in the server's environment is never passed on.
+    // Only the person's token: a credential in the server's environment is never passed on.
     for (const [k, v] of Object.entries(this.env)) if (v !== undefined && !CREDENTIAL_VARS.includes(k)) env[k] = v;
     if (this.opts.baseUrl) env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
     env.CLAUDE_CODE_OAUTH_TOKEN = this.box.open(r.oauth_token_enc);
-    const autoResume = (await this.db.one<{ on: boolean }>("SELECT plan_auto_resume AS on FROM organizations WHERE id = $1", [organizationId]))?.on ?? true;
-    return { source: "oauth_token", env, observe: (m) => this.usage.observe(organizationId, m), limitedUntil: () => this.usage.limitedUntil(organizationId), autoResume, dispose: async () => {} };
+    const autoResume = (await this.db.one<{ on: boolean }>("SELECT plan_auto_resume AS on FROM users WHERE id = $1", [userId]))?.on ?? true;
+    return { source: "oauth_token", userId, env, observe: (m) => this.usage.observe(userId, m), limitedUntil: () => this.usage.limitedUntil(userId), autoResume, dispose: async () => {} };
   }
 
-  /** The credential for one Claude run of a project: its organization's. */
-  async forRun(projectId: string): Promise<RunCredential | null> {
-    const org = await this.db.one<{ id: string | null }>("SELECT project_organization($1) AS id", [projectId]);
-    return org?.id ? this.forOrganization(org.id) : null;
+  /**
+   * The credential for one step: its payer's (steps.created_by), or, for a step
+   * with none recorded, the project's latest payer.
+   */
+  async forStep(projectId: string, stepId: string): Promise<RunCredentialOrMissing> {
+    const row = await this.db.tx(projectId, async (c) =>
+      (
+        await c.query<{ id: string | null; name: string | null }>(
+          `SELECT u.id, u.name FROM users u
+            WHERE u.id = coalesce((SELECT created_by FROM steps WHERE id = $2 AND project_id = $1), project_payer($1))`,
+          [projectId, stepId],
+        )
+      ).rows[0],
+    );
+    if (!row?.id) return { missing: true, name: null };
+    return (await this.forUser(row.id)) ?? { missing: true, name: row.name };
   }
 
-  /** Checks the organization's credential the way runs use it. */
-  async test(organizationId: string): Promise<CredentialTestResult> {
-    const run = await this.forOrganization(organizationId);
-    if (!run) return { ok: false, message: "Nenhuma credencial configurada." };
+  /** Checks the person's credential the way runs use it. */
+  async test(userId: string): Promise<CredentialTestResult> {
+    const run = await this.forUser(userId);
+    if (!run) return { ok: false, message: "Nenhum token configurado." };
     return (this.opts.probe ?? claudeCodeProbe)(run.env, run.observe);
   }
 
-  /** Asks Anthropic for a fresh reading of the organization's plan usage (throttled; see PlanUsage.refresh). */
-  async refreshUsage(organizationId: string) {
-    const r = await this.row(organizationId);
-    if (r) await this.usage.refresh(organizationId, this.box.open(r.oauth_token_enc), r.oauth_token_hint);
+  /** Asks Anthropic for a fresh reading of the person's plan usage (throttled; see PlanUsage.refresh). */
+  async refreshUsage(userId: string) {
+    const r = await this.row(userId);
+    if (r) await this.usage.refresh(userId, this.box.open(r.oauth_token_enc), r.oauth_token_hint);
   }
 }

@@ -87,7 +87,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     env = await freshDatabase();
     srv = await startServer(env.db, {
       executors: fakes,
-      // The small model, faked: it answers only with the organization's token, and says what it was given.
+      // The small model, faked: it answers only with a person's token, and says what it was given.
       haiku: async (env, prompt) => {
         if (!env?.CLAUDE_CODE_OAUTH_TOKEN) return null;
         prompts.push(prompt);
@@ -109,9 +109,8 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     const cfg = await pairAgent(srv.base, code, mkdtempSync(join(tmpdir(), "ap-ws-")));
     machineId = cfg.agentId;
-    // The organization has a Claude token: summaries are written with it.
-    const org = (await owner.get(`/api/organizations`)).body[0].id as string;
-    expect((await owner.put(`/api/organizations/${org}/claude-credential/token`, { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" })).status).toBe(200);
+    // Each person has their own Claude token: the summaries they read are written with it.
+    for (const c of [owner, approver, po]) expect((await c.put("/api/me/claude-credential/token", { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" })).status).toBe(200);
     const tunnel = cfg;
     tunnels.push(tunnel);
     tunnel.start();

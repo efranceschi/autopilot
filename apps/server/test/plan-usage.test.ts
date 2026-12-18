@@ -1,6 +1,6 @@
 /**
  * The plan usage in the top bar: readings from the runs' rate-limit events and
- * from Anthropic's usage endpoint, and who sees which organization's.
+ * from Anthropic's usage endpoint, and that each person sees only their own.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PlanUsage } from "../src/plan-usage.js";
@@ -75,53 +75,49 @@ describe.skipIf(!pgUp)("GET /api/plan-usage", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let admin: Client;
+  let adminId: string;
   let member: Client;
-  let outsider: Client;
-  let acme: string;
+  let memberId: string;
   const usage = new PlanUsage({ fetch: async () => new Response(null, { status: 403 }) });
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db, { planUsage: usage, credentialProbe: async () => ({ ok: true, message: "ok" }) }, { organization: false });
+    srv = await startServer(env.db, { planUsage: usage, credentialProbe: async () => ({ ok: true, message: "ok" }) });
     admin = srv.client();
     member = srv.client();
-    outsider = srv.client();
-    await makeAdmin(env.db, (await admin.signup("admin@example.com")).userId);
-    const memberId = (await member.signup("membro@example.com")).userId;
-    await outsider.signup("fora@example.com");
-    acme = (await admin.post("/api/organizations", { name: "Acme" })).body.id;
-    await admin.post("/api/organizations", { name: "Sem token" });
-    expect((await admin.put(`/api/organizations/${acme}/claude-credential/token`, { token: TOKEN })).status).toBe(200);
-    const project = (await admin.post("/api/projects", { key: "app", name: "App", organizationId: acme })).body.id;
-    await env.db.tx(project, (c) => c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1, $2, 'viewer')", [project, memberId]));
+    adminId = (await admin.signup("admin@example.com")).userId;
+    await makeAdmin(env.db, adminId);
+    memberId = (await member.signup("membro@example.com")).userId;
+    expect((await admin.put("/api/me/claude-credential/token", { token: TOKEN })).status).toBe(200);
   });
   afterAll(async () => {
     await srv?.app.close().catch(() => {});
     await env?.drop();
   });
 
-  it("shows the organizations with a token that the user works in", async () => {
-    expect((await admin.get("/api/plan-usage")).body).toEqual({ organizations: [{ id: acme, name: "Acme", usage: null, autoResume: true, canManage: true }] });
-    expect((await outsider.get("/api/plan-usage")).body).toEqual({ organizations: [] });
+  it("shows each person their own subscription only", async () => {
+    expect((await admin.get("/api/plan-usage")).body).toEqual({ configured: true, usage: null, autoResume: true });
+    expect((await member.get("/api/plan-usage")).body).toEqual({ configured: false, usage: null, autoResume: true });
 
-    // A run of Acme reports the plan's state.
-    const run = (await srv.credentials.forOrganization(acme))!;
+    // A run paid by the administrator reports the plan's state; only they see it.
+    const run = (await srv.credentials.forUser(adminId))!;
     run.observe!(event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.37 }));
-    const seen = (await member.get("/api/plan-usage")).body;
-    expect(seen).toMatchObject({ organizations: [{ id: acme, usage: { fiveHour: { utilization: 37 }, sevenDay: null, limited: false } }] });
+    const seen = (await admin.get("/api/plan-usage")).body;
+    expect(seen).toMatchObject({ configured: true, usage: { fiveHour: { utilization: 37 }, sevenDay: null, limited: false } });
     expect(JSON.stringify(seen)).not.toContain(TOKEN);
+    expect((await member.get("/api/plan-usage")).body.usage).toBeNull();
     expect((await new Client(srv.base).raw("GET", "/api/plan-usage")).status).toBe(401);
   });
 
-  it("only the organization's administrators switch \"Retomar sozinho\"; runs get the choice", async () => {
-    expect((await member.get("/api/plan-usage")).body.organizations[0]).toMatchObject({ autoResume: true, canManage: false });
-    expect((await member.put(`/api/organizations/${acme}/plan-auto-resume`, { on: false })).status).toBe(404);
-    expect((await admin.put(`/api/organizations/${acme}/plan-auto-resume`, { on: "no" })).status).toBe(400);
-    expect((await admin.put(`/api/organizations/${acme}/plan-auto-resume`, { on: false })).body).toEqual({ autoResume: false });
-    expect((await member.get("/api/plan-usage")).body.organizations[0]).toMatchObject({ autoResume: false });
-    expect((await srv.credentials.forOrganization(acme))!.autoResume).toBe(false);
-    await admin.put(`/api/organizations/${acme}/plan-auto-resume`, { on: true });
-    expect((await srv.credentials.forOrganization(acme))!.autoResume).toBe(true);
+  it("each person switches \"Retomar sozinho\" for their own runs", async () => {
+    expect((await admin.put("/api/plan-usage/auto-resume", { on: "no" })).status).toBe(400);
+    expect((await admin.put("/api/plan-usage/auto-resume", { on: false })).body).toEqual({ autoResume: false });
+    expect((await admin.get("/api/plan-usage")).body).toMatchObject({ autoResume: false });
+    expect((await member.get("/api/plan-usage")).body).toMatchObject({ autoResume: true });
+    expect((await srv.credentials.forUser(adminId))!.autoResume).toBe(false);
+    await admin.put("/api/plan-usage/auto-resume", { on: true });
+    expect((await srv.credentials.forUser(adminId))!.autoResume).toBe(true);
+    expect(memberId).toBeTruthy();
   });
 });
 

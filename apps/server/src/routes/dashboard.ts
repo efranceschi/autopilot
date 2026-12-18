@@ -23,7 +23,7 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
     if (!requireUser(req, reply)) return;
     const user = req.user;
     const mine = (await db.pool.query("SELECT * FROM user_projects($1)", [user.id])).rows as {
-      id: string; key: string; name: string; my_roles: ProjectRole[]; org_admin: boolean;
+      id: string; key: string; name: string; my_roles: ProjectRole[]; owner: boolean;
     }[];
     const projects: Record<string, any>[] = [];
     const needsYou: Record<string, any>[] = [];
@@ -32,8 +32,8 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
     // Every project's numbers in one call (not a transaction per project).
     const rows = new Map((await db.pool.query("SELECT * FROM user_dashboard($1)", [user.id])).rows.map((x) => [x.id as string, x]));
     for (const p of mine) {
-      // Server and organization administrators may do everything in the project.
-      const admin = user.isAdmin || p.org_admin;
+      // Server administrators and the project's owner may do everything in it.
+      const admin = user.isAdmin || p.owner;
       if (!canProject(admin, p.my_roles, "view")) continue;
       const x = rows.get(p.id);
       if (!x) continue;

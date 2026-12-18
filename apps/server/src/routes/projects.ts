@@ -35,17 +35,16 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
     const p = (
       await c.query(
         `SELECT p.id, p.key, p.name, p.description, p.created_at, p.archived_at, p.settings,
-                jsonb_build_object('id', o.id, 'name', o.name) AS organization,
-                EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = o.id AND oa.user_id = $2) AS org_admin,
-                EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.organization_id = o.id) AS claude_ready
-           FROM projects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = $1`,
+                p.created_by = $2 AS owner,
+                EXISTS (SELECT 1 FROM anthropic_credential ac WHERE ac.user_id = $2) AS claude_ready
+           FROM projects p WHERE p.id = $1`,
         [projectId, req.user.id],
       )
     ).rows[0];
     if (!p) return null;
-    const { settings, org_admin, ...project } = p;
-    // Server administrators and the organization's administrators may do everything in the project.
-    const admin = req.user.isAdmin || org_admin === true;
+    const { settings, ...project } = p;
+    // Server administrators and the project's owner (who created it) may do everything in it.
+    const admin = req.user.isAdmin || p.owner === true;
     return { project, admin, roles: await rolesIn(c, projectId, req.user.id), policy: policyOf(settings) };
   });
   if (!r || !canProject(r.admin, r.roles, "view")) {
@@ -104,40 +103,24 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     return projects.map((p) => ({ ...p, ...(heads.get(p.id) ?? {}), agent: byProject.get(p.id) ?? null }));
   });
 
-  /**
-   * Creates a project in an organization the user administers. Without
-   * organizationId it goes to the only one they administer; with several, they choose.
-   */
+  /** Server administrators create projects; the creator owns it (may do everything in it, gives access to it). */
   app.post(P, async (req, reply) => {
-    if (!requireUser(req, reply)) return;
+    if (!requireAdmin(req, reply)) return;
     const body = z
       .object({
         key: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "use letras minúsculas, números e hífen"),
         name: z.string().trim().min(1).max(120),
         description: z.string().max(5000).default(""),
-        organizationId: Uuid.optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
-    const orgs = (
-      await db.pool.query<{ id: string }>(
-        "SELECT o.id FROM organizations o WHERE $2 OR EXISTS (SELECT 1 FROM organization_admins oa WHERE oa.organization_id = o.id AND oa.user_id = $1)",
-        [req.user.id, req.user.isAdmin],
-      )
-    ).rows.map((o) => o.id);
-    if (!orgs.length) {
-      return reply.code(req.user.isAdmin ? 409 : 403).send({ error: req.user.isAdmin ? "crie uma organização antes do primeiro projeto" : "sem permissão" });
-    }
-    const organizationId = body.data.organizationId ?? (orgs.length === 1 ? orgs[0] : undefined);
-    if (!organizationId) return reply.code(400).send({ error: "escolha a organização" });
-    if (!orgs.includes(organizationId)) return reply.code(403).send({ error: "sem permissão" });
     try {
       const id = randomUUID();
       const p = await db.tx(id, async (c) => {
         const row = (
           await c.query(
-            "INSERT INTO projects(id, key, name, description, created_by, organization_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, key, name, description, created_at, organization_id",
-            [id, body.data.key, body.data.name, body.data.description, req.user.id, organizationId],
+            "INSERT INTO projects(id, key, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, key, name, description, created_at",
+            [id, body.data.key, body.data.name, body.data.description, req.user.id],
           )
         ).rows[0];
         await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'manager')", [id, req.user.id]);

@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
-import type { RunCredential } from "../anthropic-credential.js";
+import type { RunCredentialOrMissing } from "../anthropic-credential.js";
 
 /**
  * What a step tells the people watching it. `stdout`/`stderr` is what a command
@@ -42,8 +42,8 @@ export interface StepContext {
   askQuestions(questions: Question[]): Promise<AskAnswer>;
   /** Asks a person to allow a tool call; risk says, in plain words, what could happen. */
   askPermission(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
-  /** The Anthropic credential for a Claude run; null when the server has none. Absent: the server's own environment. */
-  claudeCredential?: () => Promise<RunCredential | null>;
+  /** The Claude credential for a run: its payer's subscription; null or `missing` when they have none. Absent: the server's own environment. */
+  claudeCredential?: () => Promise<RunCredentialOrMissing | null>;
   /**
    * Waits without working: the step's clock stops and its place goes to other
    * steps until it is back. Absent: a plain wait.
