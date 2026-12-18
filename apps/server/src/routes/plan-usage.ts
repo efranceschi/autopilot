@@ -11,7 +11,7 @@ export function registerPlanUsageRoutes({ app, db, credentials }: AppContext) {
   app.get("/api/plan-usage", async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const me = await db.one<{ auto_resume: boolean; configured: boolean }>(
-      `SELECT plan_auto_resume AS auto_resume, EXISTS (SELECT 1 FROM anthropic_credential WHERE user_id = $1) AS configured FROM users WHERE id = $1`,
+      `SELECT plan_auto_resume AS auto_resume, EXISTS (SELECT 1 FROM model_provider WHERE user_id = $1 AND kind = 'subscription') AS configured FROM users WHERE id = $1`,
       [req.user.id],
     );
     if (!me?.configured) return { configured: false, usage: null, autoResume: me?.auto_resume ?? true };

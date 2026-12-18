@@ -9,7 +9,7 @@
  * and "info" are news. `pending` marks what stays until it is dealt with,
  * read or not.
  */
-import type { AnthropicCredentials } from "./anthropic-credential.js";
+import type { ModelProviders } from "./model-provider.js";
 import type { SessionUser } from "./app.js";
 import type { Db } from "./db/db.js";
 import { canProject, policyOf, type ProjectRole } from "./permissions.js";
@@ -54,7 +54,7 @@ interface Sources {
   db: Db;
   relay: Relay;
   updater?: Updater;
-  credentials: AnthropicCredentials;
+  credentials: ModelProviders;
 }
 
 const iso = (d: Date | string) => new Date(d).toISOString();

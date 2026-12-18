@@ -11,7 +11,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
-import { MissingCredentialError, REJECTED_CREDENTIAL } from "../anthropic-credential.js";
+import { KINDS, MissingCredentialError, REJECTED_CREDENTIAL } from "../model-provider.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -151,9 +151,12 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   if (found === null) throw new MissingCredentialError();
   if (found && "missing" in found) throw new MissingCredentialError(found.name);
   const credential = found;
-  if (credential) ctx.emit("status", "Anthropic credential: the subscription token of whoever asked for this step");
-  const model = o.model ?? ctx.claudeModel?.();
-  if (model) ctx.emit("log", `modelo escolhido na administração: ${model}`);
+  if (credential) ctx.emit("status", `Model provider: ${KINDS[credential.kind ?? "subscription"].label} of whoever asked for this step`);
+  const picked = o.model ?? ctx.claudeModel?.();
+  const model = credential?.model ? credential.model(picked) : picked;
+  if (model) ctx.emit("log", `modelo escolhido na administração: ${picked === model ? model : `${picked} → ${model}`}`);
+  /** Only the Claude subscription has a plan whose limit the run waits for; a gateway's refusals fail the step. */
+  const hasPlan = (credential?.kind ?? "subscription") === "subscription";
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
@@ -205,7 +208,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           // What the plan reported, as it came: the top bar's plan usage is read from it.
           if (msg.type === "rate_limit_event") {
             ctx.emit("log", `plan rate limit: ${JSON.stringify(msg.rate_limit_info).slice(0, 1500)}`);
-            if (msg.rate_limit_info?.status === "rejected") {
+            if (hasPlan && msg.rate_limit_info?.status === "rejected") {
               limit.hit = true;
               if (msg.rate_limit_info.resetsAt) limit.until = msg.rate_limit_info.resetsAt * 1000;
             }
@@ -225,7 +228,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
             }
           } else if (msg.type === "assistant") {
             if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
-            if (msg.error === "rate_limit" && planLimitReached(msg.message.content.map((b) => (b.type === "text" ? b.text : "")).join(" "))) limit.hit = true;
+            if (hasPlan && msg.error === "rate_limit" && planLimitReached(msg.message.content.map((b) => (b.type === "text" ? b.text : "")).join(" "))) limit.hit = true;
             // What a subagent does is tagged with the agent's id ("#ab12cd34 read: …"), so the page can group it under that agent.
             const sub = subTag(msg.parent_tool_use_id);
             for (const block of msg.message.content) {
@@ -249,7 +252,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           } else if (msg.type === "result") {
             const usage = { costUsd: spent.costUsd + msg.total_cost_usd, durationMs: spent.durationMs + msg.duration_ms, turns: spent.turns + msg.num_turns };
             const said = msg.subtype === "success" ? msg.result : (msg.errors ?? []).join("; ");
-            if (limit.hit || (msg.is_error && planLimitReached(said))) {
+            if (limit.hit || (hasPlan && msg.is_error && planLimitReached(said))) {
               limit.hit = true;
               Object.assign(spent, usage);
               break;
@@ -279,7 +282,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         }
       } catch (e) {
         const err = e as Error;
-        if (!abortController.signal.aborted && (limit.hit || planLimitReached(err.message))) limit.hit = true;
+        if (!abortController.signal.aborted && (limit.hit || (hasPlan && planLimitReached(err.message)))) limit.hit = true;
         else {
           // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
           if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;

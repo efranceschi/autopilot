@@ -38,17 +38,17 @@ export function explainPrompt(i: ExplainInput) {
     .join("\n");
 }
 
-/** Asks the small model once (no tools) and returns its text, or null when it cannot answer. */
-export type Haiku = (env: Record<string, string> | undefined, prompt: string, observe?: (msg: SDKMessage) => void) => Promise<string | null>;
+/** Asks the small model once (no tools) and returns its text, or null when it cannot answer. `model`: the provider's name for it. */
+export type Haiku = (env: Record<string, string> | undefined, prompt: string, observe?: (msg: SDKMessage) => void, model?: string) => Promise<string | null>;
 
 /** One turn of Claude Code with no tools. Returns null when it cannot answer. */
-export const askHaiku: Haiku = async (env, prompt, observe) => {
+export const askHaiku: Haiku = async (env, prompt, observe, model) => {
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), TIMEOUT_MS);
   try {
     for await (const m of query({
       prompt,
-      options: { env, model: tuning().models.summary || undefined, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
+      options: { env, model: model ?? (tuning().models.summary || undefined), abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
     })) {
       observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {

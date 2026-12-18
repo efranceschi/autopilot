@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
-import type { RunCredentialOrMissing } from "../anthropic-credential.js";
+import type { RunCredentialOrMissing } from "../model-provider.js";
 
 /**
  * What a step tells the people watching it. `stdout`/`stderr` is what a command

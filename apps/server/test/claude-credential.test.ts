@@ -6,7 +6,7 @@
 import { posix } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { MISSING_CREDENTIAL, REJECTED_CREDENTIAL, SecretBox, type CredentialProbe, type RunCredential } from "../src/anthropic-credential.js";
+import { MISSING_CREDENTIAL, REJECTED_CREDENTIAL, SecretBox, type CredentialProbe, type RunCredential } from "../src/model-provider.js";
 import { credentialRejected, runClaude } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer } from "./helpers.js";
@@ -100,7 +100,7 @@ describe.skipIf(!pgUp)("each person's own Claude subscription", () => {
     expect(v.status).toBe(200);
     expect(v.body).toMatchObject({ configured: true, source: "oauth_token", tokenHint: "sk-ant-oat01-A…wxyz" });
     expect(JSON.stringify(v.body)).not.toContain(TOKEN);
-    expect(JSON.stringify(await env.db.one("SELECT * FROM anthropic_credential"))).not.toContain(TOKEN);
+    expect(JSON.stringify(await env.db.one("SELECT * FROM model_provider"))).not.toContain(TOKEN);
     expect((await other.post("/api/me/claude-credential/test")).body).toEqual({ ok: true, message: "ok" });
     expect(probed.at(-1)?.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN);
     // Not even a server administrator sees someone else's token.

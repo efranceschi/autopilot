@@ -20,7 +20,7 @@ import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from 
 import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type PermissionRisk, type StepContext } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
-import type { RunCredentialOrMissing } from "./anthropic-credential.js";
+import type { RunCredentialOrMissing } from "./model-provider.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
 
 export const HEARTBEAT_SEC = 15;
