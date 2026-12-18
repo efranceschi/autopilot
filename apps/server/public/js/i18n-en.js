@@ -736,6 +736,7 @@ window.I18N_EN = {
   "Release {0} · {1} de {2} tarefas": "Release {0} · {1} of {2} tasks",
   " (aceito sem passar)": " (accepted without passing)",
   "Fases do projeto": "Project phases",
+  "{0} de {1}": "{0} of {1}",
   "Custos por etapa": "Costs by stage",
   "Decisões · {0}": "Decisions · {0}",
   "Decisões tomadas": "Decisions made",
