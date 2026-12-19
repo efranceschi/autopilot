@@ -604,7 +604,19 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .par-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .par-row { display: flex; align-items: flex-start; gap: var(--space-2); }
 .par-row > .icon, .par-row > .spinner { margin-top: 2px; flex: none; }
-.par-main { display: grid; min-width: 0; }
+.par-main { display: grid; min-width: 0; flex: 1; }
+.par-time { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.par-dur { display: inline-flex; align-items: center; gap: 2px; }
+.par-dur .icon { width: 12px; height: 12px; }
+.parallel .par-group { border: 0; background: none; }
+.parallel .par-group > summary { min-height: 32px; padding: 0 var(--space-1); font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); border-radius: var(--radius-control); }
+.parallel .par-group > .disclosure-body { padding: var(--space-1) 0 var(--space-2) var(--space-1); border-top: 0; }
+.stat-go { cursor: pointer; }
+.stat-go:hover { filter: brightness(1.1); text-decoration: none; }
+.stat-go:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.tl-flash { animation: tl-flash 1.6s var(--ease); border-radius: var(--radius-control); }
+@keyframes tl-flash { 0%, 30% { background: color-mix(in srgb, var(--danger) 18%, transparent); } 100% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .tl-flash { animation: none; outline: 2px solid var(--danger); } }
 .par-main > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .par-ok > .icon { color: var(--success); }
 .par-fail > .icon { color: var(--danger); }

@@ -46,6 +46,12 @@ const fakes: Record<string, Executor> = {
       c.emit("assistant_text", "Preciso publicar o branch para o CI rodar.");
       c.emit("tool_use", "bash[Confere o branch]: cd /w && git status --short\ngit log -1 --oneline");
       c.emit("tool_result", "ok");
+      // A subagent beside it: its task, one action, its final word.
+      c.emit("tool_use", "agent#ab12cd34: Revisar acessibilidade (Explore)");
+      c.emit("tool_use", "#ab12cd34 read: /w/src/menu.ts");
+      c.emit("tool_result", "#ab12cd34 ok");
+      c.emit("assistant_text", "#ab12cd34 Todos os botões do menu têm rótulo.");
+      c.emit("tool_result", "agent#ab12cd34 ok");
       const allowed = await c.askPermission("bash", "git push origin main", { title: "Envia código para o repositório remoto", command: "git push origin main" });
       events.push(`${allowed ? "allowed" : "denied"} ${t.key}`);
     }
@@ -290,6 +296,22 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(prompts.at(-1)).toContain("Preciso publicar o branch para o CI rodar.");
     expect(prompts.at(-1)).toContain("Do not repeat the whole command");
     expect((await owner.get(`${base}/summary/command?detail=1&ref=${asked.get("T-001")}/${cmd.seq + 1}`)).body).toEqual({ text: null }); // not a command
+    // A subagent in one line, in the reader's language: what it does, then what it concluded (each written once).
+    const agentRef = `${asked.get("T-001")}/ab12cd34`;
+    const line = await owner.get(`${base}/summary/agent?lang=en&ref=${agentRef}`);
+    expect(line.body.text).toMatch(/^RESUMO /);
+    expect(line.body.text).not.toContain("\n");
+    expect(prompts.at(-1)).toContain("Revisar acessibilidade (Explore)");
+    expect(prompts.at(-1)).toContain("read: /w/src/menu.ts");
+    expect(prompts.at(-1)).toContain("Write in English one single line, at most 8 words");
+    const asked1 = prompts.length;
+    expect((await owner.get(`${base}/summary/agent?lang=en&ref=${agentRef}`)).body.text).toBe(line.body.text);
+    expect(prompts.length).toBe(asked1);
+    expect((await owner.get(`${base}/summary/agent_result?lang=pt-BR&ref=${agentRef}`)).body.text).toMatch(/^RESUMO /);
+    expect(prompts.at(-1)).toContain("Todos os botões do menu têm rótulo.");
+    expect(prompts.at(-1)).toContain("Brazilian Portuguese");
+    expect((await owner.get(`${base}/summary/agent?ref=${asked.get("T-001")}/zz99zz99`)).body).toEqual({ text: null });
+    expect((await owner.get(`${base}/summary/agent?ref=${asked.get("T-001")}/../x`)).body).toEqual({ text: null });
     expect((await owner.post(stepPath + "/answers", { askId: ask.askId, allow: true })).status).toBe(200);
 
     // No release approval by a person: every milestone passed its gate.

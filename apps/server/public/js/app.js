@@ -4564,28 +4564,31 @@ function summarizeEvents(events, stepId = null) {
   let finished = null;
   const agentFor = (id) => {
     let ag = agents.get(id);
-    if (!ag) { ag = { type: "agent", id, desc: _t("Subagente"), status: "running", actions: [], open: [], note: null }; agents.set(id, ag); }
+    if (!ag) { ag = { type: "agent", id, step: stepId, desc: _t("Subagente"), status: "running", actions: [], open: [], note: null, start: null, end: null, last: null }; agents.set(id, ag); }
     return ag;
   };
-  const closeAction = (a, text) => {
+  const closeAction = (a, text, at) => {
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;
     if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text))) {
       a.status = "bg"; a.job = m[1].replace(/\.$/, "");
-      jobs.set(a.job, { id: a.job, cmd: a.arg, ref: a.step && a.seq != null ? `${a.step}/${a.seq}` : null, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null });
+      jobs.set(a.job, { id: a.job, cmd: a.arg, ref: a.step && a.seq != null ? `${a.step}/${a.seq}` : null, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null, start: a.at, end: null, last: at });
     } else if (a.followJob && jobs.has(a.followJob)) {
       const j = jobs.get(a.followJob);
-      if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; }
-    } else if (a.killJob && jobs.has(a.killJob) && /^Parado/.test(text)) jobs.get(a.killJob).status = "killed";
+      j.last = at;
+      if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; j.end = at; }
+    } else if (a.killJob && jobs.has(a.killJob) && /^Parado/.test(text)) { const j = jobs.get(a.killJob); j.status = "killed"; j.end = at; }
   };
   for (const e of events) {
     let text = e.text || "", owner = null, m;
     if ((m = /^#([A-Za-z0-9]{1,8}) /.exec(text))) { owner = m[1]; text = text.slice(m[0].length); }
     const ag = owner ? agentFor(owner) : null;
+    // When the start of a subagent is not among the lines loaded, its first line seen stands for it.
+    if (ag) { if (!ag.start) ag.start = e.at; ag.last = e.at; }
     if (e.kind === "tool_use") {
       if ((m = /^agent#([A-Za-z0-9]{1,8}): (.*)$/.exec(text))) {
-        const sub = agentFor(m[1]); sub.desc = m[2]; sub.at = e.at;
+        const sub = agentFor(m[1]); sub.desc = m[2]; sub.at = e.at; sub.start = e.at; sub.last = e.at;
         (ag ? ag.actions : items).push(sub);
         continue;
       }
@@ -4604,12 +4607,12 @@ function summarizeEvents(events, stepId = null) {
       open.push(a);
     } else if (e.kind === "tool_result") {
       if ((m = /^agent#([A-Za-z0-9]{1,8}) (ok|falhou)(?::\s*(.*))?/s.exec(text))) {
-        const sub = agentFor(m[1]); sub.status = m[2] === "ok" ? "ok" : "fail"; sub.detail = m[3] || null;
+        const sub = agentFor(m[1]); sub.status = m[2] === "ok" ? "ok" : "fail"; sub.detail = m[3] || null; sub.end = e.at; sub.last = e.at;
         if (sub.status === "fail") stats.failures++;
         continue;
       }
       const a = ag ? ag.open.shift() : open.shift();
-      if (a) closeAction(a, text);
+      if (a) closeAction(a, text, e.at);
     } else if (e.kind === "stderr") {
       const a = open[0] || items.filter((x) => x.type === "action" && x.command).pop();
       if (a) a.stderr = ((a.stderr || "") + text).split("\n").filter((l) => l.trim()).slice(-3).join("\n");
@@ -4632,7 +4635,7 @@ function summarizeEvents(events, stepId = null) {
   return { items, stats, finished, agents: [...agents.values()], jobs: [...jobs.values()] };
 }
 function itemTitle(it) {
-  if (it.type === "agent") return it.status === "running" ? _t("Subagente trabalhando: {0}", it.desc) : it.status === "fail" ? _t("Subagente falhou: {0}", it.desc) : _t("Subagente concluiu: {0}", it.desc);
+  if (it.type === "agent") { const what = agentLabel(it); return it.status === "running" ? _t("Subagente trabalhando: {0}", what) : it.status === "fail" ? _t("Subagente falhou: {0}", what) : _t("Subagente concluiu: {0}", what); }
   if (it.status === "bg") return _t("{0} em segundo plano", it.done);
   if (it.type === "group") {
     const n = it.actions.length;
@@ -4658,24 +4661,129 @@ function agentItem(it, live) {
       n ? (() => { const d = disclosure(summary, body, { open: state.openAgents.has(it.id) }); d.addEventListener("toggle", () => { if (d.open) state.openAgents.add(it.id); else state.openAgents.delete(it.id); }); return d; })() : h("p", { class: "xs muted", text: status === "running" ? _t("Começando…") : _t("Nenhuma ação registrada.") })),
     status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
 }
-/** What runs beside the main line right now, or ran in this step: subagents and background commands, with their state. */
-function parallelPanel(sum, live) {
-  const rows = [];
+// ── Subagents in a few words ──
+// A small model writes one line per subagent: what it does (from its task and first actions) and,
+// once it ends, what it concluded. The server keeps each line; here they are kept for the page's life.
+const agentLines = new Map();
+const agentLineQueue = [];
+let agentLinesRunning = 0;
+/** The kept line, or null; asks the server for it once (a few at a time) and redraws the step when it comes. */
+function agentLine(ag, kind) {
+  if (!ag.step || !state.project) return null;
+  // What it does is asked once its first actions are known, so the line does not change while it works.
+  if (kind === "agent" && ag.status === "running" && ag.actions.length < 4) return null;
+  if (kind === "agent_result" && (ag.status === "running" || !ag.end)) return null;
+  const key = `${state.project.id}:${kind}:${ag.step}/${ag.id}`;
+  if (agentLines.has(key)) return agentLines.get(key);
+  agentLines.set(key, null);
+  agentLineQueue.push({ key, url: `/api/projects/${state.project.id}/summary/${kind}?lang=${LANG}&ref=${encodeURIComponent(`${ag.step}/${ag.id}`)}`, step: ag.step });
+  pumpAgentLines();
+  return null;
+}
+function pumpAgentLines() {
+  while (agentLinesRunning < 3 && agentLineQueue.length) {
+    const job = agentLineQueue.shift();
+    agentLinesRunning++;
+    api("GET", job.url).then((r) => { if (r && r.text) { agentLines.set(job.key, r.text); redrawVisual(job.step); } }, () => {})
+      .finally(() => { agentLinesRunning--; pumpAgentLines(); });
+  }
+}
+const visualRedraws = new Set();
+/** Redraws a step's story wherever it is on the page (once per frame). */
+function redrawVisual(stepId) {
+  if (visualRedraws.has(stepId)) return;
+  visualRedraws.add(stepId);
+  requestAnimationFrame(() => {
+    visualRedraws.delete(stepId);
+    for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) { const s = state.steps.get(stepId) || box._step; if (s) fillTimeline(box, s); }
+  });
+}
+/** What a subagent does, in a few words: the model's line, else the caller's own description. */
+const agentLabel = (ag) => agentLine(ag, "agent") || ag.desc.replace(/ \([\w:-]+\)$/, "");
+
+/** When something happened, in few characters: "agora", "há 5 min", "14:32", "ontem 09:10", "ter 09:10", "12 dez 09:10". */
+function smartWhen(at) {
+  const d = new Date(at), now = new Date();
+  if (isNaN(d)) return "";
+  const sec = (now - d) / 1000;
+  if (sec < 45) return _t("agora");
+  if (sec < 3600) return _t("há {0} min", Math.max(1, Math.round(sec / 60)));
+  const hm = d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 864e5);
+  if (days <= 0) return hm;
+  if (days === 1) return _t("ontem {0}", hm);
+  if (days < 7) return `${d.toLocaleDateString(LOCALE, { weekday: "short" }).replace(/\.$/, "")} ${hm}`;
+  if (d.getFullYear() === now.getFullYear()) return `${d.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }).replace(/\.$/, "")} ${hm}`;
+  return d.toLocaleDateString(LOCALE, { day: "numeric", month: "short", year: "numeric" });
+}
+const fullWhen = (at) => new Date(at).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "medium" });
+/** How long something ran, short: "8 s", "2 min 5 s", "14 min", "1 h 5 min". */
+const runFor = (ms) => {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  return sec < 60 ? `${sec} s` : sec < 600 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+};
+/** A row's time: when it started (running) or ended, and how long it ran, live while it runs. */
+function parTime(x, running) {
+  const at = running ? x.start : x.end || x.last || x.start;
+  if (!at) return null;
+  const from = x.start ? new Date(x.start).getTime() : null;
+  const to = running ? Date.now() : new Date(x.end || x.last || x.start).getTime();
+  const tip = [x.start ? _t("Começou {0}", fullWhen(x.start)) : null, !running && x.end ? _t("Terminou {0}", fullWhen(x.end)) : null].filter(Boolean).join("\n");
+  return h("span", { class: "par-time xs muted", title: tip },
+    h("span", { "data-when": at, text: smartWhen(at) }),
+    from != null ? h("span", { class: "par-dur" }, icon("clock", "icon-sm"), h("span", running ? { "data-dur": String(from), text: runFor(to - from) } : { text: runFor(to - from) })) : null);
+}
+const PAR_STATE = { running: _t("trabalhando"), ok: _t("concluído"), fail: _t("falhou"), stopped: _t("interrompido") };
+function agentRow(ag, st) {
+  const n = ag.actions.length;
+  const doing = st === "running" ? [...ag.actions].reverse().find((a) => a.status === "running") : null;
+  const result = st === "ok" || st === "fail" ? agentLine(ag, "agent_result") : null;
+  const sub = st === "running" ? (doing ? _t("agora: {0}", doing.doing) : _t("Começando…"))
+    : result || (st === "fail" && ag.detail ? oneLine(ag.detail).slice(0, 160) : ag.note ? oneLine(ag.note).slice(0, 160) : PAR_STATE[st]);
+  const label = agentLabel(ag);
+  const tip = [label !== ag.desc ? ag.desc : null, `${n} ${n === 1 ? _t("ação") : _t("ações")}`].filter(Boolean).join(" · ");
+  return h("li", { class: `par-row par-${st}`, title: tip }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon(st === "ok" ? "check-circle" : st === "fail" ? "x-circle" : "minus-circle", "icon-sm"),
+    h("span", { class: "par-main" }, h("span", { class: "small", text: label }), h("span", { class: "xs muted", text: sub })),
+    parTime(ag, st === "running"));
+}
+function jobRow(j, st) {
+  return h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
+    h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? _t("Comando") : j.desc.doing }), commandLine(j.cmd, `job|${j.id}`, "xs muted", j.ref),
+      h("span", { class: "xs muted", text: _t("Segundo plano · {0}{1}", st === "unknown" ? _t("sem notícia desde o fim do passo") : JOB_STATE[st], j.code && j.code !== "0" ? _t(" (saída {0})", j.code) : "") })),
+    parTime(j, st === "running"));
+}
+/** Groups opened or closed by hand, by step: they stay so while the live page redraws. */
+const parOpen = new Map();
+/**
+ * What runs beside the main line: subagents and background commands. Those running come first (newest
+ * started on top), then those done (newest ended on top), each group with its count; the done ones start closed.
+ */
+function parallelPanel(sum, live, stepId) {
+  const time = (x) => new Date(x || 0).getTime();
+  const run = [], done = [];
   for (const ag of sum.agents) {
     const st = ag.status === "running" && !live ? "stopped" : ag.status;
-    rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon(st === "ok" ? "check-circle" : st === "fail" ? "x-circle" : "minus-circle", "icon-sm"),
-      h("span", { class: "par-main" }, h("span", { class: "small", text: ag.desc }), h("span", { class: "xs muted", text: _t("Subagente · {0} · {1} {2}", { running: _t("trabalhando"), ok: _t("concluído"), fail: _t("falhou"), stopped: _t("interrompido") }[st], ag.actions.length, ag.actions.length === 1 ? _t("ação") : _t("ações")) }))));
+    (st === "running" ? run : done).push({ at: st === "running" ? time(ag.start) : time(ag.end || ag.last), row: () => agentRow(ag, st), fail: st === "fail" });
   }
   for (const j of sum.jobs) {
     const st = j.status === "running" && !live ? "unknown" : j.status;
-    rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
-      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? _t("Comando") : j.desc.doing }), commandLine(j.cmd, `job|${j.id}`, "xs muted", j.ref),
-        h("span", { class: "xs muted", text: _t("Segundo plano · {0}{1}", st === "unknown" ? _t("sem notícia desde o fim do passo") : JOB_STATE[st], j.code && j.code !== "0" ? _t(" (saída {0})", j.code) : "") }))));
+    (st === "running" ? run : done).push({ at: st === "running" ? time(j.start) : time(j.end || j.last), row: () => jobRow(j, st), fail: st === "fail" });
   }
-  if (!rows.length) return null;
-  const running = sum.agents.filter((a) => a.status === "running").length + sum.jobs.filter((j) => j.status === "running").length;
+  if (!run.length && !done.length) return null;
+  const newest = (a, b) => b.at - a.at;
+  const group = (key, rows, title, openByDefault) => {
+    if (!rows.length) return null;
+    const k = `${stepId}:${key}`;
+    const d = disclosure(h("span", { class: "par-head" }, title), h("ul", { class: "par-list" }, ...rows.sort(newest).map((r) => r.row())), { open: parOpen.has(k) ? parOpen.get(k) : openByDefault });
+    d.classList.add("par-group");
+    d.addEventListener("toggle", () => parOpen.set(k, d.open));
+    return d;
+  };
+  const fails = done.filter((r) => r.fail).length;
   return h("section", { class: "parallel", "aria-label": _t("Em paralelo") },
-    h("p", { class: "eyebrow", text: live && running ? _t("Em paralelo agora · {0}", running) : _t("Em paralelo neste passo") }), h("ul", { class: "par-list" }, ...rows));
+    group("run", run, _t("Rodando agora · {0}", run.length), true),
+    group("done", done, h("span", {}, _t("Concluídos · {0}", done.length), fails ? h("span", { class: "text-danger", text: ` · ${fails === 1 ? _t("1 falhou") : _t("{0} falharam", fails)}` }) : null), false));
 }
 const oneLine = (t) => String(t || "").replace(/\s+/g, " ").trim();
 /** Commands opened by hand; they stay open while the live page redraws. */
@@ -4744,7 +4852,7 @@ function timelineItem(it, live) {
     status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
 }
 /** Totals in one line of chips: what the step did, at a glance. */
-function statChips(sum, s) {
+function statChips(sum, s, onFailures) {
   const st = sum.stats, chips = [];
   if (st.commands) chips.push([`${st.commands} ${st.commands === 1 ? _t("comando") : _t("comandos")}`, "play"]);
   if (st.read) chips.push([`${st.read} ${st.read === 1 ? _t("arquivo lido") : _t("arquivos lidos")}`, "file"]);
@@ -4755,11 +4863,14 @@ function statChips(sum, s) {
   if (st.failures) chips.push([_t("{0} {1} no caminho", st.failures, st.failures === 1 ? _t("falha") : _t("falhas")), "alert"]);
   if (sum.finished) chips.push([money(sum.finished.cost), "tag"]);
   if (!chips.length) return null;
-  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic]) => h("span", { class: `stat-chip${ic === "alert" ? " stat-warn" : ""}` }, icon(ic, "icon-sm"), t)));
+  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic]) => ic === "alert" && onFailures
+    ? h("button", { type: "button", class: "stat-chip stat-warn stat-go", title: _t("Ir para a próxima falha"), onclick: onFailures }, icon(ic, "icon-sm"), t)
+    : h("span", { class: `stat-chip${ic === "alert" ? " stat-warn" : ""}` }, icon(ic, "icon-sm"), t)));
 }
 /** The visual view of a step. `tail`: how many story items to show (the newest). */
 function visualTimeline(s, { tail } = {}) {
   const box = h("div", { class: "visual", "data-visual": s.stepId, "data-tail": tail || "" });
+  box._step = s;
   fillTimeline(box, s);
   return box;
 }
@@ -4769,12 +4880,28 @@ function fillTimeline(box, s) {
   const limit = Number(box.dataset.tail) || 0;
   const items = limit ? sum.items.slice(-limit) : sum.items;
   const hidden = sum.items.length - items.length;
-  const kids = [statChips(sum, s), parallelPanel(sum, live)];
+  const kids = [statChips(sum, s, () => goToFailure(box, s)), parallelPanel(sum, live, s.stepId)];
   if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? _t("Esperando o agente começar…") : _t("Nenhuma ação registrada.") }));
   else kids.push(h("ol", { class: "timeline", "aria-label": _t("O que {0} fez", stepLabel(s)) },
     hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? _t("etapa anterior") : _t("etapas anteriores")}` }))) : null,
     ...items.map((it) => timelineItem(it, live))));
   box.replaceChildren(...kids.filter(Boolean));
+}
+/** "N falhas no caminho": each click shows the next failure, opening the subagents they are in and the whole story. */
+function goToFailure(box, s0) {
+  const s = state.steps.get(s0.stepId) || s0;
+  const sum = summarizeEvents(s.events, s.stepId);
+  const inside = (ag) => ag.status === "fail" || ag.actions.some((a) => a.status === "fail" || (a.type === "agent" && inside(a)));
+  for (const ag of sum.agents) if (inside(ag)) state.openAgents.add(ag.id);
+  box.dataset.tail = "";
+  fillTimeline(box, s);
+  const fails = [...box.querySelectorAll(".timeline .tl-fail")];
+  if (!fails.length) return;
+  const i = (Number(box.dataset.failAt) || 0) % fails.length;
+  box.dataset.failAt = String(i + 1);
+  const el = fails[i];
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.classList.remove("tl-flash"); void el.offsetWidth; el.classList.add("tl-flash");
 }
 /** A step's result as a readable summary; the raw JSON only in the detailed mode. */
 const OUTPUT_KEYS = { title: _t("Título"), summary: _t("Resumo"), sections: _t("Seções"), open_questions: _t("Perguntas em aberto"), questions: _t("Perguntas"), confidence: _t("Confiança"), ready: _t("Pronto"), findings: _t("Achados"), score: _t("Nota"), overall: _t("Nota"), passed: _t("Passou"), version: _t("Versão"), tasks: _t("Tarefas"), releases: "Releases", milestones: _t("Marcos"), notes: _t("Notas"), files: _t("Arquivos"), commit: "Commit", tag: "Tag", risks: _t("Riscos"), decision: _t("Decisão"), reason: _t("Motivo") };
@@ -4898,6 +5025,8 @@ setInterval(() => {
   for (const el of document.querySelectorAll("[data-since]")) el.textContent = _t("há {0}", elapsed(el.dataset.since));
   for (const el of document.querySelectorAll("[data-idle]")) updateIdle(el);
   for (const el of document.querySelectorAll("[data-run]")) el.textContent = shortTime(Date.now() - Number(el.dataset.run));
+  for (const el of document.querySelectorAll("[data-dur]")) el.textContent = runFor(Date.now() - Number(el.dataset.dur));
+  for (const el of document.querySelectorAll("[data-when]")) el.textContent = smartWhen(el.dataset.when);
 }, 1000);
 
 // ── Execution of one item ──

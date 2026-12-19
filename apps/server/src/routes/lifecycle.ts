@@ -8,7 +8,7 @@ import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
-import { COMMAND_STYLE, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
+import { AGENT_LINE_STYLE, COMMAND_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
@@ -413,7 +413,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
   });
 
   // ---- plain-words summaries of dense screens (a small model; best effort) ----
-  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string; detail?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
+  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string; detail?: string; lang?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const kind = req.params.kind as SummaryKind;
     if (!(kind in SUMMARY_ASK)) return reply.code(404).send({ error: "resumo desconhecido" });
@@ -422,8 +422,15 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     const ref = String(req.query.ref ?? "");
     const built = await summaryMaterial(projectId, kind, ref);
     if (!built) return { text: null };
+    const payer = (req as Req).user.id;
+    // A subagent's line is a label of the interface: written in the reader's language, one short line.
+    if (kind === "agent" || kind === "agent_result") {
+      const lang = req.query.lang === "en" ? "en" : "pt-BR";
+      const language = lang === "en" ? "English" : "Brazilian Portuguese";
+      return { text: oneLineOf(await summaries.get(projectId, `${kind}:${ref}:${lang}`, { ask: SUMMARY_ASK[kind], material: built.material, language, style: AGENT_LINE_STYLE(kind, language) }, payer)) };
+    }
     const detailed = req.query.detail === "1";
-    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, (req as Req).user.id) };
+    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, payer) };
   });
 
   /** The data each summary is written from, as text; null when there is nothing to summarize. */
@@ -501,6 +508,37 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
           ]
             .filter(Boolean)
             .join("\n\n"),
+        };
+      });
+    }
+    if (kind === "agent" || kind === "agent_result") {
+      // ref is "<stepId>/<agentId>": the subagent's id as the step's events carry it ("agent#<id>").
+      const [stepId, agentId] = ref.split("/");
+      if (!stepId || !/^[0-9a-f-]{36}$/.test(stepId) || !agentId || !/^[A-Za-z0-9]{1,8}$/.test(agentId)) return null;
+      return db.tx(projectId, async (c) => {
+        const s = (await c.query("SELECT type, input FROM steps WHERE project_id = $1 AND id = $2", [projectId, stepId])).rows[0];
+        if (!s) return null;
+        const tag = `#${agentId} `;
+        const start = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'tool_use' AND text ~ $2 ORDER BY seq LIMIT 1", [stepId, `^(#[A-Za-z0-9]{1,8} )?agent#${agentId}: `])).rows[0];
+        const task = s.input?.task;
+        const head = `Step: ${s.type}${task ? ` — task ${task.key ?? ""} ${task.title ?? ""}` : ""}${start ? `\nThe subagent's task, as its caller described it: ${String(start.text).replace(/^(#\S+ )?agent#\S+: /, "")}` : ""}`;
+        if (kind === "agent") {
+          // Its first actions only, so the line is written once and stays the same while it works.
+          const first = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind IN ('tool_use', 'assistant_text') AND starts_with(text, $2) ORDER BY seq LIMIT 4", [stepId, tag])).rows;
+          if (!start && !first.length) return null;
+          return { language: "", material: [head, first.length ? `Its first actions:\n${first.map((r) => `- ${String(r.text).slice(tag.length, tag.length + 400)}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
+        }
+        const end = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'tool_result' AND text ~ $2 ORDER BY seq DESC LIMIT 1", [stepId, `^(#[A-Za-z0-9]{1,8} )?agent#${agentId} (ok|falhou)`])).rows[0];
+        if (!end) return null;
+        const said = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'assistant_text' AND starts_with(text, $2) ORDER BY seq DESC LIMIT 2", [stepId, tag])).rows.reverse();
+        const failed = /^(#\S+ )?agent#\S+ falhou/.test(String(end.text));
+        return {
+          language: "",
+          material: [
+            head,
+            failed ? `It failed: ${String(end.text).replace(/^(#\S+ )?agent#\S+ falhou:?\s*/, "").slice(0, 1500)}` : "It finished.",
+            said.length ? `Its final message:\n${said.map((r) => String(r.text).slice(tag.length)).join("\n").slice(-6000)}` : "",
+          ].filter(Boolean).join("\n\n"),
         };
       });
     }
