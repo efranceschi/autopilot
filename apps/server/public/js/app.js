@@ -3850,7 +3850,7 @@ function overviewLayout(l) {
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
   const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
-  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board, live, queueCard()].filter(Boolean));
+  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), landingBanner(l), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
@@ -4655,6 +4655,7 @@ function milestoneBlock(l, r, m, ui) {
   const right = h("div", { class: "row" }, badge(m.status, MS[m.status] || m.status),
     m.fixRound ? h("span", { class: "badge badge-warning", text: corrected(m.fixRound) }) : null,
     m.forced ? h("span", { class: "badge badge-warning", text: _t("aceito sem passar") }) : null,
+    m.status === "closed" ? btn("", () => logbookDialog(r.seq, m.seq), { size: "sm", variant: "ghost", ic: "file", title: _t("Diário de bordo"), ariaLabel: _t("Diário de bordo de {0}", title) }) : null,
     m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado · nota {0}", m.gate.overall))
       : h("span", { class: "badge badge-danger num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff), text: _t("testes não passaram") })) : null,
     btn("", toggle, { size: "sm", variant: "ghost", ic: open ? "chevron-down" : "chevron-right", title: open ? _t("Recolher") : _t("Abrir"), ariaLabel: `${open ? _t("Recolher") : _t("Abrir")} ${title}` }));

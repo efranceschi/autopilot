@@ -138,3 +138,89 @@ async function pairInline(button, slot) {
     })();
   });
 }
+
+// ── V3: logbook of a milestone ("Pouso") ──
+const MODEL_TONE = { Opus: "var(--accent)", Fable: "var(--accent)", Sonnet: "var(--info)", Haiku: "var(--success)" };
+/** Models of a milestone's steps, by family, with their share of the runs. */
+function modelShares(models) {
+  const by = new Map();
+  for (const m of models || []) by.set(modelName(m.model), (by.get(modelName(m.model)) || 0) + m.steps);
+  const total = [...by.values()].reduce((a, b) => a + b, 0);
+  return [...by.entries()].map(([name, n]) => ({ name, pct: total ? Math.round((n / total) * 100) : 0 })).sort((a, b) => b.pct - a.pct);
+}
+const durationText = (ms) => {
+  const min = Math.max(1, Math.round(ms / 60000));
+  return min < 60 ? _t("{0} min", min) : _t("{0} h {1} min", Math.floor(min / 60), min % 60);
+};
+function logbookMarkdown(lb) {
+  const m = lb.milestone, shares = modelShares(lb.models);
+  const lines = [
+    `## ${_t("Diário de bordo")}: ${m.label || `M${m.releaseSeq}.${m.seq}`} · ${m.title}`, "",
+    `- ${_t("Tarefas entregues")}: ${lb.tasks.done}/${lb.tasks.total}`,
+    `- ${_t("Correções sozinho")}: ${lb.corrections}`,
+    `- ${_t("Suas decisões")}: ${lb.decisions}`,
+    `- ${_t("Custo")}: ${money(lb.costUsd)}`,
+    lb.startedAt && lb.finishedAt ? `- ${_t("Tempo de voo")}: ${durationText(new Date(lb.finishedAt) - new Date(lb.startedAt))}` : null,
+    shares.length ? `- ${_t("Modelos")}: ${shares.map((x) => `${x.name} ${x.pct}%`).join(", ")}` : null,
+    lb.gate ? `- ${_t("Testes do marco")}: ${_t("nota {0} (mínimo {1})", lb.gate.overall, lb.gate.cutoff)}${Object.keys(lb.gate.scores || {}).length ? " · " + Object.entries(lb.gate.scores).map(([d, v]) => `${dimLabel(d)} ${v}`).join(", ") : ""}` : null,
+  ];
+  return lines.filter((x) => x !== null).join("\n");
+}
+function logbookView(lb) {
+  const m = lb.milestone, shares = modelShares(lb.models);
+  const kpi = (label, value) => h("div", { class: "lb-kpi" }, h("span", { class: "small muted", text: label }), h("strong", { class: "num", text: String(value) }));
+  const flight = lb.startedAt && lb.finishedAt ? durationText(new Date(lb.finishedAt) - new Date(lb.startedAt)) : null;
+  const strong = shares.filter((x) => /Opus|Fable/.test(x.name)).reduce((a, x) => a + x.pct, 0);
+  const modelsBox = shares.length ? h("div", { class: "stack-sm" }, h("h3", { text: _t("Modelos usados") }),
+    h("div", { class: "lb-bar", role: "img", "aria-label": shares.map((x) => `${x.name} ${x.pct}%`).join(", ") },
+      ...shares.map((x) => h("span", { style: `width:${x.pct}%;background:${MODEL_TONE[x.name] || "var(--secondary)"}` }))),
+    h("div", { class: "lb-legend xs muted" }, ...shares.map((x) => h("span", {}, h("i", { style: `background:${MODEL_TONE[x.name] || "var(--secondary)"}` }), `${x.name} ${x.pct}%`))),
+    lb.corrections && strong ? h("p", { class: "small muted", text: _t("O modelo mais forte entrou só em {0}% dos passos.", strong) }) : null) : null;
+  const scores = lb.gate && lb.gate.scores ? Object.entries(lb.gate.scores) : [];
+  const gateBox = lb.gate ? h("div", { class: "stack-sm" }, h("h3", { text: _t("Notas dos testes do marco") }),
+    h("div", { class: "lb-scores" }, ...scores.map(([d, v]) => h("div", { class: "lb-score" }, h("span", { class: "small", text: dimLabel(d) }),
+      h("span", { class: "lb-track" }, h("i", { style: `width:${Math.max(0, Math.min(100, v))}%` })), h("strong", { class: "num small", text: String(v) }))),
+      h("div", { class: "lb-score lb-overall" }, h("span", { class: "small", text: _t("Geral") }), h("span", { class: "lb-track" }, h("i", { style: `width:${lb.gate.overall}%` })), h("strong", { class: "num small", text: String(lb.gate.overall) })))) : null;
+  return h("div", { class: "logbook stack" },
+    h("div", { class: "lb-head" }, pilotFace(), h("div", { class: "stack-sm", style: "gap:0" },
+      h("span", { class: "eyebrow", text: _t("Pouso do marco {0}", m.label || `M${m.releaseSeq}.${m.seq}`) }),
+      h("h2", { text: m.title }),
+      h("span", { class: "small muted", text: [m.release, flight ? _t("{0} de voo", flight) : null].filter(Boolean).join(" · ") }))),
+    h("div", { class: "lb-kpis" }, kpi(_t("Tarefas entregues"), lb.tasks.done), kpi(_t("Correções sozinho"), lb.corrections), kpi(_t("Suas decisões"), lb.decisions), kpi(_t("Custo"), money(lb.costUsd))),
+    h("div", { class: "lb-two" }, modelsBox, gateBox));
+}
+/** Opens the logbook of a milestone (release seq, milestone seq). */
+async function logbookDialog(rel, ms) {
+  const d = h("dialog", { class: "dialog dialog-wide", "aria-labelledby": "lbTitle" });
+  const { head } = dialogHead(d, { title: _t("Diário de bordo"), id: "lbTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(5));
+  const copy = btn(_t("Copiar resumo"), null, { ic: "copy" });
+  d.append(head, body, h("div", { class: "dialog-actions" }, copy, btn(_t("Fechar"), () => d.close(), { variant: "primary" })));
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+  try {
+    const lb = await api("GET", `/api/projects/${state.project.id}/logbook/${rel}/${ms}`);
+    body.replaceChildren(logbookView(lb));
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(logbookMarkdown(lb)); toast(_t("Resumo copiado.")); } catch { toast(_t("Não deu para copiar."), "error"); } };
+  } catch (e) { body.replaceChildren(errorCard(e, () => { d.close(); logbookDialog(rel, ms); })); }
+}
+/**
+ * The landing of the last milestone closed in the board's release, once per person: one line with its score
+ * and a button for the logbook.
+ */
+function landingBanner(l) {
+  const rows = (l.plan || []).filter((t) => t.milestoneStatus === "closed" && t.key);
+  if (!rows.length || !state.project) return null;
+  const last = rows.reduce((a, t) => (t.releaseSeq > a.releaseSeq || (t.releaseSeq === a.releaseSeq && t.milestoneSeq > a.milestoneSeq) ? t : a), rows[0]);
+  const key = `lb.${state.project.id.slice(0, 8)}.${last.releaseSeq}.${last.milestoneSeq}`;
+  if (tipSeen(key)) return null;
+  const done = rows.filter((t) => t.releaseSeq === last.releaseSeq && t.milestoneSeq === last.milestoneSeq && t.status === "done").length;
+  const el = h("div", { class: "card landing", role: "status" }, h("span", { class: "landing-mark", "aria-hidden": "true" }, icon("check")),
+    h("div", { class: "grow stack-sm", style: "gap:0" },
+      h("strong", { text: _t("Pouso: {0} entregue", `${last.label || `M${last.releaseSeq}.${last.milestoneSeq}`} · ${last.milestone}`) }),
+      h("span", { class: "small muted", text: [done === 1 ? _t("1 tarefa") : _t("{0} tarefas", done), last.gateScore != null ? _t("nota {0} nos testes", last.gateScore) : null].filter(Boolean).join(" · ") })),
+    btn(_t("Diário de bordo"), () => { markTip(key); el.remove(); logbookDialog(last.releaseSeq, last.milestoneSeq); }, { variant: "primary" }),
+    btn("", () => { markTip(key); el.remove(); }, { variant: "ghost", ic: "x", ariaLabel: _t("Dispensar"), title: _t("Dispensar") }));
+  return el;
+}
