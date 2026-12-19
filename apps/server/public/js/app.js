@@ -2295,34 +2295,74 @@ const URL_FIELD = {
   custom: [_t("Endereço"), "https://gateway.exemplo.com"],
 };
 
-/** This person's model provider: its state, a test, and the form to set or change it. */
+/** This person's model provider: its state, a test, the models per level, and the form to set or change it. */
 async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claude-credential", who = null } = {}) {
   // who: the person's name when an administrator manages someone else's provider.
+  // lastTest "run": the provider was just saved, so Testar starts by itself.
+  const runNow = lastTest === "run";
+  if (runNow) lastTest = null;
   const fails = who ? _t("O que {0} iniciar nos projetos", who) : _t("O que você iniciar nos projetos");
   const [c, kinds] = await Promise.all([api("GET", base), api("GET", "/api/model-provider-kinds")]);
   const kindOf = (k) => kinds.find((x) => x.kind === k) || kinds[0];
-  const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
+  const k = c.configured ? kindOf(c.kind) : null;
   const oauth = c.configured && c.auth === "oauth";
+  const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
   // Databricks with OAuth: the person signs in again themselves (never an administrator for them).
-  const signInAgain = (size = "sm") => oauth && !who ? btn(_t("Entrar de novo"), (e) => beginSignIn(e.currentTarget, c.baseUrl, c.models), { variant: "secondary", size, ic: "key" }) : null;
-  const showTest = (t) => {
-    if (!t) return testOut.replaceChildren();
-    testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
-      h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
-      t.ok ? null : h("div", {}, signInAgain())));
+  const signInAgain = (size = "sm") => oauth && !who ? btn(_t("Entrar de novo"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "secondary", size, ic: "key" }) : null;
+  const resultBox = (t) => alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
+    h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
+    t.ok ? null : h("div", {}, signInAgain()));
+  const showTest = (t) => testOut.replaceChildren(...(t ? [resultBox(t)] : []));
+  const testBtn = btn(_t("Testar"), () => runTest(), { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code por este provedor (usa alguns tokens)") });
+
+  // Testar shows each check as it runs, like a task's steps.
+  const STEP_NAMES = { access: oauth ? _t("Login no Databricks") : _t("Acesso ao provedor"), reply: _t("Resposta do Claude Code"), ...Object.fromEntries(LEVEL_NAMES) };
+  const stepItem = (s) => {
+    const st = s.state === "running" ? "running" : s.state === "ok" ? "ok" : "fail";
+    return h("li", { class: `tl-item tl-${st}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, st === "running" ? h("span", { class: "spinner" }) : icon(st === "ok" ? "check" : "x", "icon-sm")),
+      h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: STEP_NAMES[s.id] || s.id }),
+        s.state === "fail" && s.note ? h("p", { class: "tl-meta", text: s.note }) : s.model ? h("p", { class: "tl-meta mono", text: s.model }) : null));
   };
-  const testBtn = btn(_t("Testar"), () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
-    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Faz um teste rápido com este provedor (usa alguns tokens)") });
+  async function runTest() {
+    if (testBtn.disabled) return;
+    testBtn.setAttribute("aria-busy", "true"); testBtn.disabled = true;
+    const steps = new Map();
+    const list = h("ol", { class: "timeline", "aria-label": _t("Etapas do teste") });
+    testOut.replaceChildren(list);
+    let result = null;
+    try {
+      const r = await fetch(`${base}/test`, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", accept: "application/x-ndjson" }, body: "{}" });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw Object.assign(new Error(j.error || ""), { status: r.status }); }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const m = JSON.parse(line);
+          if (m.step) { steps.set(m.step.id, m.step); list.replaceChildren(...[...steps.values()].map(stepItem)); }
+          if (m.result) result = m.result;
+        }
+      }
+    } catch (err) { result = { ok: false, message: humanError(err)[0] }; }
+    finally { if (testBtn.isConnected) { testBtn.removeAttribute("aria-busy"); testBtn.disabled = false; } }
+    result = result || { ok: false, message: _t("O teste parou sem resposta.") };
+    testOut.replaceChildren(...(steps.size ? [list] : []), resultBox(result));
+  }
+
   const removeBtn = c.configured ? btn(_t("Remover"), async () => {
     if (!(await confirmDialog({ title: _t("Remover o provedor?"), text: _t("{0} passa a falhar até um novo provedor ser salvo.", fails), ok: _t("Remover provedor") }))) return;
     if (await act(removeBtn, () => api("DELETE", base), _t("Provedor removido."))) rerender();
   }, { variant: "danger", size: "sm" }) : null;
-  const k = c.configured ? kindOf(c.kind) : null;
   // The provider refused for good (a budget ran out): the steps pause until someone continues.
   const resumeBtn = c.paused ? btn(_t("Continuar"), async () => {
     if (await act(resumeBtn, () => api("POST", `${base}/resume`, {}), _t("Os passos continuam."))) rerender();
   }, { variant: "primary", size: "sm", ic: "play" }) : null;
-  const signIn = h("div", { class: "stack-sm", "aria-live": "polite" });
   const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), oauth && !c.expired && !c.paused ? signInAgain(undefined) : null, testBtn, removeBtn),
     c.paused ? alertBox("warning", "pause", who ? _t("Os passos de {0} estão pausados", who) : _t("Seus passos estão pausados"),
       h("span", { class: "small", text: _t("Nada mais vai ao provedor. Continue quando o limite for liberado, ou entre de novo; os passos seguem de onde pararam.") }),
@@ -2330,50 +2370,87 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
       h("div", { class: "btn-group" }, resumeBtn, c.expired ? null : signInAgain())) : null,
     oauth && c.expired ? alertBox("danger", "key", _t("O login do Databricks expirou"),
       h("span", { class: "small", text: who ? _t("Os passos de {0} esperam até {1} entrar de novo.", who, who) : _t("Os seus passos esperam e continuam sozinhos depois que você entrar de novo.") }),
-      who ? null : h("div", {}, btn(_t("Entrar com Databricks"), (e) => beginSignIn(e.currentTarget, c.baseUrl, c.models), { variant: "primary", size: "sm", ic: "key" }))) : null,
+      who ? null : h("div", {}, btn(_t("Entrar com Databricks"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "primary", size: "sm", ic: "key" }))) : null,
     !c.configured ? alertBox("danger", "alert", _t("Nenhum provedor configurado"), h("span", { class: "small", text: _t("{0} falha até o provedor ser salvo.", fails) }))
       : h("dl", { class: "kv" },
         h("dt", { text: _t("Tipo") }), h("dd", { text: k.label }),
         k.gateway ? [h("dt", { text: _t("Endereço") }), h("dd", { class: "mono", text: c.baseUrl })] : null,
         oauth ? [h("dt", { text: _t("Acesso") }), h("dd", { text: _t("Login OAuth") })] : [h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint })],
-        k.gateway ? [h("dt", { text: _t("Modelos") }), h("dd", { class: "mono", text: LEVEL_NAMES.map(([l]) => c.models[l]).join(" · ") })] : null,
         c.check && !lastTest ? [h("dt", { text: _t("Último teste") }), h("dd", {}, badge(c.check.ok ? "done" : "rejected", c.check.ok ? _t("Funcionou") : _t("Falhou"), { title: c.check.note || "" }), " ", fmtDate(c.check.at))] : null),
     testOut);
   showTest(lastTest);
+  if (runNow && c.configured) setTimeout(runTest, 0);
 
-  /** Opens the Databricks sign-in and waits for the address the browser lands on. */
-  async function beginSignIn(button, baseUrl, models) {
-    // Opened now, while the click still counts, so the browser does not block it.
-    const win = window.open("", "_blank");
-    let url;
-    try { url = (await api("POST", `${base}/oauth/start`, { baseUrl, models })).url; }
-    catch (err) { if (win) win.close(); return fail(err); }
-    if (win) { win.opener = null; win.location.href = url; }
-    const address = h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, placeholder: "http://localhost:8020/?code=…" });
-    const done = btn(_t("Concluir"), null, { variant: "primary", type: "submit", ic: "check" });
-    signIn.replaceChildren(h("form", { class: "stack-sm", onsubmit: async (e) => {
-      e.preventDefault();
-      const ok = await act(done, () => api("POST", `${base}/oauth/finish`, { address: address.value.trim() }), _t("Login feito. Testando…"));
-      if (!ok) return;
-      let t;
-      try { t = await api("POST", `${base}/test`, {}); } catch (err) { t = { ok: false, message: humanError(err)[0] }; }
-      rerender(t);
-    } },
-      alertBox("info", "info", _t("Entre no Databricks na aba que abriu"),
-        h("span", { class: "small", text: _t("No fim, a aba mostra uma página de erro em localhost. É o esperado: copie o endereço dessa página e cole aqui.") }),
-        win ? null : h("div", {}, h("a", { class: "btn btn-secondary btn-sm", href: url, target: "_blank", rel: "noopener" }, icon("key"), _t("Abrir o login")))),
-      field(_t("Endereço da página"), address),
-      h("div", {}, done)));
-    signIn.scrollIntoView({ block: "nearest" });
-    address.focus();
+  // The model per level, picked from what the gateway offers.
+  const modelsCard = c.configured && k.gateway && !(oauth && c.expired) ? card({}, cardHead(_t("Modelos"))) : null;
+  if (modelsCard) {
+    const body = h("div", { class: "stack" }, skeleton(3));
+    modelsCard.append(body);
+    api("GET", `${base}/models`).then(({ models, error }) => {
+      const listed = models.length > 0;
+      const pick = Object.fromEntries(LEVEL_NAMES.map(([l]) => {
+        const now = c.models[l];
+        return [l, modelCombo(now, models, `model-${l}`)];
+      }));
+      const saveModels = btn(_t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
+      body.replaceChildren(h("form", { class: "stack", onsubmit: async (e) => {
+        e.preventDefault();
+        const chosen = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, pick[l].input.value.trim()]));
+        if (await act(saveModels, () => api("PUT", base, { kind: c.kind, models: chosen }), _t("Modelos salvos. Testando…"))) rerender("run");
+      } },
+        listed ? null : h("p", { class: "small muted", text: error ? _t("Não consegui listar os modelos do provedor: {0}", error) : _t("O provedor não listou nenhum modelo. Digite os nomes.") }),
+        h("div", { class: "form-grid" }, ...LEVEL_NAMES.map(([l, name]) => comboField(name, pick[l]))),
+        h("div", {}, saveModels)));
+    }, (err) => body.replaceChildren(errorCard(err, () => rerender())));
   }
 
-  // The form: the kind decides the fields. Only the fields of the chosen kind are shown.
+  /** Starts the Databricks sign-in and opens the dialog that walks the person through it. */
+  async function beginSignIn(button, baseUrl) {
+    let s;
+    if (!(await act(button, async () => { s = await api("POST", `${base}/oauth/start`, { baseUrl }); }))) return;
+    signInDialog(s);
+  }
+  function signInDialog({ url, auto }) {
+    let d = $("signInDialog");
+    if (!d) { d = h("dialog", { class: "dialog", id: "signInDialog", "aria-labelledby": "signInTitle" }); document.body.append(d); }
+    const { head } = dialogHead(d, { title: _t("Entrar com Databricks"), id: "signInTitle" });
+    let poll = null;
+    const finished = () => { clearInterval(poll); d.close(); toast(_t("Login feito. Testando…")); rerender("run"); };
+    const address = h("input", { class: "input mono", autocomplete: "off", spellcheck: false, placeholder: "http://localhost:8020/?code=…" });
+    const finish = btn(_t("Concluir"), null, { variant: "primary", type: "submit", ic: "check" });
+    const status = h("div", { "aria-live": "polite" });
+    const waiting = () => status.replaceChildren(h("p", { class: "small muted row" }, h("span", { class: "spinner" }), _t("Esperando você entrar no Databricks…")));
+    const open = h("a", { class: "btn btn-primary", href: url, target: "_blank", rel: "noopener", onclick: () => { if (auto) waiting(); else address.focus(); } }, icon("key"), _t("Abrir o Databricks"));
+    const pasteField = field(_t("Endereço da página em localhost"), address);
+    const steps = h("ol", { class: "stack-sm small", style: "padding-left:1.25em;margin:0" },
+      h("li", { text: _t("Clique em Abrir o Databricks. O login abre numa aba nova.") }),
+      h("li", { text: _t("Entre com a sua conta e autorize o acesso.") }),
+      auto ? h("li", { text: _t("Volte para esta tela: o Auto Pilot conclui o login sozinho.") })
+        : h("li", { text: _t("A aba termina numa página de erro em localhost. É o esperado: copie o endereço dessa página e cole abaixo.") }));
+    d.replaceChildren(h("form", { onsubmit: async (e) => {
+      e.preventDefault();
+      if (!address.value.trim()) { toast(_t("Cole o endereço que apareceu no navegador."), "error"); address.focus(); return; }
+      if (await act(finish, () => api("POST", `${base}/oauth/finish`, { address: address.value.trim() }))) finished();
+    } }, head,
+      h("div", { class: "dialog-body stack" }, steps, h("div", {}, open), status,
+        auto ? disclosure(_t("A aba mostrou um erro em localhost?"), [h("p", { class: "small", text: _t("Copie o endereço dessa página e cole aqui.") }), pasteField, h("div", {}, finish)]) : pasteField),
+      h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close()), auto ? null : finish)));
+    d.addEventListener("close", () => clearInterval(poll), { once: true });
+    if (auto) poll = setInterval(async () => {
+      if (!d.open) return clearInterval(poll);
+      let st;
+      try { st = await api("GET", `${base}/oauth/status`); } catch { return; }
+      if (st.done) finished();
+      else if (st.error) { clearInterval(poll); status.replaceChildren(alertBox("danger", "x-circle", _t("O login não foi concluído"), h("span", { class: "small", text: st.error }))); }
+    }, 2000);
+    d.showModal();
+  }
+
+  // The form: the kind and how to get in. Models come after, from what the provider offers.
   let kind = c.configured ? c.kind : "subscription";
   const kindSelect = h("select", { class: "select" }, ...kinds.map((x) => h("option", { value: x.kind, text: x.label, selected: x.kind === kind })));
   const tokenInput = h("input", { class: "input mono", type: "password", autocomplete: "off", spellcheck: false });
   const urlInput = h("input", { class: "input mono", autocomplete: "off", spellcheck: false });
-  const modelInputs = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, maxLength: 200 })]));
   const fields = h("div", { class: "stack" });
   // Databricks: sign in with OAuth, or paste a personal token.
   let auth = oauth ? "oauth" : c.configured && c.kind === "databricks" ? "token" : "oauth";
@@ -2384,6 +2461,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     h("li", {}, _t("Num computador com o Claude Code instalado, rode no terminal:"), codeBlock("claude setup-token")),
     h("li", { text: _t("Entre com a sua conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador.") }),
     h("li", { text: _t("O comando mostra um token que começa com sk-ant-oat01- e vale por um ano. Copie a linha inteira e cole abaixo.") }));
+  const signsInNow = () => kind === "databricks" && auth === "oauth" && !who && (!(oauth && !c.expired) || otherWorkspace(urlInput.value, c.baseUrl));
   const drawFields = () => {
     const spec = kindOf(kind);
     const same = c.configured && c.kind === kind;
@@ -2394,8 +2472,6 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     tokenInput.required = !same || (kind === "databricks" && auth === "token" && oauth);
     tokenInput.placeholder = same && !tokenInput.required ? _t("Deixe vazio para manter o atual") : tokenPh;
     tokenInput.value = "";
-    const models = same ? c.models : spec.models;
-    for (const [l] of LEVEL_NAMES) modelInputs[l].value = models[l];
     let urlField = null;
     if (spec.gateway) {
       const [urlLabel, urlPh] = URL_FIELD[kind] || URL_FIELD.custom;
@@ -2404,13 +2480,12 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
       urlInput.value = same ? c.baseUrl : "";
       urlField = field(urlLabel, urlInput);
     }
-    save.replaceChildren(icon(signsIn && !(oauth && !c.expired) ? "key" : "check"), signsIn && !(oauth && !c.expired) ? _t("Entrar com Databricks") : _t("Salvar e testar"));
+    save.replaceChildren(icon(signsInNow() ? "key" : "check"), signsInNow() ? _t("Entrar com Databricks") : _t("Salvar e testar"));
     fields.replaceChildren(...[
       kind === "subscription" ? steps : null,
       kind === "databricks" && !who ? field(_t("Como entrar"), authPick) : null,
       urlField,
-      signsIn ? null : field(tokenLabel, tokenInput),
-      spec.gateway ? h("div", { class: "form-grid" }, ...LEVEL_NAMES.map(([l, name]) => field(name, modelInputs[l]))) : null].filter(Boolean));
+      signsIn ? null : field(tokenLabel, tokenInput)].filter(Boolean));
   };
   const save = btn(_t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
   kindSelect.addEventListener("change", () => { kind = kindSelect.value; drawFields(); });
@@ -2420,26 +2495,64 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     e.preventDefault();
     if (c.configured && c.kind !== kind && !(await confirmDialog({ title: _t("Trocar de provedor?"), text: _t("{0} deixa de ser usado. {1} passa a rodar por {2}.", kindOf(c.kind).label, fails, kindOf(kind).label), ok: _t("Trocar"), danger: false }))) return;
     const spec = kindOf(kind);
-    const models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
-    // A new Databricks sign-in; one already signed in just saves the address and models.
-    if (kind === "databricks" && auth === "oauth" && !who && (!(oauth && !c.expired) || otherWorkspace(urlInput.value, c.baseUrl))) return beginSignIn(save, urlInput.value.trim(), models);
+    // A new Databricks sign-in; one already signed in just saves the address.
+    if (signsInNow()) return beginSignIn(save, urlInput.value.trim());
     const body = { kind, token: tokenInput.value.trim() || undefined };
-    if (spec.gateway) {
-      body.baseUrl = urlInput.value.trim();
-      body.models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
-    }
-    const ok = await act(save, () => api("PUT", base, body), _t("Provedor salvo. Testando…"));
-    if (!ok) return;
-    let t;
-    try { t = await api("POST", `${base}/test`, {}); } catch (err) { t = { ok: false, message: humanError(err)[0] }; }
-    rerender(t);
+    if (spec.gateway) body.baseUrl = urlInput.value.trim();
+    if (await act(save, () => api("PUT", base, body), _t("Provedor salvo. Testando…"))) rerender("run");
   } },
     cardHead(c.configured ? _t("Trocar o provedor") : _t("Configurar o provedor")),
     field(_t("Tipo"), kindSelect),
     fields,
-    h("div", {}, save),
-    signIn);
-  return [current, form];
+    h("div", {}, save));
+  return [current, modelsCard, form].filter(Boolean);
+}
+
+/**
+ * A model name: a combobox over the models the provider lists (type to filter,
+ * arrows to move, Enter to pick, Escape to close). A name the list lacks can
+ * still be typed, for a provider that lists nothing.
+ */
+function modelCombo(value, options, id) {
+  const listId = `${id}-list`;
+  const input = h("input", { class: "input mono", id, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId, "aria-autocomplete": "list",
+    autocomplete: "off", spellcheck: false, required: true, maxLength: 200, value });
+  const list = h("ul", { class: "combo-list", id: listId, role: "listbox", hidden: true });
+  let matches = [], active = -1;
+  const open = (show) => { list.hidden = !show; input.setAttribute("aria-expanded", String(show)); if (!show) { active = -1; input.removeAttribute("aria-activedescendant"); } };
+  const highlight = (i) => {
+    active = i;
+    for (const [j, li] of [...list.children].entries()) li.setAttribute("aria-selected", String(j === i));
+    if (i >= 0 && list.children[i]) { input.setAttribute("aria-activedescendant", `${id}-opt${i}`); list.children[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  };
+  const pick = (m) => { input.value = m; open(false); input.dispatchEvent(new Event("change", { bubbles: true })); };
+  // On focus, every model; once the person types, the ones that contain the text.
+  const draw = (all) => {
+    const q = input.value.trim().toLowerCase();
+    matches = all ? options : options.filter((m) => m.toLowerCase().includes(q));
+    list.replaceChildren(...matches.map((m, i) => h("li", { id: `${id}-opt${i}`, role: "option", class: "combo-opt", "aria-selected": "false",
+      onmousedown: (e) => { e.preventDefault(); pick(m); } }, h("span", { class: "mono", text: m }))));
+    open(matches.length > 0 && document.activeElement === input);
+    highlight(Math.max(0, matches.indexOf(input.value)));
+  };
+  input.addEventListener("focus", () => draw(true));
+  input.addEventListener("click", () => { if (list.hidden) draw(true); });
+  input.addEventListener("input", () => draw(false));
+  input.addEventListener("blur", () => setTimeout(() => open(false), 100));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.hidden) return draw(true);
+      if (matches.length) highlight((active + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+    } else if (e.key === "Enter" && !list.hidden && active >= 0 && matches[active]) { e.preventDefault(); pick(matches[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); open(false); }
+  });
+  return { el: h("div", { class: "combo" }, input, list), input };
+}
+/** A field around a combobox: the label points at its input. */
+function comboField(label, combo) {
+  return h("div", { class: "field" }, h("label", { for: combo.input.id, text: label }), combo.el);
 }
 
 /** Whether two Databricks addresses name different workspaces (a new sign-in is needed). */
