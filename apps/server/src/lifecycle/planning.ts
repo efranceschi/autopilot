@@ -197,7 +197,7 @@ export async function deleteRelease(c: Client, projectId: string, userId: string
 }
 
 /** The input of organize_release for a release with loose items, or null when there is nothing to organize. */
-export async function organizeInput(c: Client, projectId: string, releaseId: string, language: string, sources: object[]) {
+export async function organizeInput(c: Client, projectId: string, releaseId: string, language: string, sources: object[], preset?: string) {
   const rel = (await c.query("SELECT seq, title, goal FROM releases WHERE id = $1", [releaseId])).rows[0];
   const tasks = (
     await c.query(
@@ -212,6 +212,7 @@ export async function organizeInput(c: Client, projectId: string, releaseId: str
   ).rows;
   return {
     language,
+    ...(preset ? { preset } : {}),
     autoAnswer: true,
     release: { seq: rel.seq, title: rel.title, goal: rel.goal },
     milestones,

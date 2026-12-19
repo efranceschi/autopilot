@@ -41,6 +41,11 @@ const Common = {
   language: z.string().max(10).default("pt-BR"),
   /** When true the executor never waits for a person: it picks the recommended option itself. */
   autoAnswer: z.boolean().default(false),
+  /**
+   * The project's quality level, so the step picks that level's model and effort; "prototype" also
+   * asks for the shortest path to something that works (a quick plan, happy-path tests, a minimal gate).
+   */
+  preset: z.enum(["prototype", "standard", "premium"]).optional(),
 };
 
 // ---- diagrams ----------------------------------------------------------------------

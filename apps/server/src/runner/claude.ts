@@ -159,6 +159,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const picked = o.model ?? ctx.claudeModel?.();
   const model = credential?.model ? credential.model(picked) : modelFor("subscription", KINDS.subscription.models, picked);
   if (model) ctx.emit("log", `modelo escolhido na administração: ${picked === model ? model : `${picked} → ${model}`}`);
+  const effort = ctx.claudeEffort?.();
+  if (effort) ctx.emit("log", `esforço do nível de rigor: ${effort}`);
   /** Only the Claude subscription has a plan whose limit the run waits for; a gateway's refusals fail the step. */
   const hasPlan = (credential?.kind ?? "subscription") === "subscription";
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
@@ -220,6 +222,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           ...(settings ? { settings } : {}),
           settingSources: [],
           model,
+          ...(effort ? { effort } : {}),
           systemPrompt: system,
         },
       });

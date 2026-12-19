@@ -110,8 +110,16 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         task.acceptance.length ? `Acceptance criteria:\n${task.acceptance.map((a) => `- ${a}`).join("\n")}` : "",
         task.kind === "fix" ? findingsBlock(task.findings) : "",
         "Work only in the current folder (a git worktree of the project). Follow the architecture and the existing code style.",
-        "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
-        "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
+        ...(input.preset === "prototype"
+          ? [
+              "This is a PROTOTYPE: speed over polish. Take the simplest way that works; skip edge cases, hardening and refactors.",
+              "Write a few tests for the main happy path only and run them, plus the build, until they pass.",
+              "Keep a short README with how to run it. No CHANGELOG.",
+            ]
+          : [
+              "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
+              "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
+            ]),
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
         "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
         commandsBlock(input.commands),

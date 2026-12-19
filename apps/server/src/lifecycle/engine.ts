@@ -21,7 +21,7 @@ import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
-import { STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
+import { PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { cutoffs, scoreReview, type Preset } from "./scoring.js";
 import { tuning } from "../tuning.js";
 import { storeDiagrams } from "./diagrams.js";
@@ -126,7 +126,7 @@ export class Engine {
   constructor(private readonly deps: EngineDeps) {
     this.construction = new Construction({
       createStep: (c, projectId, stage, type, input, meta, payer) => this.createStep(c, projectId, stage, type, input, meta, payer),
-      sources: (c, projectId) => latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]),
+      sources: buildSources,
       openCheckpoint: (c, projectId, stage, kind, summary, decided) => openCheckpoint(c, projectId, stage, kind, summary, decided),
       maxParallel: () => this.deps.maxParallel?.() ?? 6,
       setEngine: async (c, projectId, engine, note) => {
@@ -161,6 +161,10 @@ export class Engine {
       let seq = 0;
       for (const s of STAGES) {
         await c.query("INSERT INTO project_stages(project_id, stage, seq) VALUES ($1,$2,$3)", [projectId, s.key, seq++]);
+      }
+      // A prototype goes the short way: a short interview, a quick plan and its confirmation.
+      if (opts.preset === "prototype" && opts.mode !== "operate") {
+        await c.query("UPDATE project_stages SET status = 'skipped' WHERE project_id = $1 AND stage = ANY($2)", [projectId, PROTOTYPE_SKIPS]);
       }
       await audit(c, projectId, "lifecycle.started", { userId, target: projectId, detail: { autonomy: opts.autonomy, preset: opts.preset, mode: opts.mode ?? null } });
     });
@@ -444,7 +448,7 @@ export class Engine {
       if (!r) throw new EngineError("release não encontrada", 404);
       if (r.status !== "planned" || r.kind === "hotfix") throw new EngineError("a release já começou");
       if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Cap. Tom já está organizando esta release");
-      const input = await organizeInput(c, projectId, r.id, p.language, await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]));
+      const input = await organizeInput(c, projectId, r.id, p.language, await buildSources(c, projectId), p.quality_preset);
       if (!input) throw new EngineError("não há itens a organizar nesta release");
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "organize_release", "organize_release", input, { releaseId: r.id });
@@ -566,6 +570,47 @@ export class Engine {
       if (p.engine === "done" || p.engine === "waiting") {
         await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [projectId]);
       }
+    });
+    await this.advance(projectId);
+  }
+
+  /**
+   * A prototype becomes a standard project: the specs it skipped are written from what was
+   * built (the code is in the workspace), reviewed and confirmed; then the plan adds what the
+   * standard level asks for (tests, hardening, docs), built and gated as any standard release.
+   */
+  async promote(projectId: string, userId: string) {
+    await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.quality_preset !== "prototype") throw new EngineError("o projeto não é um protótipo");
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      const stages = await stageRows(c, projectId);
+      if (stages.some((s) => s.status !== "done" && s.status !== "skipped")) throw new EngineError("espere o planejamento terminar");
+      const building = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND status <> 'released' LIMIT 1", [projectId])).rowCount;
+      if (building) throw new EngineError("espere a release em andamento terminar");
+      await c.query("UPDATE projects SET quality_preset = 'standard' WHERE id = $1", [projectId]);
+      const brief = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'brief' ORDER BY version DESC LIMIT 1", [projectId])).rows[0];
+      const hasUi = brief?.data?.has_ui !== false;
+      const built =
+        "O produto já existe como protótipo, no código do projeto. Descreva-o como ele foi construído (leia o código) e acrescente o que o nível Padrão pede: testes de verdade, tratamento de erros, segurança e documentação.";
+      const from = STAGES.findIndex((s) => s.key === "prd");
+      for (const st of STAGES.slice(from)) {
+        const row = await stageRow(c, projectId, st.key);
+        if (!row) continue;
+        if (st.kind === "produce" && st.uiOnly && !hasUi) continue;
+        let data: StageData = {};
+        if (st.kind === "produce")
+          data = {
+            changeRequest:
+              st.doc === "plan"
+                ? `${built}\n\nPlaneje só o trabalho que falta para o nível Padrão, como novas releases; o que já foi construído fica como está.`
+                : built,
+          };
+        else if (st.kind === "review") data = { baseRound: row.round };
+        await setStage(c, projectId, st.key, { status: "pending", data });
+      }
+      await audit(c, projectId, "lifecycle.promoted", { userId, target: projectId, detail: { from: "prototype", to: "standard" } });
+      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
     });
     await this.advance(projectId);
   }
@@ -728,19 +773,22 @@ export class Engine {
 
   /** Starts work for a pending stage. Returns a step id to dispatch, "continue" or "blocked". */
   private async act(c: Client, p: ProjectRow, stage: Stage, row: StageRow): Promise<string | "continue" | "blocked"> {
-    const common = { language: p.language, autoAnswer: autonomyPolicy(p.autonomy).interview };
+    const common = { language: p.language, autoAnswer: autonomyPolicy(p.autonomy).interview, preset: p.quality_preset };
+    const prototype = p.quality_preset === "prototype";
     if (stage.kind === "produce") {
       const previous = await latestDoc(c, p.id, stage.doc);
       if (stage.doc === "brief") {
         // Maintenance only: the interview studies the code and asks nothing; no PRD, design or plan follow.
         if (p.start_mode === "operate") return this.newStep(c, p, stage.key, "interview", { ...common, autoAnswer: true, idea: p.idea ?? "", mode: "existing" }, {});
-        return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
+        return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", ...(prototype ? { maxRounds: 1 } : {}), ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
       }
-      const sources = await latestDocs(c, p.id, stage.sources);
+      // Without the specs a prototype skips, its quick plan is written from the brief.
+      const sources = await latestDocs(c, p.id, prototype && stage.doc === "plan" ? ["brief", ...stage.sources] : stage.sources);
       const input = {
         ...common,
         sources,
-        ...(previous && row.data.changeRequest ? { previous, changeRequest: row.data.changeRequest } : {}),
+        // A change request revises the current version; a document written for the first time (a promoted prototype's specs) gets it as a note.
+        ...(row.data.changeRequest ? { ...(previous ? { previous } : {}), changeRequest: row.data.changeRequest } : {}),
       };
       if (stage.doc === "plan") {
         const delivered = await deliveredSummary(c, p.id);
@@ -1068,6 +1116,12 @@ export async function latestDoc(c: Client, projectId: string, kind: DocKind): Pr
     await c.query("SELECT kind, version, content FROM artifacts WHERE project_id = $1 AND kind = $2 ORDER BY version DESC LIMIT 1", [projectId, kind])
   ).rows[0];
   return r ? { kind: r.kind, version: r.version, content: r.content } : undefined;
+}
+
+/** What builders and organizers read: the specs, or a prototype's brief and quick plan when it has none. */
+async function buildSources(c: Client, projectId: string) {
+  const specs = await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]);
+  return specs.length ? specs : latestDocs(c, projectId, ["brief", "plan"]);
 }
 
 async function latestDocs(c: Client, projectId: string, kinds: readonly DocKind[]) {

@@ -53,6 +53,12 @@ export const STAGES: readonly Stage[] = [
   { key: "plan_checkpoint", phase: "planning", kind: "checkpoint", doc: "plan", reopen: ["plan", "plan_review"], label: "Confirmar plano" },
 ];
 
+/**
+ * What a prototype leaves out: the specs and every review. It keeps the interview (one round),
+ * the plan, written as a quick plan from the brief, and the plan's confirmation.
+ */
+export const PROTOTYPE_SKIPS = ["prd", "prd_review", "prd_checkpoint", "architecture", "ux", "ui", "design_review", "plan_review"];
+
 export function stageByKey(key: string) {
   const s = STAGES.find((x) => x.key === key);
   if (!s) throw new Error(`unknown stage ${key}`);
