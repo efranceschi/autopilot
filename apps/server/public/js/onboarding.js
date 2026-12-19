@@ -190,7 +190,7 @@ function logbookView(lb) {
     h("div", { class: "lb-two" }, modelsBox, gateBox));
 }
 /** Opens the logbook of a milestone (release seq, milestone seq). */
-async function logbookDialog(rel, ms) {
+async function logbookDialog(rel, ms, pid = state.project && state.project.id) {
   const d = h("dialog", { class: "dialog dialog-wide", "aria-labelledby": "lbTitle" });
   const { head } = dialogHead(d, { title: _t("Diário de bordo"), id: "lbTitle" });
   const body = h("div", { class: "dialog-body" }, skeleton(5));
@@ -200,7 +200,7 @@ async function logbookDialog(rel, ms) {
   document.body.append(d);
   d.showModal();
   try {
-    const lb = await api("GET", `/api/projects/${state.project.id}/logbook/${rel}/${ms}`);
+    const lb = await api("GET", `/api/projects/${pid}/logbook/${rel}/${ms}`);
     body.replaceChildren(logbookView(lb));
     copy.onclick = async () => { try { await navigator.clipboard.writeText(logbookMarkdown(lb)); toast(_t("Resumo copiado.")); } catch { toast(_t("Não deu para copiar."), "error"); } };
   } catch (e) { body.replaceChildren(errorCard(e, () => { d.close(); logbookDialog(rel, ms); })); }
@@ -265,4 +265,37 @@ function pilotIntro() {
     h("div", { class: "pilot-it-body stack-sm" },
       h("p", { class: "small", text: _t("Oi! Sou o Cap. Tom. Posso responder sobre o projeto ou fazer algo pontual na pasta dele, sem mexer no plano.") }),
       h("div", { class: "chip-examples" }, ...ideas.map((x) => h("button", { type: "button", class: "chip-example", onclick: () => write(x) }, x)))));
+}
+
+/* ---------- The Painel greets: what happened since the last visit ---------- */
+
+/** When the person last had the app open (read once per load; written when they leave or hide the tab). */
+const LAST_VISIT = (() => { try { return localStorage.getItem("autopilot.lastVisit"); } catch { return null; } })();
+const stampVisit = () => { try { localStorage.setItem("autopilot.lastVisit", new Date().toISOString()); } catch { /* private mode */ } };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") stampVisit(); });
+addEventListener("pagehide", stampVisit);
+const since = { data: null, loading: null };
+/** Only after a real absence (two hours or more), and only when something happened. */
+function sinceCard() {
+  if (!LAST_VISIT || Date.now() - +new Date(LAST_VISIT) < 2 * 3600 * 1000) return null;
+  if (!since.data && !since.loading) {
+    since.loading = api("GET", `/api/dashboard/since?at=${encodeURIComponent(LAST_VISIT)}`)
+      .then((d) => { since.data = d; if (state.route && state.route.page === "dashboard") drawDashboard(); })
+      .catch(() => { since.data = { tasksDone: 0, milestones: [], costUsd: 0 }; });
+  }
+  const d = since.data;
+  if (!d || (!d.tasksDone && !d.milestones.length)) return null;
+  const facts = [d.tasksDone === 1 ? _t("1 tarefa pronta") : _t("{0} tarefas prontas", d.tasksDone)];
+  if (d.milestones.length) facts.push(d.milestones.length === 1 ? _t("1 marco pousou") : _t("{0} marcos pousaram", d.milestones.length));
+  if (d.costUsd) facts.push(_t("{0} em agentes", money(d.costUsd)));
+  return h("section", { class: "card since", "aria-label": _t("Desde a sua última visita") },
+    pilotFace("sm"),
+    h("div", { class: "since-main" },
+      h("span", { class: "eyebrow", text: _t("Desde a sua última visita") }),
+      h("strong", { class: "since-facts", text: facts.join(" · ") }),
+      d.milestones.length ? h("ul", { class: "since-list" }, ...d.milestones.map((m) => h("li", {},
+        h("button", { type: "button", class: "since-ms", onclick: () => logbookDialog(m.releaseSeq, m.seq, m.projectId) },
+          icon("check-circle", "icon-sm"),
+          h("span", { text: `${m.projectName} · ${m.label} ${m.title}` }),
+          m.score !== null && m.score !== undefined ? h("span", { class: "badge badge-success num", text: _t("nota {0}", m.score) }) : null)))) : null));
 }

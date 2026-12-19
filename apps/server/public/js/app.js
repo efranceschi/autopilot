@@ -1070,7 +1070,15 @@ function setView(...nodes) {
   const r = state.route;
   if (r && r.settings) nodes = settingsFrame(nodes);
   else if (!r || r.page !== "project") setLocalNav(null);
-  $("view").replaceChildren(...nodes);
+  const view = $("view");
+  view.replaceChildren(...nodes);
+  // A new page fades in once; live redraws of the same page don't move.
+  if (view.dataset.page !== location.hash) {
+    view.dataset.page = location.hash;
+    view.classList.remove("view-enter"); void view.offsetWidth; view.classList.add("view-enter");
+    clearTimeout(setView.enter);
+    setView.enter = setTimeout(() => view.classList.remove("view-enter"), 400);
+  }
   syncPilot();
 }
 /**
@@ -1143,7 +1151,7 @@ async function renderDashboard(again) {
   dash.timer = setInterval(loadDashboard, 30_000);
   if (!again) focusMain();
 }
-const money = (n) => `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
+const money = (n) => LANG === "en" ? `$${(Number(n) || 0).toFixed(2)}` : `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
 /** Tokens of steps paid by a gateway or an API key, which have no cost here. */
 const tokensText = (n) => {
   n = Number(n) || 0;
@@ -1222,10 +1230,10 @@ function drawDashboard() {
   const facts = [t.running ? _t("{0} executando{1}", t.running, t.queued ? _t(" · {0} na fila", t.queued) : "") : _t("Nada executando"), _t("{0} em 7 dias", money(t.cost7d))];
   const alerts = [
     t.failed7d ? h("a", { class: "badge badge-danger", href: d.failures[0] ? `#/p/${d.failures[0].projectId}/step/${d.failures[0].stepId}` : "#/" }, icon("x-circle"), _t("{0} {1} em 7 dias", t.failed7d, t.failed7d === 1 ? _t("falha") : _t("falhas"))) : null,
-    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? `${t.machines - t.machinesOnline} agente(s) offline`.replace("agente(s)", t.machines - t.machinesOnline === 1 ? _t("agente") : _t("agentes")) : _t("Nenhum agente online")) : null,
+    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? (t.machines - t.machinesOnline === 1 ? _t("1 agente offline") : _t("{0} agentes offline", t.machines - t.machinesOnline)) : _t("Nenhum agente online")) : null,
   ].filter(Boolean);
   const head = h("div", { class: "page-head" },
-    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Painel") }),
+    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: t.projects ? greeting() : _t("Painel") }),
       h("div", { class: "row" }, h("span", { class: "muted small num", text: facts.join(" · ") }), ...alerts)));
   // Nothing yet: the pre-flight checklist (model, machine, first project) instead of an empty page.
   if (!t.projects && (isAdmin() || !(state.me && state.me.provider))) {
@@ -1278,7 +1286,7 @@ function drawDashboard() {
   // Only projects with something going on; the projects page has them all.
   const projects = rows.length ? card({ class: "card-flush" }, cardHead(_t("Projetos em movimento"), iconLink("#/projects", "chevron-right", _t("Ver todos os projetos"))),
     table([_t("Projeto"), _t("Estado"), _t("Agora"), { label: _t("Custo 7 dias"), num: true }, _t("Última atividade")], rows)) : null;
-  setView(head, inboxEl, flight, projects);
+  setView(head, sinceCard(), inboxEl, flight, projects);
 }
 
 /** One state per project, in the same words everywhere: Construindo, Esperando você, Pausado, Parado, Pronto. */
@@ -5948,7 +5956,7 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
       if (n !== asked) return;
       people = r; input.disabled = false;
       if (!q && !r.some((p) => !p.member)) hint.textContent = _t("Todas as pessoas do servidor já estão aqui.");
-      else if (hint.textContent === "Carregando a lista de pessoas…") hint.textContent = _t("Só aparecem pessoas que já entraram no Auto Pilot.");
+      else if (hint.textContent === _t("Carregando a lista de pessoas…")) hint.textContent = _t("Só aparecem pessoas que já entraram no Auto Pilot.");
       if (show) draw();
     }).catch((e) => { if (n === asked) { hint.textContent = _t("Não foi possível carregar a lista de pessoas."); fail(e); } });
   }

@@ -1300,3 +1300,33 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .rail-current .rail-role { color: var(--text); }
 .pilot-intro .chip-examples { margin-top: 0; }
 .pilot-intro .chip-example { border-radius: var(--radius-md); text-align: left; line-height: var(--leading-snug, 1.35); }
+/* The Painel's "since your last visit" */
+.since { flex-direction: row; align-items: flex-start; gap: var(--space-3); }
+.since-main { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.since-facts { font-size: var(--text-md); }
+.since-list { list-style: none; margin: var(--space-1) 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.since-ms { display: inline-flex; align-items: center; gap: var(--space-2); padding: 2px var(--space-2); margin-left: calc(-1 * var(--space-2)); border: 0; border-radius: var(--radius-md); background: none; color: var(--text); font: inherit; font-size: var(--text-sm); cursor: pointer; text-align: left; }
+.since-ms:hover { background: var(--surface-sunken); }
+.since-ms .icon { color: var(--success); }
+/* Motion: a page arrives, a dialog opens, a done step ticks. All of it off with reduced motion (durations are 0). */
+.view-enter > * { animation: view-in var(--dur-base) var(--ease) both; }
+.view-enter > :nth-child(2) { animation-delay: 30ms; }
+.view-enter > :nth-child(3) { animation-delay: 60ms; }
+.view-enter > :nth-child(n+4) { animation-delay: 90ms; }
+@keyframes view-in { from { opacity: 0; transform: translateY(6px); } }
+.dialog[open] { animation: dialog-in var(--dur-base) var(--ease); }
+.dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease); }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+@keyframes fade-in { from { opacity: 0; } }
+.preflight-item[data-state="done"] .preflight-mark .icon { animation: tick-in var(--dur-base) var(--ease) both; }
+@keyframes tick-in { from { transform: scale(.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .view-enter > *, .dialog[open], .dialog[open]::backdrop { animation: none; } }
+/* Phones: the pre-flight action goes under its text, the logbook numbers two by two, the Painel greeting stays short. */
+@media (max-width: 640px) {
+  .preflight-head h2 { font-size: var(--text-lg); line-height: var(--lh-lg); }
+  .preflight-item > .btn, .preflight-item > .preflight-action { flex-basis: 100%; margin-left: calc(36px + var(--space-3)); }
+  .lb-kpis { grid-template-columns: 1fr 1fr; }
+  .lb-head h2 { font-size: var(--text-lg); line-height: var(--lh-lg); }
+  .lb-score { grid-template-columns: 96px 1fr 28px; }
+  .since { padding: var(--space-3); }
+}
