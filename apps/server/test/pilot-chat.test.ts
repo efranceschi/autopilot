@@ -101,7 +101,18 @@ describe.skipIf(!pgUp || !agentBuilt())("the Pilot box", () => {
     const r2 = await owner.post(`${base}/chat`, { text: "E agora?" });
     await until(async () => (await owner.get(`${base}/steps/${r2.body.stepId}`)).body.state === "succeeded", 15_000);
     expect(chats[1].history).toEqual([{ text: "Remova o lock do git", answer: expect.stringContaining("index.lock") }]);
+    expect((await owner.get(`${base}/chat`)).body.items.map((s: any) => s.stepId)).toEqual([r.body.stepId, r2.body.stepId]);
+    expect((await viewer.get(`${base}/chat`)).body.items).toEqual([]);
     await shoot(id);
+
+    // "Nova conversa": the box empties and the next message starts without the earlier ones.
+    expect((await viewer.post(`${base}/chat/clear`)).status).toBe(403);
+    expect((await owner.post(`${base}/chat/clear`)).status).toBe(200);
+    expect((await owner.get(`${base}/chat`)).body.items).toEqual([]);
+    const r3 = await owner.post(`${base}/chat`, { text: "Começando de novo" });
+    await until(async () => (await owner.get(`${base}/steps/${r3.body.stepId}`)).body.state === "succeeded", 15_000);
+    expect(chats[2].history).toEqual([]);
+    expect((await owner.get(`${base}/chat`)).body.items.map((s: any) => s.stepId)).toEqual([r3.body.stepId]);
   });
 
   async function shoot(id: string) {
