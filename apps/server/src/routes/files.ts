@@ -11,7 +11,8 @@ import { requireUser, type AppContext } from "../app.js";
 import { projectAccess, type Req } from "./projects.js";
 import { MachineError } from "../runner/machine.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
-import { worktreeDir } from "../runner/git.js";
+import { EMPTY_TREE, GitError, folderChanges, git, resolveBase, taskStart, worktreeDir } from "../runner/git.js";
+import { MAX_DIFF } from "@auto-pilot/protocol";
 
 type Params = { Params: { projectId: string }; Querystring: Record<string, string | undefined> };
 
@@ -203,6 +204,48 @@ export function registerFileRoutes({ app, db, relay }: AppContext) {
         if (e instanceof MachineError && /binary file/i.test(e.message)) return { path: path.data, binary: true };
         if (e instanceof MachineError && /too large/i.test(e.message)) return { path: path.data, tooLarge: true };
         if (e instanceof MachineError && e.denied && !/outside/i.test(e.message)) return { path: path.data, denied: true };
+        throw e;
+      }
+    });
+  });
+
+  /**
+   * What changed in a source, file by file, with the diff (`path`: one file). The project's folder:
+   * its work not yet committed; a task's copy: what the task changed so far, saved or not; a
+   * release: its branch against the base branch.
+   */
+  app.get<Params>(`${P}/changes`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const source = SourceId.safeParse(req.query.source);
+    const path = RelPath.safeParse(req.query.path);
+    if (!source.success || !path.success) return reply.code(400).send({ error: "caminho inválido" });
+    return handle(reply, async () => {
+      const remote = await remoteOf(req.params.projectId);
+      const at = await locate(req.params.projectId, remote, source.data);
+      const only = path.data || undefined;
+      try {
+        if (at.ref) {
+          const baseBranch = await db.tx(req.params.projectId, async (c) =>
+            (await c.query("SELECT settings->>'baseBranch' AS b FROM projects WHERE id = $1", [req.params.projectId])).rows[0]?.b as string | undefined,
+          );
+          const base = await resolveBase(remote, remote.cwd, baseBranch || undefined);
+          return await folderChanges(remote, at.dir, `${base}...${at.ref}`, { live: false, max: MAX_DIFF, only });
+        }
+        let base: string;
+        if (source.data.startsWith("task:")) {
+          const seq = await db.tx(req.params.projectId, async (c) =>
+            (
+              await c.query<{ seq: number }>(
+                "SELECT r.seq FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id WHERE t.project_id = $1 AND t.key = $2",
+                [req.params.projectId, source.data.slice(5)],
+              )
+            ).rows[0]?.seq,
+          );
+          base = await taskStart(remote, at.dir, seq);
+        } else base = (await git(remote, at.dir, "rev-parse", "--verify", "-q", "HEAD").catch(() => null)) ?? EMPTY_TREE;
+        return await folderChanges(remote, at.dir, base, { live: true, max: MAX_DIFF, only });
+      } catch (e) {
+        if (e instanceof GitError) throw new FilesError(409, "Esta pasta não é um repositório git.");
         throw e;
       }
     });

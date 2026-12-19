@@ -491,3 +491,106 @@ export async function resolveConflict(
     }
   });
 }
+
+// ── What changed in a folder or between commits, file by file ──
+
+/** One changed file: A added, M modified, D deleted, R renamed (from `from`), with its lines added and removed. */
+export interface FileChange {
+  path: string;
+  status: "A" | "M" | "D" | "R";
+  from?: string;
+  add: number;
+  del: number;
+  binary?: boolean;
+  /** The machine does not let this file be read (named like a secret). */
+  denied?: boolean;
+}
+
+/** Untracked files read whole to show them as new: at most this many, and this many bytes each. */
+const UNTRACKED_MAX = 200;
+const UNTRACKED_BYTES = 256 * 1024;
+
+/**
+ * Files changed from `base` (a commit, or a range like "a...b" when `live` is false) and their
+ * diff, cut at `max`. `live`: the folder as it is on disk now, uncommitted work and new files
+ * included (git's index stays as it is). `only`: just that file.
+ */
+export async function folderChanges(r: Remote, dir: string, base: string, o: { live: boolean; max: number; only?: string }) {
+  const tail = o.only ? ["--", o.only] : [];
+  const status = await git(r, dir, "diff", "--name-status", "-z", "-M", base, ...tail);
+  const counts = await git(r, dir, "diff", "--numstat", "-z", "-M", base, ...tail);
+  const files = mergeStatus(status, counts);
+  let patch = files.length ? await git(r, dir, "diff", "--no-color", "--no-ext-diff", "-M", base, ...tail) : "";
+  if (o.live) {
+    const listed = await git(r, dir, "ls-files", "-z", "--others", "--exclude-standard", ...tail);
+    const fresh = listed ? listed.split("\0").filter(Boolean) : [];
+    for (const path of fresh.slice(0, UNTRACKED_MAX)) {
+      const f: FileChange = { path, status: "A", add: 0, del: 0 };
+      files.push(f);
+      if (patch.length > o.max) continue;
+      try {
+        const res = await r.machine.call("read_file", { path: r.path.join(dir, ...path.split("/")), maxBytes: UNTRACKED_BYTES }, { signal: r.signal });
+        const lines = res.content ? res.content.replace(/\n$/, "").split("\n") : [];
+        f.add = lines.length;
+        patch += `${patch && !patch.endsWith("\n") ? "\n" : ""}diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n`;
+        if (lines.length) patch += `@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}\n`;
+      } catch (e) {
+        // Protected (a secret), binary or too large on the machine: listed, without content.
+        if ((e as { denied?: boolean }).denied) f.denied = true;
+        else f.binary = true;
+        patch += `${patch && !patch.endsWith("\n") ? "\n" : ""}diff --git a/${path} b/${path}\nnew file mode 100644\nBinary files /dev/null and b/${path} differ\n`;
+      }
+    }
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  patch = patch.replace(/\n+$/, "");
+  const diff = patch.length > o.max ? `${patch.slice(0, o.max)}\n\n[… diff cortado: ${patch.length - o.max} caracteres a mais]` : patch;
+  return { files, diff };
+}
+
+/** `git diff --name-status -z` and `--numstat -z` of the same diff, joined by file. */
+export function mergeStatus(status: string, counts: string): FileChange[] {
+  const files: FileChange[] = [];
+  const st = status.split("\0");
+  for (let i = 0; i < st.length; ) {
+    const code = st[i++];
+    if (!code) continue;
+    const k = code[0];
+    if (k === "R" || k === "C") {
+      const from = st[i++]!, to = st[i++]!;
+      files.push(k === "R" ? { path: to, from, status: "R", add: 0, del: 0 } : { path: to, status: "A", add: 0, del: 0 });
+    } else {
+      const path = st[i++]!;
+      files.push({ path, status: k === "A" ? "A" : k === "D" ? "D" : "M", add: 0, del: 0 });
+    }
+  }
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const nc = counts.split("\0");
+  for (let i = 0; i < nc.length; ) {
+    const head = nc[i++];
+    if (!head) continue;
+    const [a, d, name] = head.split("\t");
+    // A rename: the names follow in their own fields.
+    const path = name ? name : (i++, nc[i++]!);
+    const f = byPath.get(path);
+    if (!f) continue;
+    if (a === "-") f.binary = true;
+    else {
+      f.add = Number(a) || 0;
+      f.del = Number(d) || 0;
+    }
+  }
+  return files;
+}
+
+/** Where a task's own changes start in its worktree: where it meets its release (the task's commit and later catch-ups do not count). */
+export async function taskStart(r: Remote, dir: string, releaseSeq: number | null | undefined) {
+  if (releaseSeq) {
+    const at = await tryGit(r, dir, "merge-base", "HEAD", `refs/heads/release/R${releaseSeq}`);
+    if (at) return at;
+  }
+  return (await tryGit(r, dir, "rev-parse", "--verify", "-q", "HEAD")) ?? EMPTY_TREE;
+}
+
+/** Git's empty tree: what a folder without commits is compared with. */
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

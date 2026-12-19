@@ -37,6 +37,14 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     await c.query("SELECT * FROM (SELECT seq, kind, text, at FROM step_events WHERE step_id = $1 ORDER BY seq DESC LIMIT $2) e ORDER BY seq", [stepId, tail])
   ).rows;
   const eventCount = events.length < tail ? events.length : ((await c.query("SELECT count(*)::int AS n FROM step_events WHERE step_id = $1", [stepId])).rows[0].n as number);
+  // Files the run changed and their lines, from all its "change" lines (the page holds only the latest lines).
+  const ch = (
+    await c.query(
+      `SELECT coalesce(json_agg(DISTINCT j->>'p'), '[]') AS paths, coalesce(sum((j->>'a')::int), 0)::int AS add, coalesce(sum((j->>'d')::int), 0)::int AS del
+         FROM (SELECT regexp_replace(text, '^#[A-Za-z0-9]{1,8} ', '')::jsonb AS j FROM step_events WHERE step_id = $1 AND kind = 'change') x`,
+      [stepId],
+    )
+  ).rows[0];
   const asks = (
     await c.query(
       `SELECT ask_id AS "askId", kind, payload, answer, answered_by AS "answeredBy", answered_at IS NOT NULL AS answered
@@ -85,6 +93,8 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     /** Lines removed when the old log was compacted (its last lines and its errors stay). */
     eventsDropped: (s.events_dropped as number) ?? 0,
     asks,
+    /** Files the run changed (edits and writes) and the lines it added and removed. */
+    changes: { paths: (ch?.paths as string[]) ?? [], add: (ch?.add as number) ?? 0, del: (ch?.del as number) ?? 0 },
   };
 }
 export type PublicStep = NonNullable<Awaited<ReturnType<typeof loadStep>>>;
