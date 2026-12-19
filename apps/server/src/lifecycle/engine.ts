@@ -512,9 +512,12 @@ export class Engine {
     await this.advance(projectId);
   }
 
-  /** After an issue is routed: a change reopens conception; work wakes a finished project. */
+  /**
+   * After an issue is routed: work wakes a finished project. A scope change only
+   * waits in the queue: planning starts when a person says so (startChanges), so
+   * they can file every request first and the replan sees them all at once.
+   */
   private async afterRouting(c: Client, p: ProjectRow, issue: IssueRow) {
-    if (issue.class === "change") await this.reopenForChange(c, p.id, issue);
     const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
     if (queued && p.engine === "done") {
       // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
@@ -524,20 +527,41 @@ export class Engine {
         await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
       }
     }
-    const wakes = issue.class === "expedite" || issue.class === "change";
-    if (wakes && (p.engine === "done" || p.engine === "waiting")) {
+    if (issue.class === "expedite" && (p.engine === "done" || p.engine === "waiting")) {
       // Waiting projects go back to their checkpoint by themselves; done ones start working again.
       await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
     }
   }
 
   /**
-   * A scope change: the PRD is revised with the change request, and every
+   * A person starts planning the scope changes waiting in the queue: all of them
+   * reopen conception together, in one replan.
+   */
+  async startChanges(projectId: string, userId: string) {
+    await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      const changes = (await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class = 'change' ORDER BY seq", [projectId])).rows as IssueRow[];
+      if (!changes.length) throw new EngineError("não há mudanças de escopo na fila");
+      const stages = await stageRows(c, projectId);
+      if (stages.some((s) => s.status !== "done" && s.status !== "skipped")) throw new EngineError("o planejamento já está em andamento");
+      await this.reopenForChange(c, projectId, changes, userId);
+      if (p.engine === "done" || p.engine === "waiting") {
+        await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [projectId]);
+      }
+    });
+    await this.advance(projectId);
+  }
+
+  /**
+   * A scope change: the PRD is revised with the change requests, and every
    * stage after it (specs, reviews, plan, confirmations) runs again on top of
    * the current documents. The plan keeps what was built and adds the new work.
    */
-  private async reopenForChange(c: Client, projectId: string, issue: IssueRow) {
-    const what = `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`;
+  private async reopenForChange(c: Client, projectId: string, issues: IssueRow[], userId: string) {
+    const what = issues.map((issue) => `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`).join("\n\n---\n\n");
+    const keys = issues.map((i) => i.key).join(", ");
+    const titles = issues.map((i) => `${i.key}: ${i.title}`).join("; ");
     const from = STAGES.findIndex((s) => s.key === "prd");
     for (const st of STAGES.slice(from)) {
       const row = await stageRow(c, projectId, st.key);
@@ -551,15 +575,17 @@ export class Engine {
               ? what
               : st.doc === "plan"
                 ? `${what}\n\nPlaneje só o trabalho novo que esta mudança pede, como novas releases; o que já foi construído fica como está.`
-                : `Atualize este documento para refletir a mudança ${issue.key}, já incorporada ao PRD: ${issue.title}`,
+                : issues.length === 1
+                  ? `Atualize este documento para refletir a mudança ${issues[0]!.key}, já incorporada ao PRD: ${issues[0]!.title}`
+                  : `Atualize este documento para refletir as mudanças ${keys}, já incorporadas ao PRD: ${titles}`,
         };
       } else if (st.kind === "review") {
         data = { baseRound: row.round };
       }
       await setStage(c, projectId, st.key, { status: "pending", data });
     }
-    await c.query("UPDATE issues SET status = 'scheduled' WHERE id = $1", [issue.id]);
-    await audit(c, projectId, "lifecycle.reopened", { target: projectId, detail: { issue: issue.key } });
+    await c.query("UPDATE issues SET status = 'scheduled' WHERE id = ANY($1::uuid[])", [issues.map((i) => i.id)]);
+    await audit(c, projectId, "lifecycle.reopened", { userId, target: projectId, detail: { issues: issues.map((i) => i.key) } });
   }
 
   /** Called by the relay when a step reaches a final state. What starts next is paid by whoever paid for this step. */

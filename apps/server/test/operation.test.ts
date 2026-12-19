@@ -1,6 +1,6 @@
 /**
  * Operation (phase 4) end to end: issues by class of service, hotfix releases,
- * maintenance releases, scope changes that reopen conception, deploys.
+ * maintenance releases, scope changes that reopen conception when started, deploys.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -155,14 +155,29 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect((await owner.post(`${base}/maintenance`)).status).toBe(409); // nothing queued
   });
 
-  it("a scope change reopens conception, keeps what was delivered and plans only the new work", async () => {
+  it("scope changes wait until a person starts planning, then reopen conception together and plan only the new work", async () => {
     const before = (await life()).plan.map((t: any) => t.key);
+    const prds = () => calls.filter((c) => c.type === "write_artifact" && c.input.kind === "prd").length;
+    const prdsBefore = prds();
     const r = await dev.post(`${base}/issues`, { title: "Comentários nos posts", description: "leitores comentam", kind: "change" });
     expect(r.body.class).toBe("change");
+    expect((await dev.post(`${base}/issues`, { title: "Curtidas nos comentários", description: "leitores curtem", kind: "change" })).body.class).toBe("change");
+    // Nothing starts by itself: the person may still file more requests.
+    await new Promise((ok) => setTimeout(ok, 300));
+    const queued = await life();
+    expect(queued.project.engine).toBe("done");
+    expect(queued.counts.queuedChanges).toBe(2);
+    expect(queued.stages.every((s: any) => s.status === "done" || s.status === "skipped")).toBe(true);
+    expect(prds()).toBe(prdsBefore);
+    expect((await viewer.post(`${base}/changes/start`)).status).toBe(403);
+    expect((await owner.post(`${base}/changes/start`)).status).toBe(200);
+    expect((await owner.post(`${base}/changes/start`)).status).toBe(409); // nothing left in the queue
     await approveRelease();
     const l = await settled();
     const prd = calls.filter((c) => c.type === "write_artifact" && c.input.kind === "prd").at(-1)!;
+    expect(prds()).toBe(prdsBefore + 1); // one replan for both
     expect(prd.input.changeRequest).toMatch(/Mudança de escopo I-00\d: Comentários nos posts/);
+    expect(prd.input.changeRequest).toMatch(/Mudança de escopo I-00\d: Curtidas nos comentários/);
     expect(prd.input.previous.version).toBe(1);
     const plan = calls.filter((c) => c.type === "write_plan").at(-1)!;
     expect(plan.input.delivered).toMatch(/R1 Posts \(released 0.1.0\)/);
@@ -177,6 +192,7 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(after.slice(0, before.length)).toEqual(before); // delivered tasks keep their keys
     expect(new Set(after).size).toBe(after.length);
     expect(l.issues.find((i: any) => i.title === "Comentários nos posts").status).toBe("done");
+    expect(l.issues.find((i: any) => i.title === "Curtidas nos comentários").status).toBe("done");
     expect(l.costs.length).toBeGreaterThan(0);
     // The totals per stage, kept as steps report their usage, match adding up every step.
     const pid = base.split("/").pop()!;
@@ -205,7 +221,7 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(new Set(light.plan.map((t: any) => t.releaseSeq))).toEqual(new Set([5]));
     expect(light.issues).toBeUndefined();
     expect(light.releases[0].review).toBeUndefined();
-    expect(light.counts).toEqual({ openIssues: 0, maintainableIssues: 0, failedGates: 0 });
+    expect(light.counts).toEqual({ openIssues: 0, maintainableIssues: 0, queuedChanges: 0, failedGates: 0 });
 
     const backlog = (await owner.get(`${base}/backlog`)).body;
     expect(backlog.current).toBe(5);

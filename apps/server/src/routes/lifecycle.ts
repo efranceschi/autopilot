@@ -132,7 +132,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const counts = (
         await c.query(
           `SELECT count(*) FILTER (WHERE status = 'open')::int AS "openIssues",
-                  count(*) FILTER (WHERE status = 'open' AND class <> 'change')::int AS "maintainableIssues"
+                  count(*) FILTER (WHERE status = 'open' AND class <> 'change')::int AS "maintainableIssues",
+                  count(*) FILTER (WHERE status = 'open' AND class = 'change')::int AS "queuedChanges"
              FROM issues WHERE project_id = $1`,
           [projectId],
         )
@@ -1072,6 +1073,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     if (!seq.success) return reply.code(400).send({ error: "release inválida" });
     if (!(await run(reply, () => engine.organizeRelease(req.params.projectId, req.user!.id, seq.data)))) return;
     return reply.code(202).send({ ok: true });
+  });
+
+  /** The scope changes waiting in the queue go to planning, all together. */
+  app.post<Params>(`${P}/changes/start`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!(await run(reply, () => engine.startChanges(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
   });
 
   /** A finished project starts building the releases planned on the board. */

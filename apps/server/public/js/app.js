@@ -3462,20 +3462,27 @@ function nowCard(l, board) {
 function stableCard(l) {
   const pid = state.project.id;
   const waiting = (l.counts && l.counts.maintainableIssues) || 0;
+  const changes = (l.counts && l.counts.queuedChanges) || 0;
   const planned = (l.releases || []).filter((r) => r.status === "planned").length;
   const text = planned ? (planned === 1 ? _t("Uma release planejada espera para começar.") : _t("{0} releases planejadas esperam para começar.", planned))
+    : changes ? (changes === 1 ? _t("Uma mudança de escopo espera o planejamento.") : _t("{0} mudanças de escopo esperam o planejamento.", changes))
     : waiting ? (waiting === 1 ? _t("Um pedido espera uma release.") : _t("{0} pedidos esperam uma release.", waiting))
     : _t("Pronto. Nada depende de você.");
-  const start = canManage() && (planned || waiting)
-    ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
+  const start = !canManage() ? null
+    : planned || (waiting && !changes) ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
         await api("POST", planned ? `/api/projects/${pid}/backlog/start` : `/api/projects/${pid}/maintenance`);
         await refreshLifecycle(); invalidateTabData();
       }, _t("A release começou.")), { variant: "primary", ic: "play" })
+    : changes ? btn(_t("Começar o planejamento"), (e) => act(e.currentTarget, async () => {
+        await api("POST", `/api/projects/${pid}/changes/start`);
+        await refreshLifecycle(); invalidateTabData();
+      }, _t("O planejamento começou.")), { variant: "primary", ic: "play" })
     : null;
+  const attention = planned || changes || waiting;
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
-  return h("section", { class: `now-card${planned || waiting ? " now-attention" : ""}` },
+  return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
-    h("p", { class: "now-text" }, icon(planned || waiting ? "list" : "check-circle"), h("span", { text })),
+    h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
     start || add ? h("div", { class: "now-actions" }, start, add) : null);
 }
 /** Opens or closes the live panel beside the board; the choice is remembered. */
@@ -4043,7 +4050,7 @@ function newItemDialog() {
       });
       if (!done) return;
       d.close();
-      toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} reabre o PRD.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
+      toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} espera o planejamento.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
       await refreshLifecycle(); invalidateTabData(); scheduleRender();
     }, frame(_t("Confira o pedido"), [field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), sevField),
       h("div", { class: "stack-sm" }, h("div", { class: "row-between" }, h("span", { class: "label", text: _t("Descrição") }), edit), view, editor)], ok)));
