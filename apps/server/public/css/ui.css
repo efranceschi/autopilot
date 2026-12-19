@@ -1284,13 +1284,6 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 /* Estratégia de modelos: ready-made strategies and how a task flies */
 .strategy-options { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .accent-text { color: var(--accent); font-weight: var(--weight-semibold); }
-.flow { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: stretch; }
-.flow-node { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-width: 112px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-card); border: 1px solid var(--border); background: var(--surface); }
-.flow-node:not(:last-child)::after { content: "→"; position: absolute; right: calc(-1 * var(--space-5) + 6px); top: 50%; transform: translateY(-50%); color: var(--text-subtle); }
-.flow-accent { background: var(--accent-soft); border-color: transparent; }
-.flow-danger { background: var(--danger-soft); border-color: transparent; }
-.flow-success { background: var(--success-soft); border-color: transparent; }
-.flow-attention { background: var(--attention-soft); border-color: transparent; }
 /* First times: Capt. Tom's note; the phases explained once */
 .toast-pilot { border-color: var(--accent-soft); box-shadow: var(--shadow-3); }
 .toast-pilot .eyebrow { display: block; margin-bottom: 2px; }
@@ -1358,3 +1351,24 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 /* The route: each phase's picture beside the person's part in it. */
 .rail-role-row { display: flex; gap: var(--space-2); align-items: center; margin-top: 2px; }
 .rail-ill { width: 40px; height: auto; flex: none; }
+/* "Como uma tarefa voa": the route drawn in SVG, a small plane flying it (still with reduced motion). */
+.flow-wrap { overflow-x: auto; }
+.flow-map { display: block; width: 100%; min-width: 640px; height: auto; font-family: inherit; }
+.flow-box rect:first-child { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+.flow-accent rect:first-child { fill: var(--accent-soft); stroke: transparent; }
+.flow-danger rect:first-child { fill: var(--danger-soft); stroke: transparent; }
+.flow-success rect:first-child { fill: var(--success-soft); stroke: transparent; }
+.flow-attention rect:first-child { fill: var(--attention-soft); stroke: transparent; }
+.flow-ring { fill: none; stroke: var(--accent); stroke-width: 2; }
+.flow-success .flow-ring { stroke: var(--success); }
+.flow-danger .flow-ring { stroke: var(--danger); }
+.flow-title { font-size: 14px; font-weight: var(--weight-semibold); fill: var(--text); }
+.flow-sub { font-size: 12px; fill: var(--text-muted); }
+.flow-note { font-size: 12px; fill: var(--text-muted); font-style: italic; }
+.flow-line { fill: none; stroke: var(--text-subtle); stroke-width: 1.5; }
+.flow-loop { stroke: var(--accent); stroke-dasharray: 5 4; }
+.flow-dashed { stroke-dasharray: 3 4; }
+.flow-arrowhead { fill: var(--text-subtle); }
+.flow-trail { fill: none; stroke: none; }
+.flow-plane path { fill: var(--accent); }
+.flow-plane path { stroke: var(--surface); stroke-width: 1.5; paint-order: stroke; }

@@ -2174,4 +2174,5 @@ window.I18N_EN = {
   "Informe a data da última visita.": "Give the date of the last visit.",
   "1 agente offline": "1 agent offline",
   "{0} agentes offline": "{0} agents offline",
+  "segue para o marco": "moves on to the milestone",
 };

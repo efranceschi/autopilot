@@ -1882,17 +1882,81 @@ const STRATEGIES = [
 ];
 const strategyOf = (v) => STRATEGIES.find((x) => v.escalation.model === x.esc && Object.entries(x.models).every(([k, m]) => v.models[k] === m)) || null;
 /** How a task flies: the models and limits in force, as a picture. */
+/**
+ * How a task flies, drawn as a route: a small plane leaves the task, goes through the build and the review, takes the
+ * correction loop once (failed, fixed, reviewed again) and lands approved. The names and numbers are the live settings.
+ * With reduced motion the route stays still.
+ */
 function strategyFlow(v) {
-  const node = (title, sub, tone) => h("li", { class: `flow-node${tone ? " flow-" + tone : ""}` }, h("strong", { class: "small", text: title }), h("span", { class: "xs muted", text: sub }));
-  const lvl = (k, none) => (k ? MODEL_NAMES[k] || k : none || MODEL_NAMES[""]);
-  return h("ol", { class: "flow", "aria-label": _t("Como uma tarefa voa") },
-    node(_t("Tarefa"), _t("código")),
-    node(lvl(v.models.build), _t("constrói"), "accent"),
-    node(_t("Revisão"), _t("nota mínima {0}", v.cutoffs.standard.gate)),
-    node(_t("Reprovou?"), _t("achados e notas"), "danger"),
-    node(v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), _t("corrige"), "accent"),
-    node(_t("Aprovada"), v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds), "success"),
-    node(_t("Sua decisão"), _t("se não passar"), "attention"));
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}, ...kids) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, val] of Object.entries(attrs)) if (val !== null && val !== undefined) e.setAttribute(k, val);
+    for (const c of kids) if (c) e.append(c);
+    return e;
+  };
+  const lvl = (k) => (k ? MODEL_NAMES[k] || k : MODEL_NAMES[""]);
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const DUR = "9s", FLY = 0.85; // the plane flies for 85% of the loop, then rests on "Aprovada"
+  const W = 150, H = 56;
+  // Node centres; the plane's route below runs through them.
+  const N = {
+    task: { x: 85, y: 60, title: _t("Tarefa"), sub: _t("código") },
+    build: { x: 290, y: 60, title: lvl(v.models.build), sub: _t("constrói"), tone: "accent" },
+    review: { x: 495, y: 60, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.standard.gate) },
+    done: { x: 700, y: 60, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
+    fail: { x: 495, y: 180, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger" },
+    fix: { x: 290, y: 180, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent" },
+    you: { x: 885, y: 180, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention" },
+  };
+  // The route, as straight legs, and where along it (0..1 of the whole loop) the plane is inside each node.
+  const pts = [[85, 60], [290, 60], [495, 60], [520, 60], [520, 180], [290, 180], [290, 120], [470, 120], [470, 60], [700, 60]];
+  const legs = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
+  const total = legs.reduce((a, b) => a + b, 0);
+  const at = (d) => (d / total) * FLY;
+  const upto = (i) => legs.slice(0, i).reduce((a, b) => a + b, 0);
+  const visits = { task: [0], build: [at(upto(1))], review: [at(upto(2)), at(upto(8))], fail: [at(upto(4) + 25)], fix: [at(upto(5))], done: [] };
+  const route = "M" + pts.map((p) => p.join(",")).join(" L");
+
+  const svg = el("svg", { class: "flow-map", viewBox: "0 0 980 236", role: "img", "aria-label": _t("Como uma tarefa voa") });
+  svg.append(el("defs", {}, el("marker", { id: "flowArrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" },
+    el("path", { d: "M0,0 L10,5 L0,10 z", class: "flow-arrowhead" }))));
+  // Connectors between node edges.
+  const line = (d, cls = "") => svg.append(el("path", { d, class: `flow-line ${cls}`.trim(), "marker-end": "url(#flowArrow)" }));
+  line("M160,60 L213,60"); line("M365,60 L418,60"); line("M570,60 L623,60");
+  line("M520,88 L520,150");             // review → failed
+  line("M420,180 L367,180");            // failed → fix
+  line("M290,152 L290,120 L470,120 L470,90", "flow-loop"); // fix → review again
+  line("M570,180 L808,180", "flow-dashed"); // out of rounds → you decide
+  svg.append(el("text", { x: 380, y: 112, class: "flow-note", "text-anchor": "middle" },
+    v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds)));
+  // The plane flies over the route; each node lights up as it passes.
+  if (!still) {
+    const plane = el("g", { class: "flow-plane" },
+      el("path", { d: "M-11,-1.6 L-3,-1.6 L-7,-9 L-3.5,-9 L4,-1.6 L10,-1.6 Q13,0 10,1.6 L4,1.6 L-3.5,9 L-7,9 L-3,1.6 L-11,1.6 L-13,4.5 L-15,4.5 L-13.5,0 L-15,-4.5 L-13,-4.5 Z" }),
+      el("animateMotion", { dur: DUR, repeatCount: "indefinite", rotate: "auto", path: route, keyPoints: "0;1;1", keyTimes: `0;${FLY};1`, calcMode: "linear" }));
+    svg.append(el("path", { d: route, class: "flow-trail" }));
+    var flyer = plane;
+  }
+  for (const [k, n] of Object.entries(N)) {
+    const g = el("g", { class: `flow-box${n.tone ? " flow-" + n.tone : ""}` });
+    g.append(el("rect", { x: n.x - W / 2, y: n.y - H / 2, width: W, height: H, rx: 12 }));
+    // A ring that lights up while the plane is inside (twice for the review).
+    if (!still && visits[k]) {
+      const ring = el("rect", { class: "flow-ring", x: n.x - W / 2 - 3, y: n.y - H / 2 - 3, width: W + 6, height: H + 6, rx: 14, opacity: "0" });
+      const times = [0], vals = ["0"];
+      if (k === "done") { times.push(FLY - 0.02, FLY, 0.99); vals.push("0", "1", "1"); }
+      else for (const t of visits[k]) { const a = Math.max(times.at(-1) + 0.001, t - 0.02), b = Math.max(a + 0.001, t + 0.03), c = b + 0.05; times.push(a, b, c); vals.push("0", "1", "0"); }
+      times.push(1); vals.push("0");
+      ring.append(el("animate", { attributeName: "opacity", dur: DUR, repeatCount: "indefinite", keyTimes: times.map((t) => t.toFixed(3)).join(";"), values: vals.join(";") }));
+      g.append(ring);
+    }
+    g.append(el("text", { x: n.x, y: n.y - 4, class: "flow-title", "text-anchor": "middle" }, n.title));
+    g.append(el("text", { x: n.x, y: n.y + 14, class: "flow-sub", "text-anchor": "middle" }, n.sub));
+    svg.append(g);
+  }
+  if (!still) svg.append(flyer);
+  return h("div", { class: "flow-wrap" }, svg);
 }
 async function renderTuning() {
   setView(h("div", { class: "page-head" }, h("h1", { text: _t("Estratégia de modelos") })), card({}, skeleton(6)));
