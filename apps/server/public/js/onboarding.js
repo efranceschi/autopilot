@@ -19,7 +19,16 @@ async function resetTips() {
   await act(null, async () => { state.me.tips = (await api("POST", "/api/me/tips", { reset: true })).tips; }, _t("As dicas vão aparecer de novo."));
   route();
 }
-function pilotFace(size = "md") { return h("img", { class: `pilot-face pilot-face-${size}`, src: PILOT_FACE, alt: "", width: size === "lg" ? 72 : size === "sm" ? 36 : 56, height: size === "lg" ? 72 : size === "sm" ? 36 : 56 }); }
+/** Capt. Tom's face; a mood (thinking, celebrating, concerned, working) when the moment has one. */
+function pilotFace(size = "md", mood = null) {
+  const px = size === "lg" ? 72 : size === "sm" ? 36 : 56;
+  return h("img", { class: `pilot-face pilot-face-${size}`, src: mood ? ill(`tom-${mood}`) : PILOT_FACE, alt: "", width: px, height: px });
+}
+/** The app's illustrations (public/brand/ill); decorative, so no alt text. */
+const ill = (name) => `/brand/ill/${name}.webp`;
+function illImg(name, cls = "", width = null, height = null) {
+  return h("img", { class: `ill ${cls}`.trim(), src: ill(name), alt: "", width, height, decoding: "async", loading: "lazy" });
+}
 const firstName = () => _tx((state.me && state.me.user.name) || "").split(/\s+/)[0];
 /** "Bom dia", "Boa tarde" or "Boa noite", by the person's own clock. */
 function greeting() {
@@ -33,13 +42,14 @@ function greeting() {
 function maybeWelcome() {
   if (!state.me || tipSeen("welcome")) return;
   const fresh = isAdmin() && !(state.projects || []).length;
-  const d = h("dialog", { class: "dialog welcome-dialog", "aria-labelledby": "welcomeTitle" });
+  const d = h("dialog", { class: "dialog dialog-wide welcome-dialog", "aria-labelledby": "welcomeTitle" });
   const step = (n, title, text) => h("li", { class: "welcome-step" }, h("span", { class: "welcome-num num", text: String(n) }),
     h("div", {}, h("strong", { text: title }), h("div", { class: "small muted", text })));
   const go = btn(fresh ? _t("Preparar o primeiro voo") : _t("Vamos lá"), () => d.close(), { variant: "primary" });
   d.append(
+    h("div", { class: "welcome-art" }, illImg("welcome", "welcome-ill", 623, 540)),
     h("div", { class: "dialog-body welcome-body" },
-      h("div", { class: "welcome-head" }, pilotFace("lg"), h("div", {}, h("span", { class: "eyebrow", text: _t("Cap. Tom") }),
+      h("div", { class: "welcome-head" }, h("div", {}, h("span", { class: "eyebrow", text: _t("Cap. Tom") }),
         h("h2", { id: "welcomeTitle", text: firstName() ? _t("Bem-vindo a bordo, {0}.", firstName()) : _t("Bem-vindo a bordo.") }))),
       h("p", { class: "muted", text: _t("Eu conduzo seus projetos da ideia até a entrega. Você só decide nos pontos que importam.") }),
       h("ol", { class: "welcome-steps" },
@@ -91,9 +101,10 @@ function preflightCard(t) {
   });
   const pct = Math.round((doneCount / items.length) * 100);
   return h("section", { class: "card preflight", "aria-labelledby": "preflightTitle" },
-    h("div", { class: "preflight-head" }, pilotFace(),
+    h("div", { class: "preflight-head" },
       h("div", { class: "stack-sm", style: "gap:0" }, h("span", { class: "eyebrow", text: _t("Checklist de pré-voo") }), h("h2", { id: "preflightTitle", text: admin ? _t("Vamos preparar a decolagem") : _t("Antes de começar") })),
-      h("span", { class: "small muted num preflight-count", text: _t("{0} de {1}", doneCount, items.length) })),
+      h("span", { class: "small muted num preflight-count", text: _t("{0} de {1}", doneCount, items.length) }),
+      illImg("preflight", "preflight-ill", 424, 320)),
     h("div", { class: "progress preflight-progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Pré-voo") }, h("span", { style: `width:${pct}%` })),
     h("ol", { class: "preflight-list" }, ...rows),
     admin ? null : h("p", { class: "small muted", text: _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui.") }));
@@ -182,7 +193,7 @@ function logbookView(lb) {
       h("span", { class: "lb-track" }, h("i", { style: `width:${Math.max(0, Math.min(100, v))}%` })), h("strong", { class: "num small", text: String(v) }))),
       h("div", { class: "lb-score lb-overall" }, h("span", { class: "small", text: _t("Geral") }), h("span", { class: "lb-track" }, h("i", { style: `width:${lb.gate.overall}%` })), h("strong", { class: "num small", text: String(lb.gate.overall) })))) : null;
   return h("div", { class: "logbook stack" },
-    h("div", { class: "lb-head" }, pilotFace(), h("div", { class: "stack-sm", style: "gap:0" },
+    h("div", { class: "lb-head" }, illImg("landing", "lb-ill", 384, 320), h("div", { class: "stack-sm", style: "gap:0" },
       h("span", { class: "eyebrow", text: _t("Pouso do marco {0}", m.label || `M${m.releaseSeq}.${m.seq}`) }),
       h("h2", { text: m.title }),
       h("span", { class: "small muted", text: [m.release, flight ? _t("{0} de voo", flight) : null].filter(Boolean).join(" · ") }))),
@@ -216,7 +227,7 @@ function landingBanner(l) {
   const key = `lb.${state.project.id.slice(0, 8)}.${last.releaseSeq}.${last.milestoneSeq}`;
   if (tipSeen(key)) return null;
   const done = rows.filter((t) => t.releaseSeq === last.releaseSeq && t.milestoneSeq === last.milestoneSeq && t.status === "done").length;
-  const el = h("div", { class: "card landing", role: "status" }, h("span", { class: "landing-mark", "aria-hidden": "true" }, icon("check")),
+  const el = h("div", { class: "card landing", role: "status" }, illImg("landing", "landing-ill", 384, 320),
     h("div", { class: "grow stack-sm", style: "gap:0" },
       h("strong", { text: _t("Pouso: {0} entregue", `${last.label || `M${last.releaseSeq}.${last.milestoneSeq}`} · ${last.milestone}`) }),
       h("span", { class: "small muted", text: [done === 1 ? _t("1 tarefa") : _t("{0} tarefas", done), last.gateScore != null ? _t("nota {0} nos testes", last.gateScore) : null].filter(Boolean).join(" · ") })),
@@ -230,10 +241,10 @@ function landingBanner(l) {
  * A short note from Capt. Tom the first time something important happens, once per person, with a link to the
  * real thing. It stays until closed (or 12 s), above the other toasts.
  */
-function firstTime(key, text, action) {
+function firstTime(key, text, action, mood = "thinking") {
   if (!state.me || tipSeen(key)) return;
   markTip(key);
-  const t = h("div", { class: "toast toast-pilot", role: "status" }, pilotFace("sm"),
+  const t = h("div", { class: "toast toast-pilot", role: "status" }, pilotFace("sm", mood),
     h("div", { class: "toast-body" }, h("span", { class: "eyebrow", text: _t("Primeira vez") }), h("div", { text }),
       action ? h("button", { type: "button", class: "link-btn", onclick: () => { t.remove(); action.onclick ? action.onclick() : (location.hash = action.href); } }, action.label) : null),
     btn("", () => t.remove(), { variant: "ghost", size: "sm", ic: "x", ariaLabel: _t("Fechar aviso") }));
@@ -245,9 +256,9 @@ function firstTimes(l) {
   if (!l || !state.project) return;
   if (l.openCheckpoint) firstTime("first.decision", _t("Preciso de você aqui. O resto do projeto continua andando enquanto você decide."));
   const passed = l.plan.find((t) => t.gateScore != null);
-  if (passed) firstTime("first.gate", _t("O marco {0} passou nos testes com nota {1}.", passed.label || `M${passed.releaseSeq}.${passed.milestoneSeq}`, passed.gateScore), { label: _t("Ver o diário de bordo"), onclick: () => logbookDialog(passed.releaseSeq, passed.milestoneSeq) });
+  if (passed) firstTime("first.gate", _t("O marco {0} passou nos testes com nota {1}.", passed.label || `M${passed.releaseSeq}.${passed.milestoneSeq}`, passed.gateScore), { label: _t("Ver o diário de bordo"), onclick: () => logbookDialog(passed.releaseSeq, passed.milestoneSeq) }, "celebrating");
   const changed = l.plan.find((t) => t.key && t.changed && t.changed.files);
-  if (changed) firstTime("first.changes", _t("A tarefa “{0}” mudou arquivos. Dá para ver cada linha.", changed.title), { label: _t("Ver o que mudou"), onclick: () => taskChanges(changed) });
+  if (changed) firstTime("first.changes", _t("A tarefa “{0}” mudou arquivos. Dá para ver cada linha.", changed.title), { label: _t("Ver o que mudou"), onclick: () => taskChanges(changed) }, "working");
 }
 
 // ── V5: Capt. Tom introduces himself in an empty chat ──
@@ -289,7 +300,7 @@ function sinceCard() {
   if (d.milestones.length) facts.push(d.milestones.length === 1 ? _t("1 marco pousou") : _t("{0} marcos pousaram", d.milestones.length));
   if (d.costUsd) facts.push(_t("{0} em agentes", money(d.costUsd)));
   return h("section", { class: "card since", "aria-label": _t("Desde a sua última visita") },
-    pilotFace("sm"),
+    pilotFace("md", d.milestones.length ? "celebrating" : "working"),
     h("div", { class: "since-main" },
       h("span", { class: "eyebrow", text: _t("Desde a sua última visita") }),
       h("strong", { class: "since-facts", text: facts.join(" · ") }),

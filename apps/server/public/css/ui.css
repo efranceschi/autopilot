@@ -1330,3 +1330,31 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
   .lb-score { grid-template-columns: 96px 1fr 28px; }
   .since { padding: var(--space-3); }
 }
+/* Illustrations (public/brand/ill): the login cockpit, Capt. Tom's moods, empty states, phases, strategies, landing, release */
+.auth-hero { background: linear-gradient(90deg, rgba(20, 25, 38, .96) 0%, rgba(20, 25, 38, .82) 40%, rgba(20, 25, 38, .1) 80%), linear-gradient(0deg, rgba(20, 25, 38, .9) 0%, rgba(20, 25, 38, 0) 30%), url("/brand/ill/login-hero.webp") 78% 50% / cover no-repeat, var(--nav-bg); }
+.ill { display: block; max-width: 100%; height: auto; user-select: none; pointer-events: none; }
+/* Welcome: the art on the left, the words on the right (stacked on phones). */
+.welcome-dialog { width: min(920px, calc(100vw - 2 * var(--space-3))); }
+.welcome-dialog[open] { flex-direction: row; }
+.welcome-art { flex: 0 0 42%; display: grid; place-items: end center; padding: var(--space-5) var(--space-4) 0; background: radial-gradient(circle at 50% 35%, var(--accent-soft), transparent 70%), var(--surface-sunken); }
+.welcome-ill { width: 100%; max-width: 360px; }
+.welcome-dialog .welcome-body { flex: 1; align-self: center; overflow: auto; }
+@media (max-width: 720px) { .welcome-dialog[open] { flex-direction: column; } .welcome-art { flex: none; padding-top: var(--space-4); } .welcome-ill { max-width: 220px; } }
+/* Pre-flight: the runway on the right of its head. */
+.preflight-head { position: relative; }
+.preflight-ill { width: 180px; margin: calc(-1 * var(--space-3)) 0 calc(-1 * var(--space-2)) var(--space-2); flex: none; }
+@media (max-width: 640px) { .preflight-ill { display: none; } }
+/* Logbook and landing banner: the plane touching down. */
+.lb-ill { width: 120px; flex: none; }
+.landing-ill { width: 72px; flex: none; }
+/* Empty states and the calm Painel. */
+.empty-ill { width: auto; max-width: min(240px, 70%); max-height: 160px; margin-bottom: var(--space-2); }
+.dash-calm-ill { width: 120px; flex: none; }
+/* "Agora": the release climbing when nothing waits, the unplugged plane when no agent runs the project. */
+.now-ill { width: auto; max-width: min(200px, 70%); max-height: 140px; align-self: center; }
+/* Strategy cards: each one's aircraft on top. */
+.strategy-options .option { flex-wrap: wrap; }
+.strategy-ill { order: -1; flex-basis: 100%; height: 72px; width: auto; object-fit: contain; object-position: left center; margin-bottom: var(--space-1); }
+/* The route: each phase's picture beside the person's part in it. */
+.rail-role-row { display: flex; gap: var(--space-2); align-items: center; margin-top: 2px; }
+.rail-ill { width: 40px; height: auto; flex: none; }

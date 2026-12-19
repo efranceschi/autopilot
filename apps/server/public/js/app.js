@@ -113,8 +113,10 @@ function autonomySlider(level, { onChange } = {}) {
   return { el, value: () => Number(input.value) };
 }
 
+/** An empty state: an icon, or one of the illustrations when the name starts with "ill:". */
 function empty(ic, title, text, action) {
-  return h("div", { class: "empty" }, icon(ic, "icon-lg"), h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
+  const art = ic.startsWith("ill:") ? h("img", { class: "ill empty-ill", src: `/brand/ill/${ic.slice(4)}.webp`, alt: "", decoding: "async" }) : icon(ic, "icon-lg");
+  return h("div", { class: "empty" }, art, h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
 }
 function skeleton(lines = 3) {
   return h("div", { class: "stack", role: "status", "aria-busy": "true", "aria-label": _t("Carregando") }, h("span", { class: "skeleton sk-title" }),
@@ -1241,7 +1243,7 @@ function drawDashboard() {
     return setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: greeting() }),
       h("span", { class: "muted", text: left === 1 ? _t("Falta um passo para o primeiro voo.") : _t("Faltam {0} passos para o primeiro voo.", left) }))), preflightCard(t));
   }
-  if (!t.projects) return setView(head, card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
+  if (!t.projects) return setView(head, card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
     isAdmin() ? _t("Comece pelo que você quer construir.") : _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui."),
     isAdmin() ? h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), _t("Novo projeto")) : null)));
 
@@ -1268,7 +1270,7 @@ function drawDashboard() {
       pane);
   } else {
     inbox.key = null; inbox.node = null;
-    inboxEl = h("div", { class: "card dash-calm" }, icon("check-circle"), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
+    inboxEl = h("div", { class: "card dash-calm" }, h("img", { class: "ill dash-calm-ill", src: "/brand/ill/empty-clear-sky.webp", alt: "", width: 160, height: 100 }), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
   }
 
   const flight = d.inFlight.length ? card({ class: "card-flush" }, cardHead(_t("Em andamento")),
@@ -1426,7 +1428,7 @@ function renderProjects() {
     h("div", { class: "row" },
       canCreate ? btn(_t("Novo projeto"), () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   if (state.projects.length) draw();
-  const body = state.projects.length ? slot : card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
+  const body = state.projects.length ? slot : card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
     canCreate ? _t("Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção.") : _t("Quando alguém adicionar você a um projeto, ele aparece aqui."),
     canCreate ? btn(_t("Criar projeto"), () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, formCard, tools, body);
@@ -1646,7 +1648,7 @@ async function renderMachines() {
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Agentes") }),
     h("p", { class: "muted small", text: _t("{0} de {1} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Cap. Tom roda no servidor.", online, ms.filter((m) => !m.revoked_at).length) })),
     h("div", { class: "row" }, updateAll, pairBtn));
-  if (!ms.length) return setView(head, pairOut, card({}, empty("server", _t("Nenhum agente pareado"),
+  if (!ms.length) return setView(head, pairOut, card({}, empty("ill:agent-offline", _t("Nenhum agente pareado"),
     isAdmin() ? _t("Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída.") : _t("Peça a um administrador para parear um agente."),
     pairBtn ? btn(_t("Gerar código de pareamento"), () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
@@ -1973,6 +1975,7 @@ function drawTuning(s, draft) {
   const presets = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
     h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(cur === x), onclick: () => pick(x) },
       h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.id}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),
       h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
         h("span", { class: `xs${x.id === "balanced" ? " accent-text" : " muted"}`, text: x.hint })))));
   setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Estratégia de modelos") }),
@@ -3810,7 +3813,9 @@ function pilotBubble(s) {
   const steps = visualTimeline(s, { tail: live ? 6 : 0 });
   if (live) kids.push(h("p", { class: "small muted row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: inQueue(s) ? _t("Na fila…") : _t("O Cap. Tom está trabalhando…") })), steps);
   else kids.push(h("details", { class: "pilot-steps" }, h("summary", { class: "xs muted", text: _t("O que o Cap. Tom fez") }), steps));
-  out.push(h("div", { class: "pilot-msg pilot-it" }, h("img", { class: "pilot-face-sm", src: PILOT_IMG, alt: "", width: "28", height: "28" }), h("div", { class: "pilot-it-body" }, ...kids)));
+  // Capt. Tom's face follows the message: working on it, worried when it failed.
+  const mood = live ? "tom-working" : ["failed", "timed_out"].includes(s.state) ? "tom-concerned" : null;
+  out.push(h("div", { class: "pilot-msg pilot-it" }, h("img", { class: "pilot-face-sm", src: mood ? `/brand/ill/${mood}.webp` : PILOT_IMG, alt: "", width: "28", height: "28" }), h("div", { class: "pilot-it-body" }, ...kids)));
   return out;
 }
 /** Redraws the conversation; keeps the reader at the end when they were there. */
@@ -3935,6 +3940,7 @@ function nowCard(l, board) {
       : actions ? null : _t("Quem gerencia o projeto precisa decidir como seguir.");
     return h("section", { class: "now-card now-danger", role: "alert" },
       h("h2", { class: "now-title" }, icon("alert"), h("span", { text: title })),
+      noAgent ? h("img", { class: "ill now-ill", src: "/brand/ill/agent-offline.webp", alt: "", width: 480, height: 278, decoding: "async" }) : null,
       summary || h("p", { class: "small", text: plain }),
       actions, who ? h("p", { class: "small muted", text: who }) : null,
       h("div", { class: "row" }, noAgent ? null : explainButton("blocked"),
@@ -3994,6 +4000,7 @@ function stableCard(l) {
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
+    attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
     h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
     start || add ? h("div", { class: "now-actions" }, start, add) : null);
 }
@@ -4034,7 +4041,7 @@ function phaseRail(l) {
       h("div", { class: "rail-body" },
         h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : null),
         where && cur ? h("span", { class: "xs muted", text: where }) : null,
-        explain ? h("span", { class: "xs rail-role", text: ROLE[ph] }) : null,
+        explain ? h("span", { class: "rail-role-row" }, h("img", { class: "ill rail-ill", src: `/brand/ill/phase-${ph}.webp`, alt: "", width: 40, height: 36, decoding: "async" }), h("span", { class: "xs rail-role", text: ROLE[ph] })) : null,
         stages.length ? h("ol", { class: "rail-stages" }, ...stages.map(stageRow)) : null));
   });
   const rail = h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
@@ -4835,7 +4842,7 @@ function tabIssues(l) {
   if (!d.data) { out.push(tabDataState(d)); return out; }
   const data = d.data;
   const all = Object.values(data.counts).reduce((n, x) => n + x, 0);
-  if (!all) { out.push(card({}, empty("bug", _t("Nenhuma issue"), l.project.engine === "idle" ? _t("Issues ficam disponíveis depois que o ciclo de vida começa.") : _t("Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui.")))); return out; }
+  if (!all) { out.push(card({}, empty("ill:empty-requests", _t("Nenhuma issue"), l.project.engine === "idle" ? _t("Issues ficam disponíveis depois que o ciclo de vida começa.") : _t("Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui.")))); return out; }
   const set = (patch) => { Object.assign(ui, patch); scheduleRender(); };
   const states = h("div", { class: "segmented", role: "group", "aria-label": _t("Estado das issues") },
     ...[["done", _t("Resolvidas")], ["rejected", _t("Rejeitadas")]].map(([id, label]) =>
@@ -5684,7 +5691,7 @@ function keepStep(s) {
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
   if (s.modelChoice && s.modelChoice.from !== null && s.taskKey && isActive(s)) {
-    firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) });
+    firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) }, "working");
   }
   if (state.steps.size > STEPS_KEPT + 50) pruneSteps();
   return s;
