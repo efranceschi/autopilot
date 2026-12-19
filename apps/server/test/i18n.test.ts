@@ -37,6 +37,11 @@ describe("interface language", () => {
     expect(load("pt-BR")._tx("Aguardando decisão: Requisitos")).toBe("Aguardando decisão: Requisitos");
   });
 
+  it("does not translate a text twice", () => {
+    const { _t, _tx } = load(null);
+    expect(_tx(_t("Dados"))).toBe("Data"); // not "Date", the English of pt-BR "Data"
+  });
+
   it("keeps every value of a text in its translation", () => {
     const ctx: Record<string, unknown> = {};
     ctx.window = ctx;
