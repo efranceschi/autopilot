@@ -1218,6 +1218,10 @@ function renderProjects() {
   setView(head, formCard, tools, body);
   if (formCard && !formCard.hidden) formCard.querySelector("input").focus();
 }
+/**
+ * Two steps: the name and the agent that runs the project, then its folder on that agent
+ * (the agent's folders are suggested as the person types). The project is created with both.
+ */
 function newProjectForm() {
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });
   const key = h("input", { class: "input mono", name: "key", pattern: "[a-z0-9][a-z0-9-]{1,39}", autocomplete: "off" });
@@ -1226,25 +1230,74 @@ function newProjectForm() {
   key.addEventListener("input", () => { key.dataset.touched = "1"; });
   const keyField = field(_t("Nome curto"), key, _t("Letras minúsculas, números e hífen. Vira o nome das branches e pastas."));
   keyField.hidden = true;
-  const submit = btn(_t("Criar projeto"), null, { variant: "primary", type: "submit" });
+  const sel = h("select", { class: "select", name: "agent" });
+  const agentSlot = h("div", { class: "field" }, h("label", { text: _t("Agente") }), skeleton(1));
+  let agents = [];
+  const agentOf = () => agents.find((a) => a.id === sel.value);
+  const loadAgents = async () => {
+    try { agents = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at); }
+    catch (e) { agentSlot.replaceChildren(h("label", { text: _t("Agente") }), h("p", { class: "small", text: humanError(e)[0] })); return; }
+    const first = agents.find((a) => a.online) || agents[0];
+    sel.replaceChildren(...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : _t(" (offline)")}`, selected: a === first })));
+    if (!agents.length) {
+      agentSlot.replaceChildren(h("label", { text: _t("Agente") }), h("p", { class: "small row" }, _t("Nenhum agente pareado ainda."), iconLink("#/machines", "plus", _t("Adicionar agente"))));
+    } else if (agents.length === 1) {
+      // One agent: nothing to choose, it is just shown.
+      agentSlot.replaceChildren(h("label", { text: _t("Agente") }), h("div", { class: "row" }, h("strong", { text: first.hostname }), first.online ? null : h("span", { class: "muted", text: _t("offline") })), sel);
+      sel.hidden = true;
+    } else {
+      sel.id = "newProjectAgent";
+      agentSlot.replaceChildren(h("label", { for: sel.id, text: _t("Agente") }), sel);
+    }
+  };
+
+  let step = 1, picker = null;
+  const back = btn(_t("Voltar"), () => show(1), { variant: "ghost" });
+  const submit = btn(_t("Continuar"), null, { variant: "primary", type: "submit" });
+  const one = h("div", { class: "form-grid" }, field(_t("Nome"), name), agentSlot, keyField);
+  const two = h("div", { class: "form-grid" });
+  const buttons = h("div", { class: "btn-group" });
+  const cancel = btn(_t("Cancelar"), () => { form.hidden = true; show(1); }, { variant: "ghost" });
+  function show(n) {
+    step = n;
+    one.hidden = n !== 1; two.hidden = n !== 2;
+    submit.lastChild.textContent = n === 1 ? _t("Continuar") : _t("Criar projeto");
+    buttons.replaceChildren(...(n === 1 ? [submit, cancel] : [submit, back]));
+    if (n === 1) return;
+    picker = folderPicker(agentOf, key.value || slug(name.value));
+    two.replaceChildren(picker.field);
+    picker.input.focus();
+  }
+  // A taken short name goes back to the first step, with a free suggestion filled in.
+  const keyTaken = () => {
+    show(1); keyField.hidden = false; key.value = `${slug(name.value)}-2`.slice(0, 40); key.focus();
+    throw new Error(_t("Já existe um projeto com esse nome curto. Escolha outro."));
+  };
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
     if (!key.value) key.value = slug(name.value) || "projeto";
-    const body = { key: key.value, name: name.value };
+    if (step === 1) {
+      if (!agentOf()) { toast(_t("Escolha o agente que vai rodar o projeto."), "error"); return; }
+      show(2);
+      return;
+    }
+    const path = picker.value();
+    const body = { key: key.value, name: name.value, machineId: sel.value, path };
     let created = null;
     const ok = await act(submit, async () => {
+      if (!path) { picker.input.focus(); throw new Error(_t("Escolha uma pasta só deste projeto.")); }
+      try { await api("POST", "/api/projects", { ...body, check: true }); }
+      catch (err) { if (err.status === 409) keyTaken(); throw err; }
+      // A folder the agent does not have yet is created only after the person confirms it.
+      if (!(await picker.ensure(path))) return;
       try { created = await api("POST", "/api/projects", body); }
-      catch (err) {
-        // The short name is taken: only now is it asked, with a free suggestion filled in.
-        if (err.status === 409) { keyField.hidden = false; key.value = `${slug(name.value)}-2`.slice(0, 40); key.focus(); throw new Error(_t("Já existe um projeto com esse nome curto. Escolha outro.")); }
-        throw err;
-      }
+      catch (err) { if (err.status === 409) keyTaken(); throw err; }
       state.projects = await api("GET", "/api/projects");
-    }, _t("Projeto criado."));
-    if (ok) { if (created && created.id) location.hash = `#/p/${created.id}/overview`; else renderProjects(); }
-  } }, cardHead(_t("Novo projeto")),
-    h("div", { class: "form-grid" }, field(_t("Nome"), name), keyField),
-    h("div", { class: "btn-group" }, submit, btn(_t("Cancelar"), () => { form.hidden = true; }, { variant: "ghost" })));
+    }, null);
+    if (ok && created) { toast(_t("Projeto criado.")); if (created.id) location.hash = `#/p/${created.id}/overview`; else renderProjects(); }
+  } }, cardHead(_t("Novo projeto")), one, two, buttons);
+  show(1);
+  loadAgents();
   return form;
 }
 
