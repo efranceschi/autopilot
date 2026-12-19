@@ -98,7 +98,9 @@ describe.skipIf(!pgUp || !agentBuilt())("requests to Claude", () => {
 
     // A stopped project goes on when someone asks for work (the same as Retomar).
     const note = "git add: fatal: Unable to create '/x/.git/index.lock': File exists.";
-    await env.db.pool.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [id, note]);
+    await new Promise((r) => setTimeout(r, 800));
+    await env.db.tx(id, (c) => c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [id, note]));
+    expect((await projectView(owner, base)).project.engine).toBe("blocked");
     expect((await dev.post(`${base}/instructions`, { text: "Remova o lock do git" })).status).toBe(201);
     const after = (await projectView(owner, base)).project;
     expect(after.engine).not.toBe("blocked");

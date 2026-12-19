@@ -2166,7 +2166,7 @@ function engineBadge(engine) {
   return badge(key, ENGINE[engine] || engine);
 }
 
-const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), avulso: _t("Passos avulsos") };
+const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), pilot_chat: _t("Conversa com o Pilot"), avulso: _t("Passos avulsos") };
 /** A stage's name for people (never its key). */
 function stageName(l, key) {
   if (!key) return "–";
@@ -3261,50 +3261,102 @@ function startFormFor(pid, ws, ask = false) {
 }
 
 // ── Tab: overview ──
-// ── Pilot: "Diga ao Pilot o que fazer" ──
-// A request of the person's own, built as a task like the others. It is one round button in the
-// bottom right corner of every project page (Pilot's face), opening a small panel to write in.
-const pilotAvailable = (l) => !!(l && canRunSteps() && ["construction", "stable"].includes(l.project.phase));
+// ── Pilot: the conversation box ──
+// A round button in the bottom right corner of every project page (Pilot's face) opens a chat.
+// Each message is a one-off task in the project's folder (not a task of the plan): the answer and
+// what Pilot did, in the same simplified view as a task's execution, show in the box itself.
+const pilotAvailable = (l) => !!(l && canRunSteps() && l.project.engine !== "idle");
 const PILOT_IMG = "/brand/pilot.webp";
+const pilot = { loaded: null, ids: [] };
+const isPilotStep = (s) => s && s.type === "pilot_chat";
 function pilotPanelOpen(open) {
   const fab = $("pilotFab"), panel = $("pilotPanel");
   if (!fab || !panel) return;
   panel.hidden = !open;
   fab.setAttribute("aria-expanded", String(open));
-  if (open) $("pilotText").focus();
+  if (open) { loadPilotChat(); fillPilotLog(true); $("pilotText").focus(); }
+}
+/** This person's latest messages in this project (the conversation is theirs). */
+async function loadPilotChat() {
+  const pid = state.project && state.project.id;
+  if (!pid || pilot.loaded === pid) return;
+  pilot.loaded = pid; pilot.ids = [];
+  try {
+    const r = await api("GET", `/api/projects/${pid}/steps?stage=pilot_chat&limit=20`);
+    if (!state.project || state.project.id !== pid) return;
+    for (const s of r.items) keepStep(s);
+    pilot.ids = r.items.filter((s) => s.createdBy === state.me.user.id).map((s) => s.stepId);
+    fillPilotLog(true);
+  } catch (e) { pilot.loaded = null; fail(e); }
+}
+function pilotBubble(s) {
+  const out = [h("div", { class: "pilot-msg pilot-me" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }))];
+  const live = isActive(s) || s.state === "queued";
+  const kids = [];
+  for (const a of s.asks || []) if (!a.answered) kids.push(renderAsk(s, a));
+  if (s.state === "succeeded" && s.output && s.output.answer_markdown) kids.push(h("div", { class: "md-box" }, mdView(s.output.answer_markdown)));
+  else if (["failed", "cancelled", "timed_out"].includes(s.state)) kids.push(h("p", { class: "pilot-error small" }, icon("alert", "icon-sm"), h("span", { text: s.state === "cancelled" ? _t("Cancelado.") : humanFailure(s.error) })));
+  // What Pilot is doing, as a task's execution shows it: open while it works, one click away after.
+  const steps = visualTimeline(s, { tail: live ? 6 : 0 });
+  if (live) kids.push(h("p", { class: "small muted row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: inQueue(s) ? _t("Na fila…") : _t("O Pilot está trabalhando…") })), steps);
+  else kids.push(h("details", { class: "pilot-steps" }, h("summary", { class: "xs muted", text: _t("O que o Pilot fez") }), steps));
+  out.push(h("div", { class: "pilot-msg pilot-it" }, h("img", { class: "pilot-face-sm", src: PILOT_IMG, alt: "", width: "28", height: "28" }), h("div", { class: "pilot-it-body" }, ...kids)));
+  return out;
+}
+/** Redraws the conversation; keeps the reader at the end when they were there. */
+function fillPilotLog(toEnd = false) {
+  const log = $("pilotLog");
+  if (!log || $("pilotPanel").hidden) return;
+  const end = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  const steps = pilot.ids.map((id) => state.steps.get(id)).filter(Boolean).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  // A page redraw that changed nothing here leaves the conversation as it is (focus, open parts, selection).
+  // The steps' own log lines arrive by themselves (onStepEvent fills the timelines).
+  const sig = `${LANG}|${steps.map((x) => `${x.stepId}:${x.state}:${(x.asks || []).filter((a) => !a.answered).length}:${x.asks && x.asks.map((a) => a.explain === null ? 0 : 1).join("")}`).join(",")}`;
+  if (!toEnd && log.dataset.sig === sig) return;
+  log.dataset.sig = sig;
+  // An open "what Pilot did" stays open across redraws.
+  const open = new Set([...log.querySelectorAll("details[open] [data-visual]")].map((x) => x.dataset.visual));
+  log.replaceChildren(...(steps.length ? steps.flatMap(pilotBubble)
+    : [h("p", { class: "small muted pilot-empty", text: _t("Pergunte algo sobre o projeto ou peça uma ação, como destravar o repositório.") })]));
+  for (const d of log.querySelectorAll("details")) if (open.has((d.querySelector("[data-visual]") || {}).dataset?.visual)) d.open = true;
+  if (end) log.scrollTop = log.scrollHeight;
 }
 function buildPilot() {
-  const text = h("textarea", { class: "input", id: "pilotText", rows: "3", placeholder: _t("Peça uma mudança ou uma nova funcionalidade"), "aria-label": _t("Diga ao Pilot o que fazer") });
-  const send = btn(_t("Enviar"), () => act(send, async () => {
-    if (text.value.trim().length < 3) throw new Error(_t("Diga ao Pilot o que fazer."));
+  const text = h("textarea", { class: "input", id: "pilotText", rows: "2", placeholder: _t("Escreva para o Pilot"), "aria-label": _t("Mensagem para o Pilot") });
+  const send = btn("", () => act(send, async () => {
+    if (text.value.trim().length < 2) throw new Error(_t("Escreva a mensagem para o Pilot."));
     const pid = state.project.id;
-    const r = await api("POST", `/api/projects/${pid}/instructions`, { text: text.value });
+    const r = await api("POST", `/api/projects/${pid}/chat`, { text: text.value, language: LANG });
     text.value = "";
-    pilotPanelOpen(false);
-    toast(r.queued ? _t("Na fila: começa depois da release atual.") : _t("Virou uma tarefa no quadro."));
-    await refreshLifecycle();
-  }), { variant: "primary", ic: "sparkle" });
+    const s = await api("GET", `/api/projects/${pid}/steps/${r.stepId}`);
+    keepStep(s);
+    if (!pilot.ids.includes(s.stepId)) pilot.ids.push(s.stepId);
+    fillPilotLog(true);
+  }), { variant: "primary", ic: "sparkle", title: _t("Enviar"), ariaLabel: _t("Enviar ao Pilot") });
   // Enter sends; Shift+Enter breaks the line.
   text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); } });
   const close = btn("", () => { pilotPanelOpen(false); $("pilotFab").focus(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar") });
   const panel = h("div", { class: "pilot-panel", id: "pilotPanel", role: "dialog", "aria-labelledby": "pilotTitle", hidden: true },
     h("div", { class: "pilot-head" }, h("img", { class: "pilot-face", src: PILOT_IMG, alt: "", width: "40", height: "40" }),
-      h("h2", { id: "pilotTitle", class: "grow", text: _t("Diga ao Pilot") }), close),
-    h("form", { class: "stack-sm", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, h("div", { class: "pilot-actions" }, send)));
-  panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); pilotPanelOpen(false); $("pilotFab").focus(); } });
-  const fab = h("button", { type: "button", class: "pilot-fab", id: "pilotFab", title: _t("Diga ao Pilot"), "aria-label": _t("Diga ao Pilot"), "aria-expanded": "false", "aria-controls": "pilotPanel",
+      h("h2", { id: "pilotTitle", class: "grow", text: "Pilot" }), close),
+    h("div", { class: "pilot-log", id: "pilotLog", role: "log", "aria-live": "polite", "aria-label": _t("Conversa com o Pilot") }),
+    h("form", { class: "pilot-form", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, send));
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.target.closest("dialog")) { e.stopPropagation(); pilotPanelOpen(false); $("pilotFab").focus(); } });
+  const fab = h("button", { type: "button", class: "pilot-fab", id: "pilotFab", title: _t("Falar com o Pilot"), "aria-label": _t("Falar com o Pilot"), "aria-expanded": "false", "aria-controls": "pilotPanel",
     onclick: () => pilotPanelOpen($("pilotPanel").hidden) }, h("img", { src: PILOT_IMG, alt: "", width: "56", height: "56" }));
   document.body.append(h("div", { class: "pilot", id: "pilot" }, panel, fab));
 }
-/** Shows Pilot on project pages where a request can be made; hides it elsewhere (what was typed stays). */
+/** Shows Pilot on project pages where a message can be sent; hides it elsewhere (what was typed stays). */
 function syncPilot() {
   const r = state.route;
   const on = !!(r && r.page === "project" && state.project && state.project.id === r.id && pilotAvailable(state.lifecycle));
   if (on && !$("pilot")) buildPilot();
   const root = $("pilot");
   if (!root) return;
+  if (on && pilot.loaded && pilot.loaded !== state.project.id) { pilot.loaded = null; pilot.ids = []; if (!$("pilotPanel").hidden) loadPilotChat(); }
   root.hidden = !on;
   if (!on) pilotPanelOpen(false);
+  else fillPilotLog();
 }
 /** The overview before the lifecycle starts (afterwards it is overviewLayout). */
 function tabOverview() {
@@ -3738,7 +3790,7 @@ function backlogBoard(l) {
         h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Progresso da release {0}", c.seq) }, h("span", { style: `width:${pct}%` }))),
       c.milestone ? h("div", { class: "ms" }, h("div", { class: "ms-head" }, h("span", { text: `${c.milestone.label} · ${c.milestone.title}`, title: c.milestone.title })),
         ...c.milestone.items.map((x) => planCard(x, p, { drag: false }))) : null,
-      h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, use “Diga ao Pilot”.") }))));
+      h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, abra uma issue.") }))));
   }
   for (const r of p.releases) cols.push(plannedColumn(r, p, manage));
   if (p.releasesTotal > p.releases.length) {
@@ -4177,12 +4229,13 @@ const isActive = (s) => ACTIVE.has(s.state);
 /** Waiting to start: its machine is away, or this server has no free place yet. */
 const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line));
 const STUCK_MS = 5 * 60 * 1000;
-const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas") };
+const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), pilot_chat: _t("Conversa com o Pilot") };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};
   const cut = (t) => (t.length > 72 ? `${t.slice(0, 71)}…` : t);
   if (i.task && i.task.key) return cut(i.task.title || `${base} ${i.task.key}`);
+  if (s.type === "pilot_chat" && i.text) return cut(`Pilot: ${oneLine(i.text)}`);
   if (s.type === "qa_gate" && i.milestone && (i.milestone.title || i.milestone.label)) return _t("Testes de {0}", i.milestone.title || i.milestone.label);
   if (i.release && i.release.seq) return `${base} ${i.release.seq}`;
   if (s.type === "write_artifact" && i.kind) return _t("Escrever {0}", DOCS[i.kind] || i.kind);
@@ -4526,7 +4579,7 @@ function commandLine(cmd, key, cls = "tl-meta", explainRef = null) {
     const text = open ? h("pre", { class: "cmd-full mono", text: full })
       : h("p", { class: `${cls} mono cmd-line`, title: short, text: short, onclick: () => { if (!chev.hidden) toggle(); } });
     wrap.classList.toggle("cmd-open", open);
-    wrap.replaceChildren(h("div", { class: "cmd-row" }, text, chev), open && explainRef ? commandExplain(explainRef, render) : null);
+    wrap.replaceChildren(...[h("div", { class: "cmd-row" }, text, chev), open && explainRef ? commandExplain(explainRef, render) : null].filter(Boolean));
     // A short command that fits needs no chevron; this is known only once it is on the page.
     if (!open && !full.includes("\n")) { chev.hidden = true; requestAnimationFrame(() => { if (text.scrollWidth > text.clientWidth + 1) { chev.hidden = false; text.classList.add("cmd-cut"); } }); }
     else if (!open) text.classList.add("cmd-cut");

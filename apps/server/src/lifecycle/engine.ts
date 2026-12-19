@@ -61,6 +61,7 @@ interface ProjectRow {
   idea: string | null;
   start_mode: "idea" | "existing" | "operate" | null;
   engine: string;
+  engine_note: string | null;
   settings: ProjectSettings;
 }
 
@@ -185,7 +186,7 @@ export class Engine {
   }
 
   /** What Retomar does, inside the caller's transaction (the project locked). */
-  private async unblock(c: Client, projectId: string, userId: string) {
+  private async unblock(c: Client, projectId: string, userId: string | null) {
     await c.query(
       `UPDATE project_stages SET status = 'pending', data = data - 'error', updated_at = now()
         WHERE project_id = $1 AND status = 'failed'`,
@@ -465,6 +466,35 @@ export class Engine {
     this.deps.changed(projectId);
   }
 
+  /**
+   * A message in the Pilot box: a one-off step in the project's folder, outside the plan
+   * (no task, no release). It runs even when the project is stopped, which is often what it is about.
+   */
+  async chat(projectId: string, userId: string, text: string, language?: string) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const history = (
+        await c.query(
+          `SELECT input->>'text' AS text, output->>'answer_markdown' AS answer FROM steps
+            WHERE project_id = $1 AND stage = 'pilot_chat' AND created_by = $2 AND state = 'succeeded' AND output ? 'answer_markdown'
+            ORDER BY created_at DESC LIMIT 4`,
+          [projectId, userId],
+        )
+      ).rows.reverse().map((m) => ({ text: String(m.text).slice(0, 4000), answer: String(m.answer).slice(0, 4000) }));
+      const input = { language: language ?? p.language, autoAnswer: true, text, history, blocked: p.engine === "blocked" ? (p.engine_note ?? "").slice(0, 4000) || null : null };
+      const step = await this.createStep(c, projectId, "pilot_chat", "pilot_chat", input, {}, userId);
+      // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+      if (!step) throw new EngineError("Não foi possível chamar o Pilot agora: verifique o agente e o orçamento do projeto.");
+      // A conversation does not wait behind the project's tasks.
+      await c.query("UPDATE steps SET priority = 1000 WHERE id = $1", [step]);
+      await audit(c, projectId, "pilot.chat", { userId, target: step });
+      return step;
+    });
+    await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+    return { stepId: id };
+  }
+
   async diagramsRunning(c: Client, projectId: string) {
     return !!(await c.query("SELECT 1 FROM steps WHERE project_id = $1 AND stage = 'draw_diagrams' AND state IN ('queued','dispatched','waiting') LIMIT 1", [projectId])).rowCount;
   }
@@ -550,7 +580,7 @@ export class Engine {
     let drawn = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
-        await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error FROM steps WHERE id = $1", [stepId])
+        await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error, created_by FROM steps WHERE id = $1", [stepId])
       ).rows[0];
       if (!s?.stage) return null;
       // Diagrams asked for by a person: stored when they come; the project does not move.
@@ -561,6 +591,12 @@ export class Engine {
         return null;
       }
       const p = await lockProject(c, s.project_id);
+      // A message to Pilot: the project does not move, but a stopped one tries again once Pilot did its part.
+      if (s.stage === "pilot_chat") {
+        if (s.state !== "succeeded" || p.engine !== "blocked") return null;
+        await this.unblock(c, s.project_id, s.created_by ?? null);
+        return s.project_id as string;
+      }
       if ((CONSTRUCTION_STAGES as readonly string[]).includes(s.stage)) {
         try {
           if (!(await this.construction.absorb(c, p, s as StepRow))) return null;
@@ -922,7 +958,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 async function lockProject(c: Client, projectId: string): Promise<ProjectRow> {
   const p = (
     await c.query(
-      "SELECT id, key, phase, quality_preset, presence, autonomy, language, idea, start_mode, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT id, key, phase, quality_preset, presence, autonomy, language, idea, start_mode, engine, engine_note, settings FROM projects WHERE id = $1 FOR UPDATE",
       [projectId],
     )
   ).rows[0];
