@@ -12,7 +12,16 @@
     "build:agent": "tsx apps/server/src/build-agent.ts"
   },
   "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/merge": "^6.13.0",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
     "@types/node": "^26.6.12",
+    "esbuild": "0.28.2",
     "jose": "^6.3.1",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",

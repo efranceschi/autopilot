@@ -1,6 +1,15 @@
-MIT LICENSE
+CodeMirror 6 and its language packages, MIT License.
+@codemirror/state 6.7.6
+@codemirror/view 6.44.3
+@codemirror/language 6.13.1
+@codemirror/commands 6.11.2
+@codemirror/search 6.7.3
+@codemirror/merge 6.13.0
+@codemirror/language-data 6.5.2
 
-Copyright (c) 2012 Lea Verou
+MIT License
+
+Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

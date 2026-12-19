@@ -209,9 +209,16 @@ describe.skipIf(!pgUp || !agentBuilt())("what changed, on every screen", () => {
       await page.locator(".ft-dir").first().click();
       await page.waitForTimeout(600);
       await page.locator(".ft-row", { hasText: "inventario.py" }).first().click();
-      await page.waitForSelector(".cv-chg", { timeout: 20_000 });
+      await page.waitForSelector(".cm-editor .cm-chg", { timeout: 20_000 });
       await page.waitForTimeout(500);
       await shot("04-arquivos-arquivo");
+      // The editor's own search (Ctrl+F), in the interface language.
+      await page.locator(".cm-content").first().click();
+      await page.keyboard.press("Control+f");
+      await page.keyboard.type("dados");
+      await page.waitForSelector(".cm-search", { timeout: 5_000 });
+      await page.waitForTimeout(300);
+      await shot("04b-arquivos-busca");
       await page.locator(".files-only").click();
       await page.locator(".ft-row", { hasText: "inventario.py" }).first().click();
       await page.waitForSelector(".file-diff .diff-file", { timeout: 20_000 });

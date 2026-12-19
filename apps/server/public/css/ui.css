@@ -910,16 +910,24 @@ a.ft-row { text-decoration: none; }
   .files { grid-template-columns: 1fr; }
   .files-tree { position: static; max-height: 40vh; min-height: 0; }
 }
-/* Syntax colors (Prism tokens), from the theme's own colors */
-.cv-code .token.comment, .cv-code .token.prolog, .cv-code .token.doctype, .cv-code .token.cdata { color: var(--text-muted); font-style: italic; }
-.cv-code .token.keyword, .cv-code .token.atrule, .cv-code .token.rule, .cv-code .token.important, .cv-code .token.selector { color: var(--accent); }
-.cv-code .token.string, .cv-code .token.char, .cv-code .token.attr-value, .cv-code .token.regex, .cv-code .token.inserted, .cv-code .token.template-string { color: var(--success); }
-.cv-code .token.number, .cv-code .token.boolean, .cv-code .token.constant, .cv-code .token.symbol, .cv-code .token.entity, .cv-code .token.unit { color: var(--warning); }
-.cv-code .token.function, .cv-code .token.class-name, .cv-code .token.builtin, .cv-code .token.title { color: var(--info); }
-.cv-code .token.tag, .cv-code .token.property, .cv-code .token.attr-name, .cv-code .token.key, .cv-code .token.variable, .cv-code .token.namespace { color: var(--secondary); }
-.cv-code .token.deleted { color: var(--danger); }
-.cv-code .token.punctuation, .cv-code .token.operator { color: var(--text-muted); }
-.cv-code .token.bold { font-weight: var(--weight-bold); } .cv-code .token.italic { font-style: italic; }
+/* Code editor (CodeMirror 6, public/js/editor.js): syntax colors from the theme's own colors */
+.cv-host { min-width: 0; }
+.cv-host .cm-editor { max-height: calc(100vh - 260px); }
+.dialog .cv-host .cm-editor { max-height: calc(100vh - 220px); }
+.cm-editor .cm-scroller { overflow: auto; }
+.cm-chg-gutter .cm-gutterElement { width: 3px; padding: 0 !important; }
+.cm-chg-add { box-shadow: inset 3px 0 0 var(--success); } .cm-chg-mod { box-shadow: inset 3px 0 0 var(--warning); }
+.cm-chg-del { box-shadow: inset 0 2px 0 var(--danger); }
+.cm-mark-line { background: var(--warning-soft) !important; box-shadow: inset 3px 0 0 var(--warning); }
+.tok-comment { color: var(--text-muted); font-style: italic; }
+.tok-keyword { color: var(--accent); }
+.tok-string, .tok-link { color: var(--success); }
+.tok-number { color: var(--warning); }
+.tok-function { color: var(--info); }
+.tok-property { color: var(--secondary); }
+.tok-invalid { color: var(--danger); }
+.tok-punctuation { color: var(--text-muted); }
+.tok-strong, .tok-function.tok-strong { font-weight: var(--weight-bold); } .tok-emphasis { font-style: italic; } .tok-strikethrough { text-decoration: line-through; }
 /* An id in a text (BL-02, T-012) that opens where it comes from */
 .ref-link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .ref-link:hover, .ref-link:focus-visible { text-decoration-style: solid; }
@@ -1178,3 +1186,15 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .intake-wait { display: flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 160px; color: var(--text-muted); }
 .intake-quote { margin: 0; padding: var(--space-2) var(--space-3); border-left: 3px solid var(--accent); background: var(--surface-sunken); border-radius: 0 var(--radius-control) var(--radius-control) 0; white-space: pre-wrap; }
 .intake-draft { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); }
+/* The editor's search and go-to-line panels, in the app's own controls */
+.cm-panels .cm-search, .cm-panels .cm-gotoLine { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-2) var(--space-6) var(--space-2) var(--space-3) !important; font-family: var(--font-sans); font-size: var(--text-xs); }
+.cm-panels .cm-search br { flex-basis: 100%; content: ""; }
+.cm-panels .cm-textfield { height: 28px; min-width: 180px; margin: 0 !important; padding: 0 var(--space-2); font: var(--text-xs)/1 var(--font-mono); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-control); }
+.cm-panels .cm-textfield:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+.cm-panels .cm-button { height: 28px; margin: 0 !important; padding: 0 var(--space-2); font: var(--weight-medium) var(--text-xs) var(--font-sans); color: var(--text); background: var(--surface); background-image: none !important; border: 1px solid var(--border); border-radius: var(--radius-control); cursor: pointer; }
+.cm-panels .cm-button:hover { background: var(--bg-hover); }
+.cm-panels .cm-button:active { background: var(--bg-active); }
+.cm-panels label { display: inline-flex; align-items: center; gap: 4px; margin: 0 !important; color: var(--text-muted); white-space: nowrap; }
+.cm-panels input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
+.cm-panels button[name="close"] { top: 8px !important; right: var(--space-2) !important; width: 24px; height: 24px; font-size: 18px; line-height: 1; color: var(--text-muted); background: none; border: 0; border-radius: var(--radius-control); cursor: pointer; }
+.cm-panels button[name="close"]:hover { background: var(--bg-hover); color: var(--text); }
