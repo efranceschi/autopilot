@@ -183,6 +183,10 @@ export async function buildServer(opts: ServerOptions) {
     if (!ui.size) return;
     const rows = (await db.pool.query<{ project_id: string }>("SELECT project_id FROM machine_projects WHERE machine_id = $1", [machineId])).rows;
     for (const r of rows) await broadcast(r.project_id, { type: "agent", projectId: r.project_id, machineId, online });
+    // "No agent online" in the administrators' bells may have started or ended, also for an agent with no project yet.
+    forgetNotifications();
+    const text = JSON.stringify({ type: "notifications" });
+    for (const t of ui) if (t.user.isAdmin) t.ws.send(text);
   };
   const credentials = new ModelProviders(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
     baseUrl: opts.anthropicBaseUrl,
