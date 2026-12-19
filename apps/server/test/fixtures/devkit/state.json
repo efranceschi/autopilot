@@ -1,0 +1,498 @@
+{
+  "version": 2,
+  "project": "Loja",
+  "language": "pt-BR",
+  "phase": "construction",
+  "step": "M2",
+  "autonomy": {
+    "level": "high",
+    "decide_alone": [
+      "library_choice",
+      "file_structure",
+      "naming",
+      "test_strategy",
+      "ui_details",
+      "minor_scope_tradeoffs",
+      "dev_tooling",
+      "data_model_details"
+    ],
+    "always_ask": [
+      "paid_services",
+      "delete_data",
+      "public_exposure",
+      "scope_change_major",
+      "security_model_change",
+      "credentials",
+      "model_escalation"
+    ],
+    "max_fix_rounds_per_gate": 3,
+    "max_review_rounds": 3,
+    "model_policy": {
+      "mode": "ask",
+      "tiers": {},
+      "risk_tiers": "apply",
+      "risk_weights": {},
+      "router": {
+        "mode": "apply",
+        "balance": "balanced",
+        "budget_usd_per_milestone": null,
+        "auto_tune": "apply",
+        "max_offset": 1
+      }
+    },
+    "pause_policy": {},
+    "presence": {
+      "step": "supervised",
+      "overrides": {}
+    },
+    "on_park": "stop_when_idle",
+    "notify_on_park": false,
+    "local_deploy": {
+      "mode": "off",
+      "port": null,
+      "notify": false
+    },
+    "issue_buffer_pct": 20,
+    "cooldown": {
+      "enabled": false,
+      "max_tasks": 5
+    },
+    "queue": {
+      "limit": 15,
+      "limit_pct_remaining": 50,
+      "aging_milestones": 3,
+      "buffer_floor": 1
+    },
+    "milestone_size": {
+      "min": 5,
+      "max": 12
+    },
+    "pipeline": {
+      "releases_ahead": 1,
+      "milestone_overlap": true
+    },
+    "git": {
+      "base_branch": null
+    },
+    "release_flags": {
+      "enabled": false,
+      "provider": null
+    },
+    "ci": {
+      "provider": "auto",
+      "required": true,
+      "timeout_min": 30
+    },
+    "tips": "on",
+    "ui": {
+      "offered": false,
+      "spinner_tips": false,
+      "statusline": false,
+      "title": true,
+      "notify": false
+    },
+    "task_checks": "ui",
+    "incremental": {
+      "enabled": true,
+      "spot_check_pct": 10,
+      "full_on_last_gate": false,
+      "release_on_last_gate": true,
+      "deps_reuse_days": 7
+    },
+    "verify": {
+      "full_suite": "per_batch",
+      "batch_size": 4
+    },
+    "production": {
+      "when": "none",
+      "method": null,
+      "host": null,
+      "targets": [],
+      "smoke": [],
+      "prerequisites": []
+    },
+    "task_time_budget_min": 30,
+    "commit_per_task": true,
+    "may_install_deps": true,
+    "may_run_servers": true,
+    "may_push": false,
+    "quality": {
+      "min_overall": 85,
+      "min_dimension": 70,
+      "dimension_min": {
+        "security": 90,
+        "tests": 80,
+        "spec": 85,
+        "a11y": 80
+      },
+      "review_min_overall": 80,
+      "low_cap": 10,
+      "weights": {
+        "code": 15,
+        "security": 15,
+        "tests": 15,
+        "spec": 15,
+        "ux": 8,
+        "a11y": 8,
+        "visual": 6,
+        "copy": 3,
+        "performance": 6,
+        "data": 4,
+        "operations": 3,
+        "dependencies": 2,
+        "docs": 5,
+        "design": 10,
+        "requirements": 10
+      },
+      "hard_floor": {
+        "enabled": true
+      },
+      "deferred_cap": {
+        "total": 20,
+        "medium": 10
+      },
+      "watchdog": {
+        "auditor_budget_min": 30,
+        "stall_min": 20,
+        "job_timeout_min": 90,
+        "job_stall_min": 30
+      }
+    }
+  },
+  "stack": {},
+  "reviews": {
+    "prd": {
+      "rounds": 0,
+      "verdict": "pass",
+      "score": 95,
+      "hashes": {
+        "prd": "ad14dff48811e567"
+      },
+      "reviewed_sha": "c9cb99bb1b665f1bce76c0630a95e4f41fb3eeba",
+      "files_sha256": {
+        ".dev/prd.md": "883dff3bacd932c4288acdeabd37d29bc5f558f44ff0f1f02f842d4090c4e57d"
+      },
+      "at": "2026-12-19T00:23:14+00:00"
+    },
+    "design": {
+      "rounds": 0,
+      "verdict": "pass",
+      "score": 95,
+      "hashes": {
+        "ux": "54a2ce2d9e611f63",
+        "ui": "b7b808a6f6b18e78"
+      },
+      "reviewed_sha": "c9cb99bb1b665f1bce76c0630a95e4f41fb3eeba",
+      "files_sha256": {
+        ".dev/design/ux-flows.md": "f9548baa00bebcdc699afcc4c3898f098784d7f4f69438c2b6ca94c773d9ca38",
+        ".dev/design/ui-spec.md": "7ee91c7f6ee8e0376e1a16268f29005968f50d10615aa31b26ac4fc1d441464c"
+      },
+      "at": "2026-12-19T00:23:15+00:00"
+    },
+    "plan": {
+      "rounds": 0,
+      "verdict": "pass",
+      "score": 95,
+      "hashes": {
+        "plan": "31908e0a9c87eedf"
+      },
+      "reviewed_sha": "c9cb99bb1b665f1bce76c0630a95e4f41fb3eeba",
+      "files_sha256": {
+        ".dev/plan.md": "dac51350eea5973586694ced6b6aace71340f3bb8be1ab95c3982d4b907470a2"
+      },
+      "at": "2026-12-19T00:23:15+00:00"
+    }
+  },
+  "milestones": {
+    "M1": {
+      "title": "Login",
+      "gate": "passed",
+      "qa_runs": 0,
+      "exit_check": {
+        "cmd": [
+          "npm test"
+        ],
+        "acs": [
+          "AC-1"
+        ]
+      },
+      "release": "R1",
+      "passed_at": "2026-12-19T00:23:17+00:00",
+      "score": 95,
+      "forced": true
+    },
+    "M2": {
+      "title": "Carrinho",
+      "gate": "pending",
+      "qa_runs": 0,
+      "exit_check": {
+        "acs": [
+          "AC-2"
+        ]
+      },
+      "release": "R1"
+    },
+    "M3": {
+      "title": "Checkout",
+      "gate": "pending",
+      "qa_runs": 0,
+      "exit_check": {
+        "acs": [
+          "AC-2"
+        ]
+      },
+      "release": "R2"
+    }
+  },
+  "tasks": {
+    "T-001": {
+      "title": "Formulário de login",
+      "milestone": "M1",
+      "type": "feature",
+      "status": "done",
+      "deps": [],
+      "acceptance": [
+        "AC-1: e-mail inválido mostra erro"
+      ],
+      "test_notes": "unit",
+      "files": [
+        "src/login.ts"
+      ],
+      "commit": "16af93380e754b08494658ecfd74c2afd75eb687",
+      "blocked_reason": null,
+      "source": null,
+      "started_at": "2026-12-19T00:23:16+00:00",
+      "done_at": "2026-12-19T00:23:16+00:00",
+      "seq": 1,
+      "tier": {
+        "rule": "balanced+",
+        "score": 4,
+        "source": "rule",
+        "rule_arm": "sonnet/high",
+        "arm": "sonnet/high",
+        "routed": false,
+        "context": "task:balanced+:backend:feature",
+        "signals": [
+          "auth",
+          "base"
+        ],
+        "at": "2026-12-19T00:23:16+00:00",
+        "reason_code": "rule"
+      }
+    },
+    "T-002": {
+      "title": "Sessão",
+      "milestone": "M1",
+      "type": "feature",
+      "status": "done",
+      "deps": [
+        "T-001"
+      ],
+      "acceptance": [
+        "AC-1: sessão dura 1h"
+      ],
+      "test_notes": "",
+      "files": [
+        "src/session.ts"
+      ],
+      "commit": "2c566068cc89d73b5e7e96e4da0d1c893ba5f8a2",
+      "blocked_reason": null,
+      "source": null,
+      "started_at": "2026-12-19T00:23:17+00:00",
+      "done_at": "2026-12-19T00:23:17+00:00",
+      "seq": 2,
+      "tier": {
+        "rule": "balanced+",
+        "score": 4,
+        "source": "rule",
+        "rule_arm": "sonnet/high",
+        "arm": "sonnet/high",
+        "routed": false,
+        "context": "task:balanced+:backend:feature",
+        "signals": [
+          "auth",
+          "base"
+        ],
+        "at": "2026-12-19T00:23:17+00:00",
+        "reason_code": "rule"
+      }
+    },
+    "T-003": {
+      "title": "Carrinho",
+      "milestone": "M2",
+      "type": "feature",
+      "status": "in_progress",
+      "deps": [
+        "T-002"
+      ],
+      "acceptance": [
+        "AC-2: soma itens"
+      ],
+      "test_notes": "",
+      "files": [
+        "src/cart.ts"
+      ],
+      "commit": null,
+      "blocked_reason": null,
+      "source": null,
+      "started_at": "2026-12-19T00:23:18+00:00",
+      "done_at": null,
+      "seq": 3,
+      "tier": {
+        "rule": "balanced",
+        "score": 1,
+        "source": "rule",
+        "rule_arm": "sonnet/medium",
+        "arm": "sonnet/medium",
+        "routed": false,
+        "context": "task:balanced:backend:feature",
+        "signals": [
+          "base"
+        ],
+        "at": "2026-12-19T00:23:18+00:00",
+        "reason_code": "rule"
+      }
+    },
+    "T-004": {
+      "title": "Checkout",
+      "milestone": "M3",
+      "type": "feature",
+      "status": "todo",
+      "deps": [],
+      "acceptance": [
+        "AC-2: paga"
+      ],
+      "test_notes": "",
+      "files": [
+        "src/pay.ts"
+      ],
+      "commit": null,
+      "blocked_reason": null,
+      "source": null,
+      "started_at": null,
+      "done_at": null,
+      "seq": 4
+    },
+    "T-005": {
+      "title": "Recibo",
+      "milestone": "M3",
+      "type": "feature",
+      "status": "todo",
+      "deps": [
+        "T-004"
+      ],
+      "acceptance": [
+        "AC-2: recibo"
+      ],
+      "test_notes": "",
+      "files": [
+        "src/receipt.ts"
+      ],
+      "commit": null,
+      "blocked_reason": null,
+      "source": null,
+      "started_at": null,
+      "done_at": null,
+      "seq": 5
+    }
+  },
+  "next_task_id": 6,
+  "next_question_id": 1,
+  "created_at": "2026-12-19T00:23:09+00:00",
+  "updated_at": "2026-12-19T00:23:18+00:00",
+  "kit_version": "3.42.0",
+  "issues": {
+    "I-001": {
+      "title": "Botão some no Safari",
+      "type": "bug",
+      "class": "standard",
+      "severity": "high",
+      "effort": null,
+      "status": "open",
+      "affects": [],
+      "acceptance": [],
+      "origin": "user",
+      "tasks": [],
+      "scheduled_in": null,
+      "duplicate_of": null,
+      "created_at": "2026-12-19T00:23:18+00:00",
+      "closed_at": null,
+      "note": null,
+      "files": [],
+      "closed_milestones_at_creation": 1
+    },
+    "I-002": {
+      "title": "Ícone melhor",
+      "type": "improvement",
+      "class": "intangible",
+      "severity": null,
+      "effort": null,
+      "status": "open",
+      "affects": [],
+      "acceptance": [],
+      "origin": "user",
+      "tasks": [],
+      "scheduled_in": null,
+      "duplicate_of": null,
+      "created_at": "2026-12-19T00:23:18+00:00",
+      "closed_at": null,
+      "note": null,
+      "files": [],
+      "closed_milestones_at_creation": 1
+    }
+  },
+  "reopened": false,
+  "exit_checks": true,
+  "release_plan": [
+    {
+      "id": "R1",
+      "title": "Entrar e comprar",
+      "milestones": [
+        "M1",
+        "M2"
+      ]
+    },
+    {
+      "id": "R2",
+      "title": "Pagamentos",
+      "milestones": [
+        "M3"
+      ]
+    }
+  ],
+  "checkpoints": {
+    "prd": {
+      "status": "confirmed",
+      "version": "ad14dff48811e567",
+      "created_at": "2026-12-19T00:23:14+00:00",
+      "round": 1,
+      "history": [
+        {
+          "at": "2026-12-19T00:23:15+00:00",
+          "decision": "confirm",
+          "by": "user",
+          "version": "ad14dff48811e567"
+        }
+      ],
+      "confirmed_at": "2026-12-19T00:23:15+00:00",
+      "by": "user"
+    },
+    "plan": {
+      "status": "confirmed",
+      "version": "31908e0a9c87eedf",
+      "created_at": "2026-12-19T00:23:15+00:00",
+      "round": 1,
+      "history": [
+        {
+          "at": "2026-12-19T00:23:16+00:00",
+          "decision": "confirm",
+          "by": "user",
+          "version": "31908e0a9c87eedf"
+        }
+      ],
+      "confirmed_at": "2026-12-19T00:23:16+00:00",
+      "by": "user"
+    }
+  },
+  "next_issue_id": 3
+}

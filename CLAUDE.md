@@ -15,8 +15,17 @@ Pedido do dono do produto: a interface mostra só o que a pessoa precisa para de
 
 ## Idiomas da interface
 
-A interface é em inglês por padrão, com português (Brasil) à escolha no menu da conta (`autopilot.lang`).
+A interface é em inglês por padrão, com português (Brasil) à escolha em Administração › Idioma (`autopilot.lang`).
 
 - O texto-fonte continua em pt-BR. Todo texto novo da interface passa por `_t("texto", ...valores)` (com `{0}`, `{1}` para os valores) e ganha a tradução em `public/js/i18n-en.js`.
 - Textos que vêm do servidor (erros, passos, notificações) são traduzidos na tela por `_tx`, que `h()` já aplica em `text`, `title`, `placeholder` e `aria-label`. Mensagem nova do servidor que aparece na tela também ganha a entrada em inglês no mesmo arquivo; com valores, escreva a chave com `{0}`.
 - Não monte plural colando letras (`"falha" + "s"`): use um texto para cada caso.
+
+## Editor de código
+
+O código na interface aparece no CodeMirror 6 (`public/js/editor.js`), que carrega sob demanda na primeira vez que um arquivo abre.
+
+- A biblioteca fica pronta em `public/vendor/codemirror/`; o app continua sem build. Para atualizar a versão, mude os pacotes `@codemirror/*` no `package.json` da raiz, rode `node scripts/codemirror/vendor.mjs` e faça commit do resultado.
+- Cores e tamanhos vêm de `tokens.css` (classes `.tok-*` e `.cm-*` em `ui.css`), nunca de um tema fixo.
+- As frases do editor (busca, ir para a linha) passam por `_t` em `editor.js` e têm a tradução em `i18n-en.js`.
+- Salvar pela interface só vale para a pasta do projeto, por quem gerencia o projeto, e sempre por cima da versão mostrada (`PUT files/content` com o `sha256` lido); se o arquivo mudou, a gravação é recusada.

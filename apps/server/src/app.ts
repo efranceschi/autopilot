@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { askHaiku, explainPrompt, type Haiku } from "./runner/explain.js";
+import { Intake } from "./intake.js";
 import { Summaries } from "./summaries.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyCookie from "@fastify/cookie";
@@ -184,6 +185,10 @@ export async function buildServer(opts: ServerOptions) {
     if (!ui.size) return;
     const rows = (await db.pool.query<{ project_id: string }>("SELECT project_id FROM machine_projects WHERE machine_id = $1", [machineId])).rows;
     for (const r of rows) await broadcast(r.project_id, { type: "agent", projectId: r.project_id, machineId, online });
+    // "No agent online" in the administrators' bells may have started or ended, also for an agent with no project yet.
+    forgetNotifications();
+    const text = JSON.stringify({ type: "notifications" });
+    for (const t of ui) if (t.user.isAdmin) t.ws.send(text);
   };
   const credentials = new ModelProviders(db, new SecretBox(opts.secretKey ?? randomBytes(32)), {
     baseUrl: opts.anthropicBaseUrl,
@@ -281,7 +286,7 @@ export async function buildServer(opts: ServerOptions) {
       if (again) return again;
       const u = (
         await c.query<SessionUser>(
-          `INSERT INTO users(email, name, is_admin) VALUES ('local@localhost', 'Você', true)
+          `INSERT INTO users(email, name, is_admin) VALUES ('local@localhost', 'Admin', true)
            ON CONFLICT (email) DO UPDATE SET is_admin = true, disabled_at = NULL
            RETURNING id, email, name, is_admin AS "isAdmin", guest`,
         )
@@ -355,8 +360,9 @@ export async function buildServer(opts: ServerOptions) {
   agentUpdates.start();
 
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
+  const intake = haiku ? new Intake(db, credentials, haiku) : null;
   const tlsIdentity = new TlsIdentitySource(() => opts.publicUrl, signingKey, opts.tlsProbe);
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates, serverSettings, tlsIdentity };
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -456,6 +462,7 @@ export type AppContext = {
   tlsIdentity: TlsIdentitySource;
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
+  intake: Intake | null;
 };
 
 /** The users' roles in the project, and who of them owns it (created it). */

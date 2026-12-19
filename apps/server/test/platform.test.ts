@@ -43,9 +43,10 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const c = srv.client();
       const { userId } = await c.signup("ana@example.com");
       const me = await c.get("/api/me");
-      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, auth: "oidc", cutoffs: expect.any(Object) });
-      // Besides the account, only the cut-offs in force (they name the quality levels on the new-project form).
-      expect(Object.keys(me.body)).toEqual(["user", "auth", "cutoffs"]);
+      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, auth: "oidc", cutoffs: expect.any(Object), tips: {}, provider: false });
+      // Besides the account: the cut-offs in force (they name the quality levels on the new-project form),
+      // the tips already seen and whether a model provider is saved (the pre-flight checklist).
+      expect(Object.keys(me.body)).toEqual(["user", "auth", "cutoffs", "tips", "provider"]);
       await c.post("/api/auth/logout");
       expect((await c.get("/api/me")).status).toBe(401);
       // Later accounts are not administrators and start with no projects.
@@ -277,6 +278,8 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const agentPath = `/api/projects/${projectId}/agent`;
       expect((await users.dev!.c.put(agentPath, { machineId: cfg.agentId, path: "clientes/loja" })).status).toBe(403);
       expect((await owner.put(agentPath, { machineId: cfg.agentId, path: "../fora" })).status).toBe(400);
+      // A folder of its own: never the whole shared folder.
+      for (const path of [null, "", ".", "/"]) expect((await owner.put(agentPath, { machineId: cfg.agentId, path })).status).toBe(400);
       expect((await owner.put(agentPath, { machineId: cfg.agentId, path: " clientes/loja " })).status).toBe(200);
       expect((await users.viewer!.c.get(agentPath)).body.agent).toMatchObject({ id: cfg.agentId, path: "clientes/loja" });
       const listed = (await owner.get(`/api/machines`)).body.find((m: { id: string }) => m.id === cfg.agentId);
@@ -292,6 +295,32 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       tunnel.start();
       await until(() => srv.relay.isOnline(cfg.agentId));
       expect(await agentOf()).toMatchObject({ id: cfg.agentId, online: true });
+
+      // Another project on the same agent never takes this one's folder, nor a folder inside or around it.
+      const other = (await owner.post("/api/projects", { key: "vizinho", name: "Vizinho" })).body;
+      const otherPath = `/api/projects/${other.id}/agent`;
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: root })).body.error).toMatch(/pasta liberada/);
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: join(root, "clientes", "loja") })).body.error).toBe("a pasta já é do projeto Todo");
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/loja/api" })).body.error).toBe("a pasta está dentro da pasta do projeto Todo");
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes", check: true })).body.error).toBe("a pasta contém a pasta do projeto Todo");
+      expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/vizinho" })).status).toBe(200);
+      // A new project comes with its agent and folder: checked first, then created with both.
+      const fresh = { key: "praca", name: "Praça", machineId: cfg.agentId };
+      expect((await owner.post("/api/projects", { ...fresh, path: "clientes/loja/x", check: true })).body.error).toBe("a pasta está dentro da pasta do projeto Todo");
+      expect((await owner.post("/api/projects", { ...fresh, key: "todo", path: "praca", check: true })).status).toBe(409);
+      expect((await owner.post("/api/projects", { ...fresh, path: "praca", check: true })).body).toEqual({ ok: true });
+      expect((await owner.get("/api/projects")).body.some((p: { key: string }) => p.key === "praca")).toBe(false);
+      const praca = (await owner.post("/api/projects", { ...fresh, path: " praca/ " })).body;
+      expect((await owner.get(`/api/projects/${praca.id}/agent`)).body.agent).toMatchObject({ id: cfg.agentId, path: "praca" });
+      expect((await owner.post("/api/projects", { ...fresh, key: "praca2", path: "praca" })).body.error).toBe("a pasta já é do projeto Praça");
+      expect((await owner.req("DELETE", `/api/projects/${praca.id}`)).status).toBeLessThan(300);
+      // An older project left on the whole shared folder does not start, nor go on, until it has a folder.
+      await env.db.pool.query("UPDATE machine_projects SET path = NULL WHERE project_id = $1", [other.id]);
+      const start = await owner.post(`/api/projects/${other.id}/lifecycle/start`, { idea: "um site da vizinhança" });
+      expect(start.status).toBe(409);
+      expect(start.body).toMatchObject({ noFolder: true, error: expect.stringMatching(/pasta própria/) });
+      expect((await owner.post(`/api/projects/${other.id}/lifecycle/resume`)).body.noFolder).toBe(true);
+      expect((await owner.put(otherPath, { machineId: null })).status).toBe(200);
 
       // Choosing the folder: the agent's folders are suggested, a new one is created only when asked.
       const folders = `/api/machines/${cfg.agentId}/folders`;

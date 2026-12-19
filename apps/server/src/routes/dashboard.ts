@@ -105,4 +105,40 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       machines: away ? away.slice(0, 10) : null,
     };
   });
+
+  /**
+   * Since the person's last visit (at most 30 days back): tasks finished, milestones that landed with
+   * their score, and what the agents cost, over the projects they can see. The Painel greets with it.
+   */
+  app.get("/api/dashboard/since", async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const user = req.user;
+    const raw = String((req.query as Record<string, unknown>).at ?? "");
+    const at = new Date(raw);
+    if (!raw || Number.isNaN(+at)) return reply.code(400).send({ error: "Informe a data da última visita." });
+    const since = new Date(Math.max(+at, Date.now() - 30 * DAY));
+    const mine = (await db.pool.query("SELECT * FROM user_projects($1)", [user.id])).rows as {
+      id: string; name: string; my_roles: ProjectRole[]; owner: boolean;
+    }[];
+    let tasksDone = 0, costUsd = 0;
+    const milestones: Record<string, unknown>[] = [];
+    for (const p of mine) {
+      if (!canProject(user.isAdmin || p.owner, p.my_roles, "view")) continue;
+      await db.tx(p.id, async (c) => {
+        const n = await c.query(
+          `SELECT (SELECT count(*)::int FROM tasks WHERE project_id = $1 AND status = 'done' AND done_at > $2) AS tasks,
+                  (SELECT coalesce(sum(usage_cost(usage)), 0)::float FROM steps WHERE project_id = $1 AND finished_at > $2) AS cost`, [p.id, since]);
+        tasksDone += n.rows[0].tasks;
+        costUsd += n.rows[0].cost;
+        const ms = await c.query(
+          `SELECT m.label, m.title, m.seq, r.seq AS "releaseSeq", m.closed_at AS "closedAt",
+                  (SELECT g.overall FROM gates g WHERE g.milestone_id = m.id AND g.passed ORDER BY g.round DESC LIMIT 1) AS score
+             FROM milestones m JOIN releases r ON r.id = m.release_id
+            WHERE m.project_id = $1 AND m.status = 'closed' AND m.closed_at > $2 ORDER BY m.closed_at DESC LIMIT 5`, [p.id, since]);
+        for (const m of ms.rows) milestones.push({ projectId: p.id, projectName: p.name, ...m });
+      });
+    }
+    milestones.sort((a, b) => +new Date(b.closedAt as string) - +new Date(a.closedAt as string));
+    return { since: since.toISOString(), tasksDone, costUsd: Math.round(costUsd * 100) / 100, milestones: milestones.slice(0, 5) };
+  });
 }

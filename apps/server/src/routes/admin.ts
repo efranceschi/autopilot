@@ -285,6 +285,15 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     if (id) return credentials.listModels(id);
   });
 
+  app.post<{ Params: { userId: string } }>(`${C}/resume`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (!id) return;
+    await credentials.resume(id);
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.resumed", { userId: req.user.id, target: id }));
+    return credentials.status(id);
+  });
+
   // ---- machines ----
   app.post("/api/pairing-codes", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
@@ -441,9 +450,15 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
       if (!m.rowCount) return false;
       const found = await c.query("SELECT count(*)::int AS n FROM user_projects($1) WHERE id = ANY($2)", [req.user.id, ids]);
       if (found.rows[0].n !== ids.length) return false;
-      await c.query("DELETE FROM machine_projects WHERE machine_id = $1", [req.params.machineId]);
+      // Projects that stay keep their folder there.
+      await c.query("DELETE FROM machine_projects WHERE machine_id = $1 AND NOT (project_id = ANY($2))", [req.params.machineId, ids]);
       for (const pid of ids) {
-        await c.query("INSERT INTO machine_projects(machine_id, project_id) VALUES ($1,$2)", [req.params.machineId, pid]);
+        // A project new on this agent gets a folder of its own, named by its key.
+        await c.query(
+          `INSERT INTO machine_projects(machine_id, project_id, path) SELECT $1, id, key FROM user_projects($3) WHERE id = $2
+           ON CONFLICT (machine_id, project_id) DO UPDATE SET path = coalesce(nullif(machine_projects.path, ''), EXCLUDED.path)`,
+          [req.params.machineId, pid, req.user.id],
+        );
       }
       await audit(c, null, "machine.projects_set", { userId: req.user.id, target: req.params.machineId, detail: { projectIds: ids } });
       return true;

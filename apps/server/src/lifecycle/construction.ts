@@ -529,7 +529,7 @@ export class Construction {
         await c.query(
           `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check, kind)
            VALUES ($1,$2,$3,$4,$5,$6,'fixes') RETURNING id`,
-          [projectId, rel.id, seq, `Pedidos da release R${rel.seq}`, "Atender aos pedidos feitos ao Claude", "Os pedidos estão feitos e testados"],
+          [projectId, rel.id, seq, `Pedidos da release R${rel.seq}`, "Atender aos pedidos feitos ao Cap. Tom", "Os pedidos estão feitos e testados"],
         )
       ).rows[0].id as string;
       await c.query("UPDATE releases SET status = 'building' WHERE id = $1 AND status = 'reviewing'", [rel.id]);
@@ -821,7 +821,7 @@ export function instructionTask(text: string) {
   return {
     title: first.length > 100 ? `${first.slice(0, 100)}…` : first,
     description: [
-      "Pedido feito diretamente ao Claude por quem acompanha o projeto:",
+      "Pedido feito diretamente ao Cap. Tom por quem acompanha o projeto:",
       "",
       text.trim(),
       "",

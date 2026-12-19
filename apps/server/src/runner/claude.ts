@@ -12,7 +12,8 @@ import { z } from "zod";
 import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
 import { OAUTH_EXPIRED } from "../databricks-oauth.js";
-import { KINDS, MissingCredentialError, modelFor, REJECTED_CREDENTIAL, type ProviderSession } from "../model-provider.js";
+import { KINDS, MissingCredentialError, modelFor, providerRefused, refusalNote, REJECTED_CREDENTIAL, type ProviderPause, type ProviderSession } from "../model-provider.js";
+import { CHANGE_TOOLS, changeEvent } from "./change-event.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -148,6 +149,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
+  /** What an edit or a write was called with, until its answer says it worked: then it becomes a "change" line. */
+  const changeInputs = new Map<string, unknown>();
   const found = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
   if (found === null) throw new MissingCredentialError();
   if (found && "missing" in found) throw new MissingCredentialError(found.name);
@@ -176,18 +179,22 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
-    const spent = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
+    const spent: { costUsd: number; durationMs: number; turns: number; tokens: number; models?: string[] } = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
     /** Why the next round continues the conversation: the plan's limit or the turns ran out. */
     let resumeWhy: "plan" | "turns" | "login" = "plan";
     let planWaits = 0;
     /** Rounds cut by a 401 whose token was renewed: a gateway that keeps refusing a fresh token fails the step. */
     let reauths = 0;
+    /** Rounds the provider refused for good (a budget): each one paused until the person continued. */
+    let refusals = 0;
     let extensions = 0;
     for (;;) {
       // The plan is at its limit already: wait for it before starting (when its payer lets steps go on by themselves).
       const autoResume = credential?.autoResume !== false;
       if (autoResume) await waitForPlan(ctx, credential?.limitedUntil?.() ?? 0);
       if (oauth && tokenFile) await waitForLogin(ctx, oauth, tokenFile.refresh);
+      // The provider refused the person's requests (a budget ran out): wait for them instead of trying again.
+      if (credential?.pause) await waitForResume(ctx, credential.pause);
       const roundAbort = new AbortController();
       if (abortController.signal.aborted) roundAbort.abort();
       abortController.signal.addEventListener("abort", () => roundAbort.abort(), { once: true });
@@ -197,6 +204,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       let outOfTurns = false;
       /** OAuth: the gateway refused the token; renew it (or wait for a new sign-in) and go on. */
       let reauth = false;
+      /** The provider refused for a reason a retry does not fix (a 403, a budget): what it said. */
+      let refused: string | null = null;
       const run = query({
         prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : resumeWhy === "login" ? CONTINUE_LOGIN_PROMPT : CONTINUE_PROMPT) : prompt,
         options: {
@@ -233,6 +242,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           }
           if (msg.type === "system" && msg.subtype === "init") {
             sessionId = msg.session_id;
+            if (msg.model && !spent.models?.includes(msg.model)) spent.models = [...(spent.models ?? []), msg.model];
             const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
             ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);
             for (const m of msg.mcp_servers) if (m.status !== "connected") ctx.emit("log", `MCP server ${m.name} is ${m.status}: the remote tools may be missing`);
@@ -249,8 +259,22 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               roundAbort.abort();
               throw new Error(`${REJECTED_CREDENTIAL}\n\nHTTP 401 ${msg.error ?? ""}`.trim());
             }
+            if (msg.error_status === 403) {
+              roundAbort.abort();
+              // Claude Code would retry it for minutes, and the gateway's reason (a budget) does not come with the retry.
+              refused = "HTTP 403: o provedor recusou o acesso (por exemplo, o orçamento acabou ou falta permissão).";
+              break;
+            }
           } else if (msg.type === "assistant") {
             if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
+            if (msg.error) {
+              const said = msg.message.content.map((b) => (b.type === "text" ? b.text : "")).join(" ");
+              if (providerRefused(said)) {
+                roundAbort.abort();
+                refused = said;
+                break;
+              }
+            }
             if (hasPlan && msg.error === "rate_limit" && planLimitReached(msg.message.content.map((b) => (b.type === "text" ? b.text : "")).join(" "))) limit.hit = true;
             // What a subagent does is tagged with the agent's id ("#ab12cd34 read: …"), so the page can group it under that agent.
             const sub = subTag(msg.parent_tool_use_id);
@@ -259,6 +283,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               if (block.type === "tool_use") {
                 const name = shortName(block.name) ?? block.name;
                 toolNames.set(block.id, name);
+                if (CHANGE_TOOLS.has(name)) changeInputs.set(block.id, block.input);
                 if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_use", sub + agentSummary(block.id, block.input));
                 else ctx.emit("tool_use", sub + toolSummary(name, block.input));
               }
@@ -271,6 +296,12 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               const isError = block.is_error === true;
               if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_result", `${sub}agent#${shortId(block.tool_use_id)} ${isError ? `falhou: ${resultText(block.content).slice(0, 500)}` : "ok"}`);
               else ctx.emit("tool_result", sub + resultSummary(name, resultText(block.content), isError));
+              const input = changeInputs.get(block.tool_use_id);
+              if (input !== undefined) {
+                changeInputs.delete(block.tool_use_id);
+                const change = isError ? null : changeEvent(name, input, resultText(block.content), root, ctx.path);
+                if (change) ctx.emit("change", sub + JSON.stringify(change));
+              }
             }
           } else if (msg.type === "result") {
             const u = msg.usage;
@@ -281,8 +312,14 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               durationMs: spent.durationMs + msg.duration_ms,
               turns: spent.turns + msg.num_turns,
               tokens: spent.tokens + tokens,
+              ...(spent.models ? { models: spent.models } : {}),
             };
             const said = msg.subtype === "success" ? msg.result : (msg.errors ?? []).join("; ");
+            if (msg.is_error && providerRefused(said)) {
+              Object.assign(spent, usage);
+              refused = said;
+              break;
+            }
             if (limit.hit || (hasPlan && msg.is_error && planLimitReached(said))) {
               limit.hit = true;
               Object.assign(spent, usage);
@@ -313,15 +350,24 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
         }
       } catch (e) {
         const err = e as Error;
-        if (reauth && !abortController.signal.aborted) {
-          // The round was cut on purpose: the token is renewed below.
-        } else if (!abortController.signal.aborted && (limit.hit || (hasPlan && planLimitReached(err.message)))) limit.hit = true;
+        if ((reauth || refused) && !abortController.signal.aborted) {
+          // The round was cut on purpose: the token is renewed, or the steps pause, below.
+        } else if (!abortController.signal.aborted && providerRefused(err.message)) refused = err.message;
+        else if (!abortController.signal.aborted && (limit.hit || (hasPlan && planLimitReached(err.message)))) limit.hit = true;
         else {
           // The SDK puts only part of stderr in its error; the step's error keeps the tail too.
           if (stderrTail && !err.message.includes(stderrTail.trim().slice(-200))) err.message = `${err.message}\n--- Claude Code stderr (tail) ---\n${stderrTail.trim()}`;
           if (credentialRejected(err.message) && !err.message.startsWith(REJECTED_CREDENTIAL)) err.message = `${REJECTED_CREDENTIAL}\n\n${err.message}`;
           throw err;
         }
+      }
+      if (refused) {
+        const note = refusalNote(refused);
+        if (!credential?.pause || refusals++ >= MAX_REFUSALS) throw Object.assign(new Error(`${PROVIDER_REFUSED}\n\n${note}`), { usage: { ...spent } });
+        await credential.pause.pause(note);
+        ctx.emit("log", `o provedor recusou o pedido: ${note}`);
+        resumeWhy = "login";
+        continue;
       }
       if (reauth) {
         if (reauths++ >= MAX_REAUTHS) throw Object.assign(new Error(`${REJECTED_CREDENTIAL}\n\nO gateway recusou o token mesmo renovado.`), { usage: { ...spent } });
@@ -361,6 +407,15 @@ const CONTINUE_TURNS_PROMPT =
 /** What Claude is told when its conversation goes on after the provider's sign-in was renewed. */
 const CONTINUE_LOGIN_PROMPT =
   "O acesso ao modelo foi interrompido e já foi renovado. Continue exatamente de onde parou, sem refazer o que já está feito, e termine a tarefa com a resposta estruturada pedida.";
+/** The error of a step whose provider kept refusing (a 403, a budget) even after the person continued. */
+export const PROVIDER_REFUSED = "O provedor de modelos recusou o pedido (por exemplo, o orçamento acabou). Confira em Provedor de modelos e tente de novo.";
+/** What a paused step says while it waits for its payer. */
+export const PROVIDER_PAUSED =
+  "Pausado: o provedor de modelos recusou o pedido (por exemplo, o orçamento acabou). Continue em Provedor de modelos (menu da conta) quando o limite for liberado, ou entre de novo; o passo segue de onde parou.";
+/** How many times one run pauses for a refusing provider before failing. */
+const MAX_REFUSALS = 5;
+/** How often a paused run checks whether its payer continued. */
+const RESUME_POLL_MS = 20_000;
 /** How many times in a row a run renews a refused OAuth token before failing. */
 const MAX_REAUTHS = 3;
 /** How often a run waiting for a new sign-in checks for it. */
@@ -408,6 +463,18 @@ export async function waitForLogin(ctx: StepContext, oauth: ProviderSession, ref
   while (await oauth.expired()) await pause(ctx, LOGIN_POLL_MS);
   await refresh();
   ctx.emit("status", "Login do Databricks renovado: continuando");
+}
+
+/**
+ * Waits while the payer's provider is paused (it refused for a reason a retry
+ * does not fix, like a budget): no request goes to it until the person
+ * continues, signs in again or saves the provider. The step's clock stops.
+ */
+export async function waitForResume(ctx: StepContext, hold: ProviderPause) {
+  if (!(await hold.paused())) return;
+  ctx.emit("status", PROVIDER_PAUSED);
+  while (await hold.paused()) await pause(ctx, RESUME_POLL_MS);
+  ctx.emit("status", "Provedor liberado: continuando de onde parou");
 }
 
 async function pause(ctx: StepContext, ms: number) {

@@ -32,7 +32,7 @@ const TONE = {
 translateStatic();
 
 // ── State ──
-const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", liveOpen: localStorage.getItem("autopilot.liveOpen") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -113,8 +113,10 @@ function autonomySlider(level, { onChange } = {}) {
   return { el, value: () => Number(input.value) };
 }
 
+/** An empty state: an icon, or one of the illustrations when the name starts with "ill:". */
 function empty(ic, title, text, action) {
-  return h("div", { class: "empty" }, icon(ic, "icon-lg"), h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
+  const art = ic.startsWith("ill:") ? h("img", { class: "ill empty-ill", src: `/brand/ill/${ic.slice(4)}.webp`, alt: "", decoding: "async" }) : icon(ic, "icon-lg");
+  return h("div", { class: "empty" }, art, h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
 }
 function skeleton(lines = 3) {
   return h("div", { class: "stack", role: "status", "aria-busy": "true", "aria-label": _t("Carregando") }, h("span", { class: "skeleton sk-title" }),
@@ -303,7 +305,11 @@ function fail(e) { const [msg, detail] = humanError(e); toast(msg, "error", deta
 async function act(button, fn, okMsg) {
   if (button) { button.setAttribute("aria-busy", "true"); button.disabled = true; }
   try { await fn(); if (okMsg) toast(okMsg); return true; }
-  catch (e) { fail(e); return false; }
+  catch (e) {
+    // A project without a folder of its own on its agent: an administrator picks it, then the action runs again.
+    if (e && e.body && e.body.noFolder && isAdmin() && state.project) { chooseAgentDialog(() => act(null, fn, okMsg)); return false; }
+    fail(e); return false;
+  }
   finally { if (button && button.isConnected) { button.removeAttribute("aria-busy"); button.disabled = false; } }
 }
 
@@ -324,6 +330,8 @@ async function api(method, path, body) {
   } catch { throw Object.assign(new Error("network"), { network: true }); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || ""), { status: r.status, body: j });
+  // Something the person did may have settled what the bell counts: it asks again right away.
+  if (method !== "GET" && path !== "/api/notifications/read" && typeof bellPoke === "function") bellPoke({ type: "write" });
   return j;
 }
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
@@ -366,7 +374,7 @@ async function boot() {
   $("menuName").textContent = _tx(state.me.user.name); $("menuEmail").textContent = state.me.user.email || "";
   $("userBtn").setAttribute("aria-label", _t("Conta de {0}", _tx(state.me.user.name)));
   $("adminBadge").hidden = !isAdmin();
-  syncThemeMenu(); syncNavToggle();
+  syncNavToggle();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
   for (const n of document.querySelectorAll("[data-password]")) n.hidden = !hasPassword();
   for (const n of document.querySelectorAll("[data-login]")) n.hidden = state.me.auth === "none";
@@ -375,6 +383,7 @@ async function boot() {
   bellStart();
   planStart();
   route();
+  maybeWelcome();
 }
 
 async function showAuth() {
@@ -520,60 +529,182 @@ function fileLang(path) {
   const ext = name.includes(".") ? name.split(".").pop() : "";
   return FILE_LANG[ext] || null;
 }
-let prismLoading = null;
-/** Prism (public/vendor/prism.js) loads the first time a file is shown. */
-function loadPrism() {
-  if (window.Prism && window.Prism.highlight) return Promise.resolve(window.Prism);
-  if (!prismLoading) prismLoading = new Promise((resolve) => {
-    const s = h("script", { src: "/vendor/prism.js", onload: () => resolve(window.Prism), onerror: () => resolve(null) });
-    document.head.append(s);
-  });
-  return prismLoading;
+let editorLoading = null;
+/** The code editor (public/js/editor.js, CodeMirror 6) loads the first time code is shown. */
+function loadEditor() {
+  if (!editorLoading) editorLoading = import("/js/editor.js").catch((e) => { editorLoading = null; throw e; });
+  return editorLoading;
 }
 const FILE_LINE_PX = 20;
-/** Text with line numbers and syntax colors; `line` is marked and scrolled to. */
-function codeView(text, path, line) {
+// A file being edited and not saved yet: the browser asks before leaving the page.
+window.addEventListener("beforeunload", (e) => { if (document.querySelector(".file-view.is-dirty")) e.preventDefault(); });
+/** Plain text with line numbers: shown while the editor loads, and if it can't load. */
+function plainCodeView(text, path, line) {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const gutter = h("pre", { class: "cv-gutter", "aria-hidden": "true", text: lines.map((_, i) => i + 1).join("\n") });
-  const code = h("code", { text: lines.join("\n") });
   const mark = line ? h("div", { class: "cv-mark", style: `top:${(line - 1) * FILE_LINE_PX + 12}px` }) : null;
-  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": _t("Conteúdo de {0}", path) }, h("div", { class: "cv" }, mark, gutter, h("pre", { class: "cv-code" }, code)));
-  const lang = fileLang(path);
-  if (lang && text.length < 400_000) loadPrism().then((P) => {
-    if (P && P.languages[lang]) code.innerHTML = P.highlight(lines.join("\n"), P.languages[lang], lang); // Prism escapes the text
-  });
+  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": _t("Conteúdo de {0}", path) }, h("div", { class: "cv" }, mark, gutter, h("pre", { class: "cv-code" }, h("code", { text: lines.join("\n") }))));
   if (line) requestAnimationFrame(() => { scroller.scrollTop = Math.max(0, (line - 1) * FILE_LINE_PX - 120); });
   return scroller;
+}
+/**
+ * A file in the code editor, read-only: line numbers, syntax colors, search (Ctrl+F), folding.
+ * `line` is marked and scrolled to; `marks` are change bars ({ kind, from, to }, see changeMarks).
+ * `opts.onReady(editor)` gets the editor once it is up.
+ */
+function codeView(text, path, line, marks, opts = {}) {
+  const host = h("div", { class: "cv-host", "aria-label": _t("Conteúdo de {0}", path) }, plainCodeView(text, path, line));
+  loadEditor().then((E) => {
+    const ed = E.codeEditor({ text, path, line, marks, readOnly: opts.readOnly !== false, onChange: opts.onChange, onSave: opts.onSave });
+    host.replaceChildren(ed.dom);
+    host.editor = ed;
+    if (line) requestAnimationFrame(() => ed.reveal(line));
+    if (opts.onReady) opts.onReady(ed);
+  }, () => {});
+  return host;
+}
+/**
+ * One file's changes in the code editor: before and after side by side (one column on phones).
+ * `now`: the file's text (null when it was removed). Falls back to the diff table.
+ */
+function sideBySide(now, patch, path) {
+  const fallback = () => diffView(patch, null, null, { single: true });
+  const parsed = parseDiff(patch), f = parsed.files[0];
+  const before = f && f.deleted ? textBeforePatch("", patch) : now === null || now === undefined ? null : textBeforePatch(now, patch);
+  if (before === null || parsed.cut) return fallback();
+  const host = h("div", { class: "cv-diff", "aria-label": _t("Mudanças em {0}", path) }, fallback());
+  loadEditor().then((E) => {
+    const unified = window.matchMedia("(max-width: 767px)").matches;
+    const ed = E.diffEditor({ a: before, b: f && f.deleted ? "" : now, path, unified });
+    host.replaceChildren(ed.dom);
+  }, () => {});
+  return host;
+}
+/**
+ * Where a file changed, line by line, from its diff: new lines (add), lines that replaced others
+ * (mod) and places where lines were removed (del). Neighbouring lines of one kind make one mark.
+ */
+function changeMarks(diffText) {
+  const f = parseDiff(diffText).files[0];
+  if (!f) return [];
+  const marks = [];
+  const put = (kind, n) => {
+    const last = marks[marks.length - 1];
+    if (last && last.kind === kind && kind !== "del" && last.to === n - 1) last.to = n; else marks.push({ kind, from: n, to: n });
+  };
+  const L = f.lines;
+  for (let k = 0; k < L.length;) {
+    if (L[k].t !== "del" && L[k].t !== "add") { k++; continue; }
+    let dels = 0; while (k < L.length && L[k].t === "del") { dels++; k++; }
+    const adds = [];
+    while (k < L.length && L[k].t === "add") adds.push(L[k++].n);
+    if (!adds.length) { const next = L.slice(k).find((x) => x.t === "ctx"); put("del", next ? next.n : Math.max(1, (L[k - 1] && L[k - 1].n) || 1)); continue; }
+    adds.forEach((n, i) => put(i < dels ? "mod" : "add", n));
+  }
+  return marks;
 }
 /**
  * The viewer of one file. `onBrowse`: an icon that opens the file in the Files tab (in the dialog).
  * Returns { el, open(source, path, line) }.
  */
-function fileViewer({ onBrowse } = {}) {
+function fileViewer({ onBrowse, onSaved } = {}) {
   const el = h("div", { class: "file-view" });
   let current = null;
   const blank = () => el.replaceChildren(empty("file", _t("Escolha um arquivo"), null));
   blank();
-  async function open(source, path, line) {
+  /** Before showing something else: true when nothing would be lost, or the person lets the edit go. */
+  async function leave() {
+    if (!el.classList.contains("is-dirty")) return true;
+    const ok = await confirmDialog({ title: _t("Descartar o que você mudou?"), text: _t("As mudanças em {0} ainda não foram salvas.", current ? current.path : ""), ok: _t("Descartar") });
+    if (ok) el.classList.remove("is-editing", "is-dirty");
+    return ok;
+  }
+  /** `change`: how the file changed in this source (the Files tab knows it); it adds "File | Changes". */
+  async function open(source, path, line, { change, mode } = {}) {
+    // The page refreshing the file being edited (what changed came in again): the edit stays.
+    if (el.classList.contains("is-editing") && current && current.source === source && current.path === path) return;
+    if (!(await leave())) return;
+    el.classList.remove("is-editing", "is-dirty");
     const pid = state.project.id;
     current = { source, path, line };
     const me = current;
     el.replaceChildren(h("div", { class: "file-head" }, h("span", { class: "mono small grow file-path", text: path })), h("div", { class: "file-body" }, skeleton(8)));
-    let f;
-    try { f = await api("GET", `/api/projects/${pid}/files/content?${new URLSearchParams({ source, path })}`); }
-    catch (e) { if (current === me) el.replaceChildren(errorCard(e, () => open(source, path, line))); return; }
+    const gone = change && change.status === "D";
+    const diffLoad = change ? api("GET", `/api/projects/${pid}/files/changes?${new URLSearchParams({ source, path })}`).then((r) => r.diff, () => null) : Promise.resolve(null);
+    let f, patch;
+    try {
+      [f, patch] = await Promise.all([gone ? Promise.resolve({ path }) : api("GET", `/api/projects/${pid}/files/content?${new URLSearchParams({ source, path })}`), diffLoad]);
+    } catch (e) { if (current === me) el.replaceChildren(errorCard(e, () => open(source, path, line, { change, mode }))); return; }
     if (current !== me) return;
+    let view = gone ? "changes" : change && mode === "changes" && !line ? "changes" : "file";
     const isMd = fileLang(path) === "markdown" && f.content !== undefined;
-    let rendered = isMd && !line;
+    let rendered = isMd && !line && !change;
     const body = h("div", { class: "file-body" });
     const toggle = isMd ? btn("", () => { rendered = !rendered; draw(); }, { variant: "ghost", size: "sm" }) : null;
+    const views = change && !gone && patch !== null ? h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar") },
+      ...[["file", _t("Arquivo")], ["changes", _t("Mudanças")]].map(([k, label]) => h("button", { type: "button", class: "seg-btn", "data-view": k, "aria-pressed": String(view === k), text: label,
+        onclick: () => { view = k; draw(); } }))) : null;
+    // Editing: only files of the project's folder, by who manages the project, saved over the version shown.
+    let editing = null;
+    const canEdit = !!onSaved && source === "folder" && !!f.sha256 && f.content !== undefined && !f.denied && canManage();
+    const headEl = h("div", { class: "file-head" });
+    const setDirty = (on) => { el.classList.toggle("is-dirty", on); if (editing && editing.saveBtn) editing.saveBtn.disabled = !on; };
+    const save = () => {
+      if (!editing || !el.classList.contains("is-dirty")) return;
+      const text = editing.text, b = editing.saveBtn;
+      act(b, async () => {
+        const r = await api("PUT", `/api/projects/${pid}/files/content`, { path, content: text, sha256: f.sha256 });
+        f.content = text; f.sha256 = r.sha256; f.size = r.size;
+        stopEdit();
+        if (onSaved) onSaved(path);
+      }, _t("Arquivo salvo."));
+    };
+    function startEdit() {
+      view = "file"; rendered = false;
+      editing = { text: f.content };
+      el.classList.add("is-editing");
+      editing.saveBtn = btn(_t("Salvar"), save, { variant: "primary", size: "sm", ic: "check", title: _t("Salvar (Ctrl+S)") });
+      editing.saveBtn.disabled = true;
+      body.replaceChildren(codeView(f.content, path, line, null, {
+        readOnly: false,
+        onChange: (t) => { if (editing) { editing.text = t; setDirty(t !== f.content); } },
+        onSave: save,
+        onReady: (ed) => requestAnimationFrame(() => ed.focus()),
+      }));
+      renderHead();
+    }
+    async function stopEdit(ask) {
+      if (ask && !(await leave())) return;
+      editing = null;
+      el.classList.remove("is-editing", "is-dirty");
+      draw(); renderHead();
+    }
+    function renderHead() {
+      if (editing) {
+        headEl.replaceChildren(icon("edit", "icon-sm"), h("span", { class: "mono small grow file-path", text: path }),
+          btn(_t("Cancelar"), () => stopEdit(true), { variant: "ghost", size: "sm" }), editing.saveBtn);
+        return;
+      }
+      headEl.replaceChildren(...[
+        change ? statusBadge(change.status, change.from) : null,
+        h("span", { class: `mono small grow file-path${gone ? " chg-gone" : ""}`, text: path }),
+        change ? lineStat(change.add, change.del, "xs") : null,
+        f.size !== undefined && !f.tooLarge && !change ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
+        views, toggle, f.content ? copyButton(f.content) : null,
+        canEdit ? btn("", startEdit, { variant: "ghost", size: "sm", ic: "edit", title: _t("Editar"), ariaLabel: _t("Editar {0}", path) }) : null,
+        onBrowse ? btn("", () => onBrowse(source, path), { variant: "ghost", size: "sm", ic: "folder", title: _t("Abrir na aba Arquivos"), ariaLabel: _t("Abrir na aba Arquivos") }) : null].filter(Boolean));
+    }
     const draw = () => {
-      if (f.denied) body.replaceChildren(empty("lock", _t("Arquivo protegido"), _t("A máquina do agente não deixa ler arquivos como este.")));
+      if (views) for (const b of views.children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+      if (toggle) toggle.hidden = view === "changes";
+      if (view === "changes") body.replaceChildren(patch === null ? h("div", { class: "file-diff" }, errorCard(new Error(_t("Não foi possível ler as mudanças."))))
+        : f.content !== undefined || gone ? sideBySide(gone ? null : f.content, patch, path) : h("div", { class: "file-diff" }, diffView(patch, null, null, { single: true })));
+      else if (f.denied) body.replaceChildren(empty("lock", _t("Arquivo protegido"), _t("A máquina do agente não deixa ler arquivos como este.")));
       else if (f.binary) body.replaceChildren(empty("file", _t("Arquivo binário"), _t("Não dá para mostrar como texto.")));
       else if (f.tooLarge) body.replaceChildren(empty("file", _t("Arquivo grande demais"), _t("{0}O visualizador mostra até 1 MB.", f.size ? fmtBytes(f.size) + ". " : "")));
       else if (rendered) body.replaceChildren(h("div", { class: "file-md md" }, mdBlocks(f.content)));
-      else body.replaceChildren(f.content ? codeView(f.content, path, line) : h("p", { class: "small muted file-empty", text: _t("Arquivo vazio.") }));
+      else body.replaceChildren(f.content ? codeView(f.content, path, line, patch ? changeMarks(patch) : null) : h("p", { class: "small muted file-empty", text: _t("Arquivo vazio.") }));
       if (toggle) {
         const label = rendered ? _t("Ver código") : _t("Ver formatado");
         toggle.replaceChildren(icon(rendered ? "code" : "file"));
@@ -581,14 +712,10 @@ function fileViewer({ onBrowse } = {}) {
       }
     };
     draw();
-    el.replaceChildren(h("div", { class: "file-head" },
-      h("span", { class: "mono small grow file-path", text: path }),
-      f.size !== undefined && !f.tooLarge ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
-      toggle, f.content ? copyButton(f.content) : null,
-      onBrowse ? btn("", () => onBrowse(source, path), { variant: "ghost", size: "sm", ic: "folder", title: _t("Abrir na aba Arquivos"), ariaLabel: _t("Abrir na aba Arquivos") }) : null),
-    body);
+    renderHead();
+    el.replaceChildren(headEl, body);
   }
-  return { el, open, blank };
+  return { el, open, blank, leave };
 }
 const filesHash = (pid, source, path) => `#/p/${pid}/files${source ? `/${encodeURIComponent(source)}` : ""}${path ? "/" + path.split("/").map(encodeURIComponent).join("/") : ""}`;
 /** The Files tab. Its tree and open file stay as they were while the page updates live. */
@@ -599,12 +726,15 @@ function tabFiles() {
   if (f && f.pid === pid) {
     if (want && (want.source !== f.source || want.path !== f.path || want.line)) f.go(want);
     r.fileSource = null; r.fileLine = null;
+    // What changed moves while tasks run: read again when the tab is shown again.
+    if (f.changes && Date.now() - f.changes.at > 15000) f.loadChanges();
     return f.el;
   }
-  f = state.files = { pid, source: null, path: null, sources: [], nodes: new Map() };
+  f = state.files = { pid, source: null, path: null, sources: [], nodes: new Map(), lists: new Map(), changes: null, only: false };
   const picker = h("div", { class: "files-source" });
   const tree = h("div", { class: "files-tree", role: "navigation", "aria-label": _t("Pastas e arquivos") });
-  const viewer = fileViewer();
+  // A file saved here: what changed in the folder is read again.
+  const viewer = fileViewer({ onSaved: () => { if (f.source === "folder" && f.loadChanges) f.loadChanges(); } });
   // Find a file by name anywhere in the project (big folders show only their first entries).
   const findInput = h("input", { class: "input", type: "search", placeholder: _t("Buscar arquivo pelo nome"), "aria-label": _t("Buscar arquivo pelo nome") });
   let findSeq = 0, findTimer = 0;
@@ -623,13 +753,71 @@ function tabFiles() {
     } catch (e) { if (n === findSeq) tree.replaceChildren(h("div", { class: "ft-wait xs muted", text: humanError(e)[0] })); }
   }
   findInput.addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(() => find(findInput.value.trim()), 300); });
-  f.el = card({ class: "files-card" }, h("div", { class: "toolbar" }, picker, findInput), h("div", { class: "files" }, tree, viewer.el));
+  // "Só alterados": the tree becomes the list of changed files, each opening on its changes.
+  const onlySwitch = h("button", { type: "button", class: "switch files-only", role: "switch", "aria-checked": "false", hidden: true, title: _t("Mostrar só os arquivos que mudaram") },
+    h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })), h("span", { class: "switch-label" }));
+  onlySwitch.addEventListener("click", () => { f.only = !f.only; showTree(); });
+  f.el = card({ class: "files-card" }, h("div", { class: "toolbar" }, picker, findInput, onlySwitch), h("div", { class: "files" }, tree, viewer.el));
+  /** The tree, or the changed files alone. */
+  function showTree() {
+    const n = f.changes ? f.changes.list.length : 0;
+    onlySwitch.hidden = !f.changes;
+    onlySwitch.setAttribute("aria-checked", String(f.only));
+    onlySwitch.querySelector(".switch-label").textContent = n ? _t("Só alterados · {0}", n) : _t("Só alterados");
+    findInput.value = ""; findSeq++;
+    if (!f.only || !f.changes) { if (f.root) tree.replaceChildren(f.root); mark(); return; }
+    tree.replaceChildren(h("ul", { class: "ft-list ft-root", "aria-label": _t("Arquivos que mudaram") },
+      ...(n ? f.changes.list.map((c) => {
+        const b = h("button", { type: "button", class: `ft-row${c.path === f.path ? " is-active" : ""}`, title: c.path, onclick: () => openFile(c.path) },
+          statusBadge(c.status, c.from), h("span", { class: `ft-name${c.status === "D" ? " chg-gone" : ""}`, text: c.path }), lineStat(c.add, c.del, "ft-stat xs"));
+        return h("li", {}, b);
+      }) : [h("li", { class: "ft-wait xs muted", text: _t("Nada mudou aqui.") })])));
+  }
+  /** Reads what changed in the source shown and marks the tree. */
+  f.loadChanges = async () => {
+    const source = f.source;
+    try {
+      const r = await api("GET", `/api/projects/${pid}/files/changes?${new URLSearchParams({ source })}`);
+      if (state.files !== f || f.source !== source) return;
+      const first = !f.changes;
+      const dirs = new Set();
+      for (const c of r.files) { const parts = c.path.split("/"); for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/")); }
+      f.changes = { at: Date.now(), list: r.files, map: new Map(r.files.map((c) => [c.path, c])), dirs };
+      // A file opened before this came: it gets its "File | Changes" now.
+      if (first && f.path && f.changes.map.has(f.path)) viewer.open(f.source, f.path, null, { change: f.changes.map.get(f.path) });
+    } catch { if (state.files === f && f.source === source) f.changes = null; }
+    decorate();
+    showTree();
+  };
+  /** Letters on changed files, a dot on folders with changes inside, removed files where they were. */
+  function decorate() {
+    const ch = f.changes;
+    for (const [p, n] of f.nodes) {
+      const slot = n.btn.querySelector(".ft-mark");
+      if (!slot) continue;
+      const c = ch && n.file && ch.map.get(p);
+      slot.replaceChildren(c ? statusBadge(c.status, c.from) : !n.file && ch && ch.dirs.has(p) ? h("span", { class: "ft-dot", title: _t("Tem mudanças dentro") }) : "");
+      n.btn.classList.toggle("ft-changed", Boolean(c));
+    }
+    for (const g of tree.querySelectorAll(".ft-ghost")) g.remove();
+    if (!ch) return;
+    for (const c of ch.list) {
+      if (c.status !== "D") continue;
+      const dir = c.path.includes("/") ? c.path.slice(0, c.path.lastIndexOf("/")) : "";
+      const at = f.lists.get(dir);
+      if (!at || f.nodes.has(c.path)) continue;
+      at.list.append(h("li", { class: "ft-ghost" }, h("button", { type: "button", class: "ft-row", style: `padding-left:${8 + at.depth * 16}px`, title: _t("Removido"), onclick: () => openFile(c.path) },
+        h("span", { class: "ft-chev" }), icon("file", "icon-sm"), h("span", { class: "ft-name chg-gone", text: c.path.split("/").pop() }), h("span", { class: "ft-mark" }, statusBadge("D")))));
+    }
+  }
 
   const url = () => history.replaceState(null, "", filesHash(pid, f.source === "folder" ? (f.path ? "folder" : null) : f.source, f.path));
   const mark = () => { for (const [p, n] of f.nodes) if (n.file) n.btn.classList.toggle("is-active", p === f.path); };
-  function openFile(path, line) {
+  async function openFile(path, line) {
+    if (path !== f.path && !(await viewer.leave())) return;
     f.path = path; mark(); url();
-    viewer.open(f.source, path, line);
+    if (f.only && f.changes) for (const b of tree.querySelectorAll(".ft-row")) b.classList.toggle("is-active", b.title === path);
+    viewer.open(f.source, path, line, { change: f.changes && f.changes.map.get(path), mode: f.only ? "changes" : "file" });
     if (window.matchMedia("(max-width: 767px)").matches) viewer.el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   function entryNode(dir, e, depth) {
@@ -638,13 +826,13 @@ function tabFiles() {
     const pad = `padding-left:${8 + depth * 16}px`;
     if (!isDir) {
       const b = h("button", { type: "button", class: "ft-row", style: pad, disabled: e.denied || e.type === "other", title: e.denied ? _t("A máquina do agente não deixa ler este arquivo") : null, onclick: () => openFile(path) },
-        h("span", { class: "ft-chev" }), icon(e.denied ? "lock" : "file", "icon-sm"), h("span", { class: "ft-name", text: e.name }));
+        h("span", { class: "ft-chev" }), icon(e.denied ? "lock" : "file", "icon-sm"), h("span", { class: "ft-name", text: e.name }), h("span", { class: "ft-mark" }));
       f.nodes.set(path, { file: true, btn: b });
       return h("li", {}, b);
     }
     const kids = h("ul", { class: "ft-list", hidden: true });
     const b = h("button", { type: "button", class: "ft-row ft-dir", style: pad, "aria-expanded": "false", onclick: () => toggle(path) },
-      h("span", { class: "ft-chev" }, icon("chevron-right", "icon-sm")), icon("folder", "icon-sm"), h("span", { class: "ft-name", text: e.name }));
+      h("span", { class: "ft-chev" }, icon("chevron-right", "icon-sm")), icon("folder", "icon-sm"), h("span", { class: "ft-name", text: e.name }), h("span", { class: "ft-mark" }));
     f.nodes.set(path, { file: false, btn: b, kids, depth: depth + 1, loaded: false });
     return h("li", {}, b, kids);
   }
@@ -655,6 +843,8 @@ function tabFiles() {
       list.replaceChildren(...res.entries.map((e) => entryNode(dir, e, depth)),
         ...(res.entries.length ? [] : [h("li", { class: "ft-wait xs muted", style: `padding-left:${8 + depth * 16}px`, text: _t("Pasta vazia") })]),
         ...(res.truncated ? [h("li", { class: "ft-wait xs muted", style: `padding-left:${8 + depth * 16}px`, text: _t("Mostrando só os primeiros itens.") })] : []));
+      f.lists.set(dir, { list, depth });
+      decorate();
       mark();
       return true;
     } catch (e) {
@@ -683,13 +873,15 @@ function tabFiles() {
     if (n) n.btn.scrollIntoView({ block: "nearest" });
   }
   async function useSource(source, path, line) {
-    f.source = source; f.nodes = new Map();
+    f.source = source; f.nodes = new Map(); f.lists = new Map(); f.changes = null;
     const select = picker.querySelector("select");
     if (select) select.value = source;
     const root = h("ul", { class: "ft-list ft-root" });
     f.root = root; findInput.value = ""; findSeq++;
     tree.replaceChildren(root);
     viewer.blank(); f.path = null;
+    showTree();
+    f.loadChanges();
     if (await load("", root, 0) && path) await reveal(path, line);
     else url();
   }
@@ -720,7 +912,7 @@ function tabFiles() {
   return f.el;
 }
 /** One file in a dialog, on top of what is open (a diff, an execution). `prefer`: a task or release to read it from. */
-async function fileDialog({ source, prefer, path, line }) {
+async function fileDialog({ source, prefer, path, line, change }) {
   const pid = state.project.id;
   let d = $("fileDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "fileDialog", "aria-labelledby": "fileDialogTitle" }); document.body.append(d); }
@@ -737,8 +929,8 @@ async function fileDialog({ source, prefer, path, line }) {
       source = s.selected;
       sub.textContent = (s.sources.find((x) => x.id === source) || {}).label || "";
     }
-  } catch (e) { viewer.el.replaceChildren(errorCard(e, () => fileDialog({ source, prefer, path, line }))); return; }
-  viewer.open(source, path, line);
+  } catch (e) { viewer.el.replaceChildren(errorCard(e, () => fileDialog({ source, prefer, path, line, change }))); return; }
+  viewer.open(source, path, line, change ? { change, mode: "changes" } : {});
 }
 // Ids written in documents and notes (BL-02, T-012) open their source: a task, or the line of a file that defines it.
 const REF_STOP = new Set(["ISO", "SHA", "UTF", "RFC", "CVE", "HTTP", "TLS", "SSL", "AES", "RSA", "MD", "ES", "PEP", "GPT", "WCAG", "IEC", "IEEE", "NBR", "COVID", "PT", "EN", "UTC", "GMT", "X", "Y", "AWS", "GCP"]);
@@ -798,17 +990,17 @@ function applyTitle() {
 function drawFavicon(dot) {
   if (pageTitle.icon === dot) return;
   pageTitle.icon = dot;
-  const link = document.querySelector('link[rel=icon][type="image/svg+xml"]');
+  const link = document.getElementById("favIcon");
   if (!link) return;
-  if (!dot) { link.type = "image/svg+xml"; link.href = "/brand/favicon.svg"; return; }
+  if (!dot) { link.href = "/brand/favicon.png"; return; }
   const img = new Image();
   img.onload = () => {
     const c = document.createElement("canvas"); c.width = c.height = 64;
     const g = c.getContext("2d"); g.drawImage(img, 0, 0, 64, 64);
     g.beginPath(); g.arc(50, 14, 12, 0, Math.PI * 2); g.fillStyle = "#D92D20"; g.fill(); g.lineWidth = 4; g.strokeStyle = "#FFFFFF"; g.stroke();
-    if (pageTitle.icon) { link.type = "image/png"; link.href = c.toDataURL("image/png"); }
+    if (pageTitle.icon) link.href = c.toDataURL("image/png");
   };
-  img.src = "/brand/favicon.svg";
+  img.src = "/brand/favicon.png";
 }
 new MutationObserver(() => { clearTimeout(pageTitle.t); pageTitle.t = setTimeout(applyTitle, 50); }).observe(document.getElementById("main") || document.body, { childList: true, subtree: false });
 function parseRoute() {
@@ -829,13 +1021,13 @@ function parseRoute() {
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
   if (parts[0] === "projects") return { page: "projects", create: parts[1] === "new" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines", settings: true };
-  // Each person's own Claude subscription (the old organization and server pages lead here too).
-  if (parts[0] === "claude" || parts[0] === "orgs" || (parts[0] === "settings" && parts[1] === "claude")) return { page: "claude" };
+  // Each person's own Claude subscription (the old organization pages lead here too).
+  if (parts[0] === "claude" || parts[0] === "orgs") return { page: "claude", settings: true };
   // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
   // One person, opened from Pessoas.
   if (isAdmin() && parts[0] === "settings" && parts[1] === "people" && /^[0-9a-f-]{36}$/.test(parts[2] || "")) return { page: "people", settings: true, personId: parts[2] };
-  const section = parts[0] === "settings" ? (parts[1] || "people") : parts[0];
-  if (isAdmin() && (parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && SETTINGS.some((x) => x.id === section)) return { page: section, settings: true };
+  const section = parts[0] === "settings" ? (parts[1] || adminSections()[0].id) : parts[0];
+  if ((parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && adminSections().some((x) => x.id === section)) return { page: section, settings: true };
   return { page: "dashboard" };
 }
 async function route() {
@@ -859,6 +1051,8 @@ async function route() {
   if (r.page === "updates") return renderUpdates();
   if (r.page === "tuning") return renderTuning();
   if (r.page === "execution") return renderExecution();
+  if (r.page === "language") return renderLanguage();
+  if (r.page === "theme") return renderTheme();
   if (r.page === "claude") return renderClaude();
   if (sameProject) { renderProject(true); return openRouteStep(r); }
   await openProject(r.id);
@@ -878,7 +1072,16 @@ function setView(...nodes) {
   const r = state.route;
   if (r && r.settings) nodes = settingsFrame(nodes);
   else if (!r || r.page !== "project") setLocalNav(null);
-  $("view").replaceChildren(...nodes);
+  const view = $("view");
+  view.replaceChildren(...nodes);
+  // A new page fades in once; live redraws of the same page don't move.
+  if (view.dataset.page !== location.hash) {
+    view.dataset.page = location.hash;
+    view.classList.remove("view-enter"); void view.offsetWidth; view.classList.add("view-enter");
+    clearTimeout(setView.enter);
+    setView.enter = setTimeout(() => view.classList.remove("view-enter"), 400);
+  }
+  syncPilot();
 }
 /**
  * The side menu holds the sections of the open page (project, settings); pages without sections have none.
@@ -887,12 +1090,12 @@ function setView(...nodes) {
  */
 function setLocalNav(spec) {
   const nav = $("localnav"), shell = $("appView");
-  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.href, x.label, !!x.current, x.count || 0])]) : "";
+  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.heading || x.href, x.label, !!x.current, x.count || 0])]) : "";
   if (nav.dataset.sig === sig) return;
   nav.dataset.sig = sig;
   shell.dataset.local = String(!!spec);
   $("localnavHead").replaceChildren(...(spec && spec.head ? [spec.head] : []));
-  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
+  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => x.heading ? h("span", { class: "nav-group", role: "presentation", text: x.heading }) : h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
     icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)) : []));
   // Phones: the current section stays visible in the strip.
   const cur = spec && nav.querySelector('[aria-current="page"]');
@@ -900,19 +1103,30 @@ function setLocalNav(spec) {
 }
 // Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
 const SETTINGS = [
+  { id: "claude", label: _t("Provedor de modelos"), ic: "key", personal: true },
+  { id: "theme", label: _t("Tema"), ic: "sun", personal: true },
+  { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
   { id: "machines", label: _t("Agentes"), ic: "server" },
   { id: "people", label: _t("Pessoas"), ic: "users" },
-  { id: "tuning", label: _t("Modelos e notas"), ic: "sparkle" },
+  { id: "tuning", label: _t("Estratégia de modelos"), ic: "sparkle" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
 ];
+/** Sections the person sees: administrators all; everyone else only their own (provider, theme, language). */
+const adminSections = () => SETTINGS.filter((x) => x.personal || isAdmin());
 function settingsFrame(nodes) {
   for (const n of nodes) for (const h1 of n.querySelectorAll ? [...(n.matches("h1") ? [n] : []), ...n.querySelectorAll("h1")] : []) {
     const h2 = h("h2", { class: "h-section", text: h1.textContent }); h1.replaceWith(h2);
   }
   const cur = state.route.page;
-  setLocalNav({ sig: "settings", items: SETTINGS.map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur })) });
-  return [h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Administração") }), h("p", { class: "muted small", text: _t("Do servidor inteiro. Só administradores veem.") }))),
+  // Administrators see two groups, their own account and the server; everyone else only the first, with no heading.
+  const items = adminSections().map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur }));
+  if (isAdmin()) {
+    items.splice(SETTINGS.filter((x) => x.personal).length, 0, { heading: _t("Servidor") });
+    items.unshift({ heading: _t("Sua conta") });
+  }
+  setLocalNav({ sig: "settings", items });
+  return [h("div", { class: "page-head" }, h("h1", { text: _t("Administração") })),
     h("div", { class: "stack-lg" }, ...nodes)];
 }
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
@@ -939,7 +1153,7 @@ async function renderDashboard(again) {
   dash.timer = setInterval(loadDashboard, 30_000);
   if (!again) focusMain();
 }
-const money = (n) => `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
+const money = (n) => LANG === "en" ? `$${(Number(n) || 0).toFixed(2)}` : `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
 /** Tokens of steps paid by a gateway or an API key, which have no cost here. */
 const tokensText = (n) => {
   n = Number(n) || 0;
@@ -1018,12 +1232,18 @@ function drawDashboard() {
   const facts = [t.running ? _t("{0} executando{1}", t.running, t.queued ? _t(" · {0} na fila", t.queued) : "") : _t("Nada executando"), _t("{0} em 7 dias", money(t.cost7d))];
   const alerts = [
     t.failed7d ? h("a", { class: "badge badge-danger", href: d.failures[0] ? `#/p/${d.failures[0].projectId}/step/${d.failures[0].stepId}` : "#/" }, icon("x-circle"), _t("{0} {1} em 7 dias", t.failed7d, t.failed7d === 1 ? _t("falha") : _t("falhas"))) : null,
-    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? `${t.machines - t.machinesOnline} agente(s) offline`.replace("agente(s)", t.machines - t.machinesOnline === 1 ? _t("agente") : _t("agentes")) : _t("Nenhum agente online")) : null,
+    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? (t.machines - t.machinesOnline === 1 ? _t("1 agente offline") : _t("{0} agentes offline", t.machines - t.machinesOnline)) : _t("Nenhum agente online")) : null,
   ].filter(Boolean);
   const head = h("div", { class: "page-head" },
-    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Painel") }),
+    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: t.projects ? greeting() : _t("Painel") }),
       h("div", { class: "row" }, h("span", { class: "muted small num", text: facts.join(" · ") }), ...alerts)));
-  if (!t.projects) return setView(head, card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
+  // Nothing yet: the pre-flight checklist (model, machine, first project) instead of an empty page.
+  if (!t.projects && (isAdmin() || !(state.me && state.me.provider))) {
+    const left = (state.me && state.me.provider ? 0 : 1) + (isAdmin() ? (t.machinesOnline ? 0 : 1) + 1 : 0);
+    return setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: greeting() }),
+      h("span", { class: "muted", text: left === 1 ? _t("Falta um passo para o primeiro voo.") : _t("Faltam {0} passos para o primeiro voo.", left) }))), preflightCard(t));
+  }
+  if (!t.projects) return setView(head, card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
     isAdmin() ? _t("Comece pelo que você quer construir.") : _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui."),
     isAdmin() ? h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), _t("Novo projeto")) : null)));
 
@@ -1050,7 +1270,7 @@ function drawDashboard() {
       pane);
   } else {
     inbox.key = null; inbox.node = null;
-    inboxEl = h("div", { class: "card dash-calm" }, icon("check-circle"), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
+    inboxEl = h("div", { class: "card dash-calm" }, h("img", { class: "ill dash-calm-ill", src: "/brand/ill/empty-clear-sky.webp", alt: "", width: 160, height: 100 }), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
   }
 
   const flight = d.inFlight.length ? card({ class: "card-flush" }, cardHead(_t("Em andamento")),
@@ -1068,7 +1288,7 @@ function drawDashboard() {
   // Only projects with something going on; the projects page has them all.
   const projects = rows.length ? card({ class: "card-flush" }, cardHead(_t("Projetos em movimento"), iconLink("#/projects", "chevron-right", _t("Ver todos os projetos"))),
     table([_t("Projeto"), _t("Estado"), _t("Agora"), { label: _t("Custo 7 dias"), num: true }, _t("Última atividade")], rows)) : null;
-  setView(head, inboxEl, flight, projects);
+  setView(head, sinceCard(), inboxEl, flight, projects);
 }
 
 /** One state per project, in the same words everywhere: Construindo, Esperando você, Pausado, Parado, Pronto. */
@@ -1208,13 +1428,54 @@ function renderProjects() {
     h("div", { class: "row" },
       canCreate ? btn(_t("Novo projeto"), () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   if (state.projects.length) draw();
-  const body = state.projects.length ? slot : card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
+  const body = state.projects.length ? slot : card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
     canCreate ? _t("Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção.") : _t("Quando alguém adicionar você a um projeto, ele aparece aqui."),
     canCreate ? btn(_t("Criar projeto"), () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, formCard, tools, body);
   if (formCard && !formCard.hidden) formCard.querySelector("input").focus();
 }
+/**
+ * Two steps: the name and the agent that runs the project, then its folder on that agent
+ * (the agent's folders are suggested as the person types). The project is created with both.
+ */
+/** The quality levels of a new project, with what each asks of reviews (cut-offs from the server). */
+function levelOptions(initial = "standard") {
+  let value = initial;
+  const cut = (k) => (state.me && state.me.cutoffs && state.me.cutoffs[k]) || null;
+  const LEVELS = [
+    ["prototype", _t("Protótipo"), _t("Rápido para testar a ideia. Revisões leves.")],
+    ["standard", _t("Padrão"), _t("Pronto para uso real. Testes e revisão em cada tarefa.")],
+    ["premium", "Premium", _t("Mais exigente em segurança e testes.")],
+  ];
+  const opts = LEVELS.map(([k, label, desc]) => h("button", { type: "button", class: "option level-option", role: "radio", "aria-checked": String(k === value), "data-level": k,
+    onclick: () => { value = k; for (const o of opts) o.setAttribute("aria-checked", String(o.dataset.level === value)); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc }),
+      cut(k) ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", cut(k).review) }) : null)));
+  const el = h("div", { class: "field" }, h("span", { class: "label", id: "levelLabel", text: _t("Nível de rigor") }),
+    h("div", { class: "options level-options", role: "radiogroup", "aria-labelledby": "levelLabel" }, ...opts));
+  return { el, value: () => value };
+}
+
 function newProjectForm() {
+  // The idea comes first: it is what the person came to do. Taking over code already in the folder needs none.
+  const idea = h("textarea", { class: "textarea idea-input", name: "idea", rows: 4, placeholder: _t("O problema, quem usa e o que precisa fazer.") });
+  let takeOver = false;
+  const ideaLabel = h("label", { for: "newIdea", class: "idea-label", text: _t("O que você quer construir?") });
+  idea.id = "newIdea";
+  const example = (text, onpick) => h("button", { type: "button", class: "chip-example", onclick: onpick || (() => { takeOver = false; syncIdea(); idea.value = text; idea.focus(); }) }, text);
+  const takeOverChip = example(_t("Continuar um projeto que já existe"), () => { takeOver = !takeOver; syncIdea(); idea.focus(); });
+  const syncIdea = () => {
+    ideaLabel.textContent = takeOver ? _t("O que você quer mudar (opcional)") : _t("O que você quer construir?");
+    takeOverChip.setAttribute("aria-pressed", String(takeOver));
+  };
+  syncIdea();
+  const ideaField = h("div", { class: "field idea-field" }, ideaLabel, idea,
+    h("div", { class: "chip-examples" },
+      example(_t("Um site de agendamento para um consultório, com lembrete por e-mail.")),
+      example(_t("Uma API de estoque com entradas, saídas e alerta de estoque mínimo.")),
+      takeOverChip));
+  const level = levelOptions();
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });
   const key = h("input", { class: "input mono", name: "key", pattern: "[a-z0-9][a-z0-9-]{1,39}", autocomplete: "off" });
   const slug = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -1222,25 +1483,88 @@ function newProjectForm() {
   key.addEventListener("input", () => { key.dataset.touched = "1"; });
   const keyField = field(_t("Nome curto"), key, _t("Letras minúsculas, números e hífen. Vira o nome das branches e pastas."));
   keyField.hidden = true;
-  const submit = btn(_t("Criar projeto"), null, { variant: "primary", type: "submit" });
+  const sel = h("select", { class: "select", name: "agent" });
+  const agentSlot = h("div", { class: "field" }, h("label", { text: _t("Agente") }), skeleton(1));
+  let agents = [];
+  const agentOf = () => agents.find((a) => a.id === sel.value);
+  const loadAgents = async () => {
+    try { agents = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at); }
+    catch (e) { agentSlot.replaceChildren(h("label", { text: _t("Agente") }), h("p", { class: "small", text: humanError(e)[0] })); return; }
+    const first = agents.find((a) => a.online) || agents[0];
+    sel.replaceChildren(...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : _t(" (offline)")}`, selected: a === first })));
+    if (!agents.length) {
+      agentSlot.replaceChildren(h("label", { text: _t("Agente") }), h("p", { class: "small row" }, _t("Nenhum agente pareado ainda."), iconLink("#/machines", "plus", _t("Adicionar agente"))));
+    } else if (agents.length === 1) {
+      // One agent: nothing to choose, it is just shown.
+      agentSlot.replaceChildren(h("label", { text: _t("Agente") }), h("div", { class: "row" }, h("strong", { text: first.hostname }), first.online ? null : h("span", { class: "muted", text: _t("offline") })), sel);
+      sel.hidden = true;
+    } else {
+      sel.id = "newProjectAgent";
+      agentSlot.replaceChildren(h("label", { for: sel.id, text: _t("Agente") }), sel);
+    }
+  };
+
+  let step = 1, picker = null;
+  const back = btn(_t("Voltar"), () => show(1), { variant: "ghost" });
+  const submit = btn(_t("Continuar"), null, { variant: "primary", type: "submit" });
+  const one = h("div", { class: "stack" }, ideaField, h("div", { class: "form-grid" }, field(_t("Nome"), name), agentSlot, keyField), level.el);
+  const two = h("div", { class: "form-grid" });
+  const buttons = h("div", { class: "btn-group" });
+  const cancel = btn(_t("Cancelar"), () => { form.hidden = true; show(1); }, { variant: "ghost" });
+  function show(n) {
+    step = n;
+    one.hidden = n !== 1; two.hidden = n !== 2;
+    submit.lastChild.textContent = n === 1 ? _t("Continuar") : _t("Decolar");
+    buttons.replaceChildren(...(n === 1 ? [submit, cancel] : [submit, back]));
+    if (n === 1) return;
+    picker = folderPicker(agentOf, key.value || slug(name.value));
+    two.replaceChildren(picker.field);
+    picker.input.focus();
+  }
+  // A taken short name goes back to the first step, with a free suggestion filled in.
+  const keyTaken = () => {
+    show(1); keyField.hidden = false; key.value = `${slug(name.value)}-2`.slice(0, 40); key.focus();
+    throw new Error(_t("Já existe um projeto com esse nome curto. Escolha outro."));
+  };
   const form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
     if (!key.value) key.value = slug(name.value) || "projeto";
-    const body = { key: key.value, name: name.value };
+    if (step === 1) {
+      if (!takeOver && idea.value.trim().length < 10) { toast(_t("Descreva a ideia com pelo menos 10 caracteres."), "error"); idea.focus(); return; }
+      if (!agentOf()) { toast(_t("Escolha o agente que vai rodar o projeto."), "error"); return; }
+      show(2);
+      return;
+    }
+    const path = picker.value();
+    const body = { key: key.value, name: name.value, machineId: sel.value, path };
     let created = null;
     const ok = await act(submit, async () => {
+      if (!path) { picker.input.focus(); throw new Error(_t("Escolha uma pasta só deste projeto.")); }
+      try { await api("POST", "/api/projects", { ...body, check: true }); }
+      catch (err) { if (err.status === 409) keyTaken(); throw err; }
+      // A folder the agent does not have yet is created only after the person confirms it.
+      if (!(await picker.ensure(path))) return;
       try { created = await api("POST", "/api/projects", body); }
-      catch (err) {
-        // The short name is taken: only now is it asked, with a free suggestion filled in.
-        if (err.status === 409) { keyField.hidden = false; key.value = `${slug(name.value)}-2`.slice(0, 40); key.focus(); throw new Error(_t("Já existe um projeto com esse nome curto. Escolha outro.")); }
-        throw err;
-      }
+      catch (err) { if (err.status === 409) keyTaken(); throw err; }
       state.projects = await api("GET", "/api/projects");
-    }, _t("Projeto criado."));
-    if (ok) { if (created && created.id) location.hash = `#/p/${created.id}/overview`; else renderProjects(); }
-  } }, cardHead(_t("Novo projeto")),
-    h("div", { class: "form-grid" }, field(_t("Nome"), name), keyField),
-    h("div", { class: "btn-group" }, submit, btn(_t("Cancelar"), () => { form.hidden = true; }, { variant: "ghost" })));
+    }, null);
+    if (!ok || !created) return;
+    if (!created.id) { toast(_t("Projeto criado.")); renderProjects(); return; }
+    // An empty folder takes off from the idea right away; a folder with code asks how to start, with the idea kept.
+    const pid = created.id, start = { idea: idea.value.trim(), preset: level.value(), takeOver };
+    let started = false;
+    if (!takeOver) {
+      const ws = await workspaceScan(pid);
+      if (ws.state === "empty") {
+        started = await act(submit, () => api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: start.idea, mode: "idea", preset: start.preset, language: LANG }), null);
+      }
+    }
+    if (!started) sessionStorage.setItem(`autopilot.start.${pid}`, JSON.stringify(start));
+    toast(started ? _t("Decolamos. O Cap. Tom começa com algumas perguntas sobre a ideia.") : _t("Projeto criado."));
+    location.hash = `#/p/${pid}/overview`;
+  } }, cardHead(_t("Novo projeto")), one, two, buttons);
+  show(1);
+  loadAgents();
   return form;
 }
 
@@ -1268,7 +1592,7 @@ function machineActivityPoke() {
 /** How to install and pair an agent with a fresh pairing code (Agentes page and the project's "choose an agent" dialog). */
 function pairingSteps(c) {
   return [
-    h("p", { class: "small", text: _t("Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git; não precisa de Claude Code.") }),
+    h("p", { class: "small", text: _t("Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git.") }),
     h("span", { class: "eyebrow", text: _t("Linux e macOS") }),
     codeBlock(c.install.unix),
     disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
@@ -1322,9 +1646,9 @@ async function renderMachines() {
     renderMachines();
   }, { ic: "download" }) : null;
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Agentes") }),
-    h("p", { class: "muted small", text: _t("{0} de {1} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.", online, ms.filter((m) => !m.revoked_at).length) })),
+    h("p", { class: "muted small", text: _t("{0} de {1} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Cap. Tom roda no servidor.", online, ms.filter((m) => !m.revoked_at).length) })),
     h("div", { class: "row" }, updateAll, pairBtn));
-  if (!ms.length) return setView(head, pairOut, card({}, empty("server", _t("Nenhum agente pareado"),
+  if (!ms.length) return setView(head, pairOut, card({}, empty("ill:agent-offline", _t("Nenhum agente pareado"),
     isAdmin() ? _t("Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída.") : _t("Peça a um administrador para parear um agente."),
     pairBtn ? btn(_t("Gerar código de pareamento"), () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
@@ -1541,18 +1865,108 @@ let updatePoll = null;
 // ── Administração › Modelos e notas ──
 // Models per kind of work, when work escalates and the review cut-offs, for the whole server (server: tuning.ts).
 // Levels, not names: each person's model provider says which model is each level.
-const MODEL_NAMES = { "": _t("Padrão do Claude Code"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
+const MODEL_NAMES = { "": _t("Padrão do provedor"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
 const QUALITY_LEVELS = [["prototype", _t("Protótipo")], ["standard", _t("Padrão")], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
+/**
+ * Ready-made strategies over the same fields: models per kind of work and the model of corrections.
+ * Cut-offs and rounds stay as they are.
+ */
+const STRATEGIES = [
+  { id: "economy", name: _t("Econômico"), desc: _t("Médio para quase tudo, Rápido nos resumos e auditorias leves."), hint: _t("Menor custo"),
+    models: { docs: "medium", build: "medium", review: "medium", summary: "fast", auditDeep: "medium", auditLight: "fast" }, esc: "strong" },
+  { id: "balanced", name: _t("Equilibrado"), desc: _t("O modelo padrão para construir; o Forte só nas correções e auditorias críticas."), hint: _t("Recomendado"),
+    models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" }, esc: "strong" },
+  { id: "max", name: _t("Máxima qualidade"), desc: _t("Forte em documentos, código, revisões e correções."), hint: _t("Maior custo"),
+    models: { docs: "strong", build: "strong", review: "strong", summary: "medium", auditDeep: "strong", auditLight: "medium" }, esc: "strong" },
+];
+const strategyOf = (v) => STRATEGIES.find((x) => v.escalation.model === x.esc && Object.entries(x.models).every(([k, m]) => v.models[k] === m)) || null;
+/** How a task flies: the models and limits in force, as a picture. */
+/**
+ * How a task flies, drawn as a route: a small plane leaves the task, goes through the build and the review, takes the
+ * correction loop once (failed, fixed, reviewed again) and lands approved. The names and numbers are the live settings.
+ * With reduced motion the route stays still.
+ */
+function strategyFlow(v) {
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}, ...kids) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, val] of Object.entries(attrs)) if (val !== null && val !== undefined) e.setAttribute(k, val);
+    for (const c of kids) if (c) e.append(c);
+    return e;
+  };
+  const lvl = (k) => (k ? MODEL_NAMES[k] || k : MODEL_NAMES[""]);
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const DUR = "9s", FLY = 0.85; // the plane flies for 85% of the loop, then rests on "Aprovada"
+  const W = 150, H = 56;
+  // Node centres; the plane's route below runs through them.
+  const N = {
+    task: { x: 85, y: 60, title: _t("Tarefa"), sub: _t("código") },
+    build: { x: 290, y: 60, title: lvl(v.models.build), sub: _t("constrói"), tone: "accent" },
+    review: { x: 495, y: 60, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.standard.gate) },
+    done: { x: 700, y: 60, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
+    fail: { x: 495, y: 180, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger" },
+    fix: { x: 290, y: 180, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent" },
+    you: { x: 885, y: 180, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention" },
+  };
+  // The route, as straight legs, and where along it (0..1 of the whole loop) the plane is inside each node.
+  const pts = [[85, 60], [290, 60], [495, 60], [520, 60], [520, 180], [290, 180], [290, 120], [470, 120], [470, 60], [700, 60]];
+  const legs = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
+  const total = legs.reduce((a, b) => a + b, 0);
+  const at = (d) => (d / total) * FLY;
+  const upto = (i) => legs.slice(0, i).reduce((a, b) => a + b, 0);
+  const visits = { task: [0], build: [at(upto(1))], review: [at(upto(2)), at(upto(8))], fail: [at(upto(4) + 25)], fix: [at(upto(5))], done: [] };
+  const route = "M" + pts.map((p) => p.join(",")).join(" L");
+
+  const svg = el("svg", { class: "flow-map", viewBox: "0 0 980 236", role: "img", "aria-label": _t("Como uma tarefa voa") });
+  svg.append(el("defs", {}, el("marker", { id: "flowArrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" },
+    el("path", { d: "M0,0 L10,5 L0,10 z", class: "flow-arrowhead" }))));
+  // Connectors between node edges.
+  const line = (d, cls = "") => svg.append(el("path", { d, class: `flow-line ${cls}`.trim(), "marker-end": "url(#flowArrow)" }));
+  line("M160,60 L213,60"); line("M365,60 L418,60"); line("M570,60 L623,60");
+  line("M520,88 L520,150");             // review → failed
+  line("M420,180 L367,180");            // failed → fix
+  line("M290,152 L290,120 L470,120 L470,90", "flow-loop"); // fix → review again
+  line("M570,180 L808,180", "flow-dashed"); // out of rounds → you decide
+  svg.append(el("text", { x: 380, y: 112, class: "flow-note", "text-anchor": "middle" },
+    v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds)));
+  // The plane flies over the route; each node lights up as it passes.
+  if (!still) {
+    const plane = el("g", { class: "flow-plane" },
+      el("path", { d: "M-11,-1.6 L-3,-1.6 L-7,-9 L-3.5,-9 L4,-1.6 L10,-1.6 Q13,0 10,1.6 L4,1.6 L-3.5,9 L-7,9 L-3,1.6 L-11,1.6 L-13,4.5 L-15,4.5 L-13.5,0 L-15,-4.5 L-13,-4.5 Z" }),
+      el("animateMotion", { dur: DUR, repeatCount: "indefinite", rotate: "auto", path: route, keyPoints: "0;1;1", keyTimes: `0;${FLY};1`, calcMode: "linear" }));
+    svg.append(el("path", { d: route, class: "flow-trail" }));
+    var flyer = plane;
+  }
+  for (const [k, n] of Object.entries(N)) {
+    const g = el("g", { class: `flow-box${n.tone ? " flow-" + n.tone : ""}` });
+    g.append(el("rect", { x: n.x - W / 2, y: n.y - H / 2, width: W, height: H, rx: 12 }));
+    // A ring that lights up while the plane is inside (twice for the review).
+    if (!still && visits[k]) {
+      const ring = el("rect", { class: "flow-ring", x: n.x - W / 2 - 3, y: n.y - H / 2 - 3, width: W + 6, height: H + 6, rx: 14, opacity: "0" });
+      const times = [0], vals = ["0"];
+      if (k === "done") { times.push(FLY - 0.02, FLY, 0.99); vals.push("0", "1", "1"); }
+      else for (const t of visits[k]) { const a = Math.max(times.at(-1) + 0.001, t - 0.02), b = Math.max(a + 0.001, t + 0.03), c = b + 0.05; times.push(a, b, c); vals.push("0", "1", "0"); }
+      times.push(1); vals.push("0");
+      ring.append(el("animate", { attributeName: "opacity", dur: DUR, repeatCount: "indefinite", keyTimes: times.map((t) => t.toFixed(3)).join(";"), values: vals.join(";") }));
+      g.append(ring);
+    }
+    g.append(el("text", { x: n.x, y: n.y - 4, class: "flow-title", "text-anchor": "middle" }, n.title));
+    g.append(el("text", { x: n.x, y: n.y + 14, class: "flow-sub", "text-anchor": "middle" }, n.sub));
+    svg.append(g);
+  }
+  if (!still) svg.append(flyer);
+  return h("div", { class: "flow-wrap" }, svg);
+}
 async function renderTuning() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Modelos e notas") })), card({}, skeleton(6)));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Estratégia de modelos") })), card({}, skeleton(6)));
   let s;
   try { s = await api("GET", "/api/admin/tuning"); } catch (e) { fail(e); return setView(errorCard(e, renderTuning)); }
   if (state.route.page !== "tuning") return;
   drawTuning(s);
 }
-function drawTuning(s) {
-  const v = structuredClone(s.value), d = s.defaults;
+function drawTuning(s, draft) {
+  const v = structuredClone(draft || s.value), d = s.defaults;
   const get = (path, o) => path.reduce((x, k) => x[k], o);
   const put = (path, val) => { path.slice(0, -1).reduce((x, k) => x[k], v)[path.at(-1)] = val; };
   const controls = [];
@@ -1619,8 +2033,20 @@ function drawTuning(s) {
     reset.disabled = JSON.stringify(s.value) === JSON.stringify(d) && JSON.stringify(v) === JSON.stringify(d);
   }
   sync();
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Modelos e notas") })),
-    models, escalation, cuts,
+  // Ready-made strategies first; the fields stay under "Personalizar", open when none of them matches.
+  const cur = strategyOf(v);
+  const pick = (x) => drawTuning(s, { ...v, models: { ...v.models, ...x.models }, escalation: { ...v.escalation, model: x.esc } });
+  const presets = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
+    h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(cur === x), onclick: () => pick(x) },
+      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.id}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
+        h("span", { class: `xs${x.id === "balanced" ? " accent-text" : " muted"}`, text: x.hint })))));
+  setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Estratégia de modelos") }),
+      h("p", { class: "muted", text: _t("Cada tipo de trabalho usa o modelo que vale o custo. Correções podem subir de nível sozinhas.") }))),
+    presets,
+    card({}, cardHead(_t("Como uma tarefa voa")), strategyFlow(v)),
+    disclosure(cur ? _t("Personalizar") : _t("Personalizar (em uso)"), h("div", { class: "stack-lg" }, models, escalation, cuts), { open: !cur }),
     h("div", { class: "row", style: "justify-content:flex-end" }, reset, save));
 }
 // ── Execução: how many tasks the server runs at once ──
@@ -1641,6 +2067,29 @@ async function renderExecution() {
     } }, cardHead(_t("Paralelismo")),
       h("div", { class: "form-grid" }, field(_t("Tarefas ao mesmo tempo"), max, _t("Vale para o servidor inteiro, de 1 a {0}. As demais esperam na fila.", s.limit))),
       h("div", { class: "row" }, save)));
+}
+
+// Theme: automatic (system), light or dark; applied before paint by theme.js.
+function renderTheme() {
+  const cur = () => document.documentElement.dataset.theme || "auto";
+  const opt = (id, label, ic) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(id === cur()), onclick: (e) => {
+    if (id === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = id;
+    try { localStorage.setItem("autopilot.theme", id); } catch {}
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-checked", String(b === e.currentTarget));
+    announce(_t("Tema: {0}.", label));
+  } }, h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }), icon(ic), h("span", { class: "opt-label", text: label }));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Tema") })),
+    card({}, h("div", { class: "options", role: "radiogroup", "aria-label": _t("Tema") }, opt("auto", _t("Automático"), "monitor"), opt("light", _t("Claro"), "sun"), opt("dark", _t("Escuro"), "moon"))));
+  focusMain();
+}
+
+// Language: English by default, or Português (Brasil); changing it reloads the page.
+function renderLanguage() {
+  const opt = (id, label) => h("button", { type: "button", class: "option", role: "radio", lang: id, "aria-checked": String(id === LANG), onclick: () => setLang(id) },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }), h("span", { class: "opt-label", text: label }));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Idioma") })),
+    card({}, h("div", { class: "options", role: "radiogroup", "aria-label": _t("Idioma") }, opt("en", "English"), opt("pt-BR", "Português (Brasil)"))));
+  focusMain();
 }
 
 async function renderUpdates(check) {
@@ -1834,8 +2283,11 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   const k = c.configured ? kindOf(c.kind) : null;
   const oauth = c.configured && c.auth === "oauth";
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
+  // Databricks with OAuth: the person signs in again themselves (never an administrator for them).
+  const signInAgain = (size = "sm") => oauth && !who ? btn(_t("Entrar de novo"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "secondary", size, ic: "key" }) : null;
   const resultBox = (t) => alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
-    h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null);
+    h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
+    t.ok ? null : h("div", {}, signInAgain()));
   const showTest = (t) => testOut.replaceChildren(...(t ? [resultBox(t)] : []));
   const testBtn = btn(_t("Testar"), () => runTest(), { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code por este provedor (usa alguns tokens)") });
 
@@ -1883,7 +2335,15 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     if (!(await confirmDialog({ title: _t("Remover o provedor?"), text: _t("{0} passa a falhar até um novo provedor ser salvo.", fails), ok: _t("Remover provedor") }))) return;
     if (await act(removeBtn, () => api("DELETE", base), _t("Provedor removido."))) rerender();
   }, { variant: "danger", size: "sm" }) : null;
-  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), testBtn, removeBtn),
+  // The provider refused for good (a budget ran out): the steps pause until someone continues.
+  const resumeBtn = c.paused ? btn(_t("Continuar"), async () => {
+    if (await act(resumeBtn, () => api("POST", `${base}/resume`, {}), _t("Os passos continuam."))) rerender();
+  }, { variant: "primary", size: "sm", ic: "play" }) : null;
+  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), oauth && !c.expired && !c.paused ? signInAgain(undefined) : null, testBtn, removeBtn),
+    c.paused ? alertBox("warning", "pause", who ? _t("Os passos de {0} estão pausados", who) : _t("Seus passos estão pausados"),
+      h("span", { class: "small", text: _t("Nada mais vai ao provedor. Continue quando o limite for liberado, ou entre de novo; os passos seguem de onde pararam.") }),
+      c.paused.note ? h("span", { class: "small muted", text: c.paused.note }) : null,
+      h("div", { class: "btn-group" }, resumeBtn, c.expired ? null : signInAgain())) : null,
     oauth && c.expired ? alertBox("danger", "key", _t("O login do Databricks expirou"),
       h("span", { class: "small", text: who ? _t("Os passos de {0} esperam até {1} entrar de novo.", who, who) : _t("Os seus passos esperam e continuam sozinhos depois que você entrar de novo.") }),
       who ? null : h("div", {}, btn(_t("Entrar com Databricks"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "primary", size: "sm", ic: "key" }))) : null,
@@ -1906,19 +2366,16 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
       const listed = models.length > 0;
       const pick = Object.fromEntries(LEVEL_NAMES.map(([l]) => {
         const now = c.models[l];
-        const el = listed
-          ? h("select", { class: "select mono" }, ...[...new Set([...(models.includes(now) ? [] : [now]), ...models])].map((m) => h("option", { value: m, text: m, selected: m === now })))
-          : h("input", { class: "input mono", autocomplete: "off", spellcheck: false, required: true, maxLength: 200, value: now });
-        return [l, el];
+        return [l, modelCombo(now, models, `model-${l}`)];
       }));
       const saveModels = btn(_t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
       body.replaceChildren(h("form", { class: "stack", onsubmit: async (e) => {
         e.preventDefault();
-        const chosen = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, pick[l].value.trim()]));
+        const chosen = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, pick[l].input.value.trim()]));
         if (await act(saveModels, () => api("PUT", base, { kind: c.kind, models: chosen }), _t("Modelos salvos. Testando…"))) rerender("run");
       } },
         listed ? null : h("p", { class: "small muted", text: error ? _t("Não consegui listar os modelos do provedor: {0}", error) : _t("O provedor não listou nenhum modelo. Digite os nomes.") }),
-        ...LEVEL_NAMES.map(([l, name]) => field(name, pick[l])),
+        h("div", { class: "form-grid" }, ...LEVEL_NAMES.map(([l, name]) => comboField(name, pick[l]))),
         h("div", {}, saveModels)));
     }, (err) => body.replaceChildren(errorCard(err, () => rerender())));
   }
@@ -1980,7 +2437,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     h("li", {}, _t("Num computador com o Claude Code instalado, rode no terminal:"), codeBlock("claude setup-token")),
     h("li", { text: _t("Entre com a sua conta da assinatura do Claude (Pro ou Max) na página que abrir no navegador.") }),
     h("li", { text: _t("O comando mostra um token que começa com sk-ant-oat01- e vale por um ano. Copie a linha inteira e cole abaixo.") }));
-  const signsInNow = () => kind === "databricks" && auth === "oauth" && !who && !(oauth && !c.expired);
+  const signsInNow = () => kind === "databricks" && auth === "oauth" && !who && (!(oauth && !c.expired) || otherWorkspace(urlInput.value, c.baseUrl));
   const drawFields = () => {
     const spec = kindOf(kind);
     const same = c.configured && c.kind === kind;
@@ -2025,6 +2482,59 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     fields,
     h("div", {}, save));
   return [current, modelsCard, form].filter(Boolean);
+}
+
+/**
+ * A model name: a combobox over the models the provider lists (type to filter,
+ * arrows to move, Enter to pick, Escape to close). A name the list lacks can
+ * still be typed, for a provider that lists nothing.
+ */
+function modelCombo(value, options, id) {
+  const listId = `${id}-list`;
+  const input = h("input", { class: "input mono", id, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId, "aria-autocomplete": "list",
+    autocomplete: "off", spellcheck: false, required: true, maxLength: 200, value });
+  const list = h("ul", { class: "combo-list", id: listId, role: "listbox", hidden: true });
+  let matches = [], active = -1;
+  const open = (show) => { list.hidden = !show; input.setAttribute("aria-expanded", String(show)); if (!show) { active = -1; input.removeAttribute("aria-activedescendant"); } };
+  const highlight = (i) => {
+    active = i;
+    for (const [j, li] of [...list.children].entries()) li.setAttribute("aria-selected", String(j === i));
+    if (i >= 0 && list.children[i]) { input.setAttribute("aria-activedescendant", `${id}-opt${i}`); list.children[i].scrollIntoView({ block: "nearest" }); }
+    else input.removeAttribute("aria-activedescendant");
+  };
+  const pick = (m) => { input.value = m; open(false); input.dispatchEvent(new Event("change", { bubbles: true })); };
+  // On focus, every model; once the person types, the ones that contain the text.
+  const draw = (all) => {
+    const q = input.value.trim().toLowerCase();
+    matches = all ? options : options.filter((m) => m.toLowerCase().includes(q));
+    list.replaceChildren(...matches.map((m, i) => h("li", { id: `${id}-opt${i}`, role: "option", class: "combo-opt", "aria-selected": "false",
+      onmousedown: (e) => { e.preventDefault(); pick(m); } }, h("span", { class: "mono", text: m }))));
+    open(matches.length > 0 && document.activeElement === input);
+    highlight(Math.max(0, matches.indexOf(input.value)));
+  };
+  input.addEventListener("focus", () => draw(true));
+  input.addEventListener("click", () => { if (list.hidden) draw(true); });
+  input.addEventListener("input", () => draw(false));
+  input.addEventListener("blur", () => setTimeout(() => open(false), 100));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.hidden) return draw(true);
+      if (matches.length) highlight((active + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+    } else if (e.key === "Enter" && !list.hidden && active >= 0 && matches[active]) { e.preventDefault(); pick(matches[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); open(false); }
+  });
+  return { el: h("div", { class: "combo" }, input, list), input };
+}
+/** A field around a combobox: the label points at its input. */
+function comboField(label, combo) {
+  return h("div", { class: "field" }, h("label", { for: combo.input.id, text: label }), combo.el);
+}
+
+/** Whether two Databricks addresses name different workspaces (a new sign-in is needed). */
+function otherWorkspace(a, b) {
+  const host = (x) => { try { return new URL(/^[a-z]+:\/\//i.test(x.trim()) ? x.trim() : `https://${x.trim()}`).host.toLowerCase(); } catch { return x; } };
+  return host(a || "") !== host(b || "");
 }
 
 /** "Provedor de modelos": what each person sees about their own provider. The steps they cause run with it. */
@@ -2146,7 +2656,7 @@ function engineBadge(engine) {
   return badge(key, ENGINE[engine] || engine);
 }
 
-const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), avulso: _t("Passos avulsos") };
+const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), pilot_chat: _t("Conversa com o Cap. Tom"), avulso: _t("Passos avulsos") };
 /** A stage's name for people (never its key). */
 function stageName(l, key) {
   if (!key) return "–";
@@ -2208,6 +2718,11 @@ function projectNav(p, l, tab) {
 // The one primary action of the project page, top right (sticky at the bottom on phones).
 function primaryAction(l) {
   const pid = state.project.id, pr = l.project;
+  // Paused: one button, Retomar. Lifting the pause also resumes a blocked project.
+  if (pr.settings && pr.settings.paused && can("resume") && pr.engine !== "idle" && pr.engine !== "done") {
+    const b = btn(_t("Retomar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/unpause`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
+    b.classList.add("sticky-mobile"); return b;
+  }
   if (pr.engine === "blocked" && can("resume")) {
     const b = btn(_t("Continuar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
     b.classList.add("sticky-mobile"); return b;
@@ -2270,14 +2785,10 @@ function choiceDialog({ title, options }) {
     d.showModal();
   });
 }
-/** Pausar / Retomar: the brake of the project. Pausing lets what runs finish, or stops it now. */
+/** Pausar: the brake of the project. Pausing lets what runs finish, or stops it now. Retomar is the primary action. */
 function pauseButton(l) {
   const pr = l.project, pid = state.project.id;
-  if (!can("resume") || pr.engine === "idle" || pr.engine === "done") return null;
-  if (pr.settings && pr.settings.paused) {
-    const b = btn(_t("Retomar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/unpause`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
-    return b;
-  }
+  if (!can("resume") || pr.engine === "idle" || pr.engine === "done" || (pr.settings && pr.settings.paused)) return null;
   const b = btn(_t("Pausar"), async () => {
     const running = [...state.steps.values()].some(isActive);
     const how = running ? await choiceDialog({ title: _t("Pausar o projeto?"), options: [
@@ -2351,7 +2862,7 @@ async function explainDialog(kind, ref) {
   let d = $("explainDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "explainDialog", "aria-labelledby": "explainTitle" }); document.body.append(d); }
   const { head } = dialogHead(d, { title: _t("Entenda antes de decidir"), id: "explainTitle" });
-  const body = h("div", { class: "dialog-body" }, h("p", { class: "small muted", text: _t("O Claude está escrevendo a explicação…") }), skeleton(4));
+  const body = h("div", { class: "dialog-body" }, h("p", { class: "small muted", text: _t("O Cap. Tom está escrevendo a explicação…") }), skeleton(4));
   d.replaceChildren(head, body);
   d.showModal();
   const key = `${pid}:${kind}:${ref}:detail`;
@@ -2477,7 +2988,7 @@ function renderAsk(step, ask) {
     c.append(h("div", { class: "btn-group ask-actions" }, allow, deny, always, explain));
     return c;
   }
-  if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Claude tem perguntas") })),
+  if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Cap. Tom tem perguntas") })),
     h("p", { class: "small muted", text: _t("Aguardando resposta de quem participa do projeto.") }));
   const answers = {};
   const qs = ask.questions.map((q) => {
@@ -2499,7 +3010,7 @@ function renderAsk(step, ask) {
     return h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field(_t("Ou responda com suas palavras"), free));
   });
   const submit = btn(_t("Enviar respostas"), () => send(submit, answers), { variant: "primary" });
-  return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Claude tem perguntas") })),
+  return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Cap. Tom tem perguntas") })),
     h("p", { class: "small muted", text: _t("{0}. Escolha uma opção ou escreva a resposta.", stepLabel(step)) }), ...qs,
     h("div", { class: "btn-group" }, submit, explainButton("ask", `${step.stepId}/${ask.askId}`)));
 }
@@ -2568,6 +3079,7 @@ function taskDialog(t, l) {
   let d = $("taskDialog");
   if (!d) {
     d = h("dialog", { class: "dialog dialog-wide", id: "taskDialog", "aria-labelledby": "taskDialogTitle" }); document.body.append(d);
+    d.addEventListener("close", () => { if (state.stepsDialog && state.stepsDialog.host) state.stepsDialog = null; });
     // Closing goes back to the page the task opened on, without a new entry in the history.
     d.addEventListener("close", () => { if (/\/task\//.test(location.hash) && state.project) history.replaceState(null, "", `#/p/${state.project.id}/${state.route && state.route.tab || "overview"}`); });
   }
@@ -2577,7 +3089,9 @@ function taskDialog(t, l) {
     [_t("Marco"), h("span", { text: t.milestone ? `${t.label || ""} ${t.milestone}`.trim() : _t("Sem release") })],
     t.instruction || !t.estimate ? null : [_t("Tamanho"), h("span", { text: t.estimate })],
     (t.dependsOn || []).length ? [_t("Depende de"), h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
+    runTime(t, taskStep(t.key)) ? [_t("Tempo de execução"), h("span", {}, runTime(t, taskStep(t.key)), runDetail(t.run, true) ? ` · ${runDetail(t.run, true)}` : "")] : null,
     taskCost(t.key) ? [_t("Custo"), h("span", { class: "num", text: money(taskCost(t.key)) })] : null,
+    modelChip(t, taskStep(t.key)) ? [_t("Modelo"), h("div", { class: "stack-sm" }, h("div", {}, modelChip(t, taskStep(t.key))), modelWhyLine(taskStep(t.key)))] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
     t.blockedReason ? [_t("Por que parou"), h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
       isConflict(t) && can("run_steps") ? h("div", {}, btn(_t("Resolver conflito"), () => { d.close(); conflictDialog(t); }, { variant: "primary", ic: "branch" })) : null,
@@ -2589,10 +3103,10 @@ function taskDialog(t, l) {
   const result = t.summary ? h("div", { class: "stack-sm" }, h("h3", { text: t.instruction ? _t("Resposta") : _t("Resultado") }), h("div", { class: "md-box" }, mdView(t.summary))) : null;
   const { x, head } = dialogHead(d, { eyebrow: t.key, title: t.title, id: "taskDialogTitle" });
   d.replaceChildren(head, h("div", { class: "dialog-body" },
-    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), asked, result, acc, taskControls(t, d)),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), asked, result, acc, taskControls(t, d),
+    t.status !== "todo" || taskStep(t.key) ? taskRun(t, d) : null),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, _t("Ver no backlog")),
-      t.status !== "todo" ? btn(_t("Ver execução"), () => { d.close(); stepsDialog({ title: `${t.key}: ${t.title}`, query: { task: t.key } }); }, { ic: "activity" }) : null,
-      t.commit ? btn(_t("Ver mudanças"), () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
+      t.commit || t.status === "doing" ? btn(_t("Ver mudanças"), () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
   d.showModal(); x.focus();
 }
 // ── Conflicts: a task that could not be integrated, resolved in the browser (no command line) ──
@@ -2610,24 +3124,13 @@ function conflictFix(l) {
   return h("div", { class: "row" }, ...ts.map((t) =>
     btn(ts.length > 1 ? _t("Resolver {0}", t.key) : _t("Resolver conflito"), () => conflictDialog(t), { variant: "primary", ic: "branch" })));
 }
-const PICK = { ours: _t("Manter o já integrado"), theirs: _t("Usar o desta tarefa"), both: _t("Manter os dois"), edit: _t("Editar") };
-const PICK_REPO = { ours: _t("Usar o local"), theirs: _t("Usar o remoto"), both: _t("Manter os dois"), edit: _t("Editar") };
-/** The side that is safe to take without reading the code, or null when a person has to look. */
-function suggestPick(seg) {
-  const norm = (a) => a.map((x) => x.trim()).filter(Boolean);
-  const o = norm(seg.ours), t = norm(seg.theirs), b = seg.base ? norm(seg.base) : null;
-  const same = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
-  const has = (big, small) => small.every((v) => big.includes(v));
-  if (same(o, t)) return "ours";
-  if (b && same(o, b)) return "theirs";
-  if (b && same(t, b)) return "ours";
-  if (has(t, o)) return "theirs";
-  if (has(o, t)) return "ours";
-  if (b && !b.length) return "both"; // both added code at the same place
-  return null;
+/** The lines a stretch ends with: the person's own text, or the sides they kept (both: joined line by line against the base). */
+function hunkLines(x) {
+  if (x.edited != null) return x.edited.split("\n");
+  if (x.take.ours && x.take.theirs) return mergeBoth(x.s, x.first).lines;
+  return x.take.ours ? x.s.ours : x.take.theirs ? x.s.theirs : [];
 }
-const pickLines = (seg, pick, edited) =>
-  pick === "ours" ? seg.ours : pick === "theirs" ? seg.theirs : pick === "both" ? [...seg.ours, ...seg.theirs] : edited.split("\n");
+const takeOf = (pick) => ({ ours: pick === "ours" || pick === "both", theirs: pick === "theirs" || pick === "both" });
 
 /**
  * Word-level differences between two texts: for each side, its pieces marked
@@ -2691,7 +3194,7 @@ async function conflictDialog(t, repo) {
     return;
   }
 
-  // Every stretch in conflict, with what surrounds it and the person's pick.
+  // Every stretch in conflict, with what surrounds it and what the person keeps.
   const hunks = [];
   for (const f of c.files) {
     if (f.kind !== "content") {
@@ -2702,13 +3205,15 @@ async function conflictDialog(t, repo) {
     f.segments.forEach((s, i) => {
       if ("same" in s) return;
       const before = f.segments[i - 1], after = f.segments[i + 1];
-      hunks.push({ f, s, pick: suggestPick(s), suggested: suggestPick(s), edited: "",
+      const sug = mergeSuggest(s);
+      hunks.push({ f, s, suggested: sug, take: takeOf(sug), first: "ours", edited: null, done: !!sug,
         before: before && "same" in before ? before.same.slice(-3) : [], after: after && "same" in after ? after.same.slice(0, 3) : [] });
     });
   }
+  const resolved = (x) => x.file ? !!x.pick : x.done;
   const plans = [
     { id: "pick", label: _t("Escolher o que fica"), desc: _t("Um trecho por vez, comparando as duas versões.") },
-    { id: "redo", label: _t("Refazer a tarefa"), desc: _t("O Claude refaz a tarefa a partir do código já integrado.") },
+    { id: "redo", label: _t("Refazer a tarefa"), desc: _t("O Cap. Tom refaz a tarefa a partir do código já integrado.") },
     { id: "drop", label: _t("Descartar esta tarefa"), desc: _t("Fica só o que já está integrado.") },
   ];
   const recommended = hunks.every((x) => x.suggested) ? "pick" : "redo";
@@ -2719,7 +3224,7 @@ async function conflictDialog(t, repo) {
     const files = c.files.map((f) => {
       const mine = hunks.filter((x) => x.f === f);
       if (f.kind !== "content") return { path: f.path, take: mine[0].pick };
-      const lines = f.segments.flatMap((s) => "same" in s ? s.same : (({ pick, edited }) => pickLines(s, pick, edited))(mine.find((x) => x.s === s)));
+      const lines = f.segments.flatMap((s) => "same" in s ? s.same : hunkLines(mine.find((x) => x.s === s)));
       return { path: f.path, content: lines.join("\n") };
     });
     await api("POST", resolveUrl, { target: c.target, source: c.source, files });
@@ -2743,100 +3248,255 @@ async function conflictDialog(t, repo) {
     footer.replaceChildren(go);
   }
 
+  /** One stretch: the two versions on top, each with a box to keep it, and the result below, always visible and editable. */
   function renderHunk() {
     const x = hunks[step];
+    const last = step === hunks.length - 1;
     // The indentation all lines share is noise here: shown without it.
     const all = x.file ? [] : [...x.before, ...x.s.ours, ...x.s.theirs, ...x.after].filter((l) => l.trim());
     const cut = all.length ? Math.min(...all.map((l) => l.match(/^[ \t]*/)[0].length)) : 0;
     const shown = (lines) => lines.map((l) => l.slice(cut));
-    const last = step === hunks.length - 1;
-    const side = (which) => {
-      const kept = x.pick === "both" || x.pick === which;
-      const cls = `conflict-side${x.pick && x.pick !== "edit" ? (kept ? " is-kept" : " is-dropped") : ""}`;
-      let content;
-      if (x.file) content = h("p", { class: "small muted conflict-file-note", text: x.f[which] ? (x.f.ours && x.f.theirs ? _t("Arquivo alterado (não dá para mostrar aqui).") : _t("Arquivo alterado.")) : _t("Arquivo apagado.") });
-      else {
-        const [l, r] = wordDiff(shown(x.s.ours).join("\n"), shown(x.s.theirs).join("\n"));
-        const parts = which === "ours" ? l : r;
-        content = x.s[which].length
-          ? h("pre", { class: "conflict-code" }, ...parts.map((p) => p.diff ? h("mark", { class: `conflict-mark-${which}`, text: p.text }) : p.text))
-          : h("p", { class: "small muted conflict-file-note", text: _t("Nada (estas linhas foram apagadas).") });
-      }
-      return h("button", { type: "button", class: cls, "data-side": which, "aria-pressed": String(kept && x.pick !== "edit"),
-        "aria-label": repo ? _t("Usar o {0}", SIDE[which].toLowerCase()) : which === "ours" ? _t("Manter o já integrado") : _t("Usar o desta tarefa"), onclick: () => { x.pick = which; render(); } },
-        h("span", { class: "conflict-side-head" }, h("span", { class: "grow", text: SIDE[which] }),
-          kept && x.pick && x.pick !== "edit" ? icon("check-circle", "icon-sm") : null),
-        content);
-    };
-    const picks = x.file ? ["ours", "theirs"] : ["ours", "theirs", "both", "edit"];
-    const edit = h("textarea", { class: "textarea conflict-edit", rows: Math.min(14, Math.max(4, x.s ? x.s.ours.length + x.s.theirs.length + 1 : 4)), "aria-label": _t("Texto final do trecho"),
-      oninput: () => { x.edited = edit.value; } });
-    edit.value = x.edited;
-    const seg = h("div", { class: "segmented conflict-picks", role: "radiogroup", "aria-label": _t("O que fica") }, ...picks.map((p) =>
-      h("button", { type: "button", class: "seg-btn seg-text", role: "radio", "aria-checked": String(x.pick === p), onclick: () => {
-        if (p === "edit" && x.pick !== "edit") x.edited = pickLines(x.s, x.pick || "both", "").join("\n");
-        x.pick = p; render(); if (p === "edit") body.querySelector(".conflict-edit")?.focus();
-      } }, (repo ? PICK_REPO : PICK)[p], p === x.suggested ? h("span", { class: "conflict-sug", text: _t("sugerido") }) : null)));
     const ctx = (lines) => lines.some((l) => l.trim()) ? h("pre", { class: "conflict-ctx", text: shown(lines).join("\n") }) : null;
-    body.replaceChildren(
-      h("div", { class: "row-between" },
-        h("span", { class: "small row", style: "gap:var(--space-2)" }, icon("file", "icon-sm"), h("span", { class: "mono", text: x.f.path })),
-        hunks.length > 1 ? h("span", { class: "small muted", text: _t("Trecho {0} de {1}", step + 1, hunks.length) }) : null),
-      h("div", { class: "conflict-hunk" },
-        x.file ? null : ctx(x.before),
+
+    // Where we are: one dot per stretch, filled once it is resolved.
+    const nav = hunks.length > 1 ? h("div", { class: "conflict-nav", role: "group", "aria-label": _t("Trechos") }, ...hunks.map((y, k) =>
+      h("button", { type: "button", class: `conflict-dot${resolved(y) ? " is-done" : ""}`, "aria-current": k === step ? "step" : null,
+        title: `${_t("Trecho {0} de {1}", k + 1, hunks.length)} · ${resolved(y) ? _t("resolvido") : _t("falta decidir")}`, "aria-label": _t("Trecho {0} de {1}", k + 1, hunks.length),
+        onclick: () => { step = k; render(); } }, resolved(y) ? icon("check", "icon-sm") : String(k + 1)))) : null;
+    const whole = x.file ? null : btn("", () => wholeFile(x), { variant: "ghost", size: "sm", ic: "maximize", title: _t("Ver o arquivo inteiro"), ariaLabel: _t("Ver o arquivo inteiro") });
+    const where = h("div", { class: "row-between conflict-where" },
+      h("span", { class: "small row", style: "gap:var(--space-2);min-width:0" }, icon("file", "icon-sm"), h("span", { class: "mono", text: x.f.path }), whole),
+      nav || null);
+
+    let main;
+    if (x.file) {
+      // The whole file: one side or the other (one of them deleted it, or it cannot be shown).
+      const side = (which) => {
+        const kept = x.pick === which;
+        return h("button", { type: "button", class: `conflict-side${x.pick ? (kept ? " is-kept" : " is-dropped") : ""}`, "aria-pressed": String(kept),
+          onclick: () => { x.pick = which; render(); } },
+          h("span", { class: "conflict-side-head" }, h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }), h("span", { class: "grow", text: SIDE[which] })),
+          h("p", { class: "small muted conflict-file-note", text: x.f[which] ? (x.f.ours && x.f.theirs ? _t("Arquivo alterado (não dá para mostrar aqui).") : _t("Arquivo alterado.")) : _t("Arquivo apagado.") }));
+      };
+      main = h("div", { class: "conflict-sides" }, side("ours"), side("theirs"));
+    } else {
+      // What each side changed from where both started (green), or, without that, how they differ.
+      const marks = (which) => {
+        const mine = shown(x.s[which]).join("\n");
+        const parts = x.s.base ? wordDiff(shown(x.s.base).join("\n"), mine)[1] : wordDiff(shown(x.s.ours).join("\n"), shown(x.s.theirs).join("\n"))[which === "ours" ? 0 : 1];
+        return h("pre", { class: "conflict-code" }, ...parts.map((p) => p.diff && p.text.trim() ? h("mark", { class: x.s.base ? "conflict-mark-add" : "conflict-mark-diff", text: p.text }) : p.text));
+      };
+      const side = (which) => {
+        const on = x.edited == null && x.take[which];
+        const toggle = () => { x.take[which] = !x.take[which]; x.edited = null; x.done = true; render(); };
+        return h("div", { class: `conflict-side${on ? " is-kept" : ""}`, "data-side": which },
+          h("button", { type: "button", class: "conflict-side-head", role: "checkbox", "aria-checked": String(on), onclick: toggle },
+            h("span", { class: "opt-mark opt-mark-check", "aria-hidden": "true" }, icon("check")),
+            h("span", { class: "grow", text: SIDE[which] })),
+          x.s[which].length ? marks(which) : h("p", { class: "small muted conflict-file-note", text: _t("Nada (estas linhas foram apagadas).") }));
+      };
+      const both = x.edited == null && x.take.ours && x.take.theirs;
+      const merged = both ? mergeBoth(x.s, x.first) : null;
+      const what = x.edited != null ? _t("Editado por você")
+        : both ? (merged.clash ? _t("Os dois, um depois do outro") : _t("Os dois, juntos"))
+        : x.take.ours ? (repo ? _t("Só o local") : _t("Só o já integrado")) : x.take.theirs ? (repo ? _t("Só o remoto") : _t("Só o desta tarefa")) : x.done ? _t("Nenhum dos dois") : _t("Marque o que fica");
+      const text = hunkLines(x);
+      const result = h("textarea", { class: "textarea conflict-result", spellcheck: "false", "aria-label": _t("Resultado do trecho"),
+        rows: Math.min(16, Math.max(3, text.length + 1)) });
+      result.value = shown(text).join("\n");
+      const label = h("span", { class: "small muted", text: what });
+      const order = both && (merged.clash || x.s.ours.length && x.s.theirs.length)
+        ? btn("", () => { x.first = x.first === "ours" ? "theirs" : "ours"; render(); }, { variant: "ghost", size: "sm", ic: "swap", title: _t("Inverter a ordem"), ariaLabel: _t("Inverter a ordem") }) : null;
+      const undo = x.edited != null ? btn("", () => { x.edited = null; render(); }, { variant: "ghost", size: "sm", ic: "undo", title: _t("Desfazer a edição"), ariaLabel: _t("Desfazer a edição") }) : null;
+      const edit = (value) => {
+        // What the person types keeps the indentation that was hidden.
+        const pad = cut ? (x.s.ours.concat(x.s.theirs).find((l) => l.trim()) || "").slice(0, cut) : "";
+        x.edited = value.split("\n").map((l) => l.trim() ? pad + l : l).join("\n");
+        x.done = true;
+        label.textContent = _t("Editado por você");
+        body.querySelectorAll(".conflict-side").forEach((el) => el.classList.remove("is-kept"));
+        body.querySelectorAll(".conflict-side-head[role=checkbox]").forEach((el) => el.setAttribute("aria-checked", "false"));
+        syncFooter();
+      };
+      result.addEventListener("input", () => edit(result.value));
+      // The code editor takes the textarea's place once it is loaded: colors, undo, search.
+      const resultHost = h("div", { class: "conflict-result-host" }, result);
+      const seq = renderSeq;
+      loadEditor().then((E) => {
+        if (seq !== renderSeq || !result.isConnected) return;
+        const ed = E.codeEditor({ text: result.value, path: x.f.path, readOnly: false, numbers: false, label: _t("Resultado do trecho"), onChange: edit });
+        resultHost.replaceChildren(ed.dom);
+      }, () => {});
+      main = h("div", { class: "conflict-hunk" },
+        ctx(x.before),
         h("div", { class: "conflict-sides" }, side("ours"), side("theirs")),
-        x.file ? null : ctx(x.after)),
-      h("div", { class: "conflict-choose" }, h("span", { class: "small muted", text: _t("O que fica:") }), seg),
-      ...(x.pick === "edit" ? [edit] : []));
-    const back = repo && step === 0 ? h("span") : btn(_t("Voltar"), () => { step -= 1; render(); }, { variant: "ghost", ic: "chevron-left" });
-    const next = last ? btn(repo ? _t("Juntar") : _t("Integrar"), (e) => submit(e.currentTarget), { variant: "primary", ic: "check" })
-      : h("button", { type: "button", class: "btn btn-primary", onclick: () => { step += 1; render(); } }, _t("Próximo trecho"), icon("chevron-right"));
-    next.disabled = !x.pick || (last && hunks.some((y) => !y.pick));
-    footer.replaceChildren(back, h("span", { class: "grow" }), next);
+        h("div", { class: "conflict-result-box" },
+          h("div", { class: "conflict-result-head" }, h("span", { class: "grow row", style: "gap:var(--space-2)" }, h("strong", { text: _t("Resultado") }), label), order, undo),
+          resultHost,
+          merged && merged.clash ? h("p", { class: "xs text-warning conflict-clash", text: _t("Os dois mudaram as mesmas linhas: confira o resultado.") }) : null),
+        ctx(x.after));
+    }
+    body.replaceChildren(where, main);
+
+    function syncFooter() {
+      const n = hunks.filter((y) => !resolved(y)).length;
+      const finish = btn(repo ? _t("Juntar") : _t("Integrar"), (e) => submit(e.currentTarget), { variant: n ? "secondary" : "primary", ic: "check" });
+      finish.disabled = n > 0;
+      const back = repo && step === 0 ? h("span") : btn(_t("Voltar"), () => { step -= 1; render(); }, { variant: "ghost", ic: "chevron-left" });
+      const next = last ? null : h("button", { type: "button", class: `btn ${n ? "btn-primary" : "btn-secondary"}`, onclick: () => { step += 1; render(); } }, _t("Próximo trecho"), icon("chevron-right"));
+      const missing = n ? h("span", { class: "small muted", text: n === 1 ? _t("Falta 1 trecho") : _t("Faltam {0} trechos", n) }) : null;
+      footer.replaceChildren(...[back, h("span", { class: "grow" }), missing, next, finish].filter(Boolean));
+    }
+    syncFooter();
   }
 
-  function render() { if (step < 0) renderPlan(); else renderHunk(); }
+  /**
+   * The whole file as it will be, with each stretch in conflict marked: green once decided,
+   * amber (both versions, one after the other) while it is still open.
+   */
+  function wholeFile(at) {
+    const lines = [], marks = [];
+    let line = null;
+    for (const seg of at.f.segments) {
+      if ("same" in seg) { lines.push(...seg.same); continue; }
+      const y = hunks.find((z) => z.s === seg);
+      const part = resolved(y) ? hunkLines(y) : [...seg.ours, ...seg.theirs];
+      const from = lines.length + 1;
+      if (y === at) line = from;
+      lines.push(...part);
+      marks.push(part.length ? { kind: resolved(y) ? "add" : "mod", from, to: from + part.length - 1 } : { kind: "del", from });
+    }
+    let w = $("wholeFileDialog");
+    if (!w) { w = h("dialog", { class: "dialog dialog-wide", id: "wholeFileDialog", "aria-labelledby": "wholeFileTitle" }); document.body.append(w); }
+    const { x: close, head } = dialogHead(w, { eyebrow: at.f.path, title: _t("Como o arquivo vai ficar"), id: "wholeFileTitle" });
+    w.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "file-view" }, codeView(lines.join("\n"), at.f.path, null, marks, { onReady: (ed) => requestAnimationFrame(() => ed.reveal(line)) }))));
+    w.showModal(); close.focus();
+  }
+
+  let renderSeq = 0;
+  function render() { renderSeq++; if (step < 0) renderPlan(); else renderHunk(); }
   render();
 }
 // ── Changes: what a task or a release changed in the code ──
-function parseDiff(text) {
-  const files = []; let f = null, o = 0, n = 0, cut = "";
-  for (const line of (text || "").split("\n")) {
-    if (line.startsWith("[… diff cortado")) { cut = line.slice(1, -1); continue; }
-    if (line.startsWith("diff --git ")) { const m = line.match(/ b\/(.*)$/); f = { name: m ? m[1] : line.slice(11), lines: [], add: 0, del: 0 }; files.push(f); continue; }
-    if (!f) continue;
-    if (line.startsWith("deleted file")) { f.deleted = true; continue; }
-    if (/^(index |new file|deleted file|similarity|rename from|old mode|new mode|--- |\+\+\+ )/.test(line)) continue;
-    if (line.startsWith("rename to ")) { f.name = line.slice(10); continue; }
-    if (line.startsWith("Binary files")) { f.binary = true; continue; }
-    if (line.startsWith("@@")) { const m = line.match(/-(\d+)(?:,\d+)? \+(\d+)/); o = m ? +m[1] : 0; n = m ? +m[2] : 0; f.lines.push({ t: "hunk", text: line.replace(/^@@[^@]*@@\s?/, "") }); continue; }
-    if (line.startsWith("\\")) continue;
-    if (line.startsWith("+")) { f.lines.push({ t: "add", n: n++, text: line.slice(1) }); f.add++; }
-    else if (line.startsWith("-")) { f.lines.push({ t: "del", n: o++, text: line.slice(1) }); f.del++; }
-    else if (f.lines.length) { f.lines.push({ t: "ctx", n: n++, text: line.slice(1) }); o++; }
-  }
-  return { files, cut };
+// ── What changed, everywhere: green is new, amber is changed, red is removed ──
+/** A file's state in git as a letter: A new, M changed, D removed, R renamed. */
+const fileStatus = (f) => f.deleted ? "D" : f.added ? "A" : f.from ? "R" : "M";
+const STATUS_WORD = { A: () => _t("Novo"), M: () => _t("Alterado"), D: () => _t("Removido"), R: () => _t("Renomeado") };
+function statusBadge(st, from) {
+  const word = STATUS_WORD[st] ? STATUS_WORD[st]() : st;
+  return h("span", { class: `chg-badge chg-${st}`, title: st === "R" && from ? _t("Renomeado de {0}", from) : word, "aria-label": word, text: st });
 }
-function diffView(text, onPick, onOpen) {
+/** "+12 −3": lines added in green, removed in red (a side with nothing is left out). */
+function lineStat(add, del, cls = "") {
+  add = Number(add) || 0; del = Number(del) || 0;
+  if (!add && !del) return null;
+  return h("span", { class: `line-stat num ${cls}`.trim(), "aria-label": _t("{0} linhas a mais, {1} a menos", add, del) },
+    add ? h("span", { class: "diff-count-add", text: `+${add}` }) : null, add && del ? " " : null, del ? h("span", { class: "diff-count-del", text: `−${del}` }) : null);
+}
+/** Lines of `a` and `b` as kept (ctx), removed (del) and added (add), by their longest common run. */
+function lineDiff(a, b) {
+  const x = a ? a.replace(/\n$/, "").split("\n") : [], y = b ? b.replace(/\n$/, "").split("\n") : [];
+  let s = 0; while (s < x.length && s < y.length && x[s] === y[s]) s++;
+  let e = 0; while (e < x.length - s && e < y.length - s && x[x.length - 1 - e] === y[y.length - 1 - e]) e++;
+  const xs = x.slice(s, x.length - e), ys = y.slice(s, y.length - e), mid = [];
+  if (xs.length && ys.length && xs.length * ys.length <= 250000) {
+    const T = Array.from({ length: xs.length + 1 }, () => new Uint32Array(ys.length + 1));
+    for (let i = xs.length - 1; i >= 0; i--) for (let j = ys.length - 1; j >= 0; j--) T[i][j] = xs[i] === ys[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < xs.length && j < ys.length) {
+      if (xs[i] === ys[j]) { mid.push({ t: "ctx", text: xs[i] }); i++; j++; }
+      else if (T[i + 1][j] >= T[i][j + 1]) mid.push({ t: "del", text: xs[i++] });
+      else mid.push({ t: "add", text: ys[j++] });
+    }
+    while (i < xs.length) mid.push({ t: "del", text: xs[i++] });
+    while (j < ys.length) mid.push({ t: "add", text: ys[j++] });
+  } else { xs.forEach((t) => mid.push({ t: "del", text: t })); ys.forEach((t) => mid.push({ t: "add", text: t })); }
+  // Removed lines first, then the added ones that replace them: the way a diff reads.
+  const ordered = [];
+  for (let k = 0; k < mid.length;) {
+    if (mid[k].t === "ctx") { ordered.push(mid[k++]); continue; }
+    const dels = [], adds = [];
+    while (k < mid.length && mid[k].t !== "ctx") (mid[k].t === "del" ? dels : adds).push(mid[k++]);
+    ordered.push(...dels, ...adds);
+  }
+  // Two lines of context around the change are enough.
+  const head = x.slice(Math.max(0, s - 2), s).map((t) => ({ t: "ctx", text: t }));
+  const tail = x.slice(x.length - e, x.length - e + 2).map((t) => ({ t: "ctx", text: t }));
+  return [...head, ...ordered, ...tail];
+}
+/**
+ * A changed line next to the line it replaced: the part that differs gets a stronger color,
+ * so a small change in a long line is seen at once. Returns the two lines as nodes.
+ */
+function wordPair(oldText, newText) {
+  let p = 0; const max = Math.min(oldText.length, newText.length);
+  while (p < max && oldText[p] === newText[p]) p++;
+  // Starts at a word boundary, so "carregar(x)" → "carregar(y)" marks "x", not a piece of a word.
+  const w = (c) => /\w/.test(c || "");
+  while (p > 0 && w(oldText[p - 1]) && (w(oldText[p]) || w(newText[p]))) p--;
+  let q = 0;
+  while (q < max - p && oldText[oldText.length - 1 - q] === newText[newText.length - 1 - q]) q++;
+  while (q > 0 && w(oldText[oldText.length - q]) && (w(oldText[oldText.length - q - 1]) || w(newText[newText.length - q - 1]))) q--;
+  const part = (t, cls) => {
+    const a = t.slice(0, p), m = t.slice(p, t.length - q), z = t.slice(t.length - q);
+    // A line that changed almost whole gets no inner mark: the line's own color says it.
+    if (!m || m.length > t.length * 0.8) return [t];
+    return [a, h("span", { class: cls, text: m }), z];
+  };
+  return [part(oldText, "diff-word-del"), part(newText, "diff-word-add")];
+}
+/** Each run of removed lines followed by as many added ones: their inner changes marked. */
+function markWords(lines) {
+  const out = lines.map((x) => ({ ...x, parts: null }));
+  for (let k = 0; k < out.length;) {
+    if (out[k].t !== "del") { k++; continue; }
+    let d = k; while (d < out.length && out[d].t === "del") d++;
+    let a = d; while (a < out.length && out[a].t === "add") a++;
+    if (a - d === d - k) for (let i = 0; i < d - k; i++) [out[k + i].parts, out[d + i].parts] = wordPair(out[k + i].text, out[d + i].text);
+    k = a > d ? a : d;
+  }
+  return out;
+}
+/** A small diff (an edit of a run): a table like the full diff's, without line numbers. */
+function miniDiff(rows, note) {
+  const lines = markWords(rows);
+  return h("div", { class: "mini-diff" }, h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {},
+    ...lines.map((x) => h("tr", { class: `diff-${x.t}` }, h("td", { class: "diff-code" }, `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} `, ...(x.parts || [x.text])))))),
+    note ? h("p", { class: "xs muted mini-diff-note", text: note }) : null));
+}
+function diffView(text, onPick, onOpen, { single } = {}) {
   const { files, cut } = parseDiff(text);
   if (!files.length) return h("p", { class: "small muted", text: _t("Nenhuma mudança de código.") });
   const fileBox = (f) => {
-    const rows = f.lines.map((x) => x.t === "hunk"
+    const rows = markWords(f.lines).map((x) => x.t === "hunk"
       ? h("tr", { class: "diff-hunk" }, h("td", { class: "diff-n", text: "⋯" }), h("td", { class: "diff-code", text: x.text }))
       : h("tr", { class: `diff-${x.t}` },
         h("td", { class: "diff-n" }, onPick && x.t !== "del"
           ? h("button", { type: "button", "aria-label": _t("Citar a linha {0} de {1}", x.n, f.name), onclick: () => onPick(f.name, x.n), text: String(x.n) })
           : h("span", { text: String(x.n) })),
-        h("td", { class: "diff-code", text: `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} ${x.text}` })));
-    return h("details", { class: "diff-file", open: f.lines.length <= 400 },
-      h("summary", {}, h("span", { class: "mono grow", text: f.name }),
+        h("td", { class: "diff-code" }, `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} `, ...(x.parts || [x.text]))));
+    const st = fileStatus(f);
+    // One file in the file viewer: its header already names it.
+    if (single) return h("div", { class: "diff-file" }, rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : h("p", { class: "small muted", style: "padding:var(--space-3)", text: f.binary ? _t("binário") : _t("Nenhuma mudança de código.") }));
+    return h("details", { class: "diff-file", open: f.lines.length <= 400, "data-path": f.name },
+      h("summary", {}, statusBadge(st, f.from), h("span", { class: `mono grow${st === "D" ? " chg-gone" : ""}`, text: f.name }),
         onOpen && !f.deleted && !f.binary ? btn("", (e) => { e.preventDefault(); const first = f.lines.find((x) => x.t === "add" || x.t === "ctx"); onOpen(f.name, first && first.t === "add" ? first.n : null); },
           { variant: "ghost", size: "sm", ic: "file", title: _t("Abrir o arquivo inteiro"), ariaLabel: _t("Abrir {0}", f.name) }) : null,
+        onOpen && !f.binary ? btn("", (e) => { e.preventDefault(); onOpen(f.name, null, { status: st, add: f.add, del: f.del, from: f.from }); },
+          { variant: "ghost", size: "sm", ic: "columns", title: _t("Comparar antes e depois"), ariaLabel: _t("Comparar {0} antes e depois", f.name) }) : null,
         f.binary ? h("span", { class: "xs muted", text: _t("binário") }) : h("span", { class: "xs num" }, h("span", { class: "diff-count-add", text: `+${f.add}` }), " ", h("span", { class: "diff-count-del", text: `−${f.del}` }))),
       rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : null);
   };
+  if (single) return h("div", {}, ...files.map(fileBox), cut ? h("p", { class: "xs muted", text: _t("As mudanças são grandes demais para mostrar inteiras.") }) : null);
   return h("div", {}, h("p", { class: "xs muted", text: _t("{0} arquivo(s) · +{1} −{2}", files.length, files.reduce((a, f) => a + f.add, 0), files.reduce((a, f) => a + f.del, 0)) }),
     ...files.map(fileBox), cut ? h("p", { class: "xs muted", text: _t("As mudanças são grandes demais para mostrar inteiras.") }) : null);
+}
+/** The edits of a run, one box per edit, as the story shows them. */
+function editsView(list) {
+  if (!list.length) return h("p", { class: "small muted", text: _t("Nenhuma mudança de código.") });
+  return h("div", {}, ...list.map((a) => h("details", { class: "diff-file", open: true },
+    h("summary", {}, statusBadge(a.change.k === "new" ? "A" : "M"), h("span", { class: "mono grow", text: a.change.p }), lineStat(a.change.a, a.change.d, "xs")),
+    rewrite(a) ? h("p", { class: "small muted", style: "padding:var(--space-2) var(--space-3)", text: _t("O arquivo foi reescrito inteiro.") }) : changeBody(a))));
 }
 /** A dialog with a task's or a release's diff. With `adjust`, the reader can ask for a change (it becomes a fix task). */
 function changesDialog({ eyebrow, title, load, adjust, prefer }) {
@@ -2856,7 +3516,10 @@ function changesDialog({ eyebrow, title, load, adjust, prefer }) {
     note ? field(_t("O que precisa mudar"), note, _t("Clique no número de uma linha para citá-la.")) : null),
     ...(send ? [h("div", { class: "dialog-actions" }, send)] : []));
   d.showModal(); x.focus();
-  load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick, prefer ? (path, line) => fileDialog({ prefer, path, line }) : null)].filter(Boolean)))
+  load().then((r) => body.replaceChildren(...[
+    r.live ? h("p", { class: "small muted row" }, h("span", { class: "spinner", "aria-hidden": "true" }), _t("A tarefa ainda está rodando: isto é o que ela mudou até agora, salvo ou não.")) : null,
+    r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null,
+    r.list ? editsView(r.list) : diffView(r.diff, pick, prefer ? (path, line, change) => fileDialog({ prefer, path, line, change }) : null)].filter(Boolean)))
     .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
 }
 /** The release's pull request: a link, and its checks and review as GitHub sees them now. */
@@ -2889,7 +3552,7 @@ function releaseChanges(rel) {
 const DIRTY_CHECKOUT = /alterações não salvas/i;
 const isDirtyCheckout = (l) => DIRTY_CHECKOUT.test(l.project.engine_note || "");
 // The engine stops a project that has no agent (engine.ts, workspace.ts); old wording included.
-const NO_AGENT = /Nenhuma máquina atribuída|Nenhum agente atribuído|O projeto não tem agente/;
+const NO_AGENT = /Nenhuma máquina atribuída|Nenhum agente atribuído|O projeto não tem agente|não tem pasta própria no agente/;
 /** What to do when the project has no agent: an administrator picks one (or pairs a new one) and the project goes on. */
 function agentFix(note) {
   if (!NO_AGENT.test(note || "") || !isAdmin()) return null;
@@ -2898,8 +3561,9 @@ function agentFix(note) {
 /**
  * Picks the agent that runs this project and its folder there, then resumes the project.
  * With no agent paired yet it shows how to install one, waits for it, and goes on with it.
+ * `then` replaces the resume (for an action that was refused for lack of a folder).
  */
-async function chooseAgentDialog() {
+async function chooseAgentDialog(then) {
   const pid = state.project.id;
   let d = $("agentDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "agentDialog", "aria-labelledby": "agentTitle" }); document.body.append(d); }
@@ -2927,8 +3591,11 @@ async function chooseAgentDialog() {
       picker.field));
     const go = btn(_t("Usar e continuar"), () => act(go, async () => {
       const path = picker.value();
-      if (path && !(await picker.ensure(path))) return;
+      if (!path) { picker.input.focus(); throw new Error(_t("Escolha uma pasta só deste projeto.")); }
+      await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path, check: true });
+      if (!(await picker.ensure(path))) return;
       await api("PUT", `/api/projects/${pid}/agent`, { machineId: sel.value, path: path || null });
+      if (then) { d.close(); await then(); await refreshLifecycle(); return; }
       await api("POST", `/api/projects/${pid}/lifecycle/resume`);
       d.close(); toast(_t("Projeto retomado."));
       await refreshLifecycle();
@@ -3027,8 +3694,8 @@ function humanFailure(raw) {
   if (/tempo esgotado|timed? ?out/i.test(r)) return _t("O passo passou do tempo limite.");
   if (/permiss[aã]o negada|denied/i.test(r)) return _t("Uma pessoa negou uma permissão que a tarefa pedia.");
   if (/offline|desconectad|não voltou/i.test(r)) return _t("O agente ficou desconectado no meio do passo.");
-  if (/resultado fora do formato|invalid input|Invalid option|expected/i.test(r)) return _t("O Claude devolveu um resultado fora do formato esperado. Tentar de novo costuma resolver.");
-  if (/credencial|credential|401|oauth/i.test(r)) return _t("A credencial do Claude falhou.");
+  if (/resultado fora do formato|invalid input|Invalid option|expected/i.test(r)) return _t("O Cap. Tom devolveu um resultado fora do formato esperado. Tentar de novo costuma resolver.");
+  if (/credencial|credential|401|oauth/i.test(r)) return _t("A credencial do modelo falhou.");
   return r.length > 200 ? `${r.slice(0, 200)}…` : r;
 }
 /** What a person can do with an open task: try again with a note, finish or skip it, edit it, put it first. */
@@ -3070,6 +3737,7 @@ function boardCard(t, l) {
   const s = t.status === "doing" ? taskStep(t.key) : null;
   const live = s ? (s.state === "waiting" ? _t("Esperando você") : inQueue(s) ? _t("Na fila") : lastAction(s)) : null;
   const cost = s && Number(s.costUsd) ? money(s.costUsd) : null;
+  const time = runTime(t, s);
   return h("li", { class: "bcard-wrap" }, h("button", { type: "button", class: `bcard${blocked ? " bcard-blocked" : ""}${t.status === "doing" ? " bcard-doing" : ""}`, onclick: () => openTask(t.key),
     "aria-label": _t("{0}{1}. Ver detalhes", t.title, blocked ? _t(" (bloqueada)") : "") },
     h("span", { class: "bcard-title", text: t.title }),
@@ -3078,8 +3746,90 @@ function boardCard(t, l) {
       t.kind === "fix" ? h("span", { class: "bcard-tag", text: _t("correção") }) : t.instruction ? h("span", { class: "bcard-tag", text: _t("pedido") }) : null,
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), _t("bloqueada")) : null,
       cost ? h("span", { class: "num", text: cost }) : null,
-      t.status === "doing" ? h("span", { class: "spinner", "aria-hidden": "true" }) : null)),
-    s ? h("span", { class: "bcard-actions" }, execButton({ stepId: s.stepId, title: t.title }), stopButton(s, true)) : null);
+      changedStat(t, s),
+      modelChip(t, s),
+      time)),
+    s || t.commit ? h("span", { class: "bcard-actions" },
+      hasChanges(t, s) ? btn("", () => taskChanges(t), { variant: "ghost", size: "sm", ic: "branch", title: _t("Ver mudanças"), ariaLabel: _t("Ver mudanças de {0}", t.key) }) : null,
+      s ? execButton({ stepId: s.stepId, title: t.title }) : null, s ? stopButton(s, true) : null) : null);
+}
+/** What a task changed so far: its run's edits while it runs, its integrated diff once done. */
+function taskChangeTotals(t, s) {
+  if (s && s.changes && s.changes.paths.length) return { files: s.changes.paths.length, add: s.changes.add, del: s.changes.del };
+  if (t.changed && t.changed.files) return t.changed;
+  return null;
+}
+const hasChanges = (t, s) => Boolean(t.commit || taskChangeTotals(t, s));
+/** "3 · +20 −5" on a card: files and lines, with the words in the tooltip. */
+function changedStat(t, s) {
+  const c = taskChangeTotals(t, s);
+  // A running task with no change yet: a place for the first one.
+  if (!c) return s ? h("span", { class: "bcard-changes", hidden: true, "data-changes": s.stepId }) : null;
+  const tip = _t("{0} · {1} linhas a mais, {2} a menos", c.files === 1 ? _t("1 arquivo") : _t("{0} arquivos", c.files), c.add, c.del);
+  return h("span", { class: "bcard-changes num", title: tip, "aria-label": tip, ...(s ? { "data-changes": s.stepId } : {}) }, icon("file", "icon-sm"), String(c.files), " ", lineStat(c.add, c.del));
+}
+/** A short time for a card: "45 s", "3 min", "1 h 5 min". */
+const shortTime = (ms) => {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  return sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+};
+/** A model by its family ("Sonnet"), or as Claude Code names it. */
+const modelName = (m) => { const f = /(opus|sonnet|haiku|fable)/i.exec(m || ""); return f ? f[1][0].toUpperCase() + f[1].slice(1).toLowerCase() : m; };
+/** The model levels of Administração › Estratégia de modelos. */
+const MODEL_LEVEL = { strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
+const levelName = (k) => (k ? MODEL_LEVEL[k] || k : _t("Padrão do provedor"));
+/** Distinct models of a task's runs, in the order they ran ("Sonnet", then "Opus" for a fix). */
+const runModels = (run) => [...new Set(((run && run.models) || []).map(modelName))];
+/**
+ * The model on a task card: the running step's level (with the escalation of a correction), or the models its
+ * finished runs used. A stronger model after the first one shows as "↑ Sonnet → Opus".
+ */
+function modelChip(t, s) {
+  const c = s && s.modelChoice;
+  if (c && c.from !== null) {
+    const tip = _t("Correção com um modelo mais forte: {0} → {1}", levelName(c.from), levelName(c.level));
+    return h("span", { class: "model-chip model-chip-up", title: tip, "aria-label": tip }, "↑ ", levelName(c.from), " → ", levelName(c.level));
+  }
+  if (c && c.level) return h("span", { class: "model-chip", title: _t("Modelo desta etapa"), text: levelName(c.level) });
+  const ms = runModels(t.run);
+  if (!ms.length) return null;
+  if (ms.length > 1) {
+    const tip = _t("Começou com {0} e corrigiu com {1}", ms[0], ms[ms.length - 1]);
+    return h("span", { class: "model-chip model-chip-up", title: tip, "aria-label": tip }, "↑ ", ms[0], " → ", ms[ms.length - 1]);
+  }
+  return h("span", { class: "model-chip", title: _t("Modelo usado"), text: ms[0] });
+}
+/** In plain words, why a step runs with its model (execution and task dialog). */
+function modelWhy(s) {
+  const c = s && s.modelChoice;
+  if (!c) return null;
+  const used = [...new Set(((s.usage && s.usage.models) || []).map(modelName))].join(", ");
+  const name = used ? `${levelName(c.level)} (${used})` : levelName(c.level);
+  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
+  if (c.correction) return { text: _t("Correção com o mesmo modelo do trabalho original: {0}.", name) };
+  const WORK = { docs: _t("Documento"), build: _t("Código"), review: _t("Revisão") };
+  return { text: _t("{0}: modelo {1}.", WORK[c.work] || WORK.build, name) };
+}
+function modelWhyLine(s) {
+  const w = modelWhy(s);
+  if (!w) return null;
+  return h("div", { class: `model-why${w.up ? " model-why-up" : ""}` }, icon("sparkle"),
+    h("div", {}, w.title ? h("strong", { class: "small", text: w.title }) : null, h("div", { class: "small", text: w.text })));
+}
+/** Models and tokens of a task's runs, in a few words ("Sonnet · 42k tokens"). */
+function runDetail(run, full) {
+  const models = [...new Set(((run && run.models) || []).map(full ? (m) => m : modelName))];
+  return [models.join(", "), run && Number(run.tokens) ? tokensText(run.tokens) : null].filter(Boolean).join(" · ");
+}
+/** How long a task has run: it keeps counting while its step runs, and the tooltip says the models and tokens. */
+function runTime(t, s) {
+  const prior = Number(t.run && t.run.ms) || 0;
+  const ticking = s && isActive(s) && s.state !== "waiting";
+  if (!prior && !ticking) return null;
+  const since = ticking ? new Date(s.createdAt).getTime() - prior : null;
+  const tip = runDetail(t.run) || _t("Tempo de execução");
+  return h("span", { class: "num bcard-time", title: tip, "aria-label": _t("Tempo de execução: {0}", shortTime(ticking ? Date.now() - since : prior)), ...(ticking ? { "data-run": String(since) } : {}),
+    text: shortTime(ticking ? Date.now() - since : prior) });
 }
 function constructionBoard(l) {
   const tasks = l.plan.filter((t) => t.key);
@@ -3106,6 +3856,7 @@ function constructionBoard(l) {
     const st = m.milestoneStatus === "closed" ? "done" : m === cur ? "current" : "todo";
     return h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
       st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
+      st === "done" && m.gateScore != null ? h("span", { class: "jscore num", title: _t("Nota dos testes do marco"), text: String(m.gateScore) }) : null,
       st === "current" ? h("span", { class: "jname", text: m.milestone }) : null);
   }));
   const scopePick = h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar tarefas de") },
@@ -3164,38 +3915,50 @@ function startForm(pid) {
 
 function startFormFor(pid, ws, ask = false) {
   const existing = ws.state === "existing";
+  // A project the dev-kit built is imported by default (offered until the date the server gives).
+  const devkit = existing && ws.devkit ? ws.devkit : null;
   // The choice shows when the folder has code, when it could not be looked at, or when the person asks for it.
   const choose = existing || ws.state === "unknown" || ask;
-  let mode = existing || ask ? "existing" : "idea";
+  let mode = devkit ? "devkit" : existing || ask ? "existing" : "idea";
+  // What the person wrote when creating the project (new-project form), kept until the lifecycle starts.
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(`autopilot.start.${pid}`) || "null"); } catch { kept = null; }
   const idea = h("textarea", { class: "textarea", rows: 6 });
+  if (kept && kept.idea) idea.value = kept.idea;
+  if (kept && kept.idea && !kept.takeOver && !existing && !devkit) mode = "idea";
   const submit = btn(_t("Iniciar concepção"), null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
   const sync = () => {
     const takeOver = mode === "existing" || mode === "operate";
     idea.required = !takeOver;
     idea.minLength = takeOver ? 0 : 10;
-    ideaField.replaceChildren(mode === "operate" ? h("span")
+    ideaField.replaceChildren(mode === "operate" || mode === "devkit" ? h("span")
       : takeOver ? field(_t("O que você quer mudar (opcional)"), idea)
       : field(_t("O que você quer construir?"), idea, _t("O problema, quem usa e o que precisa fazer.")));
-    submit.lastChild.textContent = mode === "operate" ? _t("Começar a manutenção") : takeOver ? _t("Assumir o projeto") : _t("Iniciar concepção");
+    submit.lastChild.textContent = mode === "devkit" ? _t("Importar") : mode === "operate" ? _t("Começar a manutenção") : takeOver ? _t("Assumir o projeto") : _t("Iniciar concepção");
     for (const o of options) o.setAttribute("aria-checked", String(o.dataset.mode === mode));
   };
   const choice = (m, label, desc) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": "false", "data-mode": m, onclick: () => { mode = m; sync(); } },
     h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
     h("span", { class: "stack-sm", style: "gap:0" }, optLabel(label), h("span", { class: "opt-desc", text: desc })));
   const options = choose ? [
-    choice("existing", existing ? _t("Assumir o projeto existente (Recomendado)") : _t("Assumir o projeto existente"), _t("O Claude estuda o código antes de perguntar.")),
+    devkit ? choice("devkit", _t("Importar do dev-kit (Recomendado)"), _t("Traz documentos, plano, tarefas e issues. Disponível até {0}.", new Date(`${devkit.until}T12:00:00Z`).toLocaleDateString(LANG, { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }))) : null,
+    choice("existing", existing && !devkit ? _t("Assumir o projeto existente (Recomendado)") : _t("Assumir o projeto existente"), _t("O Cap. Tom estuda o código antes de perguntar.")),
     choice("operate", _t("Só manutenção"), _t("Issues e hotfixes, sem PRD nem plano.")),
     choice("idea", _t("Começar pela ideia"), _t("Como um projeto novo.")),
-  ] : [];
+  ].filter(Boolean) : [];
   sync();
   let form;
   // An empty folder goes straight to the idea; one small link covers a folder the check got wrong.
   const takeOverLink = choose ? null : btn(_t("A pasta já tem código?"), () => form.replaceWith(startFormFor(pid, ws, true)), { variant: "ghost", size: "sm" });
   form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
-    const body = { idea: idea.value, mode, language: LANG };
-    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Claude estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Claude vai estudar o código.") : _t("Concepção iniciada."));
+    if (mode === "devkit") {
+      await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/import-devkit`, {}); await refreshLifecycle(); }, _t("Projeto importado. Confira e clique em Retomar."));
+      return;
+    }
+    const body = { idea: idea.value, mode, language: LANG, ...(kept && kept.preset ? { preset: kept.preset } : {}) };
+    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); sessionStorage.removeItem(`autopilot.start.${pid}`); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Cap. Tom estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Cap. Tom vai estudar o código.") : _t("Concepção iniciada."));
   } }, cardHead(existing ? _t("Esta pasta já tem um projeto") : choose ? _t("Como você quer começar?") : _t("Comece pela ideia"), takeOverLink),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": _t("Como começar") }, ...options) : null,
     ideaField,
@@ -3204,21 +3967,111 @@ function startFormFor(pid, ws, ask = false) {
 }
 
 // ── Tab: overview ──
-/** "Diga ao Claude o que fazer": a request of the person's own, built as a task like the others. */
-function instructionBox(l, { compact = false } = {}) {
-  const pid = state.project.id, pr = l.project;
-  if (!canRunSteps() || !["construction", "stable"].includes(pr.phase)) return null;
-  const text = h("input", { class: "input grow", id: "instructionText", placeholder: _t("Peça uma mudança ou uma nova funcionalidade"), "aria-label": _t("Diga ao Claude o que fazer") });
-  const send = btn(compact ? "" : _t("Enviar"), () => act(send, async () => {
-    if (text.value.trim().length < 3) throw new Error(_t("Diga ao Claude o que fazer."));
-    const r = await api("POST", `/api/projects/${pid}/instructions`, { text: text.value });
+// ── Pilot: the conversation box ──
+// A round button in the bottom right corner of every project page (Pilot's face) opens a chat.
+// Each message is a one-off task in the project's folder (not a task of the plan): the answer and
+// what Pilot did, in the same simplified view as a task's execution, show in the box itself.
+const pilotAvailable = (l) => !!(l && canRunSteps() && l.project.engine !== "idle");
+const PILOT_IMG = "/brand/pilot.webp";
+const pilot = { loaded: null, ids: [] };
+const isPilotStep = (s) => s && s.type === "pilot_chat";
+function pilotPanelOpen(open) {
+  const fab = $("pilotFab"), panel = $("pilotPanel");
+  if (!fab || !panel) return;
+  panel.hidden = !open;
+  fab.setAttribute("aria-expanded", String(open));
+  if (open) { loadPilotChat(); fillPilotLog(true); $("pilotText").focus(); }
+}
+/** This person's latest messages in this project (the conversation is theirs). */
+async function loadPilotChat() {
+  const pid = state.project && state.project.id;
+  if (!pid || pilot.loaded === pid) return;
+  pilot.loaded = pid; pilot.ids = [];
+  try {
+    const r = await api("GET", `/api/projects/${pid}/chat`);
+    if (!state.project || state.project.id !== pid) return;
+    for (const s of r.items) keepStep(s);
+    pilot.ids = r.items.map((s) => s.stepId);
+    fillPilotLog(true);
+  } catch (e) { pilot.loaded = null; fail(e); }
+}
+function pilotBubble(s) {
+  const out = [h("div", { class: "pilot-msg pilot-me" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }))];
+  const live = isActive(s) || s.state === "queued";
+  const kids = [];
+  for (const a of s.asks || []) if (!a.answered) kids.push(renderAsk(s, a));
+  if (s.state === "succeeded" && s.output && s.output.answer_markdown) kids.push(h("div", { class: "md-box" }, mdView(s.output.answer_markdown)));
+  else if (["failed", "cancelled", "timed_out"].includes(s.state)) kids.push(h("p", { class: "pilot-error small" }, icon("alert", "icon-sm"), h("span", { text: s.state === "cancelled" ? _t("Cancelado.") : humanFailure(s.error) })));
+  // What Pilot is doing, as a task's execution shows it: open while it works, one click away after.
+  const steps = visualTimeline(s, { tail: live ? 6 : 0 });
+  if (live) kids.push(h("p", { class: "small muted row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: inQueue(s) ? _t("Na fila…") : _t("O Cap. Tom está trabalhando…") })), steps);
+  else kids.push(h("details", { class: "pilot-steps" }, h("summary", { class: "xs muted", text: _t("O que o Cap. Tom fez") }), steps));
+  // Capt. Tom's face follows the message: working on it, worried when it failed.
+  const mood = live ? "tom-working" : ["failed", "timed_out"].includes(s.state) ? "tom-concerned" : null;
+  out.push(h("div", { class: "pilot-msg pilot-it" }, h("img", { class: "pilot-face-sm", src: mood ? `/brand/ill/${mood}.webp` : PILOT_IMG, alt: "", width: "28", height: "28" }), h("div", { class: "pilot-it-body" }, ...kids)));
+  return out;
+}
+/** Redraws the conversation; keeps the reader at the end when they were there. */
+function fillPilotLog(toEnd = false) {
+  const log = $("pilotLog");
+  if (!log || $("pilotPanel").hidden) return;
+  const end = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  const steps = pilot.ids.map((id) => state.steps.get(id)).filter(Boolean).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  // A page redraw that changed nothing here leaves the conversation as it is (focus, open parts, selection).
+  // The steps' own log lines arrive by themselves (onStepEvent fills the timelines).
+  const sig = `${LANG}|${steps.map((x) => `${x.stepId}:${x.state}:${(x.asks || []).filter((a) => !a.answered).length}:${x.asks && x.asks.map((a) => a.explain === null ? 0 : 1).join("")}`).join(",")}`;
+  if (!toEnd && log.dataset.sig === sig) return;
+  log.dataset.sig = sig;
+  // An open "what Pilot did" stays open across redraws.
+  const open = new Set([...log.querySelectorAll("details[open] [data-visual]")].map((x) => x.dataset.visual));
+  log.replaceChildren(...(steps.length ? steps.flatMap(pilotBubble)
+    : [pilotIntro()]));
+  for (const d of log.querySelectorAll("details")) if (open.has((d.querySelector("[data-visual]") || {}).dataset?.visual)) d.open = true;
+  if (end) log.scrollTop = log.scrollHeight;
+}
+function buildPilot() {
+  const text = h("textarea", { class: "input", id: "pilotText", rows: "2", placeholder: _t("Escreva para o Cap. Tom"), "aria-label": _t("Mensagem para o Cap. Tom") });
+  const send = btn("", () => act(send, async () => {
+    if (text.value.trim().length < 2) throw new Error(_t("Escreva a mensagem para o Cap. Tom."));
+    const pid = state.project.id;
+    const r = await api("POST", `/api/projects/${pid}/chat`, { text: text.value, language: LANG });
     text.value = "";
-    toast(r.queued ? _t("Na fila: começa depois da release atual.") : _t("Virou uma tarefa no quadro."));
-    await refreshLifecycle();
-  }), compact ? { variant: "secondary", ic: "sparkle", title: _t("Enviar"), ariaLabel: _t("Enviar ao Claude") } : { variant: "primary", ic: "sparkle" });
-  if (compact) { text.placeholder = _t("Peça uma mudança"); return h("form", { class: "ov-say", onsubmit: (e) => { e.preventDefault(); send.click(); } },
-    h("label", { class: "small muted", for: "instructionText", text: _t("Diga ao Claude") }), h("div", { class: "ask-line" }, text, send)); }
-  return h("form", { class: "ask-line", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, send);
+    const s = await api("GET", `/api/projects/${pid}/steps/${r.stepId}`);
+    keepStep(s);
+    if (!pilot.ids.includes(s.stepId)) pilot.ids.push(s.stepId);
+    fillPilotLog(true);
+  }), { variant: "primary", ic: "send", title: _t("Enviar (Enter)"), ariaLabel: _t("Enviar ao Cap. Tom") });
+  // Enter sends; Shift+Enter breaks the line.
+  text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); } });
+  const close = btn("", () => { pilotPanelOpen(false); $("pilotFab").focus(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar") });
+  // A new conversation: the earlier messages leave the box and the next answer's context.
+  const fresh = btn("", () => act(fresh, async () => {
+    await api("POST", `/api/projects/${state.project.id}/chat/clear`);
+    pilot.ids = [];
+    fillPilotLog(true);
+    text.focus();
+  }), { variant: "ghost", size: "sm", ic: "chat-plus", title: _t("Nova conversa"), ariaLabel: _t("Nova conversa") });
+  const panel = h("div", { class: "pilot-panel", id: "pilotPanel", role: "dialog", "aria-labelledby": "pilotTitle", hidden: true },
+    h("div", { class: "pilot-head" }, h("img", { class: "pilot-face", src: PILOT_IMG, alt: "", width: "40", height: "40" }),
+      h("h2", { id: "pilotTitle", class: "grow", text: _t("Cap. Tom") }), fresh, close),
+    h("div", { class: "pilot-log", id: "pilotLog", role: "log", "aria-live": "polite", "aria-label": _t("Conversa com o Cap. Tom") }),
+    h("form", { class: "pilot-form", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, send));
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.target.closest("dialog")) { e.stopPropagation(); pilotPanelOpen(false); $("pilotFab").focus(); } });
+  const fab = h("button", { type: "button", class: "pilot-fab", id: "pilotFab", title: _t("Falar com o Cap. Tom"), "aria-label": _t("Falar com o Cap. Tom"), "aria-expanded": "false", "aria-controls": "pilotPanel",
+    onclick: () => pilotPanelOpen($("pilotPanel").hidden) }, h("img", { src: PILOT_IMG, alt: "", width: "56", height: "56" }));
+  document.body.append(h("div", { class: "pilot", id: "pilot" }, panel, fab));
+}
+/** Shows Pilot on project pages where a message can be sent; hides it elsewhere (what was typed stays). */
+function syncPilot() {
+  const r = state.route;
+  const on = !!(r && r.page === "project" && state.project && state.project.id === r.id && pilotAvailable(state.lifecycle));
+  if (on && !$("pilot")) buildPilot();
+  const root = $("pilot");
+  if (!root) return;
+  if (on && pilot.loaded && pilot.loaded !== state.project.id) { pilot.loaded = null; pilot.ids = []; if (!$("pilotPanel").hidden) loadPilotChat(); }
+  root.hidden = !on;
+  if (!on) pilotPanelOpen(false);
+  else { fillPilotLog(); firstTime("first.pilot", _t("Pode me pedir coisas pontuais por aqui, como rodar os testes ou explicar uma mudança.")); }
 }
 /** The overview before the lifecycle starts (afterwards it is overviewLayout). */
 function tabOverview() {
@@ -3234,13 +4087,14 @@ function overviewLayout(l) {
   const board = constructionBoard(l);
   const head = h("div", { class: "ov-head" },
     h("h1", { class: "ov-title" }, h("span", { text: p.name, title: p.name }), projectStateBadge(l), budgetChip(l)),
-    h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l)));
-  const say = instructionBox(l, { compact: true });
+    h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l) || primaryAction(l)));
   const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
-    head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine(), say);
+    head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine());
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
-  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board,
-    nowRunning(board ? (s) => !s.taskKey : null), queueCard()].filter(Boolean));
+  // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
+  const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
+  firstTimes(l);
+  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), landingBanner(l), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
@@ -3279,6 +4133,7 @@ function nowCard(l, board) {
       : actions ? null : _t("Quem gerencia o projeto precisa decidir como seguir.");
     return h("section", { class: "now-card now-danger", role: "alert" },
       h("h2", { class: "now-title" }, icon("alert"), h("span", { text: title })),
+      noAgent ? h("img", { class: "ill now-ill", src: "/brand/ill/agent-offline.webp", alt: "", width: 480, height: 278, decoding: "async" }) : null,
       summary || h("p", { class: "small", text: plain }),
       actions, who ? h("p", { class: "small muted", text: who }) : null,
       h("div", { class: "row" }, noAgent ? null : explainButton("blocked"),
@@ -3291,15 +4146,69 @@ function nowCard(l, board) {
     h("a", { class: "btn btn-primary", href: "#decisao", onclick: (e) => { e.preventDefault(); const d = $("decisao") || document.querySelector(".ov-main .card-attention, .ov-main .ask"); if (d) { d.scrollIntoView({ behavior: "smooth", block: "start" }); d.focus({ preventScroll: true }); } } }, _t("Ver agora")));
   if (pr.settings && pr.settings.paused) return h("section", { class: "now-card" },
     h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado") })), h("p", { class: "small muted", text: _t("Nada novo começa até alguém retomar.") }));
-  const running = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).length;
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const waiting = [...state.steps.values()].filter(inQueue).length;
   const m = board && board.moment;
+  const counts = [active.length > 1 ? _t("+{0} em andamento", active.length - 1) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
+  const countLine = counts ? h("p", { class: "xs muted", text: counts }) : null;
+  // A step running is what happens now: it takes the card, with its stop and the live view one click away.
+  const s = active[0];
+  if (s) return h("section", { class: "now-card now-info now-running" },
+    h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), liveToggle()),
+    h("p", { class: "now-text" }, h("span", { class: "pulse", "aria-hidden": "true" }),
+      h("span", { class: "grow" }, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }))),
+    s.state === "waiting" ? h("p", { class: "small muted", text: _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") }) : null,
+    idleWarning(s), countLine, h("div", {}, stopButton(s)));
+  if (pr.engine === "done" && !waiting) return stableCard(l);
   const text = m ? m.text : pr.engine === "done" || pr.phase === "stable" ? _t("Pronto. Nada depende de você.") : `${PHASE_VERB[pr.phase] || _t("Trabalhando")}.`;
-  const counts = [running ? _t("{0} em andamento", running) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
   return h("section", { class: `now-card${m ? ` now-${m.tone}` : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
-    h("p", { class: "now-text" }, icon(m ? m.ic : running ? "activity" : "clock"), h("span", { text: text })),
-    counts ? h("p", { class: "xs muted row", style: "gap:var(--space-2)" }, running ? h("span", { class: "pulse", "aria-hidden": "true" }) : null, counts) : null);
+    h("p", { class: "now-text" }, icon(m ? m.ic : "clock"), h("span", { text: text })),
+    countLine);
+}
+/**
+ * A finished project: what comes next starts here. New requests (bugs, improvements, scope changes)
+ * wait in the Backlog until someone starts a release with them; planned releases start the same way.
+ */
+function stableCard(l) {
+  const pid = state.project.id;
+  const waiting = (l.counts && l.counts.maintainableIssues) || 0;
+  const changes = (l.counts && l.counts.queuedChanges) || 0;
+  const planned = (l.releases || []).filter((r) => r.status === "planned").length;
+  const text = planned ? (planned === 1 ? _t("Uma release planejada espera para começar.") : _t("{0} releases planejadas esperam para começar.", planned))
+    : changes ? (changes === 1 ? _t("Uma mudança de escopo espera o planejamento.") : _t("{0} mudanças de escopo esperam o planejamento.", changes))
+    : waiting ? (waiting === 1 ? _t("Um pedido espera uma release.") : _t("{0} pedidos esperam uma release.", waiting))
+    : _t("Pronto. Nada depende de você.");
+  const start = !canManage() ? null
+    : planned || (waiting && !changes) ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
+        await api("POST", planned ? `/api/projects/${pid}/backlog/start` : `/api/projects/${pid}/maintenance`);
+        await refreshLifecycle(); invalidateTabData();
+      }, _t("A release começou.")), { variant: "primary", ic: "play" })
+    : changes ? btn(_t("Começar o planejamento"), (e) => act(e.currentTarget, async () => {
+        await api("POST", `/api/projects/${pid}/changes/start`);
+        await refreshLifecycle(); invalidateTabData();
+      }, _t("O planejamento começou.")), { variant: "primary", ic: "play" })
+    : null;
+  const attention = planned || changes || waiting;
+  const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
+  return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
+    h("span", { class: "eyebrow", text: _t("Agora") }),
+    attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
+    h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
+    start || add ? h("div", { class: "now-actions" }, start, add) : null);
+}
+/** Opens or closes the live panel beside the board; the choice is remembered. */
+function setLiveOpen(open) {
+  state.liveOpen = open;
+  localStorage.setItem("autopilot.liveOpen", open ? "1" : "0");
+  scheduleRender();
+}
+function liveToggle() {
+  const shown = state.liveOpen || state.verbose;
+  if (state.verbose) return null; // "Detalhado" keeps the panel open; its switch is the way back.
+  const b = btn("", () => setLiveOpen(!shown), { size: "sm", variant: "ghost", ic: "monitor", title: shown ? _t("Esconder o ao vivo") : _t("Acompanhar ao vivo"), ariaLabel: _t("Acompanhar ao vivo") });
+  b.setAttribute("aria-pressed", String(shown));
+  return b;
 }
 /** The phases, top to bottom; the current one says where it is. In conception and planning its stages are the moment, so they show under it. */
 function phaseRail(l) {
@@ -3311,7 +4220,11 @@ function phaseRail(l) {
     const tasks = l.plan.filter((t) => t.key && t.releaseSeq === rel.releaseSeq);
     return _t("Release {0} · {1} de {2} tarefas", rel.releaseSeq, tasks.filter((t) => t.status === "done").length, tasks.length);
   })() : null;
-  const items = order.filter((ph, i) => i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
+  // The first time, every phase shows with the person's part in it, until a milestone lands or they dismiss it.
+  const explain = !tipSeen("route") && !l.plan.some((t) => t.milestoneStatus === "closed");
+  const ROLE = { conception: _t("Você responde algumas perguntas e confirma os requisitos."), planning: _t("Você aprova o plano."),
+    construction: _t("Os agentes constroem; você aprova cada marco."), stable: _t("Você pede mudanças quando quiser.") };
+  const items = order.filter((ph, i) => explain || i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
     const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
     const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph) : [];
     const counted = stages.filter((st) => st.status !== "skipped");
@@ -3321,9 +4234,13 @@ function phaseRail(l) {
       h("div", { class: "rail-body" },
         h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : null),
         where && cur ? h("span", { class: "xs muted", text: where }) : null,
+        explain ? h("span", { class: "rail-role-row" }, h("img", { class: "ill rail-ill", src: `/brand/ill/phase-${ph}.webp`, alt: "", width: 40, height: 36, decoding: "async" }), h("span", { class: "xs rail-role", text: ROLE[ph] })) : null,
         stages.length ? h("ol", { class: "rail-stages" }, ...stages.map(stageRow)) : null));
   });
-  return h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  const rail = h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  if (!explain) return rail;
+  return h("div", { class: "rail-explain" }, h("div", { class: "row-between" }, h("span", { class: "eyebrow", text: _t("A rota") }),
+    btn("", () => { markTip("route"); scheduleRender(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Entendi"), ariaLabel: _t("Entendi") })), rail);
 }
 const STAGE_MARK = { done: "check", failed: "x", waiting: "hand" };
 /** One stage of the current phase: a mark on the line, its name, a word when it needs attention, and its executions. */
@@ -3464,7 +4381,7 @@ function pickList(tab, items, label, view) {
 function tabDocs(l) {
   const pid = state.project.id, order = Object.keys(DOCS);
   const docs = l.artifacts.slice().sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
-  if (!docs.length) return card({}, empty("file", _t("Nenhum documento ainda"), _t("Os documentos aparecem aqui assim que o Claude os escreve.")));
+  if (!docs.length) return card({}, empty("file", _t("Nenhum documento ainda"), _t("Os documentos aparecem aqui assim que o Cap. Tom os escreve.")));
   return pickList("docs", docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })), _t("Documentos do projeto"), (x) => docView(pid, x.doc));
 }
 function tabDiagrams(l) {
@@ -3473,12 +4390,12 @@ function tabDiagrams(l) {
   const failed = !!(run && (run.state === "failed" || run.state === "timed_out"));
   const exec = run ? execButton({ title: _t("Geração dos diagramas"), query: { stage: "draw_diagrams" } }) : null;
   if (!diagrams.length) {
-    const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: _t("O Claude está gerando os diagramas.") }), exec)
+    const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: _t("O Cap. Tom está gerando os diagramas.") }), exec)
       : canManage() ? h("div", { class: "row" }, drawDiagramsButton(pid, { label: _t("Gerar diagramas") }), failed ? h("span", { class: "small text-danger", text: _t("A última tentativa falhou.") }) : null, failed ? exec : null)
       : null;
-    return card({}, empty("diagram", _t("Nenhum diagrama ainda"), _t("O Claude desenha o sistema a partir do código e dos documentos."), action));
+    return card({}, empty("diagram", _t("Nenhum diagrama ainda"), _t("O Cap. Tom desenha o sistema a partir do código e dos documentos."), action));
   }
-  const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: _t("O Claude está gerando os diagramas"), "aria-label": _t("Gerando os diagramas") }), exec)
+  const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: _t("O Cap. Tom está gerando os diagramas"), "aria-label": _t("Gerando os diagramas") }), exec)
     : canManage() ? h("span", { class: "row", style: "gap:0" }, failed ? h("span", { class: "chip chip-fail", title: _t("A última geração falhou"), text: _t("Falhou") }) : null, failed ? exec : null, drawDiagramsButton(pid))
     : null;
   return pickList("diagrams", diagrams.map((d) => ({ key: d.kind, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d })), _t("Diagramas do projeto"),
@@ -3489,7 +4406,7 @@ function drawDiagramsButton(pid, { label } = {}) {
   const b = btn(label || "", async () => {
     const kinds = await pickDiagramKinds();
     if (!kinds) return;
-    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, { kinds }); await refreshLifecycle(); }, _t("O Claude está gerando os diagramas."));
+    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, { kinds }); await refreshLifecycle(); }, _t("O Cap. Tom está gerando os diagramas."));
   }, label ? { variant: "primary", ic: "sparkle" } : { variant: "ghost", size: "sm", ic: "refresh", title: _t("Gerar diagramas"), ariaLabel: _t("Gerar diagramas") });
   return b;
 }
@@ -3546,7 +4463,7 @@ function docView(pid, a) {
     const edit = can("edit_specs") && a.kind !== "plan" ? btn("", () => {
       const ta = h("textarea", { class: "textarea mono", rows: 22, "aria-label": _t("Texto de {0}", DOCS[a.kind] || a.kind) }); ta.value = d.content;
       const save = btn(_t("Salvar nova versão"), () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, _t("Documento salvo.")), { variant: "primary" });
-      body.replaceChildren(h("div", { class: "stack", style: "padding:var(--space-3)" }, ta, h("div", { class: "btn-group" }, save, btn(_t("Cancelar"), show, { variant: "ghost" }))));
+      body.replaceChildren(h("div", { class: "stack", style: "padding:var(--space-3)" }, codeArea(ta, "doc.md"), h("div", { class: "btn-group" }, save, btn(_t("Cancelar"), show, { variant: "ghost" }))));
       actions.replaceChildren();
       ta.focus();
     }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Editar"), ariaLabel: _t("Editar o documento") }) : null;
@@ -3574,11 +4491,11 @@ function diagramView(pid, d, tools) {
 // each with its milestones. Items are dragged between them (or moved with "Mover para…",
 // on phones and from the keyboard); dropping one on "Nova release" makes a release.
 // Every release, published ones included, is one icon away (#/p/<id>/backlog/releases).
-/** Issues live in the Backlog: an icon with the open count; "Relatar problema" is on that page. */
+/** The history of requests (resolved and rejected), with the count still open; new ones come from "Novo pedido". */
 function issuesLink(l) {
   const n = l && l.counts ? l.counts.openIssues : 0;
   const href = `#/p/${state.project.id}/issues`;
-  if (!n) return iconLink(href, "bug", _t("Relatar problema"));
+  if (!n) return iconLink(href, "bug", _t("Pedidos resolvidos e rejeitados"));
   const label = _t("Problemas relatados: {0} em aberto", n);
   return h("a", { class: "btn btn-ghost btn-sm", href, title: label, "aria-label": label }, icon("bug"), h("span", { class: "num", text: String(n) }));
 }
@@ -3586,7 +4503,7 @@ function tabBacklog(l) {
   if (state.route.release != null || state.route.allReleases) return backlogList(l);
   return backlogBoard(l);
 }
-const ITEM_TYPE = { bug: ["bug", "Bug"], improvement: ["sparkle", _t("Melhoria")], instruction: ["mail", _t("Pedido ao Claude")], task: ["list", _t("Tarefa do plano")] };
+const ITEM_TYPE = { bug: ["bug", "Bug"], improvement: ["sparkle", _t("Melhoria")], instruction: ["mail", _t("Pedido ao Cap. Tom")], task: ["list", _t("Tarefa do plano")] };
 function backlogBoard(l) {
   const pid = state.project.id;
   if (!state.planUi || state.planUi.pid !== pid) state.planUi = { pid, offset: 0 };
@@ -3605,6 +4522,7 @@ function backlogBoard(l) {
       bui.q ? btn("", () => set(""), { size: "sm", variant: "ghost", ic: "x", title: _t("Limpar busca"), ariaLabel: _t("Limpar busca") }) : null),
     h("div", { class: "row" },
       p.canStart && manage ? btn(_t("Começar"), (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/start`); await refreshLifecycle(); invalidateTabData(); }, _t("As releases planejadas começaram.")), { variant: "primary", ic: "play", title: _t("Construir as releases planejadas") }) : null,
+      l.project.engine !== "idle" && canReport() ? btn("", () => newItemDialog(), { variant: "ghost", size: "sm", ic: "plus", title: _t("Novo pedido"), ariaLabel: _t("Novo pedido") }) : null,
       issuesLink(l),
       iconLink(`#/p/${pid}/backlog/releases`, "tag", _t("Todas as releases"))));
   if (bui.q) return [tools, ...[].concat(backlogSearch(l, bui))];
@@ -3630,7 +4548,7 @@ function backlogBoard(l) {
         h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Progresso da release {0}", c.seq) }, h("span", { style: `width:${pct}%` }))),
       c.milestone ? h("div", { class: "ms" }, h("div", { class: "ms-head" }, h("span", { text: `${c.milestone.label} · ${c.milestone.title}`, title: c.milestone.title })),
         ...c.milestone.items.map((x) => planCard(x, p, { drag: false }))) : null,
-      h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, use “Diga ao Claude”.") }))));
+      h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, abra uma issue.") }))));
   }
   for (const r of p.releases) cols.push(plannedColumn(r, p, manage));
   if (p.releasesTotal > p.releases.length) {
@@ -3648,10 +4566,10 @@ function plannedColumn(r, p, manage) {
   const pid = state.project.id;
   const loose = r.milestones.find((m) => m.loose);
   const acts = h("span", { class: "row", style: "gap:0" });
-  if (r.organizing) acts.append(h("span", { class: "spinner", role: "status", title: _t("O Claude está organizando os itens em marcos"), "aria-label": _t("Organizando") }));
+  if (r.organizing) acts.append(h("span", { class: "spinner", role: "status", title: _t("O Cap. Tom está organizando os itens em marcos"), "aria-label": _t("Organizando") }));
   else if (manage && loose && loose.items.length) {
-    acts.append(btn("", (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/releases/${r.seq}/organize`); invalidateTabData(); }, _t("O Claude está organizando os itens em marcos.")),
-      { size: "sm", variant: "ghost", ic: "sparkle", title: _t("Organizar em marcos com o Claude"), ariaLabel: _t("Organizar a release {0} com o Claude", r.seq) }));
+    acts.append(btn("", (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/releases/${r.seq}/organize`); invalidateTabData(); }, _t("O Cap. Tom está organizando os itens em marcos.")),
+      { size: "sm", variant: "ghost", ic: "sparkle", title: _t("Organizar em marcos com o Cap. Tom"), ariaLabel: _t("Organizar a release {0} com o Cap. Tom", r.seq) }));
   }
   if (manage) {
     acts.append(btn("", async () => {
@@ -3759,6 +4677,106 @@ function renameRelease(r) {
     if (await act(ok, async () => { await api("PATCH", `/api/projects/${pid}/backlog/releases/${r.seq}`, { title }); invalidateTabData(); scheduleRender(); })) d.close();
   } }, head, h("div", { class: "dialog-body" }, field(_t("Nome"), input)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ok)));
   d.showModal(); input.select();
+}
+
+/**
+ * "Novo pedido": a bug, an improvement or a scope change, from anywhere in the project.
+ * Never filed as typed: the Pilot interviews the person first (questions with options from the
+ * project, one suggested), then writes the card, which the person reviews before creating it.
+ */
+function newItemDialog() {
+  let d = $("newItemDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
+  const pid = state.project.id;
+  const s = { text: "", answers: [], round: 0, questions: null, draft: null };
+  const frame = (title, body, actions, eyebrow) => {
+    const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
+    return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];
+  };
+  const asForm = (onsubmit, kids) => h("form", { onsubmit: (e) => { e.preventDefault(); onsubmit(); } }, ...kids);
+  const next = async () => {
+    const writing = s.round >= 1;
+    d.replaceChildren(...frame(_t("Novo pedido"), h("div", { class: "intake-wait", role: "status" }, h("span", { class: "spinner" }),
+      h("span", { text: writing ? _t("O Cap. Tom está analisando suas respostas…") : _t("O Cap. Tom está preparando as perguntas…") })), []));
+    try {
+      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG });
+      if (!d.open) return;
+      if (r.questions) { s.round++; s.questions = r.questions; showQuestions(); }
+      else { s.draft = r.draft; showDraft(); }
+    } catch (e) {
+      if (!d.open) return;
+      d.replaceChildren(...frame(_t("Novo pedido"), errorCard(e, () => next()), []));
+    }
+  };
+  const describe = () => {
+    const text = h("textarea", { class: "textarea", rows: 6, required: true, minlength: 10, maxlength: 5000, placeholder: _t("Ex.: quero filtrar a busca por faixa de preço") });
+    text.value = s.text;
+    const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
+    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.answers = []; s.round = 0; next(); },
+      frame(_t("Novo pedido"), field(_t("O que você quer?"), text), ok)));
+    text.focus();
+  };
+  const showQuestions = () => {
+    const pending = s.questions.map((q) => {
+      const multi = Boolean(q.multi), picked = new Set(multi ? [] : [q.recommended]);
+      const free = h("input", { class: "input" });
+      const sync = () => { for (const [n, x] of opts.entries()) x.setAttribute("aria-checked", String(picked.has(n))); };
+      const opts = q.options.map((o, n) => h("button", { type: "button", class: "option", role: multi ? "checkbox" : "radio", "aria-checked": "false", onclick: () => {
+        if (multi) { if (picked.has(n)) picked.delete(n); else picked.add(n); } else { picked.clear(); picked.add(n); }
+        free.value = ""; sync();
+      } }, h("span", { class: `opt-mark ${multi ? "opt-mark-check" : "opt-mark-radio"}`, "aria-hidden": "true" }, multi ? icon("check", "icon-sm") : null),
+        h("span", { class: "stack-sm", style: "gap:0" },
+          h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: o.label }), n === q.recommended ? h("span", { class: "badge badge-accent", text: _t("Sugestão") }) : null),
+          o.description ? h("span", { class: "opt-desc", text: o.description }) : null)));
+      free.addEventListener("input", () => { if (free.value.trim()) { picked.clear(); sync(); } });
+      sync();
+      const answer = () => free.value.trim() || q.options.filter((_, n) => picked.has(n)).map((o) => o.description ? `${o.label} (${o.description})` : o.label).join("; ");
+      const el = h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field(_t("Ou responda com suas palavras"), free));
+      return { q, el, answer };
+    });
+    const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
+    d.replaceChildren(asForm(() => {
+      const missing = pending.find((p) => !p.answer());
+      if (missing) { toast(_t("Responda: {0}", missing.q.question)); return; }
+      s.answers.push(...pending.map((p) => ({ question: p.q.question, answer: p.answer() })));
+      next();
+    }, frame(_t("Algumas perguntas"), [h("blockquote", { class: "intake-quote small muted", text: s.text }), ...pending.map((p) => p.el)], ok, _t("Rodada {0}", s.round))));
+  };
+  const showDraft = () => {
+    const x = s.draft;
+    const title = h("input", { class: "input", required: true, minlength: 3, maxlength: 300, value: x.title });
+    const kind = h("select", { class: "select" }, ...[["improvement", _t("Melhoria")], ["bug", "Bug"], ["change", _t("Mudança de escopo")]].map(([v, t]) => h("option", { value: v, text: t, selected: x.kind === v })));
+    const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1), selected: x.severity === v })));
+    const sevField = field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."));
+    const showSev = () => { sevField.style.display = kind.value === "bug" ? "" : "none"; };
+    kind.addEventListener("change", showSev); showSev();
+    const desc = h("textarea", { class: "textarea mono", rows: 16, required: true });
+    desc.value = x.description;
+    const view = h("div", { class: "prose md intake-draft" }, mdBlocks(x.description));
+    const editor = h("div", { style: "display:none" }, desc);
+    const edit = btn("", () => {
+      const editing = editor.style.display === "none";
+      if (!editing) view.replaceChildren(mdBlocks(desc.value));
+      editor.style.display = editing ? "" : "none"; view.style.display = editing ? "none" : "";
+      edit.setAttribute("aria-pressed", String(editing));
+      if (editing) desc.focus();
+    }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Editar a descrição"), ariaLabel: _t("Editar a descrição") });
+    edit.setAttribute("aria-pressed", "false");
+    const ok = btn(_t("Criar pedido"), null, { variant: "primary", type: "submit", ic: "check" });
+    d.replaceChildren(asForm(async () => {
+      let i = null;
+      const done = await act(ok, async () => {
+        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+      });
+      if (!done) return;
+      d.close();
+      toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} espera o planejamento.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
+      await refreshLifecycle(); invalidateTabData(); scheduleRender();
+    }, frame(_t("Confira o pedido"), [field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), sevField),
+      h("div", { class: "stack-sm" }, h("div", { class: "row-between" }, h("span", { class: "label", text: _t("Descrição") }), edit), view, editor)], ok)));
+  };
+  describe();
+  d.showModal();
 }
 
 // ── Every release (#/p/<id>/backlog/releases, #/p/<id>/backlog/<seq>) ──
@@ -3891,7 +4909,8 @@ function milestoneBlock(l, r, m, ui) {
   const right = h("div", { class: "row" }, badge(m.status, MS[m.status] || m.status),
     m.fixRound ? h("span", { class: "badge badge-warning", text: corrected(m.fixRound) }) : null,
     m.forced ? h("span", { class: "badge badge-warning", text: _t("aceito sem passar") }) : null,
-    m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado"))
+    m.status === "closed" ? btn("", () => logbookDialog(r.seq, m.seq), { size: "sm", variant: "ghost", ic: "file", title: _t("Diário de bordo"), ariaLabel: _t("Diário de bordo de {0}", title) }) : null,
+    m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado · nota {0}", m.gate.overall))
       : h("span", { class: "badge badge-danger num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff), text: _t("testes não passaram") })) : null,
     btn("", toggle, { size: "sm", variant: "ghost", ic: open ? "chevron-down" : "chevron-right", title: open ? _t("Recolher") : _t("Abrir"), ariaLabel: `${open ? _t("Recolher") : _t("Abrir")} ${title}` }));
   const progress = m.tasks ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: _t("{0} de {1} tarefas feitas", m.done, m.tasks) }), h("span", { class: "num", text: `${pct}%` })),
@@ -4004,25 +5023,10 @@ function tabIssues(l) {
     }), { variant: "secondary", ic: "branch" });
     buttons.append(imp);
   }
+  if (l.project.engine !== "idle" && canReport()) buttons.append(btn(_t("Novo pedido"), () => newItemDialog(), { variant: "primary", ic: "plus" }));
   const head = h("div", { class: "row-between" }, h("div", { class: "row" }, iconLink(`#/p/${pid}/backlog`, "chevron-left", _t("Voltar ao Backlog")), h("h2", { text: _t("Problemas relatados") })),
     buttons.children.length ? buttons : null);
   out.push(head);
-  if (l.project.engine !== "idle" && canReport()) {
-    const title = h("input", { class: "input", required: true });
-    const kind = h("select", { class: "select" }, h("option", { value: "bug", text: "Bug" }), h("option", { value: "improvement", text: _t("Melhoria") }), h("option", { value: "change", text: _t("Mudança de escopo") }));
-    const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1) })));
-    const desc = h("textarea", { class: "textarea", rows: 4 });
-    const submit = btn(_t("Abrir issue"), null, { variant: "primary", type: "submit" });
-    const form = h("form", { class: "stack", onsubmit: async (e) => {
-      e.preventDefault();
-      await act(submit, async () => {
-        const i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(sev.value ? { severity: sev.value } : {}) });
-        toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} reabre o PRD.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key)); await refreshLifecycle();
-      });
-    } }, field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."))),
-      field(_t("Descrição"), desc, _t("O que acontece, como reproduzir e o que se espera.")), h("div", {}, submit));
-    out.push(disclosure(h("span", { class: "row" }, icon("plus"), _t("Nova issue")), form));
-  }
   // One state at a time (open by default), a page at a time, searchable: projects can have thousands.
   if (!state.issuesUi || state.issuesUi.pid !== pid) state.issuesUi = { pid, status: "done", q: "", offset: 0, sort: "recent" };
   const ui = state.issuesUi;
@@ -4031,7 +5035,7 @@ function tabIssues(l) {
   if (!d.data) { out.push(tabDataState(d)); return out; }
   const data = d.data;
   const all = Object.values(data.counts).reduce((n, x) => n + x, 0);
-  if (!all) { out.push(card({}, empty("bug", _t("Nenhuma issue"), l.project.engine === "idle" ? _t("Issues ficam disponíveis depois que o ciclo de vida começa.") : _t("Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui.")))); return out; }
+  if (!all) { out.push(card({}, empty("ill:empty-requests", _t("Nenhuma issue"), l.project.engine === "idle" ? _t("Issues ficam disponíveis depois que o ciclo de vida começa.") : _t("Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui.")))); return out; }
   const set = (patch) => { Object.assign(ui, patch); scheduleRender(); };
   const states = h("div", { class: "segmented", role: "group", "aria-label": _t("Estado das issues") },
     ...[["done", _t("Resolvidas")], ["rejected", _t("Rejeitadas")]].map(([id, label]) =>
@@ -4069,12 +5073,13 @@ const isActive = (s) => ACTIVE.has(s.state);
 /** Waiting to start: its machine is away, or this server has no free place yet. */
 const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line));
 const STUCK_MS = 5 * 60 * 1000;
-const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas") };
+const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), pilot_chat: _t("Conversa com o Cap. Tom") };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};
   const cut = (t) => (t.length > 72 ? `${t.slice(0, 71)}…` : t);
   if (i.task && i.task.key) return cut(i.task.title || `${base} ${i.task.key}`);
+  if (s.type === "pilot_chat" && i.text) return cut(`${_t("Cap. Tom")}: ${oneLine(i.text)}`);
   if (s.type === "qa_gate" && i.milestone && (i.milestone.title || i.milestone.label)) return _t("Testes de {0}", i.milestone.title || i.milestone.label);
   if (i.release && i.release.seq) return `${base} ${i.release.seq}`;
   if (s.type === "write_artifact" && i.kind) return _t("Escrever {0}", DOCS[i.kind] || i.kind);
@@ -4095,6 +5100,10 @@ function consoleLine(e) {
     }
     case "tool_result": return h("div", { class: `cl cl-result${/^falhou/.test(e.text) ? " cl-fail" : ""}`, text: e.text });
     case "assistant_text": return h("div", { class: "cl cl-say", text: e.text });
+    case "change": {
+      let c = null; try { c = JSON.parse(e.text.replace(/^#[A-Za-z0-9]{1,8} /, "")); } catch { /* shown as text */ }
+      return c ? h("div", { class: "cl cl-tool" }, h("span", { class: "cl-tool-name", text: "change" }), h("span", { class: "cl-tool-arg" }, `${c.p} `, lineStat(c.a, c.d) || "")) : h("div", { class: "cl cl-status", text: e.text });
+    }
     case "log": return h("div", { class: `cl cl-log${/fail|error|denied|erro|falhou|recusad/i.test(e.text) ? " cl-fail" : ""}`, text: e.text });
     default: return h("div", { class: "cl cl-status", text: e.text });
   }
@@ -4131,6 +5140,13 @@ function onStepEvent(stepId, e) {
   if (!s || s.events.some((x) => x.seq === e.seq)) return;
   s.events.push(e);
   s.eventCount = Math.max((s.eventCount || 0) + 1, s.events.length);
+  if (e.kind === "change" && s.changes) {
+    try {
+      const c = JSON.parse(e.text.replace(/^#[A-Za-z0-9]{1,8} /, ""));
+      if (!s.changes.paths.includes(c.p)) s.changes.paths.push(c.p);
+      s.changes.add += Number(c.a) || 0; s.changes.del += Number(c.d) || 0;
+    } catch { /* a line that is not a change */ }
+  }
   s.events.sort((a, b) => a.seq - b.seq);
   for (const box of document.querySelectorAll(`[data-console="${stepId}"]`)) {
     if (Number(box.dataset.seq || -1) > e.seq) continue;
@@ -4140,7 +5156,12 @@ function onStepEvent(stepId, e) {
     if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight;
   }
   for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) fillTimeline(box, s);
+  if (state.stepsDialog && state.stepsDialog.host) followTaskRun(state.stepsDialog);
   for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
+  if (e.kind === "change") for (const el of document.querySelectorAll(`[data-changes="${stepId}"]`)) {
+    const t = { key: s.taskKey }, next = changedStat(t, s);
+    if (next) el.replaceWith(next);
+  }
 }
 /** What the step is doing now, in one line. */
 function lastAction(s) {
@@ -4281,38 +5302,44 @@ const GROUP_DONE = { read: (n) => _t("Leu {0} arquivos", n), change: (n) => _t("
  * Also follows what runs beside the main line: subagents (their events carry "#<id> ") and commands in the background. */
 function summarizeEvents(events, stepId = null) {
   const items = [], open = [];
-  const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0 };
+  const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0, add: 0, del: 0 };
   const agents = new Map(), jobs = new Map();
+  /** Edits and writes, in order: each "change" line that follows one says what it did to the file. */
+  const changers = [];
   let finished = null;
   const agentFor = (id) => {
     let ag = agents.get(id);
-    if (!ag) { ag = { type: "agent", id, desc: _t("Subagente"), status: "running", actions: [], open: [], note: null }; agents.set(id, ag); }
+    if (!ag) { ag = { type: "agent", id, step: stepId, desc: _t("Subagente"), status: "running", actions: [], open: [], note: null, start: null, end: null, last: null }; agents.set(id, ag); }
     return ag;
   };
-  const closeAction = (a, text) => {
+  const closeAction = (a, text, at) => {
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;
     if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text))) {
       a.status = "bg"; a.job = m[1].replace(/\.$/, "");
-      jobs.set(a.job, { id: a.job, cmd: a.arg, ref: a.step && a.seq != null ? `${a.step}/${a.seq}` : null, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null });
+      jobs.set(a.job, { id: a.job, cmd: a.arg, ref: a.step && a.seq != null ? `${a.step}/${a.seq}` : null, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null, start: a.at, end: null, last: at });
     } else if (a.followJob && jobs.has(a.followJob)) {
       const j = jobs.get(a.followJob);
-      if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; }
-    } else if (a.killJob && jobs.has(a.killJob) && /^Parado/.test(text)) jobs.get(a.killJob).status = "killed";
+      j.last = at;
+      if ((m = /^terminou \(saída (-?\d+|\w+)\)/.exec(text))) { j.status = m[1] === "0" ? "ok" : "fail"; j.code = m[1]; j.end = at; }
+    } else if (a.killJob && jobs.has(a.killJob) && /^Parado/.test(text)) { const j = jobs.get(a.killJob); j.status = "killed"; j.end = at; }
   };
   for (const e of events) {
     let text = e.text || "", owner = null, m;
     if ((m = /^#([A-Za-z0-9]{1,8}) /.exec(text))) { owner = m[1]; text = text.slice(m[0].length); }
     const ag = owner ? agentFor(owner) : null;
+    // When the start of a subagent is not among the lines loaded, its first line seen stands for it.
+    if (ag) { if (!ag.start) ag.start = e.at; ag.last = e.at; }
     if (e.kind === "tool_use") {
       if ((m = /^agent#([A-Za-z0-9]{1,8}): (.*)$/.exec(text))) {
-        const sub = agentFor(m[1]); sub.desc = m[2]; sub.at = e.at;
+        const sub = agentFor(m[1]); sub.desc = m[2]; sub.at = e.at; sub.start = e.at; sub.last = e.at;
         (ag ? ag.actions : items).push(sub);
         continue;
       }
       const d = describeTool(text);
       const a = { type: "action", ...d, status: "running", at: e.at, owner, step: stepId, seq: e.seq };
+      if (d.group === "change") changers.push(a);
       if (/^bash_output: /.test(text)) a.followJob = d.arg;
       if (/^kill_shell: /.test(text)) a.killJob = d.arg;
       if (ag) { ag.actions.push(a); ag.open.push(a); if (d.command) stats.commands++; continue; }
@@ -4326,12 +5353,22 @@ function summarizeEvents(events, stepId = null) {
       open.push(a);
     } else if (e.kind === "tool_result") {
       if ((m = /^agent#([A-Za-z0-9]{1,8}) (ok|falhou)(?::\s*(.*))?/s.exec(text))) {
-        const sub = agentFor(m[1]); sub.status = m[2] === "ok" ? "ok" : "fail"; sub.detail = m[3] || null;
+        const sub = agentFor(m[1]); sub.status = m[2] === "ok" ? "ok" : "fail"; sub.detail = m[3] || null; sub.end = e.at; sub.last = e.at;
         if (sub.status === "fail") stats.failures++;
         continue;
       }
       const a = ag ? ag.open.shift() : open.shift();
-      if (a) closeAction(a, text);
+      if (a) closeAction(a, text, e.at);
+    } else if (e.kind === "change") {
+      let c; try { c = JSON.parse(text); } catch { continue; }
+      for (let i = changers.length - 1; i >= 0; i--) {
+        const a = changers[i];
+        if (a.change || a.owner !== owner || base(a.arg) !== base(c.p)) continue;
+        a.change = c;
+        if (c.k === "write") { a.done = _t("Reescreveu {0}", base(c.p)); }
+        break;
+      }
+      stats.add += Number(c.a) || 0; stats.del += Number(c.d) || 0;
     } else if (e.kind === "stderr") {
       const a = open[0] || items.filter((x) => x.type === "action" && x.command).pop();
       if (a) a.stderr = ((a.stderr || "") + text).split("\n").filter((l) => l.trim()).slice(-3).join("\n");
@@ -4342,9 +5379,9 @@ function summarizeEvents(events, stepId = null) {
     } else if (e.kind === "log") {
       const t = text;
       if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: _t("Uma pessoa precisava autorizar este comando, e ele não rodou"), detail: m[1].replace(/^bash(\[[^\]]*\])?: /, "") });
-      else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: _t("A API do Claude falhou e foi tentada de novo"), detail: t });
+      else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: _t("A API do modelo falhou e foi tentada de novo"), detail: t });
       else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", tone: "warning", text: _t("Ferramentas remotas indisponíveis"), detail: t });
-      else if (/^assistant error/.test(t)) items.push({ type: "problem", text: _t("O Claude relatou um erro"), detail: t });
+      else if (/^assistant error/.test(t)) items.push({ type: "problem", text: _t("O Cap. Tom relatou um erro"), detail: t });
     } else if (e.kind === "status") {
       const f = /^Claude finished: (\w+) after (\d+) turn\(s\), (\d+) s, US\$ ([\d.]+)/.exec(text);
       if (f) finished = { ok: f[1] === "success", turns: Number(f[2]), seconds: Number(f[3]), cost: Number(f[4]) };
@@ -4354,7 +5391,7 @@ function summarizeEvents(events, stepId = null) {
   return { items, stats, finished, agents: [...agents.values()], jobs: [...jobs.values()] };
 }
 function itemTitle(it) {
-  if (it.type === "agent") return it.status === "running" ? _t("Subagente trabalhando: {0}", it.desc) : it.status === "fail" ? _t("Subagente falhou: {0}", it.desc) : _t("Subagente concluiu: {0}", it.desc);
+  if (it.type === "agent") { const what = agentLabel(it); return it.status === "running" ? _t("Subagente trabalhando: {0}", what) : it.status === "fail" ? _t("Subagente falhou: {0}", what) : _t("Subagente concluiu: {0}", what); }
   if (it.status === "bg") return _t("{0} em segundo plano", it.done);
   if (it.type === "group") {
     const n = it.actions.length;
@@ -4380,24 +5417,129 @@ function agentItem(it, live) {
       n ? (() => { const d = disclosure(summary, body, { open: state.openAgents.has(it.id) }); d.addEventListener("toggle", () => { if (d.open) state.openAgents.add(it.id); else state.openAgents.delete(it.id); }); return d; })() : h("p", { class: "xs muted", text: status === "running" ? _t("Começando…") : _t("Nenhuma ação registrada.") })),
     status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
 }
-/** What runs beside the main line right now, or ran in this step: subagents and background commands, with their state. */
-function parallelPanel(sum, live) {
-  const rows = [];
+// ── Subagents in a few words ──
+// A small model writes one line per subagent: what it does (from its task and first actions) and,
+// once it ends, what it concluded. The server keeps each line; here they are kept for the page's life.
+const agentLines = new Map();
+const agentLineQueue = [];
+let agentLinesRunning = 0;
+/** The kept line, or null; asks the server for it once (a few at a time) and redraws the step when it comes. */
+function agentLine(ag, kind) {
+  if (!ag.step || !state.project) return null;
+  // What it does is asked once its first actions are known, so the line does not change while it works.
+  if (kind === "agent" && ag.status === "running" && ag.actions.length < 4) return null;
+  if (kind === "agent_result" && (ag.status === "running" || !ag.end)) return null;
+  const key = `${state.project.id}:${kind}:${ag.step}/${ag.id}`;
+  if (agentLines.has(key)) return agentLines.get(key);
+  agentLines.set(key, null);
+  agentLineQueue.push({ key, url: `/api/projects/${state.project.id}/summary/${kind}?lang=${LANG}&ref=${encodeURIComponent(`${ag.step}/${ag.id}`)}`, step: ag.step });
+  pumpAgentLines();
+  return null;
+}
+function pumpAgentLines() {
+  while (agentLinesRunning < 3 && agentLineQueue.length) {
+    const job = agentLineQueue.shift();
+    agentLinesRunning++;
+    api("GET", job.url).then((r) => { if (r && r.text) { agentLines.set(job.key, r.text); redrawVisual(job.step); } }, () => {})
+      .finally(() => { agentLinesRunning--; pumpAgentLines(); });
+  }
+}
+const visualRedraws = new Set();
+/** Redraws a step's story wherever it is on the page (once per frame). */
+function redrawVisual(stepId) {
+  if (visualRedraws.has(stepId)) return;
+  visualRedraws.add(stepId);
+  requestAnimationFrame(() => {
+    visualRedraws.delete(stepId);
+    for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) { const s = state.steps.get(stepId) || box._step; if (s) fillTimeline(box, s); }
+  });
+}
+/** What a subagent does, in a few words: the model's line, else the caller's own description. */
+const agentLabel = (ag) => agentLine(ag, "agent") || ag.desc.replace(/ \([\w:-]+\)$/, "");
+
+/** When something happened, in few characters: "agora", "há 5 min", "14:32", "ontem 09:10", "ter 09:10", "12 dez 09:10". */
+function smartWhen(at) {
+  const d = new Date(at), now = new Date();
+  if (isNaN(d)) return "";
+  const sec = (now - d) / 1000;
+  if (sec < 45) return _t("agora");
+  if (sec < 3600) return _t("há {0} min", Math.max(1, Math.round(sec / 60)));
+  const hm = d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 864e5);
+  if (days <= 0) return hm;
+  if (days === 1) return _t("ontem {0}", hm);
+  if (days < 7) return `${d.toLocaleDateString(LOCALE, { weekday: "short" }).replace(/\.$/, "")} ${hm}`;
+  if (d.getFullYear() === now.getFullYear()) return `${d.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }).replace(/\.$/, "")} ${hm}`;
+  return d.toLocaleDateString(LOCALE, { day: "numeric", month: "short", year: "numeric" });
+}
+const fullWhen = (at) => new Date(at).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "medium" });
+/** How long something ran, short: "8 s", "2 min 5 s", "14 min", "1 h 5 min". */
+const runFor = (ms) => {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  return sec < 60 ? `${sec} s` : sec < 600 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+};
+/** A row's time: when it started (running) or ended, and how long it ran, live while it runs. */
+function parTime(x, running) {
+  const at = running ? x.start : x.end || x.last || x.start;
+  if (!at) return null;
+  const from = x.start ? new Date(x.start).getTime() : null;
+  const to = running ? Date.now() : new Date(x.end || x.last || x.start).getTime();
+  const tip = [x.start ? _t("Começou {0}", fullWhen(x.start)) : null, !running && x.end ? _t("Terminou {0}", fullWhen(x.end)) : null].filter(Boolean).join("\n");
+  return h("span", { class: "par-time xs muted", title: tip },
+    h("span", { "data-when": at, text: smartWhen(at) }),
+    from != null ? h("span", { class: "par-dur" }, icon("clock", "icon-sm"), h("span", running ? { "data-dur": String(from), text: runFor(to - from) } : { text: runFor(to - from) })) : null);
+}
+const PAR_STATE = { running: _t("trabalhando"), ok: _t("concluído"), fail: _t("falhou"), stopped: _t("interrompido") };
+function agentRow(ag, st) {
+  const n = ag.actions.length;
+  const doing = st === "running" ? [...ag.actions].reverse().find((a) => a.status === "running") : null;
+  const result = st === "ok" || st === "fail" ? agentLine(ag, "agent_result") : null;
+  const sub = st === "running" ? (doing ? _t("agora: {0}", doing.doing) : _t("Começando…"))
+    : result || (st === "fail" && ag.detail ? oneLine(ag.detail).slice(0, 160) : ag.note ? oneLine(ag.note).slice(0, 160) : PAR_STATE[st]);
+  const label = agentLabel(ag);
+  const tip = [label !== ag.desc ? ag.desc : null, `${n} ${n === 1 ? _t("ação") : _t("ações")}`].filter(Boolean).join(" · ");
+  return h("li", { class: `par-row par-${st}`, title: tip }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon(st === "ok" ? "check-circle" : st === "fail" ? "x-circle" : "minus-circle", "icon-sm"),
+    h("span", { class: "par-main" }, h("span", { class: "small", text: label }), h("span", { class: "xs muted", text: sub })),
+    parTime(ag, st === "running"));
+}
+function jobRow(j, st) {
+  return h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
+    h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? _t("Comando") : j.desc.doing }), commandLine(j.cmd, `job|${j.id}`, "xs muted", j.ref),
+      h("span", { class: "xs muted", text: _t("Segundo plano · {0}{1}", st === "unknown" ? _t("sem notícia desde o fim do passo") : JOB_STATE[st], j.code && j.code !== "0" ? _t(" (saída {0})", j.code) : "") })),
+    parTime(j, st === "running"));
+}
+/** Groups opened or closed by hand, by step: they stay so while the live page redraws. */
+const parOpen = new Map();
+/**
+ * What runs beside the main line: subagents and background commands. Those running come first (newest
+ * started on top), then those done (newest ended on top), each group with its count; the done ones start closed.
+ */
+function parallelPanel(sum, live, stepId) {
+  const time = (x) => new Date(x || 0).getTime();
+  const run = [], done = [];
   for (const ag of sum.agents) {
     const st = ag.status === "running" && !live ? "stopped" : ag.status;
-    rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon(st === "ok" ? "check-circle" : st === "fail" ? "x-circle" : "minus-circle", "icon-sm"),
-      h("span", { class: "par-main" }, h("span", { class: "small", text: ag.desc }), h("span", { class: "xs muted", text: _t("Subagente · {0} · {1} {2}", { running: _t("trabalhando"), ok: _t("concluído"), fail: _t("falhou"), stopped: _t("interrompido") }[st], ag.actions.length, ag.actions.length === 1 ? _t("ação") : _t("ações")) }))));
+    (st === "running" ? run : done).push({ at: st === "running" ? time(ag.start) : time(ag.end || ag.last), row: () => agentRow(ag, st), fail: st === "fail" });
   }
   for (const j of sum.jobs) {
     const st = j.status === "running" && !live ? "unknown" : j.status;
-    rows.push(h("li", { class: `par-row par-${st}` }, st === "running" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon({ ok: "check-circle", fail: "x-circle", killed: "minus-circle", unknown: "clock" }[st], "icon-sm"),
-      h("span", { class: "par-main" }, h("span", { class: "small", text: j.desc.doing === "Rodando um comando" ? _t("Comando") : j.desc.doing }), commandLine(j.cmd, `job|${j.id}`, "xs muted", j.ref),
-        h("span", { class: "xs muted", text: _t("Segundo plano · {0}{1}", st === "unknown" ? _t("sem notícia desde o fim do passo") : JOB_STATE[st], j.code && j.code !== "0" ? _t(" (saída {0})", j.code) : "") }))));
+    (st === "running" ? run : done).push({ at: st === "running" ? time(j.start) : time(j.end || j.last), row: () => jobRow(j, st), fail: st === "fail" });
   }
-  if (!rows.length) return null;
-  const running = sum.agents.filter((a) => a.status === "running").length + sum.jobs.filter((j) => j.status === "running").length;
+  if (!run.length && !done.length) return null;
+  const newest = (a, b) => b.at - a.at;
+  const group = (key, rows, title, openByDefault) => {
+    if (!rows.length) return null;
+    const k = `${stepId}:${key}`;
+    const d = disclosure(h("span", { class: "par-head" }, title), h("ul", { class: "par-list" }, ...rows.sort(newest).map((r) => r.row())), { open: parOpen.has(k) ? parOpen.get(k) : openByDefault });
+    d.classList.add("par-group");
+    d.addEventListener("toggle", () => parOpen.set(k, d.open));
+    return d;
+  };
+  const fails = done.filter((r) => r.fail).length;
   return h("section", { class: "parallel", "aria-label": _t("Em paralelo") },
-    h("p", { class: "eyebrow", text: live && running ? _t("Em paralelo agora · {0}", running) : _t("Em paralelo neste passo") }), h("ul", { class: "par-list" }, ...rows));
+    group("run", run, _t("Rodando agora · {0}", run.length), true),
+    group("done", done, h("span", {}, _t("Concluídos · {0}", done.length), fails ? h("span", { class: "text-danger", text: ` · ${fails === 1 ? _t("1 falhou") : _t("{0} falharam", fails)}` }) : null), false));
 }
 const oneLine = (t) => String(t || "").replace(/\s+/g, " ").trim();
 /** Commands opened by hand; they stay open while the live page redraws. */
@@ -4417,7 +5559,7 @@ function commandLine(cmd, key, cls = "tl-meta", explainRef = null) {
     const text = open ? h("pre", { class: "cmd-full mono", text: full })
       : h("p", { class: `${cls} mono cmd-line`, title: short, text: short, onclick: () => { if (!chev.hidden) toggle(); } });
     wrap.classList.toggle("cmd-open", open);
-    wrap.replaceChildren(h("div", { class: "cmd-row" }, text, chev), open && explainRef ? commandExplain(explainRef, render) : null);
+    wrap.replaceChildren(...[h("div", { class: "cmd-row" }, text, chev), open && explainRef ? commandExplain(explainRef, render) : null].filter(Boolean));
     // A short command that fits needs no chevron; this is known only once it is on the page.
     if (!open && !full.includes("\n")) { chev.hidden = true; requestAnimationFrame(() => { if (text.scrollWidth > text.clientWidth + 1) { chev.hidden = false; text.classList.add("cmd-cut"); } }); }
     else if (!open) text.classList.add("cmd-cut");
@@ -4455,33 +5597,115 @@ function timelineItem(it, live) {
     h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: it.text }), it.detail ? h("p", { class: "tl-meta mono", text: it.detail }) : null));
   const status = it.status === "running" && !live ? "stopped" : it.status === "bg" ? "ok" : it.status;
   const meta = [];
-  if (it.type === "group") meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
-    it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
-  else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`, "tl-meta", it.step && it.seq != null ? `${it.step}/${it.seq}` : null));
+  if (it.type === "group") {
+    meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => a.change ? changeChip(a)
+      : h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
+      it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
+    for (const a of it.actions.slice(0, 8)) if (a.change && openChanges.has(changeKey(a))) meta.push(changeBody(a));
+  } else if (it.change) {
+    if (openChanges.has(changeKey(it))) meta.push(changeBody(it));
+  } else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`, "tl-meta", it.step && it.seq != null ? `${it.step}/${it.seq}` : null));
   if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
   return h("li", { class: `tl-item tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),
     h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, itemTitle(it),
-      status === "ok" ? h("span", { class: "visually-hidden", text: _t(" (concluído)") }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: _t("interrompido") }) : null), ...meta),
+      status === "ok" ? h("span", { class: "visually-hidden", text: _t(" (concluído)") }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: _t("interrompido") }) : null,
+      it.type !== "group" && it.change ? changeToggle(it) : null), ...meta),
     status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
 }
+// ── A run's edits, each one opened as a small diff in the story ──
+const openChanges = new Set();
+const changeKey = (a) => `${a.step}/${a.seq}`;
+/** Redraws the story of the step an element belongs to (after opening or closing an edit). */
+function redrawStory(el) {
+  const box = el && el.closest("[data-visual]");
+  if (box) fillTimeline(box, state.steps.get(box.dataset.visual) || box._step);
+}
+function flipChange(a, el) {
+  const k = changeKey(a);
+  if (openChanges.has(k)) openChanges.delete(k); else openChanges.add(k);
+  redrawStory(el);
+}
+/** A rewritten file: the run kept no "before", so its changes come from git. */
+const rewrite = (a) => a.change.k === "write";
+function openRewrite(a) {
+  const s = state.steps.get(a.step);
+  fileChangesDialog({ prefer: s && s.taskKey ? `task:${s.taskKey}` : null, path: a.change.p });
+}
+/** "+2 −1" and an arrow that opens (or closes) the edit under it. */
+function changeToggle(a) {
+  const open = openChanges.has(changeKey(a));
+  const label = rewrite(a) ? _t("Ver as mudanças de {0}", base(a.change.p)) : open ? _t("Esconder a mudança") : _t("Ver a mudança");
+  return h("button", { type: "button", class: "tl-change", title: label, "aria-label": label, "aria-expanded": rewrite(a) ? null : String(open),
+    onclick: (e) => rewrite(a) ? openRewrite(a) : flipChange(a, e.currentTarget) },
+    lineStat(a.change.a, a.change.d), icon(rewrite(a) ? "branch" : open ? "chevron-down" : "chevron-right", "icon-sm"));
+}
+/** A file in "Changed N files": its name and lines; a click opens its edit below. */
+function changeChip(a) {
+  const open = openChanges.has(changeKey(a));
+  return h("button", { type: "button", class: `chip chip-btn${open ? " is-open" : ""}${a.status === "fail" ? " chip-fail" : ""}`, title: a.change.p, "aria-expanded": rewrite(a) ? null : String(open),
+    onclick: (e) => rewrite(a) ? openRewrite(a) : flipChange(a, e.currentTarget) },
+    h("span", { class: "chip-name", text: a.target || a.arg }), lineStat(a.change.a, a.change.d));
+}
+/** The edit itself: what was there and what came in, with the changed words marked. */
+function changeBody(a) {
+  const c = a.change;
+  const notes = [];
+  if (c.x > 1) notes.push(_t("A troca foi feita em {0} lugares.", c.x));
+  if (c.cut) notes.push(_t("Trecho longo: mostrando só o começo."));
+  let rows = c.k === "new" ? (c.n || "").replace(/\n$/, "").split("\n").map((t) => ({ t: "add", text: t })) : lineDiff(c.o || "", c.n || "");
+  if (rows.length > 300) { rows = rows.slice(0, 300); notes.push(_t("Mostrando as primeiras 300 linhas.")); }
+  return h("div", { class: "tl-diff" }, miniDiff(rows, notes.join(" ")));
+}
+/** One file's changes in a source (`prefer`: a task's copy), in the changes dialog. */
+async function fileChangesDialog({ prefer, path }) {
+  const pid = state.project.id;
+  changesDialog({ eyebrow: _t("Mudanças"), title: path.split("/").pop(), load: async () => {
+    const s = await api("GET", `/api/projects/${pid}/files/sources?${new URLSearchParams(prefer ? { prefer } : {})}`);
+    return api("GET", `/api/projects/${pid}/files/changes?${new URLSearchParams({ source: s.selected, path })}`);
+  }, prefer });
+}
+/** What a step changed: a task's whole diff (live while it runs); for other steps, the edits in its story. */
+function stepChanges(s) {
+  if (s.taskKey) {
+    const t = (state.lifecycle && (state.lifecycle.plan || []).find((x) => x.key === s.taskKey)) || { key: s.taskKey, title: stepLabel(s) };
+    return taskChanges(t);
+  }
+  const sum = summarizeEvents(s.events, s.stepId);
+  const edits = [];
+  const walk = (list) => { for (const a of list) { if (a.type === "group" || a.type === "agent") walk(a.actions); else if (a.change) edits.push(a); } };
+  walk(sum.items);
+  changesDialog({ eyebrow: stepLabel(s), title: _t("Mudanças desta execução"), load: async () => ({ list: edits }) });
+}
 /** Totals in one line of chips: what the step did, at a glance. */
-function statChips(sum, s) {
+function statChips(sum, s, onFailures) {
   const st = sum.stats, chips = [];
   if (st.commands) chips.push([`${st.commands} ${st.commands === 1 ? _t("comando") : _t("comandos")}`, "play"]);
   if (st.read) chips.push([`${st.read} ${st.read === 1 ? _t("arquivo lido") : _t("arquivos lidos")}`, "file"]);
-  if (st.changed.size) chips.push([`${st.changed.size} ${st.changed.size === 1 ? _t("arquivo alterado") : _t("arquivos alterados")}`, "file"]);
+  const ch = changeTotals(sum, s);
+  if (ch.files) chips.push([`${ch.files} ${ch.files === 1 ? _t("arquivo alterado") : _t("arquivos alterados")}`, "changes", ch]);
   if (st.searches) chips.push([`${st.searches} ${st.searches === 1 ? _t("busca") : _t("buscas")}`, "list"]);
   if (sum.agents.length) chips.push([`${sum.agents.length} ${sum.agents.length === 1 ? _t("subagente") : _t("subagentes")}`, "users"]);
   if (sum.jobs.length) chips.push([_t("{0} em segundo plano", sum.jobs.length), "clock"]);
   if (st.failures) chips.push([_t("{0} {1} no caminho", st.failures, st.failures === 1 ? _t("falha") : _t("falhas")), "alert"]);
   if (sum.finished) chips.push([money(sum.finished.cost), "tag"]);
   if (!chips.length) return null;
-  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic]) => h("span", { class: `stat-chip${ic === "alert" ? " stat-warn" : ""}` }, icon(ic, "icon-sm"), t)));
+  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic, ch]) => ic === "alert" && onFailures
+    ? h("button", { type: "button", class: "stat-chip stat-warn stat-go", title: _t("Ir para a próxima falha"), onclick: onFailures }, icon(ic, "icon-sm"), t)
+    : ic === "changes" ? h("button", { type: "button", class: "stat-chip stat-go stat-changes", title: _t("Ver o que mudou"), onclick: () => stepChanges(state.steps.get(s.stepId) || s) },
+      icon("file", "icon-sm"), t, lineStat(ch.add, ch.del))
+    : h("span", { class: `stat-chip${ic === "alert" ? " stat-warn" : ""}` }, icon(ic, "icon-sm"), t)));
+}
+/** Files a step changed and their lines: the server's totals for the whole run, else the lines loaded. */
+function changeTotals(sum, s) {
+  const c = s && s.changes;
+  if (c && (c.paths.length || c.add || c.del)) return { files: c.paths.length, add: c.add, del: c.del };
+  return { files: sum.stats.changed.size, add: sum.stats.add, del: sum.stats.del };
 }
 /** The visual view of a step. `tail`: how many story items to show (the newest). */
 function visualTimeline(s, { tail } = {}) {
   const box = h("div", { class: "visual", "data-visual": s.stepId, "data-tail": tail || "" });
+  box._step = s;
   fillTimeline(box, s);
   return box;
 }
@@ -4491,12 +5715,28 @@ function fillTimeline(box, s) {
   const limit = Number(box.dataset.tail) || 0;
   const items = limit ? sum.items.slice(-limit) : sum.items;
   const hidden = sum.items.length - items.length;
-  const kids = [statChips(sum, s), parallelPanel(sum, live)];
+  const kids = [statChips(sum, s, () => goToFailure(box, s)), parallelPanel(sum, live, s.stepId)];
   if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? _t("Esperando o agente começar…") : _t("Nenhuma ação registrada.") }));
   else kids.push(h("ol", { class: "timeline", "aria-label": _t("O que {0} fez", stepLabel(s)) },
     hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? _t("etapa anterior") : _t("etapas anteriores")}` }))) : null,
     ...items.map((it) => timelineItem(it, live))));
   box.replaceChildren(...kids.filter(Boolean));
+}
+/** "N falhas no caminho": each click shows the next failure, opening the subagents they are in and the whole story. */
+function goToFailure(box, s0) {
+  const s = state.steps.get(s0.stepId) || s0;
+  const sum = summarizeEvents(s.events, s.stepId);
+  const inside = (ag) => ag.status === "fail" || ag.actions.some((a) => a.status === "fail" || (a.type === "agent" && inside(a)));
+  for (const ag of sum.agents) if (inside(ag)) state.openAgents.add(ag.id);
+  box.dataset.tail = "";
+  fillTimeline(box, s);
+  const fails = [...box.querySelectorAll(".timeline .tl-fail")];
+  if (!fails.length) return;
+  const i = (Number(box.dataset.failAt) || 0) % fails.length;
+  box.dataset.failAt = String(i + 1);
+  const el = fails[i];
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.classList.remove("tl-flash"); void el.offsetWidth; el.classList.add("tl-flash");
 }
 /** A step's result as a readable summary; the raw JSON only in the detailed mode. */
 const OUTPUT_KEYS = { title: _t("Título"), summary: _t("Resumo"), sections: _t("Seções"), open_questions: _t("Perguntas em aberto"), questions: _t("Perguntas"), confidence: _t("Confiança"), ready: _t("Pronto"), findings: _t("Achados"), score: _t("Nota"), overall: _t("Nota"), passed: _t("Passou"), version: _t("Versão"), tasks: _t("Tarefas"), releases: "Releases", milestones: _t("Marcos"), notes: _t("Notas"), files: _t("Arquivos"), commit: "Commit", tag: "Tag", risks: _t("Riscos"), decision: _t("Decisão"), reason: _t("Motivo") };
@@ -4600,10 +5840,11 @@ function queueCard() {
 }
 
 // The overview card: what runs right now, with the end of its console.
-function nowRunning(only) {
+function nowRunning(only, { closable = false } = {}) {
   const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s) && (!only || only(s))).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
-  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), _t("Agora")), verboseSwitch()));
+  const close = closable && !state.verbose ? btn("", () => setLiveOpen(false), { size: "sm", variant: "ghost", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar o ao vivo") }) : null;
+  const c = card({ class: "now", id: "aoVivo" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), closable ? _t("Ao vivo") : _t("Agora")), verboseSwitch(), close));
   for (const s of active.slice(0, 3)) {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
@@ -4618,6 +5859,9 @@ function nowRunning(only) {
 setInterval(() => {
   for (const el of document.querySelectorAll("[data-since]")) el.textContent = _t("há {0}", elapsed(el.dataset.since));
   for (const el of document.querySelectorAll("[data-idle]")) updateIdle(el);
+  for (const el of document.querySelectorAll("[data-run]")) el.textContent = shortTime(Date.now() - Number(el.dataset.run));
+  for (const el of document.querySelectorAll("[data-dur]")) el.textContent = runFor(Date.now() - Number(el.dataset.dur));
+  for (const el of document.querySelectorAll("[data-when]")) el.textContent = smartWhen(el.dataset.when);
 }, 1000);
 
 // ── Execution of one item ──
@@ -4639,6 +5883,9 @@ function keepStep(s) {
   }
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
+  if (s.modelChoice && s.modelChoice.from !== null && s.taskKey && isActive(s)) {
+    firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) }, "working");
+  }
   if (state.steps.size > STEPS_KEPT + 50) pruneSteps();
   return s;
 }
@@ -4677,6 +5924,8 @@ function stepEntry(s, { open: openDefault } = {}) {
   const errTitle = { timed_out: _t("O passo esgotou o tempo"), cancelled: _t("O passo foi cancelado") }[s.state] || _t("O passo falhou");
   if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
   if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
+  const why = modelWhyLine(s);
+  if (why) details.push(why);
   details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? _t("Ao vivo") : _t("Execução") }), inQueue(s) ? null : stopButton(s), retryButton(s)),
     idleWarning(s), olderLines(s), stepActivity(s, { tall: true })));
   if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: _t("Resultado") }), out));
@@ -4734,11 +5983,23 @@ async function stepsDialog({ title, query, stepId }) {
 }
 /** Draws the open dialog from the steps in memory (live updates call it through renderProject). */
 function fillStepsDialog() {
-  const d = $("stepsDialog"), v = state.stepsDialog;
+  const v = state.stepsDialog;
+  if (v && v.host) return fillTaskRun(v);
+  const d = $("stepsDialog");
   if (!d || !v) return;
   const { x, head } = dialogHead(d, { title: v.title || _t("Execução"), id: "stepsDialogTitle" });
   head.firstElementChild.classList.add("grow");
   head.lastElementChild.before(verboseSwitch());
+  const body = stepsList(v);
+  const scroller = d.querySelector(".dialog-body");
+  const top = scroller ? scroller.scrollTop : 0;
+  const hadFocus = d.contains(document.activeElement) && document.activeElement.classList.contains("dialog-x");
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, body));
+  d.querySelector(".dialog-body").scrollTop = top;
+  if (hadFocus || !scroller) x.focus();
+}
+/** An item's executions, newest first, from the steps in memory. */
+function stepsList(v) {
   let body;
   if (v.error) body = errorCard(v.error, v.retry);
   else if (!v.ids) body = skeleton(4);
@@ -4753,19 +6014,71 @@ function fillStepsDialog() {
       }
     }
     const steps = v.ids.map((id) => state.steps.get(id)).filter(Boolean).sort(byNewest);
-    body = steps.length ? h("ul", { class: "list" }, ...steps.map((s, i) => stepEntry(s, { open: i === 0 })))
+    body = steps.length ? h("ul", { class: "list" }, ...steps.map((s, i) => stepEntry(s, { open: !v.collapsed && i === 0 })))
       : empty("activity", _t("Nada executado ainda"), null);
     if (v.total > steps.length) {
       const more = v.query ? btn("", () => moreSteps(v, more), { size: "sm", variant: "ghost", ic: "chevron-down", title: _t("Carregar mais execuções"), ariaLabel: _t("Carregar mais execuções") }) : null;
       body = h("div", { class: "stack-sm" }, body, h("div", { class: "row" }, h("p", { class: "xs muted", text: _t("Mostrando as {0} execuções mais recentes de {1}.", steps.length, v.total) }), more));
     }
   }
-  const scroller = d.querySelector(".dialog-body");
+  return body;
+}
+/**
+ * A task's executions inside its own dialog, under the details. While the task runs the dialog
+ * follows the end of the run, until the reader scrolls up; a finished task's steps start closed.
+ */
+function taskRun(t, d) {
+  const running = t.status === "doing";
+  const host = h("section", { class: "stack-sm", "aria-labelledby": "taskRunTitle" });
+  const v = { pid: state.project.id, title: t.title, ids: null, total: 0, error: null, query: { task: t.key }, host, follow: running, collapsed: !running };
+  state.stepsDialog = v;
+  const load = async () => {
+    v.error = null;
+    try {
+      const r = await api("GET", `/api/projects/${v.pid}/steps?${new URLSearchParams({ task: t.key, limit: String(STEPS_LIMIT) })}`);
+      for (const s of r.items) keepStep(s);
+      v.ids = r.items.map((s) => s.stepId); v.total = r.total; v.loaded = r.items.length;
+    } catch (e) { v.error = e; }
+    if (state.stepsDialog === v) fillTaskRun(v);
+  };
+  v.retry = load;
+  requestAnimationFrame(() => {
+    const scroller = d.querySelector(".dialog-body");
+    if (scroller) scroller.addEventListener("scroll", () => {
+      if (v.filling || !running) return;
+      // Following stops when the reader scrolls up from the end of the run, and starts again back at it.
+      const end = taskRunEnd(v);
+      v.follow = end ? end.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom < 64 : nearBottom(scroller);
+    });
+  });
+  fillTaskRun(v);
+  load();
+  return host;
+}
+function fillTaskRun(v) {
+  const d = $("taskDialog");
+  const scroller = d && v.host.isConnected ? d.querySelector(".dialog-body") : null;
   const top = scroller ? scroller.scrollTop : 0;
-  const hadFocus = d.contains(document.activeElement) && document.activeElement.classList.contains("dialog-x");
-  d.replaceChildren(head, h("div", { class: "dialog-body" }, body));
-  d.querySelector(".dialog-body").scrollTop = top;
-  if (hadFocus || !scroller) x.focus();
+  v.filling = true;
+  v.host.replaceChildren(h("div", { class: "row" }, h("h3", { class: "grow", id: "taskRunTitle", text: _t("Execução") }), verboseSwitch()), stepsList(v));
+  if (scroller) scroller.scrollTop = top;
+  followTaskRun(v);
+  requestAnimationFrame(() => { followTaskRun(v); v.filling = false; });
+}
+/** The end of the running step's entry (the newest run is on top, older ones below it). */
+function taskRunEnd(v) {
+  const live = [...v.host.querySelectorAll("[data-visual], [data-console]")].find((el) => { const s = state.steps.get(el.dataset.visual || el.dataset.console); return s && isActive(s); });
+  return live ? live.closest("li") || live : null;
+}
+/** Keeps the end of the running step in view while the reader has not scrolled away. */
+function followTaskRun(v) {
+  const d = $("taskDialog"), scroller = d && d.open ? d.querySelector(".dialog-body") : null;
+  if (!scroller || !v.follow) return;
+  const end = taskRunEnd(v);
+  if (!end) return;
+  v.filling = true;
+  scroller.scrollTop += end.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom + 16;
+  requestAnimationFrame(() => { v.filling = false; });
 }
 /** The next page of an item's executions, older ones under the ones shown. */
 async function moreSteps(v, button) {
@@ -4843,7 +6156,7 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
       if (n !== asked) return;
       people = r; input.disabled = false;
       if (!q && !r.some((p) => !p.member)) hint.textContent = _t("Todas as pessoas do servidor já estão aqui.");
-      else if (hint.textContent === "Carregando a lista de pessoas…") hint.textContent = _t("Só aparecem pessoas que já entraram no Auto Pilot.");
+      else if (hint.textContent === _t("Carregando a lista de pessoas…")) hint.textContent = _t("Só aparecem pessoas que já entraram no Auto Pilot.");
       if (show) draw();
     }).catch((e) => { if (n === asked) { hint.textContent = _t("Não foi possível carregar a lista de pessoas."); fail(e); } });
   }
@@ -4887,7 +6200,7 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
 function folderPicker(agentOf, initial) {
   const listId = "folderList", inputId = "folderInput", hintId = "folderHint";
   const input = h("input", { class: "input mono", id: inputId, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId,
-    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: _t("(a pasta liberada no agente)"), value: initial });
+    "aria-autocomplete": "list", "aria-describedby": hintId, autocomplete: "off", spellcheck: false, placeholder: _t("pasta-do-projeto"), value: initial });
   const list = h("ul", { class: "combo-list", id: listId, role: "listbox", "aria-label": _t("Pastas no agente"), hidden: true });
   const hint = h("span", { class: "hint", id: hintId });
   const cache = new Map(); // "<agent>|<parent>" -> Promise<listing>
@@ -4896,7 +6209,7 @@ function folderPicker(agentOf, initial) {
   const clean = (v) => v.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   const split = (v) => { const i = v.lastIndexOf("/"); return i < 0 ? ["", v] : [v.slice(0, i + 1), v.slice(i + 1)]; };
   const norm = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const defaultHint = () => "";
+  const defaultHint = () => (input.value.trim() ? "" : _t("Escolha uma pasta só deste projeto."));
 
   function listing(agent, parent) {
     const k = `${agent.id}|${parent}`;
@@ -4914,17 +6227,19 @@ function folderPicker(agentOf, initial) {
     if (i >= 0 && list.children[i]) { input.setAttribute("aria-activedescendant", optionId(i)); list.children[i].scrollIntoView({ block: "nearest" }); }
     else input.removeAttribute("aria-activedescendant");
   }
+  let picked = () => {};
   function pick(name) {
     const [parent] = split(input.value.trim());
     input.value = parent + name;
     open(false);
+    picked();
     hint.textContent = _t("Pasta que já existe no agente. Digite / para entrar nela.");
   }
   /** What the agent says about the folder being typed: suggestions and whether it is new. */
   async function draw() {
     const agent = agentOf(), mine = ++seq;
     if (!agent) { open(false); hint.textContent = _t("Escolha o agente para ver as pastas dele."); return; }
-    if (!agent.online) { open(false); hint.textContent = _t("{0} está offline: não dá para ver as pastas agora. Vazio, o projeto usa a pasta liberada no agente.", agent.hostname); return; }
+    if (!agent.online) { open(false); hint.textContent = _t("{0} está offline: não dá para ver as pastas agora.", agent.hostname); return; }
     const [parent, prefix] = split(input.value.trim());
     let r;
     try { r = await listing(agent, parent); }
@@ -4944,7 +6259,7 @@ function folderPicker(agentOf, initial) {
     open(matches.length > 0 && !(matches.length === 1 && exact) && document.activeElement === input);
     highlight(-1);
     const typed = clean(input.value);
-    if (!typed) hint.textContent = _t("Vazio: o projeto usa a própria pasta liberada, {0}.", r.root);
+    if (!typed) hint.textContent = _t("Escolha uma pasta só deste projeto dentro de {0}.", r.root);
     else if (!r.exists) hint.textContent = _t("Pasta nova: {0} ainda não existe. Ao salvar, você confirma a criação.", parent.replace(/\/$/, ""));
     else if (exact) hint.textContent = _t("Pasta que já existe no agente.");
     else if (prefix) hint.textContent = _t("Pasta nova: ao salvar, você confirma a criação no agente.");
@@ -4965,6 +6280,7 @@ function folderPicker(agentOf, initial) {
     input,
     field: h("div", { class: "field" }, h("label", { for: inputId, text: _t("Pasta do projeto no agente") }), h("div", { class: "combo" }, input, list), hint),
     value: () => clean(input.value),
+    onPick(fn) { picked = fn; },
     agentChanged() { cache.clear(); seq++; open(false); hint.textContent = defaultHint(); },
     /** True when the folder exists, or the person agreed to create it (and it was created). */
     async ensure(path) {
@@ -4987,7 +6303,7 @@ function folderPicker(agentOf, initial) {
 }
 
 /** The agent that runs this project and the project's folder there. Only administrators choose it. */
-function agentCard(pid) {
+function agentCard(pid, onSaved) {
   const box = card({ class: "stack" }, cardHead(_t("Agente")), skeleton(2));
   (async () => {
     let cur, agents = [];
@@ -5006,28 +6322,42 @@ function agentCard(pid) {
       ...agents.map((a) => h("option", { value: a.id, text: `${a.hostname}${a.online ? "" : " (offline)"}`, selected: cur && cur.id === a.id })));
     const picker = folderPicker(() => agents.find((a) => a.id === sel.value), (cur && cur.path) || "");
     sel.addEventListener("change", () => picker.agentChanged());
-    // Saves on change. Moving the project to another agent or folder changes where the agent writes, so it asks first.
+    // Saved with the button, so a typed folder is never lost. Moving the project to another agent or folder
+    // changes where the agent writes, so it asks first.
     let saved = { machineId: (cur && cur.id) || "", path: (cur && cur.path) || "" };
+    const next = () => ({ machineId: sel.value, path: picker.value() });
+    const dirty = () => { const n = next(); return n.machineId !== saved.machineId || n.path !== saved.path; };
+    const saveBtn = btn(_t("Salvar"), () => save(), { variant: "primary", ic: "check" });
+    // The folder only means something once an agent is chosen.
+    const sync = () => { saveBtn.disabled = !dirty(); picker.field.hidden = !sel.value; };
     const save = async () => {
-      const next = { machineId: sel.value, path: picker.value() };
-      if (next.machineId === saved.machineId && next.path === saved.path) return;
-      if (saved.machineId && !(await confirmDialog({ title: _t("Mudar onde o projeto roda?"), text: _t("Os próximos passos passam a escrever no novo agente ou pasta. Os passos que estão rodando terminam onde começaram."), ok: _t("Mudar"), danger: false }))) {
-        sel.value = saved.machineId; return;
-      }
-      await act(null, async () => {
+      const n = next();
+      if (!dirty()) return;
+      if (n.machineId && !n.path) { picker.input.focus(); toast(_t("Escolha uma pasta só deste projeto."), "error"); return; }
+      if (saved.machineId && !(await confirmDialog({ title: _t("Mudar onde o projeto roda?"), text: _t("Os próximos passos passam a escrever no novo agente ou pasta. Os passos que estão rodando terminam onde começaram."), ok: _t("Mudar"), danger: false }))) return;
+      await act(saveBtn, async () => {
         // A folder the agent does not have yet is created only after the person confirms it.
-        if (next.machineId && next.path && !(await picker.ensure(next.path))) return;
-        await api("PUT", `/api/projects/${pid}/agent`, { machineId: next.machineId || null, path: next.path || null });
-        saved = next;
-      }, _t("Salvo."));
+        if (n.machineId) await api("PUT", `/api/projects/${pid}/agent`, { machineId: n.machineId, path: n.path, check: true });
+        if (n.machineId && !(await picker.ensure(n.path))) return;
+        await api("PUT", `/api/projects/${pid}/agent`, { machineId: n.machineId || null, path: n.machineId ? n.path : null });
+        saved = n;
+        toast(_t("Salvo."));
+        if (onSaved) onSaved();
+      });
+      sync();
     };
-    sel.addEventListener("change", save);
-    picker.input.addEventListener("change", save);
+    sel.addEventListener("change", sync);
+    picker.input.addEventListener("input", sync);
+    picker.input.addEventListener("change", sync);
+    picker.onPick(sync);
+    picker.input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.defaultPrevented && dirty()) { e.preventDefault(); save(); } });
+    sync();
     // With one agent there is nothing to choose: it is picked and only the folder shows.
     const one = agents.length === 1 && cur && cur.id === agents[0].id;
     const form = h("div", { class: "stack" },
       agents.length ? null : h("p", { class: "small row" }, _t("Nenhum agente pareado ainda."), iconLink("#/machines", "plus", _t("Adicionar agente"))),
-      h("div", { class: "form-grid" }, one ? null : field(_t("Agente"), sel), picker.field));
+      h("div", { class: "form-grid" }, one ? null : field(_t("Agente"), sel), picker.field),
+      agents.length ? h("div", { class: "row" }, saveBtn) : null);
     box.lastChild.replaceWith(form);
   })();
   return box;
@@ -5161,11 +6491,14 @@ function baseBranchPicker(pid, saved, save) {
 /** The machine and folder, and the repository. */
 function settingsGeneral(l) {
   const pid = state.project.id, st = l.project.settings || {}, patch = settingsPatch;
-  const out = [agentCard(pid)];
-  const baseIn = baseBranchPicker(pid, st.baseBranch || "", (v) => patch({ baseBranch: v }, refreshLifecycle));
+  // The branches come from the project's folder: a new folder lists its own.
+  const branchBox = h("div");
+  const branches = () => { const b = baseBranchPicker(pid, (l.project.settings || {}).baseBranch || "", (v) => patch({ baseBranch: v }, refreshLifecycle)); b.id = "baseBranch"; branchBox.replaceChildren(b); };
+  branches();
+  const out = [agentCard(pid, branches)];
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
-    h("div", { class: "form-grid" }, field(_t("Branch base"), baseIn)),
+    h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox)),
     h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)"))));
   return out;
 }
@@ -5287,6 +6620,7 @@ $("menuBtn").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("globalnav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
 document.addEventListener("click", (e) => { if ($("globalnav").dataset.open === "true" && !e.target.closest("#globalnav, #menuBtn")) closeMenu(); });
+$("tipsBtn").addEventListener("click", () => resetTips());
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
 
 // Section menu: collapse or expand (from 768px). Without a choice, large screens show it open and medium screens compact.
@@ -5309,25 +6643,6 @@ $("navToggle").addEventListener("click", () => {
   syncNavToggle();
 });
 wideNav.addEventListener("change", syncNavToggle);
-
-// Theme: automatic (system), light or dark; applied before paint by theme.js.
-function syncThemeMenu() {
-  const t = document.documentElement.dataset.theme || "auto";
-  for (const b of document.querySelectorAll("[data-theme-pick]")) b.setAttribute("aria-checked", String(b.dataset.themePick === t));
-}
-for (const b of document.querySelectorAll("[data-theme-pick]")) b.addEventListener("click", () => {
-  const t = b.dataset.themePick;
-  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
-  try { localStorage.setItem("autopilot.theme", t); } catch {}
-  syncThemeMenu();
-  announce(_t("Tema: {0}.", b.textContent.trim()));
-});
-
-// Language: English by default, or Português (Brasil); changing it reloads the page.
-for (const b of document.querySelectorAll("[data-lang-pick]")) {
-  b.setAttribute("aria-checked", String(b.dataset.langPick === LANG));
-  b.addEventListener("click", () => setLang(b.dataset.langPick));
-}
 
 // Account menu on the avatar: a menu button with arrow-key navigation (WAI-ARIA menu pattern).
 const menuItems = () => [...$("userMenu").querySelectorAll('[role^="menuitem"]')].filter((x) => x.offsetParent !== null);

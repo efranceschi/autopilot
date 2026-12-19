@@ -3,7 +3,7 @@
  * copy, read through the real agent with its policy (secrets listed, never read).
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -39,7 +39,10 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
     await outsider.signup("fora@example.com");
     root = mkdtempSync(join(tmpdir(), "ap-files-"));
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
+    // The project's own folder is <shared folder>/<key>.
     const agent = await pairAgent(srv.base, code, root);
+    root = join(root, "app");
+    mkdirSync(root);
     tunnels.push(agent);
     agent.start();
     await until(() => srv.relay.isOnline(agent.agentId));
@@ -114,5 +117,81 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
     expect((await owner.get(`${base}/find?ref=BL-02&source=release:1`)).body).toEqual({ source: "release:1", path: "docs/backlog.md", line: 5 });
     expect((await owner.get(`${base}/find?ref=BL-01`)).body).toEqual({ source: "folder", path: "docs/backlog.md", line: 3 });
     expect((await owner.get(`${base}/find?ref=BL-02`)).status).toBe(404);
+  });
+
+  it("shows what changed: the folder's uncommitted work, a release's branch and a task's copy", async () => {
+    const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    writeFileSync(join(root, ".git", "info", "exclude"), ".autopilot/\n");
+    writeFileSync(join(root, "app.py"), "print('olá')\nprint('fim')\n");
+    const folder = (await owner.get(`${base}/changes`)).body;
+    expect(folder.files).toEqual([
+      { path: ".env", status: "A", add: 0, del: 0, denied: true },
+      { path: "app.py", status: "M", add: 2, del: 1 },
+      { path: "big.txt", status: "A", add: 0, del: 0, binary: true },
+      { path: "logo.bin", status: "A", add: 0, del: 0, binary: true },
+    ]);
+    expect(folder.diff).toContain("+print('fim')");
+    expect(folder.diff).not.toContain("SECRET");
+    const one = (await owner.get(`${base}/changes?path=app.py`)).body;
+    expect(one.files.map((f: any) => f.path)).toEqual(["app.py"]);
+
+    const rel = (await owner.get(`${base}/changes?source=release:1`)).body;
+    expect(rel.files).toEqual([{ path: "docs/backlog.md", status: "M", add: 2, del: 0 }]);
+    expect(rel.diff).toContain("+## BL-02 Backup");
+
+    // A real copy for a task of release 1, with work not yet saved.
+    await env.db.tx(id, async (c) => {
+      const ms = (await c.query("SELECT id FROM milestones WHERE project_id = $1", [id])).rows[0].id;
+      await c.query("INSERT INTO tasks(project_id, milestone_id, key, seq, title, status) VALUES ($1, $2, 'T-003', 3, 'Docs', 'doing')", [id, ms]);
+    });
+    const wt = join(root, ".autopilot", "worktrees", "T-003");
+    git(root, "worktree", "add", "-q", "-b", "task/T-003", wt, "release/R1");
+    writeFileSync(join(wt, "docs", "backlog.md"), "# Backlog\n");
+    writeFileSync(join(wt, "novo.md"), "a\nb\n");
+    const task = (await owner.get(`${base}/changes?source=task:T-003`)).body;
+    expect(task.files).toEqual([
+      { path: "docs/backlog.md", status: "M", add: 0, del: 4 },
+      { path: "novo.md", status: "A", add: 2, del: 0 },
+    ]);
+    // The task's changes say the same while it is built.
+    const live = (await owner.get(`/api/projects/${id}/tasks/T-003/changes`)).body;
+    expect(live).toMatchObject({ key: "T-003", live: true, files: ["docs/backlog.md", "novo.md"] });
+    expect(live.diff).toContain("+a");
+    // Once the task saved its work, its changes still start where it met its release.
+    git(wt, "add", "-A");
+    git(wt, "commit", "-qm", "T-003");
+    expect((await owner.get(`${base}/changes?source=task:T-003`)).body.files.map((f: any) => f.path)).toEqual(["docs/backlog.md", "novo.md"]);
+    expect((await outsider.get(`${base}/changes`)).status).toBe(404);
+  });
+
+  it("saves a file of the folder over the version shown, only for who manages the project", async () => {
+    const read = (await owner.get(`${base}/content?path=app.py`)).body;
+    expect(read.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Only the folder gives a hash to save over.
+    expect((await owner.get(`${base}/content?source=release:1&path=app.py`)).body.sha256).toBeUndefined();
+
+    const saved = await owner.put(`${base}/content`, { path: "app.py", content: "print('olá')\n", sha256: read.sha256 });
+    expect(saved.status).toBe(200);
+    expect(readFileSync(join(root, "app.py"), "utf8")).toBe("print('olá')\n");
+    expect(saved.body.sha256).toBe((await owner.get(`${base}/content?path=app.py`)).body.sha256);
+
+    // Saving again over the old version: the file changed since, nothing is written.
+    const stale = await owner.put(`${base}/content`, { path: "app.py", content: "print('velho')\n", sha256: read.sha256 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toContain("mudou desde que você abriu");
+    expect(readFileSync(join(root, "app.py"), "utf8")).toBe("print('olá')\n");
+
+    // Secrets are never written; paths stay inside the folder.
+    const env = (await owner.put(`${base}/content`, { path: ".env", content: "X=1\n", sha256: saved.body.sha256 })).status;
+    expect([403, 409]).toContain(env);
+    expect(readFileSync(join(root, ".env"), "utf8")).toBe("SECRET=1\n");
+    expect((await owner.put(`${base}/content`, { path: "../fora.txt", content: "x", sha256: saved.body.sha256 })).status).toBe(400);
+
+    // Someone who only sees the project cannot save.
+    const viewer = srv.client();
+    const viewerId = (await viewer.signup("leitor@example.com")).userId;
+    await owner.put(`/api/projects/${id}/members/${viewerId}`, { roles: ["viewer"] });
+    expect((await viewer.put(`${base}/content`, { path: "app.py", content: "x", sha256: saved.body.sha256 })).status).toBe(403);
+    expect((await outsider.put(`${base}/content`, { path: "app.py", content: "x", sha256: saved.body.sha256 })).status).toBe(404);
   });
 });

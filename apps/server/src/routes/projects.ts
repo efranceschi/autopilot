@@ -9,6 +9,7 @@ import { hashToken, newToken } from "../auth.js";
 import { canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
 import { EVENT_TAIL_LIST, FINAL_STATES, audit, loadStep as loadStepRow } from "../steps-repo.js";
 import { PEOPLE_PAGE, likeAny } from "./search.js";
+import { conflictMessage, folderConflict, normalizeFolder } from "../project-folder.js";
 
 const Uuid = z.string().uuid();
 const ProjectRoleZ = z.enum(["manager", "product_owner", "approver", "developer", "viewer"]);
@@ -103,7 +104,36 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     return projects.map((p) => ({ ...p, ...(heads.get(p.id) ?? {}), agent: byProject.get(p.id) ?? null }));
   });
 
+  /**
+   * Why `path` on this agent cannot be a project's folder, or null when it can: each project has a folder
+   * of its own on the agent, not the shared folder and not another project's (`projectId` is the project
+   * itself, left out of the comparison; null for one not created yet).
+   */
+  async function folderProblem(userId: string, machineId: string, path: string | null, projectId: string | null): Promise<string | null> {
+    if (!path) return conflictMessage({ reason: "root" });
+    let root: string | null = null;
+    if (relay.isOnline(machineId)) {
+      try {
+        root = (await relay.call(machineId, null, "folders", { path: "" }, { signal: AbortSignal.timeout(15_000) })).root || null;
+      } catch {
+        root = null; // an old or busy agent: relative paths are still compared
+      }
+    }
+    const others = await db.tx(null, async (c) =>
+      (
+        await c.query<{ name: string; path: string | null }>(
+          `SELECT p.name, mp.path FROM machine_projects mp JOIN user_projects($3) p ON p.id = mp.project_id
+            WHERE mp.machine_id = $1 AND mp.project_id IS DISTINCT FROM $2::uuid`,
+          [machineId, projectId, userId],
+        )
+      ).rows,
+    );
+    const conflict = folderConflict(path, root, others);
+    return conflict ? conflictMessage(conflict) : null;
+  }
+
   /** Server administrators create projects; the creator owns it (may do everything in it, gives access to it). */
+  // The agent and its folder come with the project (the new-project form asks for both); `check` only validates.
   app.post(P, async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const body = z
@@ -111,12 +141,35 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
         key: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "use letras minúsculas, números e hífen"),
         name: z.string().trim().min(1).max(120),
         description: z.string().max(5000).default(""),
+        machineId: Uuid.optional(),
+        path: z
+          .string()
+          .trim()
+          .max(1024)
+          .refine((v) => !v.includes("\0") && !v.split(/[\\/]/).includes(".."), "a pasta não pode ter '..'")
+          .optional(),
+        check: z.boolean().optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? "dados inválidos" });
+    const { machineId } = body.data;
+    const path = body.data.path ? normalizeFolder(body.data.path) || null : null;
+    // Only administrators get here, and they see every project but archived ones (those still answer 409 below).
+    const taken = async () =>
+      ((await db.tx(null, async (c) => (await c.query("SELECT 1 FROM user_projects($1) WHERE key = $2", [req.user.id, body.data.key])).rowCount)) ?? 0) > 0;
+    if (body.data.check && (await taken())) return reply.code(409).send({ error: "já existe um projeto com essa chave" });
+    if (machineId) {
+      const why = await folderProblem(req.user.id, machineId, path, null);
+      if (why) return reply.code(400).send({ error: why });
+    }
+    if (body.data.check) return { ok: true };
     try {
       const id = randomUUID();
       const p = await db.tx(id, async (c) => {
+        if (machineId) {
+          const m = await c.query("SELECT 1 FROM machines WHERE id = $1 AND removed_at IS NULL AND revoked_at IS NULL", [machineId]);
+          if (!m.rowCount) return null;
+        }
         const row = (
           await c.query(
             "INSERT INTO projects(id, key, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, key, name, description, created_at",
@@ -125,8 +178,13 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
         ).rows[0];
         await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'manager')", [id, req.user.id]);
         await audit(c, id, "project.created", { userId: req.user.id, target: row.id, detail: { key: row.key } });
+        if (machineId) {
+          await c.query("INSERT INTO machine_projects(machine_id, project_id, path) VALUES ($1,$2,$3)", [machineId, id, path]);
+          await audit(c, id, "project.agent_set", { userId: req.user.id, target: machineId, detail: { path } });
+        }
         return row;
       });
+      if (!p) return reply.code(404).send({ error: "agente não encontrado" });
       return reply.code(201).send(p);
     } catch (e) {
       if ((e as { code?: string }).code === "23505") return reply.code(409).send({ error: "já existe um projeto com essa chave" });
@@ -524,6 +582,8 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const body = z
       .object({
         machineId: z.string().uuid().nullable(),
+        /** Only checks the folder, before the page asks to create it on the agent. */
+        check: z.boolean().optional(),
         path: z
           .string()
           .trim()
@@ -537,7 +597,12 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
       return reply.code(400).send({ error: body.success ? "dados inválidos" : (body.error.issues[0]?.message ?? "dados inválidos") });
     }
     const { machineId } = body.data;
-    const path = body.data.path ? body.data.path : null;
+    const path = body.data.path ? normalizeFolder(body.data.path) || null : null;
+    if (machineId) {
+      const why = await folderProblem(req.user.id, machineId, path, req.params.projectId);
+      if (why) return reply.code(400).send({ error: why });
+    }
+    if (body.data.check) return { ok: true };
     const ok = await db.tx(null, async (c) => {
       const p = await c.query("SELECT 1 FROM user_projects($1) WHERE id = $2", [req.user.id, req.params.projectId]);
       if (!p.rowCount) return false;

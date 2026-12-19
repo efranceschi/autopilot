@@ -12,12 +12,22 @@ import { requireUser, type AppContext } from "../app.js";
 import { projectAccess, type Req } from "./projects.js";
 import { likeAny } from "./search.js";
 
-/** A task as the board, the backlog and the task dialog show it. */
+/**
+ * A task as the board, the backlog and the task dialog show it. `run` is what its finished
+ * executions took: the model's working time, its tokens and which models ran. `changed`: files and
+ * lines its integrated diff changed.
+ */
 export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
   m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
-  m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
+  m.fix_round AS "fixRound", (SELECT g.overall FROM gates g WHERE g.milestone_id = m.id AND g.passed ORDER BY g.round DESC LIMIT 1) AS "gateScore", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
   t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
-  t.summary, (t.origin ? 'instruction') AS "instruction", t.acceptance, t.depends_on AS "dependsOn"`;
+  CASE WHEN t.diff_stat IS NOT NULL THEN t.diff_stat || jsonb_build_object('files', jsonb_array_length(t.files)) END AS changed,
+  t.summary, (t.origin ? 'instruction') AS "instruction", t.acceptance, t.depends_on AS "dependsOn",
+  (SELECT json_build_object('ms', round(sum((s.usage->>'durationMs')::float)), 'tokens', sum((s.usage->>'tokens')::float),
+          'models', (SELECT json_agg(m ORDER BY s2.created_at) FROM steps s2, jsonb_array_elements_text(s2.usage->'models') m
+                      WHERE s2.project_id = t.project_id AND s2.stage_meta->>'key' = t.key AND jsonb_typeof(s2.usage->'models') = 'array'),
+          'attempts', max(s.attempt))
+     FROM steps s WHERE t.key IS NOT NULL AND s.project_id = t.project_id AND s.stage_meta->>'key' = t.key AND s.finished_at IS NOT NULL) AS run`;
 
 /**
  * The release the project works on now: an open hotfix first (the engine builds it
@@ -222,6 +232,82 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
         releases,
         releasesTotal: planned[0]?.total ?? 0,
         canStart: engine === "done" && releases.length > 0,
+      };
+    });
+  });
+
+  /**
+   * The logbook of a milestone ("Pouso"): what it delivered and how. Its tasks, the fixes Auto Pilot made by
+   * itself, the decisions people took, cost and time of its steps (tasks and tests), the models that ran and
+   * the scores of its tests.
+   */
+  app.get<{ Params: { projectId: string; rel: string; ms: string } }>(`${P}/logbook/:rel/:ms`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const rel = Number(req.params.rel), msSeq = Number(req.params.ms);
+    if (!Number.isInteger(rel) || !Number.isInteger(msSeq)) return reply.code(400).send({ error: "marco inválido" });
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      const m = (
+        await c.query(
+          `SELECT m.id, m.seq, m.label, m.title, m.status, m.forced, r.seq AS "releaseSeq", r.title AS release
+             FROM milestones m JOIN releases r ON r.id = m.release_id WHERE m.project_id = $1 AND r.seq = $2 AND m.seq = $3`,
+          [projectId, rel, msSeq],
+        )
+      ).rows[0];
+      if (!m) return reply.code(404).send({ error: "marco não encontrado" });
+      const tasks = (
+        await c.query(
+          `SELECT count(*) FILTER (WHERE status = 'done')::int AS done, count(*)::int AS total,
+                  count(*) FILTER (WHERE status = 'done' AND kind = 'fix')::int AS fixes
+             FROM tasks WHERE project_id = $1 AND milestone_id = $2`,
+          [projectId, m.id],
+        )
+      ).rows[0];
+      // The milestone's steps: its tasks' and its tests'.
+      const steps = `SELECT s.* FROM steps s WHERE s.project_id = $1 AND (s.stage_meta->>'milestoneId' = $2::text
+                       OR s.stage_meta->>'taskId' IN (SELECT id::text FROM tasks WHERE milestone_id = $2))`;
+      const run = (
+        await c.query(
+          `SELECT count(*)::int AS steps, coalesce(sum(usage_cost(usage)), 0)::float AS cost, coalesce(sum(usage_duration(usage)), 0)::bigint AS "modelMs",
+                  count(*) FILTER (WHERE attempt > 1)::int AS retries, min(created_at) AS "startedAt", max(finished_at) AS "finishedAt"
+             FROM (${steps}) s`,
+          [projectId, m.id],
+        )
+      ).rows[0];
+      const models = (
+        await c.query(
+          `SELECT m AS model, count(*)::int AS steps FROM (${steps}) s, jsonb_array_elements_text(CASE WHEN jsonb_typeof(s.usage->'models') = 'array' THEN s.usage->'models' ELSE '[]' END) m
+            GROUP BY m ORDER BY count(*) DESC`,
+          [projectId, m.id],
+        )
+      ).rows;
+      // Decisions a person took: answered questions and permissions of these steps, and the milestone's checkpoints.
+      const decisions = (
+        await c.query(
+          `SELECT (SELECT count(*) FROM step_asks a WHERE a.step_id IN (SELECT id FROM (${steps}) s) AND a.answered_by IS NOT NULL)::int
+                + (SELECT count(*) FROM checkpoints WHERE project_id = $1 AND stage = 'gate:' || $2::text AND decided_by IS NOT NULL AND NOT decided_by_policy)::int AS n`,
+          [projectId, m.id],
+        )
+      ).rows[0].n as number;
+      const gate = (
+        await c.query(
+          "SELECT overall, cutoff, passed, round, scores FROM gates WHERE project_id = $1 AND milestone_id = $2 ORDER BY round DESC LIMIT 1",
+          [projectId, m.id],
+        )
+      ).rows[0] ?? null;
+      const { id: _, ...milestone } = m;
+      return {
+        milestone,
+        tasks: { done: tasks.done, total: tasks.total, fixes: tasks.fixes },
+        corrections: tasks.fixes + run.retries,
+        decisions,
+        costUsd: run.cost,
+        modelMs: Number(run.modelMs),
+        startedAt: run.startedAt,
+        finishedAt: run.finishedAt,
+        steps: run.steps,
+        models,
+        gate,
       };
     });
   });

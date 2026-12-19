@@ -1,4 +1,8 @@
 import type { Client } from "./db/db.js";
+import { modelChoice } from "./tuning.js";
+
+/** Steps whose model is not chosen by the tuning (no Claude, or Capt. Tom's chat with its own fast model). */
+const CLAUDE_FREE = new Set(["echo", "finalize_release", "deploy_release", "pilot_chat"]);
 
 export const FINAL_STATES = ["succeeded", "failed", "cancelled", "timed_out"];
 export type FinalState = "succeeded" | "failed" | "cancelled" | "timed_out";
@@ -37,6 +41,14 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     await c.query("SELECT * FROM (SELECT seq, kind, text, at FROM step_events WHERE step_id = $1 ORDER BY seq DESC LIMIT $2) e ORDER BY seq", [stepId, tail])
   ).rows;
   const eventCount = events.length < tail ? events.length : ((await c.query("SELECT count(*)::int AS n FROM step_events WHERE step_id = $1", [stepId])).rows[0].n as number);
+  // Files the run changed and their lines, from all its "change" lines (the page holds only the latest lines).
+  const ch = (
+    await c.query(
+      `SELECT coalesce(json_agg(DISTINCT j->>'p'), '[]') AS paths, coalesce(sum((j->>'a')::int), 0)::int AS add, coalesce(sum((j->>'d')::int), 0)::int AS del
+         FROM (SELECT regexp_replace(text, '^#[A-Za-z0-9]{1,8} ', '')::jsonb AS j FROM step_events WHERE step_id = $1 AND kind = 'change') x`,
+      [stepId],
+    )
+  ).rows[0];
   const asks = (
     await c.query(
       `SELECT ask_id AS "askId", kind, payload, answer, answered_by AS "answeredBy", answered_at IS NOT NULL AS answered
@@ -70,6 +82,8 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     releaseId: (s.stage_meta?.releaseId as string | undefined) ?? null,
     attempt: s.attempt as number,
     input: s.input,
+    /** Why it runs with its model: kind of work, level, and the level a correction escalated from. */
+    modelChoice: CLAUDE_FREE.has(s.type as string) ? null : modelChoice({ type: s.type, attempt: s.attempt, input: s.input ?? {} }),
     state: s.state as string,
     output: s.output ?? undefined,
     error: s.error ?? undefined,
@@ -85,6 +99,8 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     /** Lines removed when the old log was compacted (its last lines and its errors stay). */
     eventsDropped: (s.events_dropped as number) ?? 0,
     asks,
+    /** Files the run changed (edits and writes) and the lines it added and removed. */
+    changes: { paths: (ch?.paths as string[]) ?? [], add: (ch?.add as number) ?? 0, del: (ch?.del as number) ?? 0 },
   };
 }
 export type PublicStep = NonNullable<Awaited<ReturnType<typeof loadStep>>>;

@@ -7,20 +7,23 @@ import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { STAGES } from "../lifecycle/flow.js";
-import { COMMAND_STYLE, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
-import { EngineError } from "../lifecycle/engine.js";
+import { IntakeError, IntakeInput } from "../intake.js";
+import { AGENT_LINE_STYLE, COMMAND_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
+import { CHAT_START, EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
-import { audit } from "../steps-repo.js";
+import { audit, EVENT_TAIL_LIST, loadStep } from "../steps-repo.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
 import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { checkoutChanges, detectBase, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
+import { checkoutChanges, detectBase, diff, ensureRepo, folderChanges, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
+import { NO_FOLDER } from "../project-folder.js";
+import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
 const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
@@ -38,7 +41,7 @@ const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 export const TAKE_OVER =
   "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
 
-export function registerLifecycleRoutes({ app, db, engine, relay, summaries, serverSettings }: AppContext) {
+export function registerLifecycleRoutes({ app, db, engine, relay, summaries, intake, serverSettings }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -129,7 +132,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
       const counts = (
         await c.query(
           `SELECT count(*) FILTER (WHERE status = 'open')::int AS "openIssues",
-                  count(*) FILTER (WHERE status = 'open' AND class <> 'change')::int AS "maintainableIssues"
+                  count(*) FILTER (WHERE status = 'open' AND class <> 'change')::int AS "maintainableIssues",
+                  count(*) FILTER (WHERE status = 'open' AND class = 'change')::int AS "queuedChanges"
              FROM issues WHERE project_id = $1`,
           [projectId],
         )
@@ -245,6 +249,21 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
    * reason, or null (ready, or the agent is not reachable now: the
    * construction prepares the folder itself then).
    */
+  /** True when the project has an agent but no folder of its own there: it does not start or go on. */
+  const folderMissing = async (projectId: string) =>
+    (
+      await db.pool.query(
+        `SELECT 1 FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+          WHERE mp.project_id = $1 AND m.revoked_at IS NULL AND coalesce(mp.path, '') = ''`,
+        [projectId],
+      )
+    ).rowCount! > 0;
+  const refuseWithoutFolder = async (projectId: string, reply: FastifyReply) => {
+    if (!(await folderMissing(projectId))) return false;
+    reply.code(409).send({ error: NO_FOLDER, noFolder: true });
+    return true;
+  };
+
   const prepareFolder = async (projectId: string) => {
     const signal = AbortSignal.timeout(120_000);
     try {
@@ -281,10 +300,15 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     });
     if (!found.key) return reply.code(404).send({ error: "projeto não encontrado" });
     if (!found.machine) return { state: "unknown", reason: found.assigned ? "offline" : "no_agent" };
+    if (!found.machine.path) return { state: "unknown", reason: "no_folder" };
     const signal = AbortSignal.timeout(30_000);
     try {
       const machine = relay.machine(found.machine.id, null);
       const ws = await machine.call("workspace", { projectKey: found.key, ...(found.machine.path ? { path: found.machine.path } : {}) }, { signal });
+      // A project the dev-kit built: offered to import while the dev-kit is still supported.
+      if (devkitImportOpen() && (await hasDevkit({ machine, path: pathFor(ws.platform), signal, cwd: ws.path }))) {
+        return { state: "existing", devkit: { until: DEVKIT_IMPORT_LAST_DAY } };
+      }
       // A visible folder at the top (src, app...) already says there is a project: one cheap listing.
       const top = await machine.call("folders", { path: ws.path }, { signal }).catch(() => null);
       if (top?.folders.some((f) => !OWN_FOLDERS.has(f))) return { state: "existing" };
@@ -315,10 +339,35 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     }
     const { presence, autonomy, ...fields } = body.data;
     const data = { ...fields, autonomy: (autonomy ?? autonomyFromPresence(presence)) as Autonomy, idea: body.data.idea || (body.data.mode === "operate" ? OPERATE : TAKE_OVER) };
+    if (await refuseWithoutFolder(req.params.projectId, reply)) return;
     const problem = await prepareFolder(req.params.projectId);
     if (problem) return reply.code(409).send({ error: problem });
     if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
     return reply.code(201).send({ ok: true });
+  });
+
+  /** Imports a project built with the dev-kit from its `.dev/` folder (offered until DEVKIT_IMPORT_LAST_DAY). */
+  app.post<Params>(`${P}/lifecycle/import-devkit`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!devkitImportOpen()) return reply.code(410).send({ error: "A importação de projetos do dev-kit não está mais disponível." });
+    const projectId = req.params.projectId;
+    if (await refuseWithoutFolder(projectId, reply)) return;
+    const remote = await projectRemote(db, relay, projectId, AbortSignal.timeout(120_000)).catch(() => null);
+    if (!remote) return reply.code(502).send({ error: "O agente do projeto não respondeu." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    let imp;
+    try {
+      if (!(await hasDevkit(remote))) return reply.code(404).send({ error: "A pasta do projeto não tem um projeto do dev-kit." });
+      imp = parseDevkit(await readDevkit(remote));
+    } catch (e) {
+      if (e instanceof DevkitImportError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
+    const problem = await prepareFolder(projectId);
+    if (problem) return reply.code(409).send({ error: problem });
+    let counts;
+    if (!(await run(reply, async () => (counts = await engine.importDevkit(projectId, req.user!.id, imp))))) return;
+    return reply.code(201).send({ ok: true, ...counts! });
   });
 
   app.patch<Params>(`${P}/settings`, async (req, reply) => {
@@ -365,7 +414,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
   });
 
   // ---- plain-words summaries of dense screens (a small model; best effort) ----
-  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string; detail?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
+  app.get<{ Params: { projectId: string; kind: string }; Querystring: { ref?: string; detail?: string; lang?: string } }>(`${P}/summary/:kind`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const kind = req.params.kind as SummaryKind;
     if (!(kind in SUMMARY_ASK)) return reply.code(404).send({ error: "resumo desconhecido" });
@@ -374,8 +423,15 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     const ref = String(req.query.ref ?? "");
     const built = await summaryMaterial(projectId, kind, ref);
     if (!built) return { text: null };
+    const payer = (req as Req).user.id;
+    // A subagent's line is a label of the interface: written in the reader's language, one short line.
+    if (kind === "agent" || kind === "agent_result") {
+      const lang = req.query.lang === "en" ? "en" : "pt-BR";
+      const language = lang === "en" ? "English" : "Brazilian Portuguese";
+      return { text: oneLineOf(await summaries.get(projectId, `${kind}:${ref}:${lang}`, { ask: SUMMARY_ASK[kind], material: built.material, language, style: AGENT_LINE_STYLE(kind, language) }, payer)) };
+    }
     const detailed = req.query.detail === "1";
-    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, (req as Req).user.id) };
+    return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, payer) };
   });
 
   /** The data each summary is written from, as text; null when there is nothing to summarize. */
@@ -456,6 +512,37 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
         };
       });
     }
+    if (kind === "agent" || kind === "agent_result") {
+      // ref is "<stepId>/<agentId>": the subagent's id as the step's events carry it ("agent#<id>").
+      const [stepId, agentId] = ref.split("/");
+      if (!stepId || !/^[0-9a-f-]{36}$/.test(stepId) || !agentId || !/^[A-Za-z0-9]{1,8}$/.test(agentId)) return null;
+      return db.tx(projectId, async (c) => {
+        const s = (await c.query("SELECT type, input FROM steps WHERE project_id = $1 AND id = $2", [projectId, stepId])).rows[0];
+        if (!s) return null;
+        const tag = `#${agentId} `;
+        const start = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'tool_use' AND text ~ $2 ORDER BY seq LIMIT 1", [stepId, `^(#[A-Za-z0-9]{1,8} )?agent#${agentId}: `])).rows[0];
+        const task = s.input?.task;
+        const head = `Step: ${s.type}${task ? ` — task ${task.key ?? ""} ${task.title ?? ""}` : ""}${start ? `\nThe subagent's task, as its caller described it: ${String(start.text).replace(/^(#\S+ )?agent#\S+: /, "")}` : ""}`;
+        if (kind === "agent") {
+          // Its first actions only, so the line is written once and stays the same while it works.
+          const first = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind IN ('tool_use', 'assistant_text') AND starts_with(text, $2) ORDER BY seq LIMIT 4", [stepId, tag])).rows;
+          if (!start && !first.length) return null;
+          return { language: "", material: [head, first.length ? `Its first actions:\n${first.map((r) => `- ${String(r.text).slice(tag.length, tag.length + 400)}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
+        }
+        const end = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'tool_result' AND text ~ $2 ORDER BY seq DESC LIMIT 1", [stepId, `^(#[A-Za-z0-9]{1,8} )?agent#${agentId} (ok|falhou)`])).rows[0];
+        if (!end) return null;
+        const said = (await c.query("SELECT text FROM step_events WHERE step_id = $1 AND kind = 'assistant_text' AND starts_with(text, $2) ORDER BY seq DESC LIMIT 2", [stepId, tag])).rows.reverse();
+        const failed = /^(#\S+ )?agent#\S+ falhou/.test(String(end.text));
+        return {
+          language: "",
+          material: [
+            head,
+            failed ? `It failed: ${String(end.text).replace(/^(#\S+ )?agent#\S+ falhou:?\s*/, "").slice(0, 1500)}` : "It finished.",
+            said.length ? `Its final message:\n${said.map((r) => String(r.text).slice(tag.length)).join("\n").slice(-6000)}` : "",
+          ].filter(Boolean).join("\n\n"),
+        };
+      });
+    }
     if (kind === "ask") {
       const [stepId, askId] = ref.split("/");
       if (!stepId || !askId || !/^[0-9a-f-]{36}$/.test(stepId)) return null;
@@ -513,12 +600,27 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     const t = await db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
-          "SELECT key, title, status, summary, commit, files, diff FROM tasks WHERE project_id = $1 AND key = $2",
+          `SELECT t.key, t.title, t.status, t.summary, t.commit, t.files, t.diff, r.seq AS "releaseSeq"
+             FROM tasks t JOIN milestones m ON m.id = t.milestone_id LEFT JOIN releases r ON r.id = m.release_id
+            WHERE t.project_id = $1 AND t.key = $2`,
           [req.params.projectId, req.params.key],
         )
       ).rows[0],
     );
-    return t ?? reply.code(404).send({ error: "tarefa não encontrada" });
+    if (!t) return reply.code(404).send({ error: "tarefa não encontrada" });
+    const { releaseSeq, ...task } = t;
+    if (task.commit || task.status !== "doing") return task;
+    // Still being built: what its copy holds right now, saved or not.
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote || "offline" in remote) return task;
+    const dir = worktreeDir(remote, remote.cwd, task.key);
+    try {
+      if (!(await remote.machine.call("stat", { path: dir })).exists) return task;
+      const now = await folderChanges(remote, dir, await taskStart(remote, dir, releaseSeq), { live: true, max: MAX_DIFF });
+      return { ...task, files: now.files.map((f) => f.path), diff: now.diff, live: true };
+    } catch {
+      return task;
+    }
   });
 
   /** A release's changes, read live from the project's agent: base...release while it is open, the merge once it is out. */
@@ -845,14 +947,62 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     return reply.code(201).send(out);
   });
 
-  /** "Diga ao Claude o que fazer": a person's own request, built as a task like any other. */
+  /** "Diga ao Pilot o que fazer": a person's own request, built as a task like any other. */
   app.post<Params>(`${P}/instructions`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "run_steps"))) return;
     const body = z.object({ text: z.string().trim().min(3).max(20_000) }).safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: "diga ao Claude o que fazer" });
+    if (!body.success) return reply.code(400).send({ error: "diga ao Cap. Tom o que fazer" });
     let out: unknown;
     if (!(await run(reply, async () => (out = await engine.instruct(req.params.projectId, req.user!.id, body.data.text))))) return;
     return reply.code(201).send(out);
+  });
+
+  /** A message in the Pilot box: a one-off step in the project's folder, answered in the box. */
+  app.post<Params>(`${P}/chat`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    const body = z.object({ text: z.string().trim().min(2).max(20_000), language: z.string().max(10).optional() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "escreva a mensagem para o Cap. Tom" });
+    let out: unknown;
+    if (!(await run(reply, async () => (out = await engine.chat(req.params.projectId, req.user!.id, body.data.text, body.data.language))))) return;
+    return reply.code(201).send(out);
+  });
+
+  /** This person's conversation in the Pilot box, since their last "Nova conversa" (oldest first). */
+  app.get<Params>(`${P}/chat`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    return db.tx(req.params.projectId, async (c) => {
+      const ids = (
+        await c.query(
+          `SELECT id FROM steps WHERE project_id = $1 AND stage = 'pilot_chat' AND created_by = $2 AND created_at > ${CHAT_START}
+            ORDER BY created_at DESC LIMIT 20`,
+          [req.params.projectId, req.user!.id],
+        )
+      ).rows;
+      const items = [];
+      for (const r of ids.reverse()) items.push(await loadStep(c, r.id, EVENT_TAIL_LIST));
+      return { items: items.filter(Boolean) };
+    });
+  });
+
+  /** "Nova conversa": the next message starts without the earlier ones. */
+  app.post<Params>(`${P}/chat/clear`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    if (!(await run(reply, () => engine.clearChat(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
+  });
+
+  /** "Novo pedido": the next round of the interview (questions with options), or the finished card to review. */
+  app.post<Params>(`${P}/issues/interview`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "comment"))) return;
+    const body = IntakeInput.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "descreva o pedido em pelo menos 10 letras" });
+    if (!intake) return reply.code(409).send({ error: "O Cap. Tom não está disponível neste servidor." });
+    try {
+      return await intake.next(req.params.projectId, req.user!.id, body.data);
+    } catch (e) {
+      if (e instanceof IntakeError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
   });
 
   // ---- issues (phase 4) ----
@@ -964,6 +1114,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     return reply.code(202).send({ ok: true });
   });
 
+  /** The scope changes waiting in the queue go to planning, all together. */
+  app.post<Params>(`${P}/changes/start`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!(await run(reply, () => engine.startChanges(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
+  });
+
   /** A finished project starts building the releases planned on the board. */
   app.post<Params>(`${P}/backlog/start`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
@@ -973,6 +1130,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
 
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "resume"))) return;
+    if (await refuseWithoutFolder(req.params.projectId, reply)) return;
     if (!(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });
@@ -988,6 +1146,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
   });
   app.post<Params>(`${P}/lifecycle/unpause`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "resume"))) return;
+    if (await refuseWithoutFolder(req.params.projectId, reply)) return;
     if (!(await run(reply, () => engine.unpause(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });

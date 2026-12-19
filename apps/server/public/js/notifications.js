@@ -32,6 +32,7 @@ function notifText(n) {
     case "blocked": return { ic: "alert", title: _t("Projeto bloqueado"), body: d.note || _t("Veja o motivo e continue o ciclo."), href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: _t("Falhou: {0}", stepName(d.stepType)), body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
     case "credential_missing": return { ic: "key", title: _t("Você está sem provedor de modelos"), body: _t("O que você iniciar nos projetos não roda até o seu provedor ser configurado."), href: "#/claude" };
+    case "provider_paused": return { ic: "pause", title: _t("Seus passos estão pausados"), body: _t("O provedor de modelos recusou os pedidos (por exemplo, o orçamento acabou). Continue quando o limite for liberado, ou entre de novo."), href: "#/claude" };
     case "credential_expired": return { ic: "key", title: _t("Entre de novo no Databricks"), body: _t("O seu login expirou. Os seus passos esperam e continuam sozinhos depois."), href: "#/claude" };
     case "machines_offline": return { ic: "server", title: _t("Nenhum agente online"), body: _t("{0} na fila{1}", plural(d.queued, _t("passo esperando"), _t("passos esperando")), d.machines ? "" : _t(" · nenhum agente pareado")), href: "#/machines" };
     case "server_update": return { ic: "refresh", title: _t("Nova versão do Auto Pilot"), body: `${plural(d.behind, _t("commit novo"), _t("commits novos"))}${d.latest && d.latest.subject ? ` · ${d.latest.subject}` : ""}`, href: "#/settings/updates" };
@@ -144,11 +145,21 @@ function closeNotif(returnFocus = true) {
   if (returnFocus) $("bellBtn").focus();
 }
 
-/** Reloads soon after live changes: step updates, lifecycle changes or a server notice. */
+/** What makes the bell ask again, and how soon (ms). */
+const BELL_POKES = { notifications: 0, write: 300, agent: 1000, lifecycle: 2000, step: 2000 };
+/**
+ * Reloads soon after a change: the person's own action (an answer, a decision, a saved provider),
+ * a step or lifecycle update, an agent coming or going, or a server notice. A sooner poke wins.
+ */
 function bellPoke(m) {
-  if (!m || !(m.type === "notifications" || m.type === "lifecycle" || m.type === "step")) return;
-  if (bell.pending) return;
-  bell.pending = setTimeout(() => { bell.pending = null; loadNotifications(); }, m.type === "notifications" ? 0 : 2000);
+  const delay = m && BELL_POKES[m.type];
+  // Not signed in yet (the bell starts after sign-in), or nothing the bell shows.
+  if (!bell.timer || delay === undefined) return;
+  if (bell.pending) {
+    if (bell.pending.at <= Date.now() + delay) return;
+    clearTimeout(bell.pending.timer);
+  }
+  bell.pending = { at: Date.now() + delay, timer: setTimeout(() => { bell.pending = null; loadNotifications(); }, delay) };
 }
 function bellStart() {
   loadNotifications();
@@ -156,6 +167,8 @@ function bellStart() {
   bell.timer = setInterval(loadNotifications, 60_000);
 }
 
+// A page left in the background may have missed changes: it asks again when the person comes back.
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") bellPoke({ type: "notifications" }); });
 $("bellBtn").addEventListener("click", () => ($("notifPanel").hidden ? openNotif() : closeNotif()));
 $("notifPanel").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeNotif(); } });
 $("notifReadAll").addEventListener("click", async (e) => {

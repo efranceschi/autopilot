@@ -29,7 +29,10 @@ const I18N = (() => {
     if (head.length >= 3) { const k = head.slice(0, 3); if (!byPrefix.has(k)) byPrefix.set(k, []); byPrefix.get(k).push(entry); }
     else loose.push(entry);
   }
-  return { exact, byPrefix, loose };
+  // The English texts themselves: h() passes every text through _tx, so a text
+  // already translated by _t must not be translated again ("Dados" → "Data" → "Date").
+  const english = new Set(exact.values());
+  return { exact, byPrefix, loose, english };
 })();
 
 function i18nFill(text, values) {
@@ -44,7 +47,7 @@ function _t(key, ...values) {
 
 /** A text that came from the server, already filled in: translated when it is a known text or pattern. */
 function _tx(text, depth = 0) {
-  if (typeof text !== "string" || !text || LANG !== "en") return text;
+  if (typeof text !== "string" || !text || LANG !== "en" || I18N.english.has(text)) return text;
   const v = I18N.exact.get(text);
   if (v !== undefined) return v;
   if (text.length > 600 || depth > 2) return text;

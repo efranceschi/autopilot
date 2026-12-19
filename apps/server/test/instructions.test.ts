@@ -1,4 +1,4 @@
-/** "Diga ao Claude o que fazer": a person's own request becomes a task, or an issue when no release is being built. */
+/** "Diga ao Pilot o que fazer": a person's own request becomes a task, or an issue when no release is being built. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,5 +95,46 @@ describe.skipIf(!pgUp || !agentBuilt())("requests to Claude", () => {
     const q = await dev.post(`${base}/instructions`, { text: "Explique como o login funciona" });
     expect(q.status).toBe(201);
     expect(q.body).toMatchObject({ issue: "I-001", queued: true });
+
+    // A stopped project goes on when someone asks for work (the same as Retomar).
+    const note = "git add: fatal: Unable to create '/x/.git/index.lock': File exists.";
+    await new Promise((r) => setTimeout(r, 800));
+    await env.db.tx(id, (c) => c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [id, note]));
+    expect((await projectView(owner, base)).project.engine).toBe("blocked");
+    expect((await dev.post(`${base}/instructions`, { text: "Remova o lock do git" })).status).toBe(201);
+    const after = (await projectView(owner, base)).project;
+    expect(after.engine).not.toBe("blocked");
+    expect(after.engine_note ?? "").not.toContain("index.lock");
+    await shoot(id);
   });
+
+  /** With SHOTS=<dir>: Pilot's button on the overview, closed and open, light, dark and on a phone. */
+  async function shoot(id: string) {
+    const shots = process.env.SHOTS;
+    if (!shots) return;
+    const { chromium } = await import(process.env.PW_PATH || "playwright");
+    const browser = await chromium.launch();
+    const u = new URL(srv.base);
+    const views = [
+      { name: "claro", theme: "light", viewport: { width: 1280, height: 860 } },
+      { name: "escuro", theme: "dark", viewport: { width: 1280, height: 860 } },
+      { name: "celular", theme: "light", viewport: { width: 390, height: 780 } },
+    ];
+    for (const v of views) {
+      const ctx = await browser.newContext({ viewport: v.viewport, deviceScaleFactor: 2, colorScheme: v.theme as any });
+      await ctx.addCookies([...owner.cookies].map(([name, value]) => ({ name, value, domain: u.hostname, path: "/" })));
+      const page = await ctx.newPage();
+      page.on("pageerror", (e: Error) => console.log("PAGEERROR", e.message));
+      await page.goto(`${srv.base}/#/p/${id}`);
+      await page.waitForSelector("#pilotFab", { timeout: 20_000 });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, `${v.name}-fechado.png`) });
+      await page.click("#pilotFab");
+      await page.fill("#pilotText", "Remova o lock do git e continue");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(shots, `${v.name}-aberto.png`) });
+      await ctx.close();
+    }
+    await browser.close();
+  }
 });

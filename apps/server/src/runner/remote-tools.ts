@@ -138,9 +138,11 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
       async (a) =>
         guard(async () => {
           const path = abs(a.file_path);
-          const r = await m.call("write_file", { path, content: a.content, expectedSha256: state.hashes.get(path) ?? null }, { signal });
+          const before = state.hashes.get(path) ?? null;
+          const r = await m.call("write_file", { path, content: a.content, expectedSha256: before }, { signal });
           state.hashes.set(path, r.sha256);
-          return text(`Gravado ${path} (${r.size} bytes).`);
+          // "Criado": a new file (an existing one must be read first); the run's story shows it as all new lines.
+          return text(`${before ? "Gravado" : "Criado"} ${path} (${r.size} bytes).`);
         }),
     ),
     edit: tool(

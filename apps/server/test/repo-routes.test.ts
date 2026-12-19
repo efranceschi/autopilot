@@ -5,7 +5,7 @@
  * overview line in each state.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, 
 const tmp = (p: string) => realpathSync(mkdtempSync(join(tmpdir(), p)));
 const ok = (o: object) => ({ output: o });
 const never: Executor = (c) => new Promise((_, rej) => c.signal.addEventListener("abort", () => rej(new Error("parado"))));
+const LOG = (entries: string) => `# Changelog\n\n### Fixed\n\n${entries}`;
 const fakes: Record<string, Executor> = {
   interview: async () => ok({ title: "App", brief_markdown: "# Brief", has_ui: false }),
   write_artifact: never,
@@ -51,11 +52,15 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
     sh(seed, "config", "user.email", "outra@example.com");
     sh(seed, "config", "user.name", "Outra pessoa");
     writeFileSync(join(seed, "app.txt"), "um\ndois\ntrês\n");
+    writeFileSync(join(seed, "CHANGELOG.md"), LOG("- T-700: o primeiro ajuste.\n"));
     sh(seed, "add", "-A");
     sh(seed, "commit", "-qm", "inicial");
     sh(seed, "remote", "add", "origin", origin);
     sh(seed, "push", "-q", "origin", "main");
-    ws = tmp("ap-ws-");
+    // The project's own folder is <shared folder>/<key>.
+    const shared = tmp("ap-ws-");
+    ws = join(shared, "app");
+    mkdirSync(ws);
     sh(ws, "clone", "-q", origin, ".");
     sh(ws, "config", "user.email", "dev@example.com");
     sh(ws, "config", "user.name", "Dev");
@@ -67,7 +72,7 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
     viewer = srv.client();
     const viewerId = (await viewer.signup("leitor@example.com")).userId;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
-    agent = await pairAgent(srv.base, code, ws);
+    agent = await pairAgent(srv.base, code, shared);
     agent.start();
     await until(() => srv.relay.isOnline(agent.agentId));
     const id = (await owner.post(`/api/projects`, { key: "app", name: "Loja" })).body.id as string;
@@ -133,8 +138,11 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
   });
 
   it("joins diverged sides, with a conflict picked by the person, and sends them", { timeout: 120_000 }, async () => {
+    writeFileSync(join(ws, "CHANGELOG.md"), LOG("- T-745: o filtro guarda a página.\n- T-774: o teste de acessibilidade falha de verdade.\n- T-700: o primeiro ajuste.\n"));
     local("app.txt", "um\nDOIS local\ntrês\n", "local");
     sh(ws, "tag", "-a", "v0.1.0", "-m", "Release v0.1.0");
+    sh(seed, "pull", "-q", "--ff-only", "origin", "main");
+    writeFileSync(join(seed, "CHANGELOG.md"), LOG("- T-720: as limitações do README estão certas.\n- T-700: o primeiro ajuste.\n"));
     other("app.txt", "um\nDOIS remoto\ntrês\n", "remoto 4");
     expect((await owner.get(`${base}/repo?refresh=1`)).body).toMatchObject({ ahead: 1, behind: 1, releases: 1 });
     await shoot("03-divergiu");
@@ -143,13 +151,45 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
       // (Browser POSTs get the CSRF refusal in tests, so the dialog opens as the button would after the merge said "conflict".)
       await page.evaluate("conflictDialog(null, { base: 'main', onDone: async () => {} })");
       await page.waitForSelector(".conflict-sides", { timeout: 20_000 });
-      await page.click('button[aria-label="Usar o remoto"]');
+      // The changelog: both sides added entries under the same heading, so both are already kept, joined.
+      const dots = page.locator(".conflict-dot");
+      const n = await dots.count();
+      for (let k = 0; k < n; k++) {
+        await dots.nth(k).click();
+        const path = await page.locator(".conflict-where .mono").textContent();
+        if (path === "CHANGELOG.md") {
+          // The result is in the code editor once it loads.
+          const result = page.locator(".conflict-result-host .cm-content");
+          await result.waitFor({ timeout: 20_000 });
+          expect(await result.innerText()).toContain("- T-745");
+          expect(await result.innerText()).toContain("- T-720");
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: join(shots!, "04-conflito-changelog.png") });
+          // The whole file as it will be, the stretch marked.
+          await page.click(".conflict-where button[aria-label]");
+          await page.waitForSelector("#wholeFileDialog .cm-editor .cm-chg", { timeout: 20_000 });
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(shots!, "04b-arquivo-inteiro.png") });
+          await page.keyboard.press("Escape");
+          // Typing in the result counts as the person's own edit.
+          await result.click();
+          await page.keyboard.press("Control+End");
+          await page.keyboard.press("Enter"); // a Markdown list goes on by itself: "- "
+          await page.keyboard.type("T-999: escrito à mão.");
+          expect(await result.innerText()).toContain("\n- T-999: escrito à mão.");
+          await page.waitForSelector(".conflict-result-head .row:has-text('Editado por você'), .conflict-result-head .row:has-text('Edited by you')", { timeout: 5_000 });
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: join(shots!, "04c-editado.png") });
+        } else {
+          await page.click('.conflict-side[data-side="theirs"] .conflict-side-head');
+        }
+      }
       await page.waitForTimeout(300);
     });
     const c = (await owner.get(`${base}/repo/conflict`)).body;
-    expect(c.files.map((f: any) => f.path)).toEqual(["app.txt"]);
+    expect(c.files.map((f: any) => f.path).sort()).toEqual(["CHANGELOG.md", "app.txt"]);
     expect((await viewer.post(`${base}/repo/resolve`, { target: c.target, source: c.source, files: [] })).status).toBe(403);
-    expect((await owner.post(`${base}/repo/resolve`, { target: c.target, source: c.source, files: [{ path: "app.txt", take: "theirs" }] })).status).toBe(200);
+    expect((await owner.post(`${base}/repo/resolve`, { target: c.target, source: c.source, files: [{ path: "app.txt", take: "theirs" }, { path: "CHANGELOG.md", take: "ours" }] })).status).toBe(200);
     expect(readFileSync(join(ws, "app.txt"), "utf8")).toBe("um\nDOIS remoto\ntrês\n");
     expect((await owner.get(`${base}/repo`)).body).toMatchObject({ ahead: 2, behind: 0, releases: 1 });
     await shoot("05-a-frente");

@@ -37,6 +37,8 @@ import {
   type StepRow,
 } from "./construction.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
+import { NO_FOLDER } from "../project-folder.js";
+import { applyDevkit, type DevkitImport, type ImportCounts } from "./devkit-import.js";
 
 export interface EngineDeps {
   db: Db;
@@ -59,6 +61,7 @@ interface ProjectRow {
   idea: string | null;
   start_mode: "idea" | "existing" | "operate" | null;
   engine: string;
+  engine_note: string | null;
   settings: ProjectSettings;
 }
 
@@ -100,6 +103,13 @@ export const CHECKPOINT_OPTIONS = {
   ],
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
+
+/**
+ * Where this person's conversation in the Pilot box starts: their last "Nova conversa"
+ * (SQL, with the project as $1 and the person as $2).
+ */
+export const CHAT_START =
+  "COALESCE((SELECT max(at) FROM audit_log WHERE project_id = $1 AND actor_user_id = $2 AND action = 'pilot.cleared'), '-infinity'::timestamptz)";
 
 export class EngineError extends Error {
   constructor(
@@ -157,21 +167,41 @@ export class Engine {
     return this.advance(projectId);
   }
 
+  /**
+   * Brings in a project built with the dev-kit (its `.dev/` folder, already read
+   * and parsed): documents, stages, releases, milestones, tasks and issues.
+   * The project stays paused until a person resumes it.
+   */
+  async importDevkit(projectId: string, userId: string, imp: DevkitImport): Promise<ImportCounts> {
+    const counts = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine !== "idle") throw new EngineError("o ciclo de vida deste projeto já começou");
+      return applyDevkit(c, projectId, userId, imp);
+    });
+    await this.advance(projectId);
+    return counts;
+  }
+
   /** Unblocks a project: a failed stage runs again, a missing machine is looked up again. */
   async resume(projectId: string, userId: string) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine !== "blocked") throw new EngineError("o projeto não está bloqueado");
-      await c.query(
-        `UPDATE project_stages SET status = 'pending', data = data - 'error', updated_at = now()
-          WHERE project_id = $1 AND status = 'failed'`,
-        [projectId],
-      );
-      await this.construction.resume(c, projectId);
-      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
-      await audit(c, projectId, "lifecycle.resumed", { userId, target: projectId });
+      await this.unblock(c, projectId, userId);
     });
     return this.advance(projectId);
+  }
+
+  /** What Retomar does, inside the caller's transaction (the project locked). */
+  private async unblock(c: Client, projectId: string, userId: string | null) {
+    await c.query(
+      `UPDATE project_stages SET status = 'pending', data = data - 'error', updated_at = now()
+        WHERE project_id = $1 AND status = 'failed'`,
+      [projectId],
+    );
+    await this.construction.resume(c, projectId);
+    await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
+    await audit(c, projectId, "lifecycle.resumed", { userId, target: projectId });
   }
 
   /**
@@ -289,7 +319,7 @@ export class Engine {
       const p = await lockProject(c, projectId);
       const r = await this.construction.adjust(c, projectId, key, note, userId);
       if ("error" in r) throw new EngineError(r.error);
-      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
       return r;
     });
     await this.advance(projectId);
@@ -305,11 +335,14 @@ export class Engine {
     const r = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle" || !["construction", "stable"].includes(p.phase)) {
-        throw new EngineError("Os pedidos ao Claude ficam disponíveis quando a construção começar.");
+        throw new EngineError("Os pedidos ao Cap. Tom ficam disponíveis quando a construção começar.");
       }
+      // A person asking for work on a stopped project means "go on": the request would otherwise wait
+      // behind the very problem it may be about (the same as Retomar, which tries what failed again).
+      if (p.engine === "blocked") await this.unblock(c, projectId, userId);
       const t = await this.construction.instruct(c, projectId, text, userId);
       if (t) {
-        if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+        if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
         return { task: t.key, queued: false };
       }
       const { title, description } = instructionTask(text);
@@ -364,7 +397,7 @@ export class Engine {
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
       const id = await this.construction.openMaintenance(c, projectId, userId);
       if (!id) throw new EngineError("não há issues na fila");
-      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
     });
     await this.advance(projectId);
   }
@@ -410,12 +443,12 @@ export class Engine {
       const r = (await c.query("SELECT id, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
       if (!r) throw new EngineError("release não encontrada", 404);
       if (r.status !== "planned" || r.kind === "hotfix") throw new EngineError("a release já começou");
-      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Claude já está organizando esta release");
+      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Cap. Tom já está organizando esta release");
       const input = await organizeInput(c, projectId, r.id, p.language, await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]));
       if (!input) throw new EngineError("não há itens a organizar nesta release");
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "organize_release", "organize_release", input, { releaseId: r.id });
-      if (!step) throw new EngineError("Não foi possível chamar o Claude agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
       await audit(c, projectId, "release.organize_requested", { userId, target: r.id, detail: { seq } });
       return step;
     });
@@ -427,16 +460,55 @@ export class Engine {
   async drawDiagrams(projectId: string, userId: string, kinds: DiagramKind[]) {
     const id = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
-      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Claude já está gerando os diagramas");
+      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Cap. Tom já está gerando os diagramas");
       const brief = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'brief' ORDER BY version DESC LIMIT 1", [projectId])).rows[0];
       const input = { language: p.language, autoAnswer: true, kinds, existing: Boolean(brief?.data?.existing), sources: await latestDocs(c, projectId, ["brief", "prd", "architecture"]) };
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "draw_diagrams", "draw_diagrams", input, { kinds });
-      if (!step) throw new EngineError("Não foi possível chamar o Claude agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
       await audit(c, projectId, "diagrams.requested", { userId, target: step, detail: { kinds } });
       return step;
     });
     await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+  }
+
+  /**
+   * A message in the Pilot box: a one-off step in the project's folder, outside the plan
+   * (no task, no release). It runs even when the project is stopped, which is often what it is about.
+   */
+  async chat(projectId: string, userId: string, text: string, language?: string) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const history = (
+        await c.query(
+          `SELECT input->>'text' AS text, output->>'answer_markdown' AS answer FROM steps
+            WHERE project_id = $1 AND stage = 'pilot_chat' AND created_by = $2 AND state = 'succeeded' AND output ? 'answer_markdown'
+              AND created_at > ${CHAT_START}
+            ORDER BY created_at DESC LIMIT 4`,
+          [projectId, userId],
+        )
+      ).rows.reverse().map((m) => ({ text: String(m.text).slice(0, 4000), answer: String(m.answer).slice(0, 4000) }));
+      const input = { language: language ?? p.language, autoAnswer: true, text, history, blocked: p.engine === "blocked" ? (p.engine_note ?? "").slice(0, 4000) || null : null };
+      const step = await this.createStep(c, projectId, "pilot_chat", "pilot_chat", input, {}, userId);
+      // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
+      // A conversation does not wait behind the project's tasks.
+      await c.query("UPDATE steps SET priority = 1000 WHERE id = $1", [step]);
+      await audit(c, projectId, "pilot.chat", { userId, target: step });
+      return step;
+    });
+    await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+    return { stepId: id };
+  }
+
+  /** "Nova conversa": what this person said before is left out of the next messages' context and of the box. */
+  async clearChat(projectId: string, userId: string) {
+    await this.deps.db.tx(projectId, async (c) => {
+      await lockProject(c, projectId);
+      await audit(c, projectId, "pilot.cleared", { userId });
+    });
     this.deps.changed(projectId);
   }
 
@@ -457,9 +529,12 @@ export class Engine {
     await this.advance(projectId);
   }
 
-  /** After an issue is routed: a change reopens conception; work wakes a finished project. */
+  /**
+   * After an issue is routed: work wakes a finished project. A scope change only
+   * waits in the queue: planning starts when a person says so (startChanges), so
+   * they can file every request first and the replan sees them all at once.
+   */
   private async afterRouting(c: Client, p: ProjectRow, issue: IssueRow) {
-    if (issue.class === "change") await this.reopenForChange(c, p.id, issue);
     const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
     if (queued && p.engine === "done") {
       // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
@@ -469,20 +544,41 @@ export class Engine {
         await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
       }
     }
-    const wakes = issue.class === "expedite" || issue.class === "change";
-    if (wakes && (p.engine === "done" || p.engine === "waiting")) {
+    if (issue.class === "expedite" && (p.engine === "done" || p.engine === "waiting")) {
       // Waiting projects go back to their checkpoint by themselves; done ones start working again.
       await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
     }
   }
 
   /**
-   * A scope change: the PRD is revised with the change request, and every
+   * A person starts planning the scope changes waiting in the queue: all of them
+   * reopen conception together, in one replan.
+   */
+  async startChanges(projectId: string, userId: string) {
+    await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      const changes = (await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class = 'change' ORDER BY seq", [projectId])).rows as IssueRow[];
+      if (!changes.length) throw new EngineError("não há mudanças de escopo na fila");
+      const stages = await stageRows(c, projectId);
+      if (stages.some((s) => s.status !== "done" && s.status !== "skipped")) throw new EngineError("o planejamento já está em andamento");
+      await this.reopenForChange(c, projectId, changes, userId);
+      if (p.engine === "done" || p.engine === "waiting") {
+        await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [projectId]);
+      }
+    });
+    await this.advance(projectId);
+  }
+
+  /**
+   * A scope change: the PRD is revised with the change requests, and every
    * stage after it (specs, reviews, plan, confirmations) runs again on top of
    * the current documents. The plan keeps what was built and adds the new work.
    */
-  private async reopenForChange(c: Client, projectId: string, issue: IssueRow) {
-    const what = `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`;
+  private async reopenForChange(c: Client, projectId: string, issues: IssueRow[], userId: string) {
+    const what = issues.map((issue) => `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`).join("\n\n---\n\n");
+    const keys = issues.map((i) => i.key).join(", ");
+    const titles = issues.map((i) => `${i.key}: ${i.title}`).join("; ");
     const from = STAGES.findIndex((s) => s.key === "prd");
     for (const st of STAGES.slice(from)) {
       const row = await stageRow(c, projectId, st.key);
@@ -496,15 +592,17 @@ export class Engine {
               ? what
               : st.doc === "plan"
                 ? `${what}\n\nPlaneje só o trabalho novo que esta mudança pede, como novas releases; o que já foi construído fica como está.`
-                : `Atualize este documento para refletir a mudança ${issue.key}, já incorporada ao PRD: ${issue.title}`,
+                : issues.length === 1
+                  ? `Atualize este documento para refletir a mudança ${issues[0]!.key}, já incorporada ao PRD: ${issues[0]!.title}`
+                  : `Atualize este documento para refletir as mudanças ${keys}, já incorporadas ao PRD: ${titles}`,
         };
       } else if (st.kind === "review") {
         data = { baseRound: row.round };
       }
       await setStage(c, projectId, st.key, { status: "pending", data });
     }
-    await c.query("UPDATE issues SET status = 'scheduled' WHERE id = $1", [issue.id]);
-    await audit(c, projectId, "lifecycle.reopened", { target: projectId, detail: { issue: issue.key } });
+    await c.query("UPDATE issues SET status = 'scheduled' WHERE id = ANY($1::uuid[])", [issues.map((i) => i.id)]);
+    await audit(c, projectId, "lifecycle.reopened", { userId, target: projectId, detail: { issues: issues.map((i) => i.key) } });
   }
 
   /** Called by the relay when a step reaches a final state. What starts next is paid by whoever paid for this step. */
@@ -525,7 +623,7 @@ export class Engine {
     let drawn = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
-        await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error FROM steps WHERE id = $1", [stepId])
+        await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error, created_by FROM steps WHERE id = $1", [stepId])
       ).rows[0];
       if (!s?.stage) return null;
       // Diagrams asked for by a person: stored when they come; the project does not move.
@@ -536,6 +634,12 @@ export class Engine {
         return null;
       }
       const p = await lockProject(c, s.project_id);
+      // A message to Pilot: the project does not move, but a stopped one tries again once Pilot did its part.
+      if (s.stage === "pilot_chat") {
+        if (s.state !== "succeeded" || p.engine !== "blocked") return null;
+        await this.unblock(c, s.project_id, s.created_by ?? null);
+        return s.project_id as string;
+      }
       if ((CONSTRUCTION_STAGES as readonly string[]).includes(s.stage)) {
         try {
           if (!(await this.construction.absorb(c, p, s as StepRow))) return null;
@@ -726,19 +830,25 @@ export class Engine {
         return null;
       }
     }
-    const machines = (
-      await c.query(
-        `SELECT m.id FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+    const assigned = (
+      await c.query<{ id: string; path: string | null }>(
+        `SELECT m.id, mp.path FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
           WHERE mp.project_id = $1 AND m.revoked_at IS NULL ORDER BY m.paired_at`,
         [p.id],
       )
-    ).rows.map((r) => r.id as string);
+    ).rows;
+    const machines = assigned.map((r) => r.id);
     const machineId = machines.find((id) => this.deps.isOnline(id)) ?? machines[0];
     if (!machineId) {
       await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [
         p.id,
         "Nenhuma máquina atribuída ao projeto. Atribua uma e continue.",
       ]);
+      return null;
+    }
+    // Never in the agent's whole shared folder: the project waits until it has a folder of its own.
+    if (!assigned.find((r) => r.id === machineId)?.path) {
+      await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [p.id, NO_FOLDER]);
       return null;
     }
     const id = (
@@ -891,7 +1001,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 async function lockProject(c: Client, projectId: string): Promise<ProjectRow> {
   const p = (
     await c.query(
-      "SELECT id, key, phase, quality_preset, presence, autonomy, language, idea, start_mode, engine, settings FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT id, key, phase, quality_preset, presence, autonomy, language, idea, start_mode, engine, engine_note, settings FROM projects WHERE id = $1 FOR UPDATE",
       [projectId],
     )
   ).rows[0];

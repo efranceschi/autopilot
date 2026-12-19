@@ -4,7 +4,7 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
-import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
+import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
@@ -340,10 +340,42 @@ export const drawDiagramsExecutor: Executor = async (ctx) => {
   return { ...r, output: { ...o, basis } };
 };
 
+/**
+ * A message in the Pilot box: a one-off task in the project's folder, outside the
+ * plan. Pilot answers a question, or does what was asked right there (a stuck
+ * repository, a quick change), the way a person at the terminal would.
+ */
+export const pilotChatExecutor: Executor = async (ctx) => {
+  const parsed = PilotChatInput.safeParse(ctx.step.input);
+  if (!parsed.success) throw new Error(`invalid input for pilot_chat: ${parsed.error.issues[0]?.message ?? ""}`);
+  const input = parsed.data;
+  const prompt = [
+    "You are Captain Tom (\"Cap. Tom\"), the assistant of Auto Pilot, talking with a person who follows this project. The current folder is the project's own folder (its git repository).",
+    input.history.length
+      ? `## Earlier in this conversation\n${input.history.map((m) => `Person: ${m.text}\n\nCaptain Tom: ${m.answer}`).join("\n\n---\n\n")}`
+      : "",
+    input.blocked ? `## Why the project stopped\n${input.blocked}` : "",
+    `## The person's message\n${input.text}`,
+    [
+      "If it is a question, look at the project (Read, Glob, Grep, read-only commands) and answer it. Change nothing.",
+      "If it asks for something to be done, do it here and check that it worked: for example clear a lock file left by a git that died, run a command, or make a small change.",
+      "Never push, force, reset or rewrite git history, delete branches, or discard someone's uncommitted work. Do not commit unless the person asked for it.",
+      "When the request is a larger piece of work (a feature, a refactor), do not build it: say that it fits better as an issue of the project (the Issues page), which the plan will take in.",
+      "Answer in a few short sentences or bullet points of Markdown (`inline code` for files and commands): what you found or did, and what the person may want to do next.",
+    ].join("\n"),
+    LANGUAGE(input.language),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  // A conversation wants quick answers: the provider's fast model (Haiku on a Claude subscription).
+  return runClaude(ctx, prompt, PilotChatOutput, { tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"], autoAnswer: true, allowBash: true, model: "fast" });
+};
+
 export const lifecycleExecutors = {
   interview: lifecycleExecutor("interview"),
   write_artifact: lifecycleExecutor("write_artifact"),
   review_artifact: lifecycleExecutor("review_artifact"),
   write_plan: lifecycleExecutor("write_plan"),
   draw_diagrams: drawDiagramsExecutor,
+  pilot_chat: pilotChatExecutor,
 };
