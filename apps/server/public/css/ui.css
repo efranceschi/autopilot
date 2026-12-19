@@ -1220,3 +1220,37 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .code-area .cm-editor { min-height: 240px; max-height: 70vh; border: 1px solid var(--border-strong); border-radius: var(--radius-control); font-size: var(--text-sm); }
 .code-area .cm-editor.cm-focused { border-color: var(--accent); box-shadow: var(--focus-ring); }
 .code-area .cm-content { padding: var(--space-2) 0; }
+
+/* ── First steps: Capt. Tom's welcome, pre-flight checklist, new project from the idea ── */
+.pilot-face { flex: none; border-radius: 50%; object-fit: cover; background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
+.pilot-face-sm { width: 36px; height: 36px; }
+.pilot-face-md { width: 56px; height: 56px; }
+.pilot-face-lg { width: 72px; height: 72px; }
+.welcome-body { padding: var(--space-5); gap: var(--space-4); }
+.welcome-head { display: flex; gap: var(--space-3); align-items: center; }
+.welcome-head h2 { margin: 0; font-size: var(--text-xl); line-height: var(--lh-xl); }
+.welcome-steps { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-3); }
+.welcome-step { display: flex; gap: var(--space-3); align-items: flex-start; }
+.welcome-num { width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: var(--weight-bold); flex: none; }
+.preflight { padding: var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }
+.preflight-head { display: flex; gap: var(--space-3); align-items: center; }
+.preflight-head h2 { margin: 0; font-size: var(--text-xl); line-height: var(--lh-xl); }
+.preflight-count { margin-left: auto; }
+.preflight-progress > span { transition: width var(--dur-base) var(--ease); }
+.preflight-list { list-style: none; padding: 0; margin: 0; }
+.preflight-item { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-4) 0; border-top: 1px solid var(--border); }
+.preflight-mark { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--surface-sunken); color: var(--text-muted); }
+.preflight-item[data-state="done"] .preflight-mark { background: var(--success-soft); color: var(--success); }
+.preflight-item[data-state="current"] .preflight-mark { background: var(--accent); color: var(--on-accent); }
+.preflight-item[data-state="locked"] { opacity: .65; }
+.preflight-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.preflight-slot:not(:empty) { margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
+.preflight-wait { display: flex; gap: var(--space-2); align-items: center; color: var(--info); }
+.field > .idea-label { font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); }
+.idea-input { font-size: var(--text-lg); line-height: var(--lh-lg); min-height: 120px; }
+.chip-examples { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); }
+.chip-example { font: inherit; font-size: var(--text-sm); color: var(--text-muted); background: transparent; border: 1px dashed var(--border-strong); border-radius: var(--radius-pill); padding: var(--space-1) var(--space-3); cursor: pointer; min-height: 32px; text-align: left; }
+.chip-example:hover { color: var(--text); background: var(--bg-hover); }
+.chip-example[aria-pressed="true"] { border-style: solid; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.level-options { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+@media (max-width: 640px) { .preflight { padding: var(--space-4); } .preflight-item { flex-wrap: wrap; } }

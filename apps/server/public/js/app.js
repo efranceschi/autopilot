@@ -381,6 +381,7 @@ async function boot() {
   bellStart();
   planStart();
   route();
+  maybeWelcome();
 }
 
 async function showAuth() {
@@ -1226,6 +1227,12 @@ function drawDashboard() {
   const head = h("div", { class: "page-head" },
     h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Painel") }),
       h("div", { class: "row" }, h("span", { class: "muted small num", text: facts.join(" · ") }), ...alerts)));
+  // Nothing yet: the pre-flight checklist (model, machine, first project) instead of an empty page.
+  if (!t.projects && (isAdmin() || !(state.me && state.me.provider))) {
+    const left = (state.me && state.me.provider ? 0 : 1) + (isAdmin() ? (t.machinesOnline ? 0 : 1) + 1 : 0);
+    return setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: greeting() }),
+      h("span", { class: "muted", text: left === 1 ? _t("Falta um passo para o primeiro voo.") : _t("Faltam {0} passos para o primeiro voo.", left) }))), preflightCard(t));
+  }
   if (!t.projects) return setView(head, card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
     isAdmin() ? _t("Comece pelo que você quer construir.") : _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui."),
     isAdmin() ? h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), _t("Novo projeto")) : null)));
@@ -1421,7 +1428,44 @@ function renderProjects() {
  * Two steps: the name and the agent that runs the project, then its folder on that agent
  * (the agent's folders are suggested as the person types). The project is created with both.
  */
+/** The quality levels of a new project, with what each asks of reviews (cut-offs from the server). */
+function levelOptions(initial = "standard") {
+  let value = initial;
+  const cut = (k) => (state.me && state.me.cutoffs && state.me.cutoffs[k]) || null;
+  const LEVELS = [
+    ["prototype", _t("Protótipo"), _t("Rápido para testar a ideia. Revisões leves.")],
+    ["standard", _t("Padrão"), _t("Pronto para uso real. Testes e revisão em cada tarefa.")],
+    ["premium", "Premium", _t("Mais exigente em segurança e testes.")],
+  ];
+  const opts = LEVELS.map(([k, label, desc]) => h("button", { type: "button", class: "option level-option", role: "radio", "aria-checked": String(k === value), "data-level": k,
+    onclick: () => { value = k; for (const o of opts) o.setAttribute("aria-checked", String(o.dataset.level === value)); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc }),
+      cut(k) ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", cut(k).review) }) : null)));
+  const el = h("div", { class: "field" }, h("span", { class: "label", id: "levelLabel", text: _t("Nível de rigor") }),
+    h("div", { class: "options level-options", role: "radiogroup", "aria-labelledby": "levelLabel" }, ...opts));
+  return { el, value: () => value };
+}
+
 function newProjectForm() {
+  // The idea comes first: it is what the person came to do. Taking over code already in the folder needs none.
+  const idea = h("textarea", { class: "textarea idea-input", name: "idea", rows: 4, placeholder: _t("O problema, quem usa e o que precisa fazer.") });
+  let takeOver = false;
+  const ideaLabel = h("label", { for: "newIdea", class: "idea-label", text: _t("O que você quer construir?") });
+  idea.id = "newIdea";
+  const example = (text, onpick) => h("button", { type: "button", class: "chip-example", onclick: onpick || (() => { takeOver = false; syncIdea(); idea.value = text; idea.focus(); }) }, text);
+  const takeOverChip = example(_t("Continuar um projeto que já existe"), () => { takeOver = !takeOver; syncIdea(); idea.focus(); });
+  const syncIdea = () => {
+    ideaLabel.textContent = takeOver ? _t("O que você quer mudar (opcional)") : _t("O que você quer construir?");
+    takeOverChip.setAttribute("aria-pressed", String(takeOver));
+  };
+  syncIdea();
+  const ideaField = h("div", { class: "field idea-field" }, ideaLabel, idea,
+    h("div", { class: "chip-examples" },
+      example(_t("Um site de agendamento para um consultório, com lembrete por e-mail.")),
+      example(_t("Uma API de estoque com entradas, saídas e alerta de estoque mínimo.")),
+      takeOverChip));
+  const level = levelOptions();
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });
   const key = h("input", { class: "input mono", name: "key", pattern: "[a-z0-9][a-z0-9-]{1,39}", autocomplete: "off" });
   const slug = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -1453,14 +1497,14 @@ function newProjectForm() {
   let step = 1, picker = null;
   const back = btn(_t("Voltar"), () => show(1), { variant: "ghost" });
   const submit = btn(_t("Continuar"), null, { variant: "primary", type: "submit" });
-  const one = h("div", { class: "form-grid" }, field(_t("Nome"), name), agentSlot, keyField);
+  const one = h("div", { class: "stack" }, ideaField, h("div", { class: "form-grid" }, field(_t("Nome"), name), agentSlot, keyField), level.el);
   const two = h("div", { class: "form-grid" });
   const buttons = h("div", { class: "btn-group" });
   const cancel = btn(_t("Cancelar"), () => { form.hidden = true; show(1); }, { variant: "ghost" });
   function show(n) {
     step = n;
     one.hidden = n !== 1; two.hidden = n !== 2;
-    submit.lastChild.textContent = n === 1 ? _t("Continuar") : _t("Criar projeto");
+    submit.lastChild.textContent = n === 1 ? _t("Continuar") : _t("Decolar");
     buttons.replaceChildren(...(n === 1 ? [submit, cancel] : [submit, back]));
     if (n === 1) return;
     picker = folderPicker(agentOf, key.value || slug(name.value));
@@ -1476,6 +1520,7 @@ function newProjectForm() {
     e.preventDefault();
     if (!key.value) key.value = slug(name.value) || "projeto";
     if (step === 1) {
+      if (!takeOver && idea.value.trim().length < 10) { toast(_t("Descreva a ideia com pelo menos 10 caracteres."), "error"); idea.focus(); return; }
       if (!agentOf()) { toast(_t("Escolha o agente que vai rodar o projeto."), "error"); return; }
       show(2);
       return;
@@ -1493,7 +1538,20 @@ function newProjectForm() {
       catch (err) { if (err.status === 409) keyTaken(); throw err; }
       state.projects = await api("GET", "/api/projects");
     }, null);
-    if (ok && created) { toast(_t("Projeto criado.")); if (created.id) location.hash = `#/p/${created.id}/overview`; else renderProjects(); }
+    if (!ok || !created) return;
+    if (!created.id) { toast(_t("Projeto criado.")); renderProjects(); return; }
+    // An empty folder takes off from the idea right away; a folder with code asks how to start, with the idea kept.
+    const pid = created.id, start = { idea: idea.value.trim(), preset: level.value(), takeOver };
+    let started = false;
+    if (!takeOver) {
+      const ws = await workspaceScan(pid);
+      if (ws.state === "empty") {
+        started = await act(submit, () => api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: start.idea, mode: "idea", preset: start.preset, language: LANG }), null);
+      }
+    }
+    if (!started) sessionStorage.setItem(`autopilot.start.${pid}`, JSON.stringify(start));
+    toast(started ? _t("Decolamos. O Cap. Tom começa com algumas perguntas sobre a ideia.") : _t("Projeto criado."));
+    location.hash = `#/p/${pid}/overview`;
   } }, cardHead(_t("Novo projeto")), one, two, buttons);
   show(1);
   loadAgents();
@@ -3577,7 +3635,12 @@ function startFormFor(pid, ws, ask = false) {
   // The choice shows when the folder has code, when it could not be looked at, or when the person asks for it.
   const choose = existing || ws.state === "unknown" || ask;
   let mode = devkit ? "devkit" : existing || ask ? "existing" : "idea";
+  // What the person wrote when creating the project (new-project form), kept until the lifecycle starts.
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(`autopilot.start.${pid}`) || "null"); } catch { kept = null; }
   const idea = h("textarea", { class: "textarea", rows: 6 });
+  if (kept && kept.idea) idea.value = kept.idea;
+  if (kept && kept.idea && !kept.takeOver && !existing && !devkit) mode = "idea";
   const submit = btn(_t("Iniciar concepção"), null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
   const sync = () => {
@@ -3609,8 +3672,8 @@ function startFormFor(pid, ws, ask = false) {
       await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/import-devkit`, {}); await refreshLifecycle(); }, _t("Projeto importado. Confira e clique em Retomar."));
       return;
     }
-    const body = { idea: idea.value, mode, language: LANG };
-    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Cap. Tom estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Cap. Tom vai estudar o código.") : _t("Concepção iniciada."));
+    const body = { idea: idea.value, mode, language: LANG, ...(kept && kept.preset ? { preset: kept.preset } : {}) };
+    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); sessionStorage.removeItem(`autopilot.start.${pid}`); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Cap. Tom estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Cap. Tom vai estudar o código.") : _t("Concepção iniciada."));
   } }, cardHead(existing ? _t("Esta pasta já tem um projeto") : choose ? _t("Como você quer começar?") : _t("Comece pela ideia"), takeOverLink),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": _t("Como começar") }, ...options) : null,
     ideaField,

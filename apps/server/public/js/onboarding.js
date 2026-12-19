@@ -1,0 +1,140 @@
+"use strict";
+/*
+ * First steps: Capt. Tom's welcome, the pre-flight checklist on an empty Painel and the first-time tips.
+ * What a person has already seen is kept on their account (GET /api/me → tips, POST /api/me/tips), not in
+ * the browser, so a tip shows once per person wherever they sign in.
+ */
+
+const PILOT_FACE = "/brand/pilot.webp";
+const tipSeen = (k) => !!(state.me && state.me.tips && state.me.tips[k]);
+/** Marks tips as seen: right away on the page, then on the server. */
+async function markTip(...keys) {
+  if (!state.me) return;
+  state.me.tips = { ...(state.me.tips || {}), ...Object.fromEntries(keys.map((k) => [k, new Date().toISOString()])) };
+  try { state.me.tips = (await api("POST", "/api/me/tips", { seen: keys })).tips; } catch { /* shown again next time */ }
+}
+/** Shows every tip again (account menu › Rever as dicas). */
+async function resetTips() {
+  if (!state.me) return;
+  await act(null, async () => { state.me.tips = (await api("POST", "/api/me/tips", { reset: true })).tips; }, _t("As dicas vão aparecer de novo."));
+  route();
+}
+function pilotFace(size = "md") { return h("img", { class: `pilot-face pilot-face-${size}`, src: PILOT_FACE, alt: "", width: size === "lg" ? 72 : size === "sm" ? 36 : 56, height: size === "lg" ? 72 : size === "sm" ? 36 : 56 }); }
+const firstName = () => _tx((state.me && state.me.user.name) || "").split(/\s+/)[0];
+/** "Bom dia", "Boa tarde" or "Boa noite", by the person's own clock. */
+function greeting() {
+  const hr = new Date().getHours();
+  const g = hr < 5 ? _t("Boa noite") : hr < 12 ? _t("Bom dia") : hr < 18 ? _t("Boa tarde") : _t("Boa noite");
+  return firstName() ? _t("{0}, {1}", g, firstName()) : g;
+}
+
+// ── O1: welcome ──
+/** Capt. Tom introduces the product once, on the person's first visit. */
+function maybeWelcome() {
+  if (!state.me || tipSeen("welcome")) return;
+  const fresh = isAdmin() && !(state.projects || []).length;
+  const d = h("dialog", { class: "dialog welcome-dialog", "aria-labelledby": "welcomeTitle" });
+  const step = (n, title, text) => h("li", { class: "welcome-step" }, h("span", { class: "welcome-num num", text: String(n) }),
+    h("div", {}, h("strong", { text: title }), h("div", { class: "small muted", text })));
+  const go = btn(fresh ? _t("Preparar o primeiro voo") : _t("Vamos lá"), () => d.close(), { variant: "primary" });
+  d.append(
+    h("div", { class: "dialog-body welcome-body" },
+      h("div", { class: "welcome-head" }, pilotFace("lg"), h("div", {}, h("span", { class: "eyebrow", text: _t("Cap. Tom") }),
+        h("h2", { id: "welcomeTitle", text: firstName() ? _t("Bem-vindo a bordo, {0}.", firstName()) : _t("Bem-vindo a bordo.") }))),
+      h("p", { class: "muted", text: _t("Eu conduzo seus projetos da ideia até a entrega. Você só decide nos pontos que importam.") }),
+      h("ol", { class: "welcome-steps" },
+        step(1, _t("Você descreve a ideia"), _t("Eu faço as perguntas certas e escrevo os requisitos.")),
+        step(2, _t("Eu planejo e construo"), _t("Cada tarefa usa o modelo certo e passa por revisão com nota.")),
+        step(3, _t("Você aprova cada marco"), _t("E vê o que mudou, quanto custou e por quê."))),
+      h("div", { class: "row" }, go, fresh ? h("span", { class: "small muted", text: _t("Leva uns 5 minutos.") }) : null)));
+  d.addEventListener("close", () => { markTip("welcome"); d.remove(); if (fresh && location.hash !== "#/") location.hash = "#/"; });
+  document.body.append(d);
+  d.showModal();
+  go.focus();
+}
+
+// ── O2: pre-flight checklist ──
+/**
+ * What an empty Painel shows instead of "no projects": the three things a first flight needs, in order.
+ * Each is done right here (model provider in a dialog, the machine's install command inline); the
+ * project item opens once the other two are ready.
+ */
+function preflightCard(t) {
+  const providerOk = !!(state.me && state.me.provider);
+  const machinesOk = !!t.machinesOnline;
+  const admin = isAdmin();
+  const items = [
+    { key: "provider", ok: providerOk, ic: "key", title: _t("Conectar o modelo"),
+      done: _t("Seu provedor está salvo e testado."), todo: _t("A assinatura ou a chave que paga o trabalho dos agentes."),
+      action: () => btn(_t("Conectar"), () => providerDialog(), { variant: "primary" }) },
+    admin ? { key: "machine", ok: machinesOk, ic: "server", title: _t("Ligar uma máquina"),
+      done: t.machinesOnline === 1 ? _t("Uma máquina conectada.") : _t("{0} máquinas conectadas.", t.machinesOnline),
+      todo: t.machines ? _t("A máquina pareada está desligada. Ligue o agente nela.") : _t("É onde o código fica e os comandos rodam. Só precisa de git."),
+      action: (slot) => btn(_t("Gerar o comando"), (e) => pairInline(e.currentTarget, slot), { variant: providerOk ? "primary" : "secondary" }) } : null,
+    admin ? { key: "project", ok: false, ic: "folder", title: _t("Criar o primeiro projeto"),
+      done: "", todo: providerOk && machinesOk ? _t("Conte o que você quer construir.") : _t("Libera quando o modelo e a máquina estiverem prontos."),
+      locked: !(providerOk && machinesOk),
+      action: () => h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), _t("Novo projeto")) } : null,
+  ].filter(Boolean);
+  const doneCount = items.filter((x) => x.ok).length;
+  const firstOpen = items.find((x) => !x.ok && !x.locked);
+  const rows = items.map((x) => {
+    const slot = h("div", { class: "preflight-slot" });
+    const state_ = x.ok ? "done" : x.locked ? "locked" : x === firstOpen ? "current" : "todo";
+    return h("li", { class: "preflight-item", "data-state": state_ },
+      h("span", { class: "preflight-mark", "aria-hidden": "true" }, icon(x.ok ? "check" : x.locked ? "lock" : x.ic)),
+      h("div", { class: "preflight-main" },
+        h("strong", { text: x.title }),
+        h("span", { class: "small muted", text: x.ok ? x.done : x.todo }),
+        slot),
+      x.ok ? h("span", { class: "badge badge-success" }, icon("check-circle"), _t("Pronto")) : x.locked ? null : x.action(slot));
+  });
+  const pct = Math.round((doneCount / items.length) * 100);
+  return h("section", { class: "card preflight", "aria-labelledby": "preflightTitle" },
+    h("div", { class: "preflight-head" }, pilotFace(),
+      h("div", { class: "stack-sm", style: "gap:0" }, h("span", { class: "eyebrow", text: _t("Checklist de pré-voo") }), h("h2", { id: "preflightTitle", text: admin ? _t("Vamos preparar a decolagem") : _t("Antes de começar") })),
+      h("span", { class: "small muted num preflight-count", text: _t("{0} de {1}", doneCount, items.length) })),
+    h("div", { class: "progress preflight-progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Pré-voo") }, h("span", { style: `width:${pct}%` })),
+    h("ol", { class: "preflight-list" }, ...rows),
+    admin ? null : h("p", { class: "small muted", text: _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui.") }));
+}
+
+/** The person's model provider, saved and tested without leaving the Painel. */
+function providerDialog() {
+  const d = h("dialog", { class: "dialog dialog-wide", "aria-labelledby": "providerDlgTitle" });
+  const { head } = dialogHead(d, { title: _t("Conectar o modelo"), id: "providerDlgTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(4));
+  const fill = async (lastTest) => {
+    try { body.replaceChildren(...(await claudeCredentialCards(lastTest, fill))); }
+    catch (e) { body.replaceChildren(errorCard(e, () => fill())); }
+    try { state.me = await api("GET", "/api/me"); } catch { /* keeps the old answer */ }
+  };
+  d.append(head, body);
+  d.addEventListener("close", () => { d.remove(); if (state.route && state.route.page === "dashboard") loadDashboard(); });
+  document.body.append(d);
+  d.showModal();
+  fill();
+}
+
+/** A pairing code and its install command right in the checklist, then a live wait for the machine. */
+async function pairInline(button, slot) {
+  let known;
+  await act(button, async () => {
+    known = new Set((await api("GET", "/api/machines")).map((m) => m.id));
+    const c = await api("POST", "/api/pairing-codes", {});
+    const status = h("p", { class: "small preflight-wait", role: "status", "aria-live": "polite" }, h("span", { class: "pulse", "aria-hidden": "true" }), _t("Esperando a máquina conectar…"));
+    slot.replaceChildren(...pairingSteps(c).slice(1), status);
+    button.hidden = true;
+    const until = (Date.parse(c.expiresAt) || Date.now() + 600_000) + 60_000;
+    (async () => {
+      while (slot.isConnected && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 3000));
+        let list;
+        try { list = await api("GET", "/api/machines"); } catch { continue; }
+        const fresh = list.find((m) => !known.has(m.id) && m.online);
+        if (fresh) { toast(_t("Máquina {0} conectada.", fresh.hostname)); loadDashboard(); return; }
+      }
+      if (slot.isConnected) status.replaceChildren(badge("failed", _t("Código expirado")), " ", btn(_t("Gerar outro"), (e) => pairInline(e.currentTarget, slot), { size: "sm" }));
+    })();
+  });
+}
