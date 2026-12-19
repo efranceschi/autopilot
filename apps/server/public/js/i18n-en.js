@@ -1899,4 +1899,6 @@ window.I18N_EN = {
   "Enviar ao Pilot": "Send to Pilot",
   "Falar com o Pilot": "Talk to Pilot",
   "escreva a mensagem para o Pilot": "write the message to Pilot",
+  "Tempo de execução": "Run time",
+  "Tempo de execução: {0}": "Run time: {0}",
 };
