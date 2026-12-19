@@ -29,7 +29,7 @@ function paletteItems(q) {
     for (const [k, label, ic] of TABS) items.push({ ic, label, hint: state.project.name, href: `#/p/${state.project.id}/${k}` });
   }
   for (const p of state.projects || []) items.push({ ic: "folder", label: p.name, hint: _t("Projeto"), href: `#/p/${p.id}` });
-  if (isAdmin()) for (const x of SETTINGS) items.push({ ic: x.ic, label: x.label, hint: _t("Administração"), href: `#/settings/${x.id}` });
+  for (const x of adminSections()) items.push({ ic: x.ic, label: x.label, hint: _t("Administração"), href: `#/settings/${x.id}` });
   items.push({ ic: "plus", label: _t("Novo projeto"), hint: _t("Ação"), run: () => { location.hash = "#/projects/new"; } });
   if (!nq) return items.slice(0, 12);
   return items.filter((i) => norm(`${i.label} ${i.hint || ""}`).includes(nq)).slice(0, 12);
