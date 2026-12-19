@@ -526,33 +526,38 @@ function fileLang(path) {
   const ext = name.includes(".") ? name.split(".").pop() : "";
   return FILE_LANG[ext] || null;
 }
-let prismLoading = null;
-/** Prism (public/vendor/prism.js) loads the first time a file is shown. */
-function loadPrism() {
-  if (window.Prism && window.Prism.highlight) return Promise.resolve(window.Prism);
-  if (!prismLoading) prismLoading = new Promise((resolve) => {
-    const s = h("script", { src: "/vendor/prism.js", onload: () => resolve(window.Prism), onerror: () => resolve(null) });
-    document.head.append(s);
-  });
-  return prismLoading;
+let editorLoading = null;
+/** The code editor (public/js/editor.js, CodeMirror 6) loads the first time code is shown. */
+function loadEditor() {
+  if (!editorLoading) editorLoading = import("/js/editor.js").catch((e) => { editorLoading = null; throw e; });
+  return editorLoading;
 }
 const FILE_LINE_PX = 20;
-/** Text with line numbers and syntax colors; `line` is marked and scrolled to. */
-function codeView(text, path, line, marks) {
+/** Plain text with line numbers: shown while the editor loads, and if it can't load. */
+function plainCodeView(text, path, line) {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const gutter = h("pre", { class: "cv-gutter", "aria-hidden": "true", text: lines.map((_, i) => i + 1).join("\n") });
-  const code = h("code", { text: lines.join("\n") });
   const mark = line ? h("div", { class: "cv-mark", style: `top:${(line - 1) * FILE_LINE_PX + 12}px` }) : null;
-  const bars = (marks || []).map((m) => h("div", { class: `cv-chg cv-chg-${m.kind}`, title: STATUS_WORD[m.kind === "add" ? "A" : m.kind === "del" ? "D" : "M"](),
-    style: `top:${(m.from - 1) * FILE_LINE_PX + 12}px;height:${m.kind === "del" ? 4 : (m.to - m.from + 1) * FILE_LINE_PX}px` }));
-  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": _t("Conteúdo de {0}", path) }, h("div", { class: "cv" }, mark, ...bars, gutter, h("pre", { class: "cv-code" }, code)));
-  const lang = fileLang(path);
-  if (lang && text.length < 400_000) loadPrism().then((P) => {
-    if (P && P.languages[lang]) code.innerHTML = P.highlight(lines.join("\n"), P.languages[lang], lang); // Prism escapes the text
-  });
+  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": _t("Conteúdo de {0}", path) }, h("div", { class: "cv" }, mark, gutter, h("pre", { class: "cv-code" }, h("code", { text: lines.join("\n") }))));
   if (line) requestAnimationFrame(() => { scroller.scrollTop = Math.max(0, (line - 1) * FILE_LINE_PX - 120); });
   return scroller;
+}
+/**
+ * A file in the code editor, read-only: line numbers, syntax colors, search (Ctrl+F), folding.
+ * `line` is marked and scrolled to; `marks` are change bars ({ kind, from, to }, see changeMarks).
+ * `opts.onReady(editor)` gets the editor once it is up.
+ */
+function codeView(text, path, line, marks, opts = {}) {
+  const host = h("div", { class: "cv-host", "aria-label": _t("Conteúdo de {0}", path) }, plainCodeView(text, path, line));
+  loadEditor().then((E) => {
+    const ed = E.codeEditor({ text, path, line, marks, readOnly: opts.readOnly !== false, onChange: opts.onChange, onSave: opts.onSave });
+    host.replaceChildren(ed.dom);
+    host.editor = ed;
+    if (line) requestAnimationFrame(() => ed.reveal(line));
+    if (opts.onReady) opts.onReady(ed);
+  }, () => {});
+  return host;
 }
 /**
  * Where a file changed, line by line, from its diff: new lines (add), lines that replaced others
