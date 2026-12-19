@@ -987,6 +987,8 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 .now-success .now-text .icon { color: var(--success); }
 .now-attention .now-text .icon { color: var(--attention); }
 .now-card .ask-explain { margin: 0; }
+.now-running .now-text .pulse { flex: none; margin-top: 8px; color: var(--accent); }
+.now-running .btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .now-actions { display: flex; flex-direction: column; gap: var(--space-2); }
 .now-actions > .btn, .btn-row > .btn { width: 100%; justify-content: center; }
 .btn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }

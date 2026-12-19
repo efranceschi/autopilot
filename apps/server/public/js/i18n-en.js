@@ -1870,4 +1870,8 @@ window.I18N_EN = {
   "Usar e continuar": "Use and continue",
   " Rode o comando na máquina; esta tela avisa quando o agente conectar.": " Run the command on the machine; this screen tells you when the agent connects.",
   "{0} conectou.": "{0} connected.",
+  "+{0} em andamento": "+{0} in progress",
+  "Acompanhar ao vivo": "Watch live",
+  "Esconder o ao vivo": "Hide the live view",
+  "Fechar o ao vivo": "Close the live view",
 };
