@@ -15,7 +15,7 @@ Pedido do dono do produto: a interface mostra só o que a pessoa precisa para de
 
 ## Idiomas da interface
 
-A interface é em inglês por padrão, com português (Brasil) à escolha no menu da conta (`autopilot.lang`).
+A interface é em inglês por padrão, com português (Brasil) à escolha em Administração › Idioma (`autopilot.lang`).
 
 - O texto-fonte continua em pt-BR. Todo texto novo da interface passa por `_t("texto", ...valores)` (com `{0}`, `{1}` para os valores) e ganha a tradução em `public/js/i18n-en.js`.
 - Textos que vêm do servidor (erros, passos, notificações) são traduzidos na tela por `_tx`, que `h()` já aplica em `text`, `title`, `placeholder` e `aria-label`. Mensagem nova do servidor que aparece na tela também ganha a entrada em inglês no mesmo arquivo; com valores, escreva a chave com `{0}`.

@@ -863,6 +863,7 @@ async function route() {
   if (r.page === "updates") return renderUpdates();
   if (r.page === "tuning") return renderTuning();
   if (r.page === "execution") return renderExecution();
+  if (r.page === "language") return renderLanguage();
   if (r.page === "claude") return renderClaude();
   if (sameProject) { renderProject(true); return openRouteStep(r); }
   await openProject(r.id);
@@ -910,6 +911,7 @@ const SETTINGS = [
   { id: "tuning", label: _t("Modelos e notas"), ic: "sparkle" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
+  { id: "language", label: _t("Idioma"), ic: "globe" },
 ];
 function settingsFrame(nodes) {
   for (const n of nodes) for (const h1 of n.querySelectorAll ? [...(n.matches("h1") ? [n] : []), ...n.querySelectorAll("h1")] : []) {
@@ -1699,6 +1701,15 @@ async function renderExecution() {
     } }, cardHead(_t("Paralelismo")),
       h("div", { class: "form-grid" }, field(_t("Tarefas ao mesmo tempo"), max, _t("Vale para o servidor inteiro, de 1 a {0}. As demais esperam na fila.", s.limit))),
       h("div", { class: "row" }, save)));
+}
+
+// Language: English by default, or Português (Brasil); changing it reloads the page.
+function renderLanguage() {
+  const opt = (id, label) => h("button", { type: "button", class: "option", role: "radio", lang: id, "aria-checked": String(id === LANG), onclick: () => setLang(id) },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }), h("span", { class: "opt-label", text: label }));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Idioma") })),
+    card({}, h("div", { class: "options", role: "radiogroup", "aria-label": _t("Idioma") }, opt("en", "English"), opt("pt-BR", "Português (Brasil)"))));
+  focusMain();
 }
 
 async function renderUpdates(check) {
@@ -5396,12 +5407,6 @@ for (const b of document.querySelectorAll("[data-theme-pick]")) b.addEventListen
   syncThemeMenu();
   announce(_t("Tema: {0}.", b.textContent.trim()));
 });
-
-// Language: English by default, or Português (Brasil); changing it reloads the page.
-for (const b of document.querySelectorAll("[data-lang-pick]")) {
-  b.setAttribute("aria-checked", String(b.dataset.langPick === LANG));
-  b.addEventListener("click", () => setLang(b.dataset.langPick));
-}
 
 // Account menu on the avatar: a menu button with arrow-key navigation (WAI-ARIA menu pattern).
 const menuItems = () => [...$("userMenu").querySelectorAll('[role^="menuitem"]')].filter((x) => x.offsetParent !== null);
