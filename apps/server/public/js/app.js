@@ -990,17 +990,17 @@ function applyTitle() {
 function drawFavicon(dot) {
   if (pageTitle.icon === dot) return;
   pageTitle.icon = dot;
-  const link = document.querySelector('link[rel=icon][type="image/svg+xml"]');
+  const link = document.getElementById("favIcon");
   if (!link) return;
-  if (!dot) { link.type = "image/svg+xml"; link.href = "/brand/favicon.svg"; return; }
+  if (!dot) { link.href = "/brand/favicon.png"; return; }
   const img = new Image();
   img.onload = () => {
     const c = document.createElement("canvas"); c.width = c.height = 64;
     const g = c.getContext("2d"); g.drawImage(img, 0, 0, 64, 64);
     g.beginPath(); g.arc(50, 14, 12, 0, Math.PI * 2); g.fillStyle = "#D92D20"; g.fill(); g.lineWidth = 4; g.strokeStyle = "#FFFFFF"; g.stroke();
-    if (pageTitle.icon) { link.type = "image/png"; link.href = c.toDataURL("image/png"); }
+    if (pageTitle.icon) link.href = c.toDataURL("image/png");
   };
-  img.src = "/brand/favicon.svg";
+  img.src = "/brand/favicon.png";
 }
 new MutationObserver(() => { clearTimeout(pageTitle.t); pageTitle.t = setTimeout(applyTitle, 50); }).observe(document.getElementById("main") || document.body, { childList: true, subtree: false });
 function parseRoute() {

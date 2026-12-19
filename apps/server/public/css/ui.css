@@ -1372,3 +1372,7 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .flow-trail { fill: none; stroke: none; }
 .flow-plane path { fill: var(--accent); }
 .flow-plane path { stroke: var(--surface); stroke-width: 1.5; paint-order: stroke; }
+/* The logo: Capt. Tom's cap and glasses with wings. */
+.brand-mark { width: auto; height: 28px; }
+.auth-brand { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-bold); color: var(--nav-text); }
+.auth-brand img { height: 48px; width: auto; display: block; }
