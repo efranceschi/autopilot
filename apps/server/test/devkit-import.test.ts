@@ -123,7 +123,7 @@ describe.skipIf(!pgUp || !agentBuilt())("dev-kit import through the agent", () =
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client;
-  let id: string;
+  let id: string, shared: string, agentId: string;
   const tunnels: AgentHandle[] = [];
 
   beforeAll(async () => {
@@ -132,6 +132,7 @@ describe.skipIf(!pgUp || !agentBuilt())("dev-kit import through the agent", () =
     owner = srv.client();
     await owner.signup("dono@example.com");
     let root = mkdtempSync(join(tmpdir(), "ap-devkit-"));
+    shared = root;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     const agent = await pairAgent(srv.base, code, root);
     root = join(root, "loja");
@@ -139,6 +140,7 @@ describe.skipIf(!pgUp || !agentBuilt())("dev-kit import through the agent", () =
     cpSync(FIXTURE, join(root, ".dev"), { recursive: true });
     writeFileSync(join(root, "README.md"), "# Loja\n");
     tunnels.push(agent);
+    agentId = agent.agentId;
     agent.start();
     await until(() => srv.relay.isOnline(agent.agentId));
     id = (await owner.post(`/api/projects`, { key: "loja", name: "Loja" })).body.id;
@@ -148,6 +150,23 @@ describe.skipIf(!pgUp || !agentBuilt())("dev-kit import through the agent", () =
     for (const t of tunnels) t.stop();
     await srv?.app.close();
     await env?.drop();
+  });
+
+  it("is offered only when the project's folder has a dev-kit project", async () => {
+    // Code but no .dev, or a .dev without the dev-kit's state: the usual choice, no import.
+    for (const [key, setup] of [
+      ["sem-dev", (dir: string) => writeFileSync(join(dir, "README.md"), "# App\n")],
+      ["dev-vazia", (dir: string) => { writeFileSync(join(dir, "README.md"), "# App\n"); mkdirSync(join(dir, ".dev")); writeFileSync(join(dir, ".dev", "notas.md"), "x\n"); }],
+    ] as const) {
+      const dir = join(shared, key);
+      mkdirSync(dir);
+      setup(dir);
+      const pid = (await owner.post(`/api/projects`, { key, name: key })).body.id;
+      await owner.put(`/api/machines/${agentId}/projects`, { projectIds: [id, pid] });
+      const ws = (await owner.get(`/api/projects/${pid}/lifecycle/workspace`)).body;
+      expect(ws).toEqual({ state: "existing" });
+      expect((await owner.post(`/api/projects/${pid}/lifecycle/import-devkit`, {})).status).toBe(404);
+    }
   });
 
   it("offers the import, brings everything in and leaves the project paused", async () => {
