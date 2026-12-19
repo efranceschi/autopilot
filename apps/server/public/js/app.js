@@ -2302,10 +2302,14 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   const [c, kinds] = await Promise.all([api("GET", base), api("GET", "/api/model-provider-kinds")]);
   const kindOf = (k) => kinds.find((x) => x.kind === k) || kinds[0];
   const testOut = h("div", { class: "stack-sm", "aria-live": "polite" });
+  const oauth = c.configured && c.auth === "oauth";
+  // Databricks with OAuth: the person signs in again themselves (never an administrator for them).
+  const signInAgain = (size = "sm") => oauth && !who ? btn(_t("Entrar de novo"), (e) => beginSignIn(e.currentTarget, c.baseUrl, c.models), { variant: "secondary", size, ic: "key" }) : null;
   const showTest = (t) => {
     if (!t) return testOut.replaceChildren();
     testOut.replaceChildren(alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
-      h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null));
+      h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
+      t.ok ? null : h("div", {}, signInAgain())));
   };
   const testBtn = btn(_t("Testar"), () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
     { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Faz um teste rápido com este provedor (usa alguns tokens)") });
@@ -2314,10 +2318,16 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     if (await act(removeBtn, () => api("DELETE", base), _t("Provedor removido."))) rerender();
   }, { variant: "danger", size: "sm" }) : null;
   const k = c.configured ? kindOf(c.kind) : null;
-  const oauth = c.configured && c.auth === "oauth";
-  // Databricks with OAuth: the person signs in themselves (never an administrator for them).
+  // The provider refused for good (a budget ran out): the steps pause until someone continues.
+  const resumeBtn = c.paused ? btn(_t("Continuar"), async () => {
+    if (await act(resumeBtn, () => api("POST", `${base}/resume`, {}), _t("Os passos continuam."))) rerender();
+  }, { variant: "primary", size: "sm", ic: "play" }) : null;
   const signIn = h("div", { class: "stack-sm", "aria-live": "polite" });
-  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), testBtn, removeBtn),
+  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), oauth && !c.expired && !c.paused ? signInAgain(undefined) : null, testBtn, removeBtn),
+    c.paused ? alertBox("warning", "pause", who ? _t("Os passos de {0} estão pausados", who) : _t("Seus passos estão pausados"),
+      h("span", { class: "small", text: _t("Nada mais vai ao provedor. Continue quando o limite for liberado, ou entre de novo; os passos seguem de onde pararam.") }),
+      c.paused.note ? h("span", { class: "small muted", text: c.paused.note }) : null,
+      h("div", { class: "btn-group" }, resumeBtn, c.expired ? null : signInAgain())) : null,
     oauth && c.expired ? alertBox("danger", "key", _t("O login do Databricks expirou"),
       h("span", { class: "small", text: who ? _t("Os passos de {0} esperam até {1} entrar de novo.", who, who) : _t("Os seus passos esperam e continuam sozinhos depois que você entrar de novo.") }),
       who ? null : h("div", {}, btn(_t("Entrar com Databricks"), (e) => beginSignIn(e.currentTarget, c.baseUrl, c.models), { variant: "primary", size: "sm", ic: "key" }))) : null,
@@ -2412,7 +2422,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     const spec = kindOf(kind);
     const models = Object.fromEntries(LEVEL_NAMES.map(([l]) => [l, modelInputs[l].value.trim()]));
     // A new Databricks sign-in; one already signed in just saves the address and models.
-    if (kind === "databricks" && auth === "oauth" && !who && !(oauth && !c.expired)) return beginSignIn(save, urlInput.value.trim(), models);
+    if (kind === "databricks" && auth === "oauth" && !who && (!(oauth && !c.expired) || otherWorkspace(urlInput.value, c.baseUrl))) return beginSignIn(save, urlInput.value.trim(), models);
     const body = { kind, token: tokenInput.value.trim() || undefined };
     if (spec.gateway) {
       body.baseUrl = urlInput.value.trim();
@@ -2430,6 +2440,12 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     h("div", {}, save),
     signIn);
   return [current, form];
+}
+
+/** Whether two Databricks addresses name different workspaces (a new sign-in is needed). */
+function otherWorkspace(a, b) {
+  const host = (x) => { try { return new URL(/^[a-z]+:\/\//i.test(x.trim()) ? x.trim() : `https://${x.trim()}`).host.toLowerCase(); } catch { return x; } };
+  return host(a || "") !== host(b || "");
 }
 
 /** "Provedor de modelos": what each person sees about their own provider. The steps they cause run with it. */

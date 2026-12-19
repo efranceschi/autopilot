@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { modelFor, normalizeBaseUrl, tierOf, type RunCredential } from "../src/model-provider.js";
+import { modelFor, normalizeBaseUrl, providerRefused, refusalNote, tierOf, type RunCredential } from "../src/model-provider.js";
 import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer } from "./helpers.js";
 
 describe("gateway address", () => {
@@ -222,5 +222,19 @@ describe.skipIf(!pgUp)("each person's model provider", () => {
     await step({ costUsd: 0.5, durationMs: 60_000, turns: 3, tokens: 30_000 });
     const costs = (await me.get(`/api/projects/${pid}/lifecycle`)).body.costs;
     expect(costs).toMatchObject([{ stage: "build", steps: 2, costUsd: 0.5, tokens: 1_230_000 }]);
+  });
+});
+
+describe("a provider that refuses for good", () => {
+  const said =
+    "Gateway refused the request · signing in again won't change this — check with your gateway administrator · API Error: 403 Budget \"ai-devtools-prod-runaway (daily)\" (0650a9b3) has reached its limit of $1000. To continue, contact an admin to increase the budget or use a different budget.";
+  it("tells a budget or a 403 apart from other errors", () => {
+    expect(providerRefused(said)).toBe(true);
+    expect(providerRefused("API Error: 403 Forbidden")).toBe(true);
+    expect(providerRefused("API Error: 500 overloaded")).toBe(false);
+    expect(providerRefused("HTTP 401 invalid api key")).toBe(false);
+  });
+  it("keeps the part that says why", () => {
+    expect(refusalNote(said)).toMatch(/^API Error: 403 Budget .* has reached its limit of \$1000/);
   });
 });

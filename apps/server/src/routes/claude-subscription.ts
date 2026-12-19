@@ -82,6 +82,14 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     if (!requireUser(req, reply)) return;
     return credentials.test(req.user.id);
   });
+
+  // The provider refused (a budget ran out) and the person's steps paused: they go on now.
+  app.post(`${C}/resume`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    await credentials.resume(req.user.id);
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.resumed", { userId: req.user.id, target: req.user.id }));
+    return credentials.status(req.user.id);
+  });
 }
 
 /** Validates and saves a provider; answers 400 with the reason and returns null when it is off. */
