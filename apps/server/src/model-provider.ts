@@ -325,16 +325,16 @@ export const claudeCodeProbe: CredentialProbe = async (env, observe, model) => {
       if (m.type === "result") {
         const used = Object.keys(m.modelUsage ?? {})[0] ?? model;
         if (m.subtype === "success" && (m.structured_output as { ok?: unknown } | undefined)?.ok === true)
-          return { ok: true, message: `O Claude Code respondeu por este provedor${used ? ` (modelo ${used})` : ""}.` };
+          return { ok: true, message: `O provedor respondeu${used ? ` (modelo ${used})` : ""}.` };
         if (m.subtype === "success")
           return { ok: false, message: `O modelo${used ? ` ${used}` : ""} respondeu, mas não devolveu a resposta estruturada que os passos usam.`, detail: m.result.slice(0, 500) };
-        return { ok: false, message: "O Claude Code não conseguiu responder por este provedor.", detail: [m.subtype, ...(m.errors ?? [])].join(": ") };
+        return { ok: false, message: "O provedor não conseguiu responder.", detail: [m.subtype, ...(m.errors ?? [])].join(": ") };
       }
     }
-    return { ok: false, message: "O Claude Code terminou sem resposta.", detail: stderr || undefined };
+    return { ok: false, message: "O teste terminou sem resposta.", detail: stderr || undefined };
   } catch (e) {
     const msg = (e as Error).message;
-    return { ok: false, message: abortController.signal.aborted ? "O Claude Code não respondeu em 90 segundos." : "O Claude Code falhou ao iniciar.", detail: `${msg}\n${stderr}`.trim() };
+    return { ok: false, message: abortController.signal.aborted ? "O provedor não respondeu em 90 segundos." : "O teste não conseguiu começar.", detail: `${msg}\n${stderr}`.trim() };
   } finally {
     clearTimeout(timer);
   }
@@ -665,7 +665,7 @@ export class ModelProviders {
         break;
       }
     }
-    if (result.ok && models.length > 1) result = { ok: true, message: `O Claude Code respondeu por este provedor com os modelos ${models.join(", ")}.` };
+    if (result.ok && models.length > 1) result = { ok: true, message: `O provedor respondeu com os modelos ${models.join(", ")}.` };
     await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = $2, check_note = $3 WHERE user_id = $1", [userId, result.ok, result.message]);
     return result;
   }

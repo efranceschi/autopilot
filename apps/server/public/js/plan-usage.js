@@ -102,9 +102,9 @@ function drawPlanPanel() {
   $("planBody").replaceChildren(...planEntries().map((o) => {
     const u = o.usage;
     const kids = [];
-    if (!u) kids.push(h("p", { class: "small muted plan-empty", text: _t("Aparece depois do próximo passo com Claude.") }));
+    if (!u) kids.push(h("p", { class: "small muted plan-empty", text: _t("Aparece depois do próximo passo.") }));
     else {
-      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), o.autoResume ? _t("Limite atingido. Os passos com Claude esperam a renovação.") : _t("Limite atingido. Os passos com Claude param até serem rodados de novo.")));
+      if (u.limited) kids.push(h("p", { class: "plan-limited small" }, icon("alert", "icon-sm"), o.autoResume ? _t("Limite atingido. Os passos esperam a renovação.") : _t("Limite atingido. Os passos param até serem rodados de novo.")));
       for (const [k, label] of PLAN_WINDOWS) if (u[k]) kids.push(planMeter(label, u[k]));
       kids.push(h("span", { class: "xs muted", text: _t("Atualizado {0}", ago(u.updatedAt)) }));
     }
