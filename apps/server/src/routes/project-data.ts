@@ -19,13 +19,14 @@ import { likeAny } from "./search.js";
  */
 export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
   m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
-  m.fix_round AS "fixRound", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
+  m.fix_round AS "fixRound", (SELECT g.overall FROM gates g WHERE g.milestone_id = m.id AND g.passed ORDER BY g.round DESC LIMIT 1) AS "gateScore", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
   t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
   CASE WHEN t.diff_stat IS NOT NULL THEN t.diff_stat || jsonb_build_object('files', jsonb_array_length(t.files)) END AS changed,
   t.summary, (t.origin ? 'instruction') AS "instruction", t.acceptance, t.depends_on AS "dependsOn",
   (SELECT json_build_object('ms', round(sum((s.usage->>'durationMs')::float)), 'tokens', sum((s.usage->>'tokens')::float),
-          'models', (SELECT json_agg(DISTINCT m) FROM steps s2, jsonb_array_elements_text(s2.usage->'models') m
-                      WHERE s2.project_id = t.project_id AND s2.stage_meta->>'key' = t.key AND jsonb_typeof(s2.usage->'models') = 'array'))
+          'models', (SELECT json_agg(m ORDER BY s2.created_at) FROM steps s2, jsonb_array_elements_text(s2.usage->'models') m
+                      WHERE s2.project_id = t.project_id AND s2.stage_meta->>'key' = t.key AND jsonb_typeof(s2.usage->'models') = 'array'),
+          'attempts', max(s.attempt))
      FROM steps s WHERE t.key IS NOT NULL AND s.project_id = t.project_id AND s.stage_meta->>'key' = t.key AND s.finished_at IS NOT NULL) AS run`;
 
 /**

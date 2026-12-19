@@ -2850,6 +2850,7 @@ function taskDialog(t, l) {
     (t.dependsOn || []).length ? [_t("Depende de"), h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
     runTime(t, taskStep(t.key)) ? [_t("Tempo de execução"), h("span", {}, runTime(t, taskStep(t.key)), runDetail(t.run, true) ? ` · ${runDetail(t.run, true)}` : "")] : null,
     taskCost(t.key) ? [_t("Custo"), h("span", { class: "num", text: money(taskCost(t.key)) })] : null,
+    modelChip(t, taskStep(t.key)) ? [_t("Modelo"), h("div", { class: "stack-sm" }, h("div", {}, modelChip(t, taskStep(t.key))), modelWhyLine(taskStep(t.key)))] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
     t.blockedReason ? [_t("Por que parou"), h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
       isConflict(t) && can("run_steps") ? h("div", {}, btn(_t("Resolver conflito"), () => { d.close(); conflictDialog(t); }, { variant: "primary", ic: "branch" })) : null,
@@ -3505,6 +3506,7 @@ function boardCard(t, l) {
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), _t("bloqueada")) : null,
       cost ? h("span", { class: "num", text: cost }) : null,
       changedStat(t, s),
+      modelChip(t, s),
       time)),
     s || t.commit ? h("span", { class: "bcard-actions" },
       hasChanges(t, s) ? btn("", () => taskChanges(t), { variant: "ghost", size: "sm", ic: "branch", title: _t("Ver mudanças"), ariaLabel: _t("Ver mudanças de {0}", t.key) }) : null,
@@ -3532,6 +3534,47 @@ const shortTime = (ms) => {
 };
 /** A model by its family ("Sonnet"), or as Claude Code names it. */
 const modelName = (m) => { const f = /(opus|sonnet|haiku|fable)/i.exec(m || ""); return f ? f[1][0].toUpperCase() + f[1].slice(1).toLowerCase() : m; };
+/** The model levels of Administração › Estratégia de modelos. */
+const MODEL_LEVEL = { strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
+const levelName = (k) => (k ? MODEL_LEVEL[k] || k : _t("Padrão do provedor"));
+/** Distinct models of a task's runs, in the order they ran ("Sonnet", then "Opus" for a fix). */
+const runModels = (run) => [...new Set(((run && run.models) || []).map(modelName))];
+/**
+ * The model on a task card: the running step's level (with the escalation of a correction), or the models its
+ * finished runs used. A stronger model after the first one shows as "↑ Sonnet → Opus".
+ */
+function modelChip(t, s) {
+  const c = s && s.modelChoice;
+  if (c && c.from !== null) {
+    const tip = _t("Correção com um modelo mais forte: {0} → {1}", levelName(c.from), levelName(c.level));
+    return h("span", { class: "model-chip model-chip-up", title: tip, "aria-label": tip }, "↑ ", levelName(c.from), " → ", levelName(c.level));
+  }
+  if (c && c.level) return h("span", { class: "model-chip", title: _t("Modelo desta etapa"), text: levelName(c.level) });
+  const ms = runModels(t.run);
+  if (!ms.length) return null;
+  if (ms.length > 1) {
+    const tip = _t("Começou com {0} e corrigiu com {1}", ms[0], ms[ms.length - 1]);
+    return h("span", { class: "model-chip model-chip-up", title: tip, "aria-label": tip }, "↑ ", ms[0], " → ", ms[ms.length - 1]);
+  }
+  return h("span", { class: "model-chip", title: _t("Modelo usado"), text: ms[0] });
+}
+/** In plain words, why a step runs with its model (execution and task dialog). */
+function modelWhy(s) {
+  const c = s && s.modelChoice;
+  if (!c) return null;
+  const used = [...new Set(((s.usage && s.usage.models) || []).map(modelName))].join(", ");
+  const name = used ? `${levelName(c.level)} (${used})` : levelName(c.level);
+  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
+  if (c.correction) return { text: _t("Correção com o mesmo modelo do trabalho original: {0}.", name) };
+  const WORK = { docs: _t("Documento"), build: _t("Código"), review: _t("Revisão") };
+  return { text: _t("{0}: modelo {1}.", WORK[c.work] || WORK.build, name) };
+}
+function modelWhyLine(s) {
+  const w = modelWhy(s);
+  if (!w) return null;
+  return h("div", { class: `model-why${w.up ? " model-why-up" : ""}` }, icon("sparkle"),
+    h("div", {}, w.title ? h("strong", { class: "small", text: w.title }) : null, h("div", { class: "small", text: w.text })));
+}
 /** Models and tokens of a task's runs, in a few words ("Sonnet · 42k tokens"). */
 function runDetail(run, full) {
   const models = [...new Set(((run && run.models) || []).map(full ? (m) => m : modelName))];
@@ -3572,6 +3615,7 @@ function constructionBoard(l) {
     const st = m.milestoneStatus === "closed" ? "done" : m === cur ? "current" : "todo";
     return h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
       st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
+      st === "done" && m.gateScore != null ? h("span", { class: "jscore num", title: _t("Nota dos testes do marco"), text: String(m.gateScore) }) : null,
       st === "current" ? h("span", { class: "jname", text: m.milestone }) : null);
   }));
   const scopePick = h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar tarefas de") },
@@ -4611,7 +4655,7 @@ function milestoneBlock(l, r, m, ui) {
   const right = h("div", { class: "row" }, badge(m.status, MS[m.status] || m.status),
     m.fixRound ? h("span", { class: "badge badge-warning", text: corrected(m.fixRound) }) : null,
     m.forced ? h("span", { class: "badge badge-warning", text: _t("aceito sem passar") }) : null,
-    m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado"))
+    m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado · nota {0}", m.gate.overall))
       : h("span", { class: "badge badge-danger num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff), text: _t("testes não passaram") })) : null,
     btn("", toggle, { size: "sm", variant: "ghost", ic: open ? "chevron-down" : "chevron-right", title: open ? _t("Recolher") : _t("Abrir"), ariaLabel: `${open ? _t("Recolher") : _t("Abrir")} ${title}` }));
   const progress = m.tasks ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: _t("{0} de {1} tarefas feitas", m.done, m.tasks) }), h("span", { class: "num", text: `${pct}%` })),
@@ -5622,6 +5666,8 @@ function stepEntry(s, { open: openDefault } = {}) {
   const errTitle = { timed_out: _t("O passo esgotou o tempo"), cancelled: _t("O passo foi cancelado") }[s.state] || _t("O passo falhou");
   if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
   if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
+  const why = modelWhyLine(s);
+  if (why) details.push(why);
   details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? _t("Ao vivo") : _t("Execução") }), inQueue(s) ? null : stopButton(s), retryButton(s)),
     idleWarning(s), olderLines(s), stepActivity(s, { tall: true })));
   if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: _t("Resultado") }), out));
