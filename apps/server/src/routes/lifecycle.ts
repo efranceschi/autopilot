@@ -902,6 +902,16 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     return reply.code(201).send(out);
   });
 
+  /** A message in the Pilot box: a one-off step in the project's folder, answered in the box. */
+  app.post<Params>(`${P}/chat`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "run_steps"))) return;
+    const body = z.object({ text: z.string().trim().min(2).max(20_000), language: z.string().max(10).optional() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "escreva a mensagem para o Pilot" });
+    let out: unknown;
+    if (!(await run(reply, async () => (out = await engine.chat(req.params.projectId, req.user!.id, body.data.text, body.data.language))))) return;
+    return reply.code(201).send(out);
+  });
+
   // ---- issues (phase 4) ----
   app.post<Params>(`${P}/issues`, async (req, reply) => {
     const r = await guard(req as Req, reply, "comment");

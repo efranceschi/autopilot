@@ -69,7 +69,7 @@ async function resolveTask(c: Client, projectId: string, by: "id" | "key", value
 async function plannedRelease(c: Client, projectId: string, seq: number) {
   const r = (await c.query("SELECT id, seq, title, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
   if (!r) throw new PlanningError("release não encontrada", 404);
-  if (r.status !== "planned" || r.kind === "hotfix") throw new PlanningError(`a release R${seq} já começou: use “Diga ao Pilot” para pedir algo nela`);
+  if (r.status !== "planned" || r.kind === "hotfix") throw new PlanningError(`a release R${seq} já começou: abra uma issue para pedir algo nela`);
   return r as { id: string; seq: number; title: string };
 }
 

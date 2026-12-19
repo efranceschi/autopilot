@@ -1075,14 +1075,31 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .pilot-fab:hover { transform: scale(1.06); }
 .pilot-fab:focus-visible { outline: 3px solid var(--focus-ring, var(--accent)); outline-offset: 3px; }
 .pilot-fab[aria-expanded="true"] { transform: scale(0.92); }
-.pilot-panel { width: min(420px, calc(100vw - 2 * var(--space-3))); padding: var(--space-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-3); display: flex; flex-direction: column; gap: var(--space-3); animation: toast-in var(--dur-base) var(--ease); }
+.pilot-panel { width: min(480px, calc(100vw - 2 * var(--space-3))); max-height: min(640px, calc(100dvh - var(--topbar-h, 56px) - 120px)); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-3); display: flex; flex-direction: column; overflow: hidden; animation: toast-in var(--dur-base) var(--ease); }
 .pilot-panel[hidden] { display: none; }
-.pilot-head { display: flex; align-items: center; gap: var(--space-3); }
+.pilot-head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
 .pilot-head h2 { margin: 0; font-size: var(--text-md, 1rem); }
 .pilot-face { width: 40px; height: 40px; border-radius: 50%; flex: none; }
-.pilot-panel textarea { width: 100%; resize: vertical; min-height: 88px; }
-.pilot-actions { display: flex; justify-content: flex-end; }
-/* The toasts rise above Pilot while it shows. */
+.pilot-face-sm { width: 28px; height: 28px; border-radius: 50%; flex: none; }
+.pilot-log { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); background: var(--surface-sunken); }
+.pilot-empty { margin: auto 0; text-align: center; }
+.pilot-msg { max-width: 100%; }
+.pilot-me { align-self: flex-end; max-width: 85%; background: var(--accent); color: var(--on-accent, #fff); padding: var(--space-2) var(--space-3); border-radius: var(--radius-card) var(--radius-card) 4px var(--radius-card); }
+.pilot-me p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pilot-it { display: flex; gap: var(--space-2); align-items: flex-start; }
+.pilot-it-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); background: var(--surface); border: 1px solid var(--border); padding: var(--space-3); border-radius: 4px var(--radius-card) var(--radius-card) var(--radius-card); }
+.pilot-it-body .md-box { border: 0; padding: 0; background: none; }
+.pilot-it-body .card { margin: 0; box-shadow: none; }
+.pilot-it-body p { margin: 0; }
+.pilot-error { display: flex; gap: var(--space-2); align-items: flex-start; color: var(--danger); }
+.pilot-steps summary { cursor: pointer; }
+.pilot-steps[open] summary { margin-bottom: var(--space-2); }
+.pilot-form { display: flex; gap: var(--space-2); align-items: flex-end; padding: var(--space-3); border-top: 1px solid var(--border); }
+.pilot-form textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; }
+.pilot-form .btn { flex: none; width: 44px; height: 44px; padding: 0; justify-content: center; }
+/* The toasts rise above Pilot while it shows; their empty area never blocks a click under it. */
+.toasts { pointer-events: none; }
+.toasts > * { pointer-events: auto; }
 body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 @media (max-width: 767px) {
   .pilot { right: var(--space-3); bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); }

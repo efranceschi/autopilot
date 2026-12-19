@@ -116,6 +116,21 @@ export const DrawDiagramsOutput = z.object({
   basis: z.enum(["planned", "built"]).default("planned"),
 });
 
+// ---- pilot_chat ----------------------------------------------------------------
+/**
+ * pilot_chat: a person's message in the Pilot box. A one-off task in the project's
+ * folder (not a task of the project's plan): Pilot answers, or does what was asked.
+ */
+export const PilotChatInput = z.object({
+  ...Common,
+  text: z.string().min(1).max(20_000),
+  /** The last messages of the conversation, oldest first, so a follow-up makes sense. */
+  history: z.array(z.object({ text: z.string(), answer: z.string() })).max(6).default([]),
+  /** Why the project stopped, when it did: the message is often about it. */
+  blocked: z.string().max(4000).nullable().default(null),
+});
+export const PilotChatOutput = z.object({ answer_markdown: z.string() });
+
 // ---- interview ---------------------------------------------------------------
 export const InterviewInput = z.object({
   ...Common,
