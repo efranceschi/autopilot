@@ -179,16 +179,21 @@ export class Engine {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine !== "blocked") throw new EngineError("o projeto não está bloqueado");
-      await c.query(
-        `UPDATE project_stages SET status = 'pending', data = data - 'error', updated_at = now()
-          WHERE project_id = $1 AND status = 'failed'`,
-        [projectId],
-      );
-      await this.construction.resume(c, projectId);
-      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
-      await audit(c, projectId, "lifecycle.resumed", { userId, target: projectId });
+      await this.unblock(c, projectId, userId);
     });
     return this.advance(projectId);
+  }
+
+  /** What Retomar does, inside the caller's transaction (the project locked). */
+  private async unblock(c: Client, projectId: string, userId: string) {
+    await c.query(
+      `UPDATE project_stages SET status = 'pending', data = data - 'error', updated_at = now()
+        WHERE project_id = $1 AND status = 'failed'`,
+      [projectId],
+    );
+    await this.construction.resume(c, projectId);
+    await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
+    await audit(c, projectId, "lifecycle.resumed", { userId, target: projectId });
   }
 
   /**
@@ -322,8 +327,11 @@ export class Engine {
     const r = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle" || !["construction", "stable"].includes(p.phase)) {
-        throw new EngineError("Os pedidos ao Claude ficam disponíveis quando a construção começar.");
+        throw new EngineError("Os pedidos ao Pilot ficam disponíveis quando a construção começar.");
       }
+      // A person asking for work on a stopped project means "go on": the request would otherwise wait
+      // behind the very problem it may be about (the same as Retomar, which tries what failed again).
+      if (p.engine === "blocked") await this.unblock(c, projectId, userId);
       const t = await this.construction.instruct(c, projectId, text, userId);
       if (t) {
         if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
@@ -427,12 +435,12 @@ export class Engine {
       const r = (await c.query("SELECT id, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
       if (!r) throw new EngineError("release não encontrada", 404);
       if (r.status !== "planned" || r.kind === "hotfix") throw new EngineError("a release já começou");
-      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Claude já está organizando esta release");
+      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Pilot já está organizando esta release");
       const input = await organizeInput(c, projectId, r.id, p.language, await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]));
       if (!input) throw new EngineError("não há itens a organizar nesta release");
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "organize_release", "organize_release", input, { releaseId: r.id });
-      if (!step) throw new EngineError("Não foi possível chamar o Claude agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Pilot agora: verifique o agente e o orçamento do projeto.");
       await audit(c, projectId, "release.organize_requested", { userId, target: r.id, detail: { seq } });
       return step;
     });
@@ -444,12 +452,12 @@ export class Engine {
   async drawDiagrams(projectId: string, userId: string, kinds: DiagramKind[]) {
     const id = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
-      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Claude já está gerando os diagramas");
+      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Pilot já está gerando os diagramas");
       const brief = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'brief' ORDER BY version DESC LIMIT 1", [projectId])).rows[0];
       const input = { language: p.language, autoAnswer: true, kinds, existing: Boolean(brief?.data?.existing), sources: await latestDocs(c, projectId, ["brief", "prd", "architecture"]) };
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "draw_diagrams", "draw_diagrams", input, { kinds });
-      if (!step) throw new EngineError("Não foi possível chamar o Claude agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Pilot agora: verifique o agente e o orçamento do projeto.");
       await audit(c, projectId, "diagrams.requested", { userId, target: step, detail: { kinds } });
       return step;
     });

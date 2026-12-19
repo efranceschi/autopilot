@@ -883,6 +883,7 @@ function setView(...nodes) {
   if (r && r.settings) nodes = settingsFrame(nodes);
   else if (!r || r.page !== "project") setLocalNav(null);
   $("view").replaceChildren(...nodes);
+  syncPilot();
 }
 /**
  * The side menu holds the sections of the open page (project, settings); pages without sections have none.
@@ -1379,7 +1380,7 @@ async function renderMachines() {
     renderMachines();
   }, { ic: "download" }) : null;
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Agentes") }),
-    h("p", { class: "muted small", text: _t("{0} de {1} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Claude roda no servidor.", online, ms.filter((m) => !m.revoked_at).length) })),
+    h("p", { class: "muted small", text: _t("{0} de {1} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Pilot roda no servidor.", online, ms.filter((m) => !m.revoked_at).length) })),
     h("div", { class: "row" }, updateAll, pairBtn));
   if (!ms.length) return setView(head, pairOut, card({}, empty("server", _t("Nenhum agente pareado"),
     isAdmin() ? _t("Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída.") : _t("Peça a um administrador para parear um agente."),
@@ -2341,7 +2342,7 @@ async function explainDialog(kind, ref) {
   let d = $("explainDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "explainDialog", "aria-labelledby": "explainTitle" }); document.body.append(d); }
   const { head } = dialogHead(d, { title: _t("Entenda antes de decidir"), id: "explainTitle" });
-  const body = h("div", { class: "dialog-body" }, h("p", { class: "small muted", text: _t("O Claude está escrevendo a explicação…") }), skeleton(4));
+  const body = h("div", { class: "dialog-body" }, h("p", { class: "small muted", text: _t("O Pilot está escrevendo a explicação…") }), skeleton(4));
   d.replaceChildren(head, body);
   d.showModal();
   const key = `${pid}:${kind}:${ref}:detail`;
@@ -2467,7 +2468,7 @@ function renderAsk(step, ask) {
     c.append(h("div", { class: "btn-group ask-actions" }, allow, deny, always, explain));
     return c;
   }
-  if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Claude tem perguntas") })),
+  if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Pilot tem perguntas") })),
     h("p", { class: "small muted", text: _t("Aguardando resposta de quem participa do projeto.") }));
   const answers = {};
   const qs = ask.questions.map((q) => {
@@ -2489,7 +2490,7 @@ function renderAsk(step, ask) {
     return h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field(_t("Ou responda com suas palavras"), free));
   });
   const submit = btn(_t("Enviar respostas"), () => send(submit, answers), { variant: "primary" });
-  return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Claude tem perguntas") })),
+  return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Pilot tem perguntas") })),
     h("p", { class: "small muted", text: _t("{0}. Escolha uma opção ou escreva a resposta.", stepLabel(step)) }), ...qs,
     h("div", { class: "btn-group" }, submit, explainButton("ask", `${step.stepId}/${ask.askId}`)));
 }
@@ -2698,7 +2699,7 @@ async function conflictDialog(t, repo) {
   }
   const plans = [
     { id: "pick", label: _t("Escolher o que fica"), desc: _t("Um trecho por vez, comparando as duas versões.") },
-    { id: "redo", label: _t("Refazer a tarefa"), desc: _t("O Claude refaz a tarefa a partir do código já integrado.") },
+    { id: "redo", label: _t("Refazer a tarefa"), desc: _t("O Pilot refaz a tarefa a partir do código já integrado.") },
     { id: "drop", label: _t("Descartar esta tarefa"), desc: _t("Fica só o que já está integrado.") },
   ];
   const recommended = hunks.every((x) => x.suggested) ? "pick" : "redo";
@@ -3021,8 +3022,8 @@ function humanFailure(raw) {
   if (/tempo esgotado|timed? ?out/i.test(r)) return _t("O passo passou do tempo limite.");
   if (/permiss[aã]o negada|denied/i.test(r)) return _t("Uma pessoa negou uma permissão que a tarefa pedia.");
   if (/offline|desconectad|não voltou/i.test(r)) return _t("O agente ficou desconectado no meio do passo.");
-  if (/resultado fora do formato|invalid input|Invalid option|expected/i.test(r)) return _t("O Claude devolveu um resultado fora do formato esperado. Tentar de novo costuma resolver.");
-  if (/credencial|credential|401|oauth/i.test(r)) return _t("A credencial do Claude falhou.");
+  if (/resultado fora do formato|invalid input|Invalid option|expected/i.test(r)) return _t("O Pilot devolveu um resultado fora do formato esperado. Tentar de novo costuma resolver.");
+  if (/credencial|credential|401|oauth/i.test(r)) return _t("A credencial do modelo falhou.");
   return r.length > 200 ? `${r.slice(0, 200)}…` : r;
 }
 /** What a person can do with an open task: try again with a note, finish or skip it, edit it, put it first. */
@@ -3181,7 +3182,7 @@ function startFormFor(pid, ws, ask = false) {
     h("span", { class: "stack-sm", style: "gap:0" }, optLabel(label), h("span", { class: "opt-desc", text: desc })));
   const options = choose ? [
     devkit ? choice("devkit", _t("Importar do dev-kit (Recomendado)"), _t("Traz documentos, plano, tarefas e issues. Disponível até {0}.", new Date(`${devkit.until}T12:00:00Z`).toLocaleDateString(LANG, { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }))) : null,
-    choice("existing", existing && !devkit ? _t("Assumir o projeto existente (Recomendado)") : _t("Assumir o projeto existente"), _t("O Claude estuda o código antes de perguntar.")),
+    choice("existing", existing && !devkit ? _t("Assumir o projeto existente (Recomendado)") : _t("Assumir o projeto existente"), _t("O Pilot estuda o código antes de perguntar.")),
     choice("operate", _t("Só manutenção"), _t("Issues e hotfixes, sem PRD nem plano.")),
     choice("idea", _t("Começar pela ideia"), _t("Como um projeto novo.")),
   ].filter(Boolean) : [];
@@ -3196,7 +3197,7 @@ function startFormFor(pid, ws, ask = false) {
       return;
     }
     const body = { idea: idea.value, mode, language: LANG };
-    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Claude estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Claude vai estudar o código.") : _t("Concepção iniciada."));
+    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Pilot estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Pilot vai estudar o código.") : _t("Concepção iniciada."));
   } }, cardHead(existing ? _t("Esta pasta já tem um projeto") : choose ? _t("Como você quer começar?") : _t("Comece pela ideia"), takeOverLink),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": _t("Como começar") }, ...options) : null,
     ideaField,
@@ -3205,21 +3206,50 @@ function startFormFor(pid, ws, ask = false) {
 }
 
 // ── Tab: overview ──
-/** "Diga ao Claude o que fazer": a request of the person's own, built as a task like the others. */
-function instructionBox(l, { compact = false } = {}) {
-  const pid = state.project.id, pr = l.project;
-  if (!canRunSteps() || !["construction", "stable"].includes(pr.phase)) return null;
-  const text = h("input", { class: "input grow", id: "instructionText", placeholder: _t("Peça uma mudança ou uma nova funcionalidade"), "aria-label": _t("Diga ao Claude o que fazer") });
-  const send = btn(compact ? "" : _t("Enviar"), () => act(send, async () => {
-    if (text.value.trim().length < 3) throw new Error(_t("Diga ao Claude o que fazer."));
+// ── Pilot: "Diga ao Pilot o que fazer" ──
+// A request of the person's own, built as a task like the others. It is one round button in the
+// bottom right corner of every project page (Pilot's face), opening a small panel to write in.
+const pilotAvailable = (l) => !!(l && canRunSteps() && ["construction", "stable"].includes(l.project.phase));
+const PILOT_IMG = "/brand/pilot.webp";
+function pilotPanelOpen(open) {
+  const fab = $("pilotFab"), panel = $("pilotPanel");
+  if (!fab || !panel) return;
+  panel.hidden = !open;
+  fab.setAttribute("aria-expanded", String(open));
+  if (open) $("pilotText").focus();
+}
+function buildPilot() {
+  const text = h("textarea", { class: "input", id: "pilotText", rows: "3", placeholder: _t("Peça uma mudança ou uma nova funcionalidade"), "aria-label": _t("Diga ao Pilot o que fazer") });
+  const send = btn(_t("Enviar"), () => act(send, async () => {
+    if (text.value.trim().length < 3) throw new Error(_t("Diga ao Pilot o que fazer."));
+    const pid = state.project.id;
     const r = await api("POST", `/api/projects/${pid}/instructions`, { text: text.value });
     text.value = "";
+    pilotPanelOpen(false);
     toast(r.queued ? _t("Na fila: começa depois da release atual.") : _t("Virou uma tarefa no quadro."));
     await refreshLifecycle();
-  }), compact ? { variant: "secondary", ic: "sparkle", title: _t("Enviar"), ariaLabel: _t("Enviar ao Claude") } : { variant: "primary", ic: "sparkle" });
-  if (compact) { text.placeholder = _t("Peça uma mudança"); return h("form", { class: "ov-say", onsubmit: (e) => { e.preventDefault(); send.click(); } },
-    h("label", { class: "small muted", for: "instructionText", text: _t("Diga ao Claude") }), h("div", { class: "ask-line" }, text, send)); }
-  return h("form", { class: "ask-line", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, send);
+  }), { variant: "primary", ic: "sparkle" });
+  // Enter sends; Shift+Enter breaks the line.
+  text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); } });
+  const close = btn("", () => { pilotPanelOpen(false); $("pilotFab").focus(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar") });
+  const panel = h("div", { class: "pilot-panel", id: "pilotPanel", role: "dialog", "aria-labelledby": "pilotTitle", hidden: true },
+    h("div", { class: "pilot-head" }, h("img", { class: "pilot-face", src: PILOT_IMG, alt: "", width: "40", height: "40" }),
+      h("h2", { id: "pilotTitle", class: "grow", text: _t("Diga ao Pilot") }), close),
+    h("form", { class: "stack-sm", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, h("div", { class: "pilot-actions" }, send)));
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); pilotPanelOpen(false); $("pilotFab").focus(); } });
+  const fab = h("button", { type: "button", class: "pilot-fab", id: "pilotFab", title: _t("Diga ao Pilot"), "aria-label": _t("Diga ao Pilot"), "aria-expanded": "false", "aria-controls": "pilotPanel",
+    onclick: () => pilotPanelOpen($("pilotPanel").hidden) }, h("img", { src: PILOT_IMG, alt: "", width: "56", height: "56" }));
+  document.body.append(h("div", { class: "pilot", id: "pilot" }, panel, fab));
+}
+/** Shows Pilot on project pages where a request can be made; hides it elsewhere (what was typed stays). */
+function syncPilot() {
+  const r = state.route;
+  const on = !!(r && r.page === "project" && state.project && state.project.id === r.id && pilotAvailable(state.lifecycle));
+  if (on && !$("pilot")) buildPilot();
+  const root = $("pilot");
+  if (!root) return;
+  root.hidden = !on;
+  if (!on) pilotPanelOpen(false);
 }
 /** The overview before the lifecycle starts (afterwards it is overviewLayout). */
 function tabOverview() {
@@ -3236,9 +3266,8 @@ function overviewLayout(l) {
   const head = h("div", { class: "ov-head" },
     h("h1", { class: "ov-title" }, h("span", { text: p.name, title: p.name }), projectStateBadge(l), budgetChip(l)),
     h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l) || primaryAction(l)));
-  const say = instructionBox(l, { compact: true });
   const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
-    head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine(), say);
+    head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine());
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
   const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
@@ -3488,7 +3517,7 @@ function pickList(tab, items, label, view) {
 function tabDocs(l) {
   const pid = state.project.id, order = Object.keys(DOCS);
   const docs = l.artifacts.slice().sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
-  if (!docs.length) return card({}, empty("file", _t("Nenhum documento ainda"), _t("Os documentos aparecem aqui assim que o Claude os escreve.")));
+  if (!docs.length) return card({}, empty("file", _t("Nenhum documento ainda"), _t("Os documentos aparecem aqui assim que o Pilot os escreve.")));
   return pickList("docs", docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })), _t("Documentos do projeto"), (x) => docView(pid, x.doc));
 }
 function tabDiagrams(l) {
@@ -3497,12 +3526,12 @@ function tabDiagrams(l) {
   const failed = !!(run && (run.state === "failed" || run.state === "timed_out"));
   const exec = run ? execButton({ title: _t("Geração dos diagramas"), query: { stage: "draw_diagrams" } }) : null;
   if (!diagrams.length) {
-    const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: _t("O Claude está gerando os diagramas.") }), exec)
+    const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: _t("O Pilot está gerando os diagramas.") }), exec)
       : canManage() ? h("div", { class: "row" }, drawDiagramsButton(pid, { label: _t("Gerar diagramas") }), failed ? h("span", { class: "small text-danger", text: _t("A última tentativa falhou.") }) : null, failed ? exec : null)
       : null;
-    return card({}, empty("diagram", _t("Nenhum diagrama ainda"), _t("O Claude desenha o sistema a partir do código e dos documentos."), action));
+    return card({}, empty("diagram", _t("Nenhum diagrama ainda"), _t("O Pilot desenha o sistema a partir do código e dos documentos."), action));
   }
-  const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: _t("O Claude está gerando os diagramas"), "aria-label": _t("Gerando os diagramas") }), exec)
+  const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: _t("O Pilot está gerando os diagramas"), "aria-label": _t("Gerando os diagramas") }), exec)
     : canManage() ? h("span", { class: "row", style: "gap:0" }, failed ? h("span", { class: "chip chip-fail", title: _t("A última geração falhou"), text: _t("Falhou") }) : null, failed ? exec : null, drawDiagramsButton(pid))
     : null;
   return pickList("diagrams", diagrams.map((d) => ({ key: d.kind, label: DIAGRAM_KINDS[d.kind] || d.title || d.kind, ic: "diagram", diagram: d })), _t("Diagramas do projeto"),
@@ -3513,7 +3542,7 @@ function drawDiagramsButton(pid, { label } = {}) {
   const b = btn(label || "", async () => {
     const kinds = await pickDiagramKinds();
     if (!kinds) return;
-    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, { kinds }); await refreshLifecycle(); }, _t("O Claude está gerando os diagramas."));
+    await act(b, async () => { await api("POST", `/api/projects/${pid}/diagrams/draw`, { kinds }); await refreshLifecycle(); }, _t("O Pilot está gerando os diagramas."));
   }, label ? { variant: "primary", ic: "sparkle" } : { variant: "ghost", size: "sm", ic: "refresh", title: _t("Gerar diagramas"), ariaLabel: _t("Gerar diagramas") });
   return b;
 }
@@ -3610,7 +3639,7 @@ function tabBacklog(l) {
   if (state.route.release != null || state.route.allReleases) return backlogList(l);
   return backlogBoard(l);
 }
-const ITEM_TYPE = { bug: ["bug", "Bug"], improvement: ["sparkle", _t("Melhoria")], instruction: ["mail", _t("Pedido ao Claude")], task: ["list", _t("Tarefa do plano")] };
+const ITEM_TYPE = { bug: ["bug", "Bug"], improvement: ["sparkle", _t("Melhoria")], instruction: ["mail", _t("Pedido ao Pilot")], task: ["list", _t("Tarefa do plano")] };
 function backlogBoard(l) {
   const pid = state.project.id;
   if (!state.planUi || state.planUi.pid !== pid) state.planUi = { pid, offset: 0 };
@@ -3654,7 +3683,7 @@ function backlogBoard(l) {
         h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Progresso da release {0}", c.seq) }, h("span", { style: `width:${pct}%` }))),
       c.milestone ? h("div", { class: "ms" }, h("div", { class: "ms-head" }, h("span", { text: `${c.milestone.label} · ${c.milestone.title}`, title: c.milestone.title })),
         ...c.milestone.items.map((x) => planCard(x, p, { drag: false }))) : null,
-      h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, use “Diga ao Claude”.") }))));
+      h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, use “Diga ao Pilot”.") }))));
   }
   for (const r of p.releases) cols.push(plannedColumn(r, p, manage));
   if (p.releasesTotal > p.releases.length) {
@@ -3672,10 +3701,10 @@ function plannedColumn(r, p, manage) {
   const pid = state.project.id;
   const loose = r.milestones.find((m) => m.loose);
   const acts = h("span", { class: "row", style: "gap:0" });
-  if (r.organizing) acts.append(h("span", { class: "spinner", role: "status", title: _t("O Claude está organizando os itens em marcos"), "aria-label": _t("Organizando") }));
+  if (r.organizing) acts.append(h("span", { class: "spinner", role: "status", title: _t("O Pilot está organizando os itens em marcos"), "aria-label": _t("Organizando") }));
   else if (manage && loose && loose.items.length) {
-    acts.append(btn("", (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/releases/${r.seq}/organize`); invalidateTabData(); }, _t("O Claude está organizando os itens em marcos.")),
-      { size: "sm", variant: "ghost", ic: "sparkle", title: _t("Organizar em marcos com o Claude"), ariaLabel: _t("Organizar a release {0} com o Claude", r.seq) }));
+    acts.append(btn("", (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/releases/${r.seq}/organize`); invalidateTabData(); }, _t("O Pilot está organizando os itens em marcos.")),
+      { size: "sm", variant: "ghost", ic: "sparkle", title: _t("Organizar em marcos com o Pilot"), ariaLabel: _t("Organizar a release {0} com o Pilot", r.seq) }));
   }
   if (manage) {
     acts.append(btn("", async () => {
@@ -4366,9 +4395,9 @@ function summarizeEvents(events, stepId = null) {
     } else if (e.kind === "log") {
       const t = text;
       if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: _t("Uma pessoa precisava autorizar este comando, e ele não rodou"), detail: m[1].replace(/^bash(\[[^\]]*\])?: /, "") });
-      else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: _t("A API do Claude falhou e foi tentada de novo"), detail: t });
+      else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: _t("A API do modelo falhou e foi tentada de novo"), detail: t });
       else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", tone: "warning", text: _t("Ferramentas remotas indisponíveis"), detail: t });
-      else if (/^assistant error/.test(t)) items.push({ type: "problem", text: _t("O Claude relatou um erro"), detail: t });
+      else if (/^assistant error/.test(t)) items.push({ type: "problem", text: _t("O Pilot relatou um erro"), detail: t });
     } else if (e.kind === "status") {
       const f = /^Claude finished: (\w+) after (\d+) turn\(s\), (\d+) s, US\$ ([\d.]+)/.exec(text);
       if (f) finished = { ok: f[1] === "success", turns: Number(f[2]), seconds: Number(f[3]), cost: Number(f[4]) };

@@ -32,13 +32,40 @@ export interface Remote {
 export const trustFolder = (dir: string) => ({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: dir });
 
 export async function git(r: Remote, cwd: string, ...args: string[]) {
-  const res = await r.machine.call(
-    "exec",
-    { argv: ["git", ...args], cwd, env: trustFolder(cwd), timeoutMs: 10 * 60 * 1000, maxOutput: 5_000_000 },
-    { signal: r.signal },
-  );
+  const run = () =>
+    r.machine.call(
+      "exec",
+      { argv: ["git", ...args], cwd, env: trustFolder(cwd), timeoutMs: 10 * 60 * 1000, maxOutput: 5_000_000 },
+      { signal: r.signal },
+    );
+  let res = await run();
+  // A git that died mid-command (killed, machine restarted) leaves its .lock file behind, and every
+  // later command fails on it. An old one is cleared and the command tried once more.
+  if (res.code !== 0 && (await clearStaleLock(r, cwd, res.stderr || res.stdout || ""))) res = await run();
   if (res.code !== 0) throw new GitError(`git ${args[0]}: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 2000)}`);
   return res.stdout.trim();
+}
+
+/** A lock younger than this may belong to a git still running (the person's or ours). */
+export const STALE_LOCK_MS = 2 * 60 * 1000;
+
+/**
+ * Removes the lock file named in git's "Unable to create '<path>.lock': File exists" when it is
+ * inside a .git folder and was last touched more than STALE_LOCK_MS ago. True when it removed one.
+ */
+export async function clearStaleLock(r: Remote, cwd: string, output: string, now = Date.now()) {
+  const m = /Unable to create '([^'\n]+\.lock)': File exists/.exec(output);
+  if (!m) return false;
+  const file = r.path.isAbsolute(m[1]!) ? m[1]! : r.path.join(cwd, m[1]!);
+  if (!/[\\/]\.git([\\/]|$)/.test(file)) return false;
+  try {
+    const st = await r.machine.call("stat", { path: file });
+    if (!st.exists || st.type !== "file" || st.mtimeMs === undefined || now - st.mtimeMs < STALE_LOCK_MS) return false;
+    await r.machine.call("remove", { path: file });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function tryGit(r: Remote, cwd: string, ...args: string[]) {
