@@ -2022,4 +2022,7 @@ window.I18N_EN = {
   "Recusar": "Reject",
   "Desfazer este trecho": "Revert this chunk",
   "para": "to",
+  "Mudanças em {0}": "Changes in {0}",
+  "Comparar antes e depois": "Compare before and after",
+  "Comparar {0} antes e depois": "Compare {0} before and after",
 };

@@ -180,3 +180,38 @@ export function codeEditor({ text, path, line, marks, readOnly = true, onChange,
     destroy: () => view.destroy(),
   };
 }
+
+/** Colors of a comparison: removed in red, added in green, the words that changed a shade stronger. */
+const diffTheme = EditorView.theme({
+  "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--danger-soft)" },
+  "&.cm-merge-b .cm-changedLine, .cm-inlineChangedLine": { backgroundColor: "var(--success-soft)" },
+  "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "color-mix(in srgb, var(--danger) 30%, transparent)", borderRadius: "2px" },
+  "&.cm-merge-b .cm-changedText": { background: "color-mix(in srgb, var(--success) 32%, transparent)", borderRadius: "2px" },
+  "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--danger)" },
+  "&.cm-merge-b .cm-changedLineGutter, .cm-inlineChangedLineGutter": { background: "var(--success)" },
+  ".cm-collapsedLines": { color: "var(--text-muted)", background: "var(--surface-sunken)", fontFamily: "var(--font-sans)", fontSize: "var(--text-xs)", borderBlock: "1px dashed var(--border)" },
+  ".cm-collapsedLines:hover": { color: "var(--text)", background: "var(--bg-hover)" },
+  ".cm-deletedChunk": { paddingLeft: "var(--space-3)" },
+});
+
+/**
+ * Two versions of a file compared: side by side (`a` before, `b` after) or, with `unified`, one
+ * column with the removed lines above the new ones. Unchanged stretches are folded.
+ * Read-only. Returns { dom, destroy, next(), previous() }.
+ */
+export function diffEditor({ a, b, path, unified }) {
+  const collapseUnchanged = { margin: 3, minSize: 6 };
+  const side = (lang) => [baseExtensions({ readOnly: true }), lang.of([]), diffTheme];
+  if (unified) {
+    const lang = new Compartment();
+    const view = new EditorView({ state: EditorState.create({ doc: b, extensions: [side(lang), CM.unifiedMergeView({ original: a, mergeControls: false, collapseUnchanged, gutter: true })] }) });
+    loadLanguage(view, lang, path);
+    view.dom.classList.add("cm-unified");
+    return { dom: view.dom, destroy: () => view.destroy(), next: () => CM.goToNextChunk(view), previous: () => CM.goToPreviousChunk(view) };
+  }
+  const la = new Compartment(), lb = new Compartment();
+  const mv = new CM.MergeView({ a: { doc: a, extensions: side(la) }, b: { doc: b, extensions: side(lb) }, collapseUnchanged, gutter: true, highlightChanges: true });
+  loadLanguage(mv.a, la, path);
+  loadLanguage(mv.b, lb, path);
+  return { dom: mv.dom, destroy: () => mv.destroy(), next: () => CM.goToNextChunk(mv.b), previous: () => CM.goToPreviousChunk(mv.b) };
+}
