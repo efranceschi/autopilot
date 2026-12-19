@@ -1116,3 +1116,8 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 @media (min-width: 768px) and (max-width: 1199px) { html:not([data-nav="expanded"]) .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html:not([data-nav="expanded"]) .nav-group:first-child { display: none; } }
 @media (min-width: 768px) { html[data-nav="collapsed"] .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html[data-nav="collapsed"] .nav-group:first-child { display: none; } }
 @media (max-width: 767px) { .localnav .nav-group { display: none; } }
+
+/* "Novo pedido": the interview before the card. */
+.intake-wait { display: flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 160px; color: var(--text-muted); }
+.intake-quote { margin: 0; padding: var(--space-2) var(--space-3); border-left: 3px solid var(--accent); background: var(--surface-sunken); border-radius: 0 var(--radius-control) var(--radius-control) 0; white-space: pre-wrap; }
+.intake-draft { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); }
