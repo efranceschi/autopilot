@@ -104,7 +104,7 @@ describe.skipIf(!pgUp)("no sign-in on localhost (AUTOPILOT_AUTH=none)", () => {
   it("every request is the same local administrator, made on first use", async () => {
     const a = await srv.client().get("/api/me");
     expect(a.status).toBe(200);
-    expect(a.body).toMatchObject({ user: { email: "local@localhost", isAdmin: true }, auth: "none" });
+    expect(a.body).toMatchObject({ user: { email: "local@localhost", name: "Admin", isAdmin: true }, auth: "none" });
     const b = await srv.client().get("/api/me");
     expect(b.body.user.id).toBe(a.body.user.id);
     expect(Number((await env.db.one<{ n: string }>("SELECT count(*) AS n FROM users"))!.n)).toBe(1);

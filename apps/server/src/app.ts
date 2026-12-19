@@ -278,7 +278,7 @@ export async function buildServer(opts: ServerOptions) {
       if (again) return again;
       const u = (
         await c.query<SessionUser>(
-          `INSERT INTO users(email, name, is_admin) VALUES ('local@localhost', 'Você', true)
+          `INSERT INTO users(email, name, is_admin) VALUES ('local@localhost', 'Admin', true)
            ON CONFLICT (email) DO UPDATE SET is_admin = true, disabled_at = NULL
            RETURNING id, email, name, is_admin AS "isAdmin", guest`,
         )
