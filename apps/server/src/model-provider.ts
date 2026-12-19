@@ -65,6 +65,23 @@ export class MissingCredentialError extends Error {
   }
 }
 
+/**
+ * Claude Code's ways of saying the provider refused a request for a reason a
+ * retry does not fix: a 403, or a gateway's budget that ran out. Only for
+ * error texts (never for what the model wrote).
+ */
+export function providerRefused(message: string | null | undefined) {
+  return /API Error:\s*403|\bHTTP 403\b|gateway refused the request|\bbudget\b[^\n]*\b(reached its limit|exceeded)/i.test(message ?? "");
+}
+
+/** One line of what the provider said when it refused: the part that says why. */
+export function refusalNote(message: string) {
+  const text = message.replace(/\s+/g, " ").trim();
+  const at = text.search(/API Error:\s*403/i);
+  const line = at >= 0 ? text.slice(at) : text;
+  return line.length > 500 ? `${line.slice(0, 500)}…` : line;
+}
+
 /** A subscription's long-lived token, as `claude setup-token` prints it. */
 export const OAUTH_TOKEN = /^sk-ant-oat\d+-[A-Za-z0-9_-]{20,}$/;
 /** A Claude API key, as the Claude Console shows it. */
@@ -176,6 +193,8 @@ export interface CredentialStatus {
   auth?: "token" | "oauth";
   /** OAuth only: the session ended and only a new sign-in brings it back. */
   expired?: boolean;
+  /** The provider refused a request in a way a retry does not fix (a gateway's budget, a 403): the person's steps pause. */
+  paused?: { at: string; note: string | null } | null;
   baseUrl?: string | null;
   models?: ProviderModels;
   tokenHint?: string;
@@ -204,6 +223,8 @@ export interface RunCredential {
   userId?: string;
   /** Signed in with OAuth: the access token lasts an hour and the server renews it. */
   oauth?: ProviderSession;
+  /** The person's pause: set when the provider refuses for good (a gateway's budget), cleared when they continue. */
+  pause?: ProviderPause;
   dispose(): Promise<void>;
 }
 
@@ -218,6 +239,14 @@ export interface ProviderSession {
    * Claude Code's apiKeyHelper (it reads the token again every few minutes).
    */
   tokenFile(): Promise<{ path: string; refresh(): Promise<void>; stop(): Promise<void> }>;
+}
+
+/** The pause of a person's provider as a run sees it. */
+export interface ProviderPause {
+  /** Whether the person's steps are paused now. */
+  paused(): Promise<boolean>;
+  /** Pauses the person's steps, with what the provider said. */
+  pause(note: string): Promise<void>;
 }
 
 export interface CredentialTestResult {
@@ -247,6 +276,8 @@ type Row = {
   oauth_refresh_enc: string | null;
   oauth_expires_at: Date | null;
   oauth_expired_at: Date | null;
+  paused_at: Date | null;
+  paused_note: string | null;
 };
 
 /** A sign-in in progress: what it saves when the person pastes the address back. */
@@ -322,10 +353,16 @@ export const claudeCodeProbe: CredentialProbe = async (env, observe, model) => {
         abortController.abort();
         return { ok: false, message: "O provedor recusou o token (401).", detail: m.error ?? undefined };
       }
+      if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 403) {
+        abortController.abort();
+        return { ok: false, message: "O provedor recusou o pedido (403): veja o limite de gasto ou a permissão no provedor.", detail: m.error ?? undefined };
+      }
       if (m.type === "result") {
         const used = Object.keys(m.modelUsage ?? {})[0] ?? model;
         if (m.subtype === "success" && (m.structured_output as { ok?: unknown } | undefined)?.ok === true)
           return { ok: true, message: `O provedor respondeu${used ? ` (modelo ${used})` : ""}.` };
+        if (m.is_error && providerRefused(m.subtype === "success" ? m.result : (m.errors ?? []).join("; ")))
+          return { ok: false, message: "O provedor recusou o pedido (403): veja o limite de gasto ou a permissão no provedor.", detail: refusalNote(m.subtype === "success" ? m.result : (m.errors ?? []).join("; ")) };
         if (m.subtype === "success")
           return { ok: false, message: `O modelo${used ? ` ${used}` : ""} respondeu, mas não devolveu a resposta estruturada que os passos usam.`, detail: m.result.slice(0, 500) };
         return { ok: false, message: "O provedor não conseguiu responder.", detail: [m.subtype, ...(m.errors ?? [])].join(": ") };
@@ -376,7 +413,7 @@ export class ModelProviders {
     return this.db.one<Row>(
       `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast,
               checked_at, check_ok, check_note, updated_at, updated_by,
-              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at
+              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, paused_at, paused_note
          FROM model_provider WHERE user_id = $1`,
       [userId],
     );
@@ -391,6 +428,7 @@ export class ModelProviders {
       kind: r.kind,
       auth: r.auth,
       ...(r.auth === "oauth" ? { expired: !!r.oauth_expired_at } : {}),
+      paused: r.paused_at ? { at: r.paused_at.toISOString(), note: r.paused_note } : null,
       baseUrl: r.base_url,
       models: { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast },
       tokenHint: r.secret_hint,
@@ -430,7 +468,7 @@ export class ModelProviders {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        ON CONFLICT (user_id) DO UPDATE SET kind = $2, base_url = $3, secret_enc = $4, secret_hint = $5, model_strong = $6, model_medium = $7,
               model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
-              auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL`,
+              auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL, paused_at = NULL, paused_note = NULL`,
       [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by],
     );
   }
@@ -443,7 +481,7 @@ export class ModelProviders {
     const m = input.models ?? { strong: before.model_strong, medium: before.model_medium, fast: before.model_fast };
     await this.db.pool.query(
       `UPDATE model_provider SET base_url = $2, model_strong = $3, model_medium = $4, model_fast = $5, updated_by = $6, updated_at = now(),
-              checked_at = NULL, check_ok = NULL, check_note = NULL
+              checked_at = NULL, check_ok = NULL, check_note = NULL, paused_at = NULL, paused_note = NULL
         WHERE user_id = $1`,
       [userId, baseUrl, m.strong, m.medium, m.fast, by],
     );
@@ -491,7 +529,7 @@ export class ModelProviders {
        VALUES ($1, 'databricks', $2, $3, 'OAuth', $4, $5, $6, $7, now(), 'oauth', $8, $9, NULL)
        ON CONFLICT (user_id) DO UPDATE SET kind = 'databricks', base_url = $2, secret_enc = $3, secret_hint = 'OAuth', model_strong = $4,
               model_medium = $5, model_fast = $6, updated_by = $7, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
-              auth = 'oauth', oauth_refresh_enc = $8, oauth_expires_at = $9, oauth_expired_at = NULL`,
+              auth = 'oauth', oauth_refresh_enc = $8, oauth_expires_at = $9, oauth_expired_at = NULL, paused_at = NULL, paused_note = NULL`,
       [userId, p.baseUrl, this.box.seal(t.accessToken), p.models.strong, p.models.medium, p.models.fast, p.by, this.box.seal(t.refreshToken), t.expiresAt],
     );
   }
@@ -577,6 +615,26 @@ export class ModelProviders {
     };
   }
 
+  /** Pauses the person's steps: the provider refused in a way retrying does not fix. Keeps the first note. */
+  async pause(userId: string, note: string) {
+    await this.db.pool.query("UPDATE model_provider SET paused_at = coalesce(paused_at, now()), paused_note = coalesce(paused_note, $2) WHERE user_id = $1", [
+      userId,
+      note.slice(0, 1000),
+    ]);
+  }
+
+  /** The person continues: their paused steps try the provider again. */
+  async resume(userId: string) {
+    await this.db.pool.query("UPDATE model_provider SET paused_at = NULL, paused_note = NULL WHERE user_id = $1", [userId]);
+  }
+
+  private pauseOf(userId: string): ProviderPause {
+    return {
+      paused: async () => !!(await this.row(userId))?.paused_at,
+      pause: (note) => this.pause(userId, note),
+    };
+  }
+
   async clear(userId: string) {
     await this.db.pool.query("DELETE FROM model_provider WHERE user_id = $1", [userId]);
   }
@@ -617,7 +675,7 @@ export class ModelProviders {
     if (!r) return null;
     const env = this.runEnv(r, r.auth === "oauth" ? await this.accessToken(userId) : undefined);
     const models = { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast };
-    const base = { kind: r.kind, userId, env, model: (picked: string | undefined) => modelFor(r.kind, models, picked), dispose: async () => {} };
+    const base = { kind: r.kind, userId, env, model: (picked: string | undefined) => modelFor(r.kind, models, picked), pause: this.pauseOf(userId), dispose: async () => {} };
     if (r.kind !== "subscription") return { ...base, source: r.kind, ...(r.auth === "oauth" ? { oauth: this.session(userId) } : {}) };
     const autoResume = (await this.db.one<{ on: boolean }>("SELECT plan_auto_resume AS on FROM users WHERE id = $1", [userId]))?.on ?? true;
     return { ...base, source: "oauth_token", observe: (m) => this.usage.observe(userId, m), limitedUntil: () => this.usage.limitedUntil(userId), autoResume };
@@ -666,7 +724,13 @@ export class ModelProviders {
       }
     }
     if (result.ok && models.length > 1) result = { ok: true, message: `O provedor respondeu com os modelos ${models.join(", ")}.` };
-    await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = $2, check_note = $3 WHERE user_id = $1", [userId, result.ok, result.message]);
+    // A test that worked shows the provider takes requests again: paused steps go on.
+    await this.db.pool.query(
+      `UPDATE model_provider SET checked_at = now(), check_ok = $2, check_note = $3,
+              paused_at = CASE WHEN $2 THEN NULL ELSE paused_at END, paused_note = CASE WHEN $2 THEN NULL ELSE paused_note END
+        WHERE user_id = $1`,
+      [userId, result.ok, result.message],
+    );
     return result;
   }
 

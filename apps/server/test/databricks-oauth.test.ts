@@ -67,6 +67,8 @@ async function fakeWorkspace() {
     revoked: new Set<string>(),
     /** Refreshes fail as for a session that ended. */
     sessionOver: false,
+    /** The gateway's budget ran out: every request gets a 403. */
+    budgetOver: false,
   };
   const issue = () => {
     w.n++;
@@ -105,6 +107,9 @@ async function fakeWorkspace() {
         if (w.revoked.has(w.access) || req.headers.authorization !== `Bearer ${w.access}`) {
           return json(401, { type: "error", error: { type: "authentication_error", message: "Invalid access token" } });
         }
+        if (w.budgetOver) {
+          return json(403, { type: "error", error: { type: "permission_error", message: BUDGET } });
+        }
         let body: any = {};
         try {
           body = JSON.parse(raw);
@@ -136,6 +141,8 @@ async function fakeWorkspace() {
     close: () => new Promise<void>((r) => server.close(() => r())),
   });
 }
+
+const BUDGET = 'Budget "ai-devtools-prod-runaway (daily)" (0650a9b3) has reached its limit of $1000. To continue, contact an admin to increase the budget or use a different budget.';
 
 describe.skipIf(!pgUp)("Databricks with OAuth", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
@@ -268,6 +275,40 @@ describe.skipIf(!pgUp)("Databricks with OAuth", () => {
     expect(statuses.some((s) => /renovado: continuando/.test(s))).toBe(true);
     expect((await me.get("/api/notifications")).body.items.map((x: { type: string }) => x.type)).not.toContain("credential_expired");
   }, 240_000);
+
+  it("when the budget runs out, the steps pause without asking again, the person is told and continues", async () => {
+    ws.budgetOver = true;
+    const t = await me.post("/api/me/claude-credential/test");
+    expect(t.body).toMatchObject({ ok: false });
+    expect(t.body.message).toMatch(/403/);
+    let asked = 0;
+    const { ctx, statuses, idled } = stepContext(async () => {
+      // Paused: nothing more goes to the gateway while the person has not continued.
+      if (!asked) asked = ws.asked.length;
+      else expect(ws.asked.length).toBe(asked);
+      const c = (await me.get("/api/me/claude-credential")).body;
+      expect(c.paused?.note).toMatch(/403/);
+      expect((await me.get("/api/notifications")).body.items.map((x: { type: string }) => x.type)).toContain("provider_paused");
+      if (idled.length < 2) return;
+      // The budget was raised: the person continues.
+      ws.budgetOver = false;
+      expect((await me.post("/api/me/claude-credential/resume", {})).body.paused).toBeNull();
+    });
+    const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
+    expect(out.output).toEqual({ ok: true });
+    expect(idled.length).toBe(2);
+    expect(statuses.some((s) => /^Pausado: o provedor/.test(s))).toBe(true);
+    expect(statuses.some((s) => /Provedor liberado/.test(s))).toBe(true);
+    expect((await me.get("/api/notifications")).body.items.map((x: { type: string }) => x.type)).not.toContain("provider_paused");
+  }, 240_000);
+
+  it("a new sign-in or a test that works ends the pause", async () => {
+    await srv.credentials.pause(meId, "API Error: 403 budget");
+    expect((await signIn()).body.paused).toBeNull();
+    await srv.credentials.pause(meId, "API Error: 403 budget");
+    expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: true });
+    expect((await me.get("/api/me/claude-credential")).body.paused).toBeNull();
+  }, 180_000);
 
   it("a personal token replaces the sign-in", async () => {
     const v = await me.put("/api/me/claude-credential", { kind: "databricks", token: "dapi-abc", baseUrl: ws.url });

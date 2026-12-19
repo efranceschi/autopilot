@@ -143,6 +143,8 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
   }
   // The Databricks sign-in ended: their steps wait until they sign in again.
   if (provider.expired) out.push({ key: "credential:expired", type: "credential_expired", severity: "important", pending: true, at: iso(new Date()), data: {} });
+  // The provider refused their requests (a budget ran out): their steps pause until they continue.
+  if (provider.paused) out.push({ key: "credential:paused", type: "provider_paused", severity: "important", pending: true, at: provider.paused.at, data: { note: provider.paused.note } });
   if (user.isAdmin) {
     if (queuedSteps > 0) {
       const machines = (await db.pool.query("SELECT id FROM machines WHERE removed_at IS NULL AND revoked_at IS NULL")).rows as { id: string }[];

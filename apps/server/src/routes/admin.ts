@@ -279,6 +279,15 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     if (id) return credentials.test(id);
   });
 
+  app.post<{ Params: { userId: string } }>(`${C}/resume`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (!id) return;
+    await credentials.resume(id);
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.resumed", { userId: req.user.id, target: id }));
+    return credentials.status(id);
+  });
+
   // ---- machines ----
   app.post("/api/pairing-codes", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
