@@ -176,7 +176,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
-    const spent = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
+    const spent: { costUsd: number; durationMs: number; turns: number; tokens: number; models?: string[] } = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
     /** Why the next round continues the conversation: the plan's limit or the turns ran out. */
     let resumeWhy: "plan" | "turns" | "login" = "plan";
     let planWaits = 0;
@@ -233,6 +233,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           }
           if (msg.type === "system" && msg.subtype === "init") {
             sessionId = msg.session_id;
+            if (msg.model && !spent.models?.includes(msg.model)) spent.models = [...(spent.models ?? []), msg.model];
             const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
             ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);
             for (const m of msg.mcp_servers) if (m.status !== "connected") ctx.emit("log", `MCP server ${m.name} is ${m.status}: the remote tools may be missing`);
@@ -281,6 +282,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               durationMs: spent.durationMs + msg.duration_ms,
               turns: spent.turns + msg.num_turns,
               tokens: spent.tokens + tokens,
+              ...(spent.models ? { models: spent.models } : {}),
             };
             const said = msg.subtype === "success" ? msg.result : (msg.errors ?? []).join("; ");
             if (limit.hit || (hasPlan && msg.is_error && planLimitReached(said))) {

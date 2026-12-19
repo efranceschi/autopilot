@@ -2570,6 +2570,7 @@ function taskDialog(t, l) {
   let d = $("taskDialog");
   if (!d) {
     d = h("dialog", { class: "dialog dialog-wide", id: "taskDialog", "aria-labelledby": "taskDialogTitle" }); document.body.append(d);
+    d.addEventListener("close", () => { if (state.stepsDialog && state.stepsDialog.host) state.stepsDialog = null; });
     // Closing goes back to the page the task opened on, without a new entry in the history.
     d.addEventListener("close", () => { if (/\/task\//.test(location.hash) && state.project) history.replaceState(null, "", `#/p/${state.project.id}/${state.route && state.route.tab || "overview"}`); });
   }
@@ -2579,6 +2580,7 @@ function taskDialog(t, l) {
     [_t("Marco"), h("span", { text: t.milestone ? `${t.label || ""} ${t.milestone}`.trim() : _t("Sem release") })],
     t.instruction || !t.estimate ? null : [_t("Tamanho"), h("span", { text: t.estimate })],
     (t.dependsOn || []).length ? [_t("Depende de"), h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
+    runTime(t, taskStep(t.key)) ? [_t("Tempo de execução"), h("span", {}, runTime(t, taskStep(t.key)), runDetail(t.run, true) ? ` · ${runDetail(t.run, true)}` : "")] : null,
     taskCost(t.key) ? [_t("Custo"), h("span", { class: "num", text: money(taskCost(t.key)) })] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
     t.blockedReason ? [_t("Por que parou"), h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
@@ -2591,9 +2593,9 @@ function taskDialog(t, l) {
   const result = t.summary ? h("div", { class: "stack-sm" }, h("h3", { text: t.instruction ? _t("Resposta") : _t("Resultado") }), h("div", { class: "md-box" }, mdView(t.summary))) : null;
   const { x, head } = dialogHead(d, { eyebrow: t.key, title: t.title, id: "taskDialogTitle" });
   d.replaceChildren(head, h("div", { class: "dialog-body" },
-    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), asked, result, acc, taskControls(t, d)),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), asked, result, acc, taskControls(t, d),
+    t.status !== "todo" || taskStep(t.key) ? taskRun(t, d) : null),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, _t("Ver no backlog")),
-      t.status !== "todo" ? btn(_t("Ver execução"), () => { d.close(); stepsDialog({ title: `${t.key}: ${t.title}`, query: { task: t.key } }); }, { ic: "activity" }) : null,
       t.commit ? btn(_t("Ver mudanças"), () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
   d.showModal(); x.focus();
 }
@@ -3076,6 +3078,7 @@ function boardCard(t, l) {
   const s = t.status === "doing" ? taskStep(t.key) : null;
   const live = s ? (s.state === "waiting" ? _t("Esperando você") : inQueue(s) ? _t("Na fila") : lastAction(s)) : null;
   const cost = s && Number(s.costUsd) ? money(s.costUsd) : null;
+  const time = runTime(t, s);
   return h("li", { class: "bcard-wrap" }, h("button", { type: "button", class: `bcard${blocked ? " bcard-blocked" : ""}${t.status === "doing" ? " bcard-doing" : ""}`, onclick: () => openTask(t.key),
     "aria-label": _t("{0}{1}. Ver detalhes", t.title, blocked ? _t(" (bloqueada)") : "") },
     h("span", { class: "bcard-title", text: t.title }),
@@ -3084,8 +3087,30 @@ function boardCard(t, l) {
       t.kind === "fix" ? h("span", { class: "bcard-tag", text: _t("correção") }) : t.instruction ? h("span", { class: "bcard-tag", text: _t("pedido") }) : null,
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), _t("bloqueada")) : null,
       cost ? h("span", { class: "num", text: cost }) : null,
-      t.status === "doing" ? h("span", { class: "spinner", "aria-hidden": "true" }) : null)),
+      time)),
     s ? h("span", { class: "bcard-actions" }, execButton({ stepId: s.stepId, title: t.title }), stopButton(s, true)) : null);
+}
+/** A short time for a card: "45 s", "3 min", "1 h 5 min". */
+const shortTime = (ms) => {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  return sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+};
+/** A model by its family ("Sonnet"), or as Claude Code names it. */
+const modelName = (m) => { const f = /(opus|sonnet|haiku|fable)/i.exec(m || ""); return f ? f[1][0].toUpperCase() + f[1].slice(1).toLowerCase() : m; };
+/** Models and tokens of a task's runs, in a few words ("Sonnet · 42k tokens"). */
+function runDetail(run, full) {
+  const models = [...new Set(((run && run.models) || []).map(full ? (m) => m : modelName))];
+  return [models.join(", "), run && Number(run.tokens) ? tokensText(run.tokens) : null].filter(Boolean).join(" · ");
+}
+/** How long a task has run: it keeps counting while its step runs, and the tooltip says the models and tokens. */
+function runTime(t, s) {
+  const prior = Number(t.run && t.run.ms) || 0;
+  const ticking = s && isActive(s) && s.state !== "waiting";
+  if (!prior && !ticking) return null;
+  const since = ticking ? new Date(s.createdAt).getTime() - prior : null;
+  const tip = runDetail(t.run) || _t("Tempo de execução");
+  return h("span", { class: "num bcard-time", title: tip, "aria-label": _t("Tempo de execução: {0}", shortTime(ticking ? Date.now() - since : prior)), ...(ticking ? { "data-run": String(since) } : {}),
+    text: shortTime(ticking ? Date.now() - since : prior) });
 }
 function constructionBoard(l) {
   const tasks = l.plan.filter((t) => t.key);
@@ -4204,6 +4229,7 @@ function onStepEvent(stepId, e) {
     if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight;
   }
   for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) fillTimeline(box, s);
+  if (state.stepsDialog && state.stepsDialog.host) followTaskRun(state.stepsDialog);
   for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
 }
 /** What the step is doing now, in one line. */
@@ -4683,6 +4709,7 @@ function nowRunning(only, { closable = false } = {}) {
 setInterval(() => {
   for (const el of document.querySelectorAll("[data-since]")) el.textContent = _t("há {0}", elapsed(el.dataset.since));
   for (const el of document.querySelectorAll("[data-idle]")) updateIdle(el);
+  for (const el of document.querySelectorAll("[data-run]")) el.textContent = shortTime(Date.now() - Number(el.dataset.run));
 }, 1000);
 
 // ── Execution of one item ──
@@ -4799,11 +4826,23 @@ async function stepsDialog({ title, query, stepId }) {
 }
 /** Draws the open dialog from the steps in memory (live updates call it through renderProject). */
 function fillStepsDialog() {
-  const d = $("stepsDialog"), v = state.stepsDialog;
+  const v = state.stepsDialog;
+  if (v && v.host) return fillTaskRun(v);
+  const d = $("stepsDialog");
   if (!d || !v) return;
   const { x, head } = dialogHead(d, { title: v.title || _t("Execução"), id: "stepsDialogTitle" });
   head.firstElementChild.classList.add("grow");
   head.lastElementChild.before(verboseSwitch());
+  const body = stepsList(v);
+  const scroller = d.querySelector(".dialog-body");
+  const top = scroller ? scroller.scrollTop : 0;
+  const hadFocus = d.contains(document.activeElement) && document.activeElement.classList.contains("dialog-x");
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, body));
+  d.querySelector(".dialog-body").scrollTop = top;
+  if (hadFocus || !scroller) x.focus();
+}
+/** An item's executions, newest first, from the steps in memory. */
+function stepsList(v) {
   let body;
   if (v.error) body = errorCard(v.error, v.retry);
   else if (!v.ids) body = skeleton(4);
@@ -4818,19 +4857,71 @@ function fillStepsDialog() {
       }
     }
     const steps = v.ids.map((id) => state.steps.get(id)).filter(Boolean).sort(byNewest);
-    body = steps.length ? h("ul", { class: "list" }, ...steps.map((s, i) => stepEntry(s, { open: i === 0 })))
+    body = steps.length ? h("ul", { class: "list" }, ...steps.map((s, i) => stepEntry(s, { open: !v.collapsed && i === 0 })))
       : empty("activity", _t("Nada executado ainda"), null);
     if (v.total > steps.length) {
       const more = v.query ? btn("", () => moreSteps(v, more), { size: "sm", variant: "ghost", ic: "chevron-down", title: _t("Carregar mais execuções"), ariaLabel: _t("Carregar mais execuções") }) : null;
       body = h("div", { class: "stack-sm" }, body, h("div", { class: "row" }, h("p", { class: "xs muted", text: _t("Mostrando as {0} execuções mais recentes de {1}.", steps.length, v.total) }), more));
     }
   }
-  const scroller = d.querySelector(".dialog-body");
+  return body;
+}
+/**
+ * A task's executions inside its own dialog, under the details. While the task runs the dialog
+ * follows the end of the run, until the reader scrolls up; a finished task's steps start closed.
+ */
+function taskRun(t, d) {
+  const running = t.status === "doing";
+  const host = h("section", { class: "stack-sm", "aria-labelledby": "taskRunTitle" });
+  const v = { pid: state.project.id, title: t.title, ids: null, total: 0, error: null, query: { task: t.key }, host, follow: running, collapsed: !running };
+  state.stepsDialog = v;
+  const load = async () => {
+    v.error = null;
+    try {
+      const r = await api("GET", `/api/projects/${v.pid}/steps?${new URLSearchParams({ task: t.key, limit: String(STEPS_LIMIT) })}`);
+      for (const s of r.items) keepStep(s);
+      v.ids = r.items.map((s) => s.stepId); v.total = r.total; v.loaded = r.items.length;
+    } catch (e) { v.error = e; }
+    if (state.stepsDialog === v) fillTaskRun(v);
+  };
+  v.retry = load;
+  requestAnimationFrame(() => {
+    const scroller = d.querySelector(".dialog-body");
+    if (scroller) scroller.addEventListener("scroll", () => {
+      if (v.filling || !running) return;
+      // Following stops when the reader scrolls up from the end of the run, and starts again back at it.
+      const end = taskRunEnd(v);
+      v.follow = end ? end.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom < 64 : nearBottom(scroller);
+    });
+  });
+  fillTaskRun(v);
+  load();
+  return host;
+}
+function fillTaskRun(v) {
+  const d = $("taskDialog");
+  const scroller = d && v.host.isConnected ? d.querySelector(".dialog-body") : null;
   const top = scroller ? scroller.scrollTop : 0;
-  const hadFocus = d.contains(document.activeElement) && document.activeElement.classList.contains("dialog-x");
-  d.replaceChildren(head, h("div", { class: "dialog-body" }, body));
-  d.querySelector(".dialog-body").scrollTop = top;
-  if (hadFocus || !scroller) x.focus();
+  v.filling = true;
+  v.host.replaceChildren(h("div", { class: "row" }, h("h3", { class: "grow", id: "taskRunTitle", text: _t("Execução") }), verboseSwitch()), stepsList(v));
+  if (scroller) scroller.scrollTop = top;
+  followTaskRun(v);
+  requestAnimationFrame(() => { followTaskRun(v); v.filling = false; });
+}
+/** The end of the running step's entry (the newest run is on top, older ones below it). */
+function taskRunEnd(v) {
+  const live = [...v.host.querySelectorAll("[data-visual], [data-console]")].find((el) => { const s = state.steps.get(el.dataset.visual || el.dataset.console); return s && isActive(s); });
+  return live ? live.closest("li") || live : null;
+}
+/** Keeps the end of the running step in view while the reader has not scrolled away. */
+function followTaskRun(v) {
+  const d = $("taskDialog"), scroller = d && d.open ? d.querySelector(".dialog-body") : null;
+  if (!scroller || !v.follow) return;
+  const end = taskRunEnd(v);
+  if (!end) return;
+  v.filling = true;
+  scroller.scrollTop += end.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom + 16;
+  requestAnimationFrame(() => { v.filling = false; });
 }
 /** The next page of an item's executions, older ones under the ones shown. */
 async function moreSteps(v, button) {
