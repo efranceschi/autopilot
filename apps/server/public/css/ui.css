@@ -90,6 +90,9 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .localnav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .localnav .nav-count { margin-left: auto; }
 .localnav .grow { flex: 1; }
+/* Group heading inside the side menu (Administração: Sua conta / Servidor). Collapsed, it becomes a thin line. */
+.nav-group { padding: var(--space-3) var(--space-3) var(--space-1); font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-group:first-child { padding-top: var(--space-1); }
 /* The bar and the side menu stay in place while the page scrolls (the menu scrolls on its own if it is taller than the window). */
 @media (min-width: 768px) {
   .localnav { position: sticky; top: var(--topbar-h); height: calc(100vh - var(--topbar-h)); height: calc(100dvh - var(--topbar-h)); overflow-y: auto; overscroll-behavior: contain; align-self: start; }
@@ -1109,3 +1112,7 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
   body:has(.page-head .btn-primary.sticky-mobile:not(.sticky-hidden)) .pilot { bottom: calc(var(--space-3) + var(--touch-min) + var(--space-3)); }
 }
 @media (prefers-reduced-motion: reduce) { .pilot-fab, .pilot-panel { transition: none; animation: none; } }
+
+@media (min-width: 768px) and (max-width: 1199px) { html:not([data-nav="expanded"]) .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html:not([data-nav="expanded"]) .nav-group:first-child { display: none; } }
+@media (min-width: 768px) { html[data-nav="collapsed"] .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html[data-nav="collapsed"] .nav-group:first-child { display: none; } }
+@media (max-width: 767px) { .localnav .nav-group { display: none; } }

@@ -1776,6 +1776,8 @@ window.I18N_EN = {
   "novidades": "updates",
   "desde {0}": "since {0}",
   "Idioma": "Language",
+  "Servidor": "Server",
+  "Sua conta": "Your account",
   "Conta de {0}": "Account: {0}",
   "Você": "You",
   "Documentos do projeto (Auto Pilot)": "Project documents (Auto Pilot)",
