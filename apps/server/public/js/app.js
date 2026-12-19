@@ -3448,11 +3448,35 @@ function nowCard(l, board) {
       h("span", { class: "grow" }, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }))),
     s.state === "waiting" ? h("p", { class: "small muted", text: _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") }) : null,
     idleWarning(s), countLine, h("div", {}, stopButton(s)));
+  if (pr.engine === "done" && !waiting) return stableCard(l);
   const text = m ? m.text : pr.engine === "done" || pr.phase === "stable" ? _t("Pronto. Nada depende de você.") : `${PHASE_VERB[pr.phase] || _t("Trabalhando")}.`;
   return h("section", { class: `now-card${m ? ` now-${m.tone}` : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
     h("p", { class: "now-text" }, icon(m ? m.ic : "clock"), h("span", { text: text })),
     countLine);
+}
+/**
+ * A finished project: what comes next starts here. New requests (bugs, improvements, scope changes)
+ * wait in the Backlog until someone starts a release with them; planned releases start the same way.
+ */
+function stableCard(l) {
+  const pid = state.project.id;
+  const waiting = (l.counts && l.counts.maintainableIssues) || 0;
+  const planned = (l.releases || []).filter((r) => r.status === "planned").length;
+  const text = planned ? (planned === 1 ? _t("Uma release planejada espera para começar.") : _t("{0} releases planejadas esperam para começar.", planned))
+    : waiting ? (waiting === 1 ? _t("Um pedido espera uma release.") : _t("{0} pedidos esperam uma release.", waiting))
+    : _t("Pronto. Nada depende de você.");
+  const start = canManage() && (planned || waiting)
+    ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
+        await api("POST", planned ? `/api/projects/${pid}/backlog/start` : `/api/projects/${pid}/maintenance`);
+        await refreshLifecycle(); invalidateTabData();
+      }, _t("A release começou.")), { variant: "primary", ic: "play" })
+    : null;
+  const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
+  return h("section", { class: `now-card${planned || waiting ? " now-attention" : ""}` },
+    h("span", { class: "eyebrow", text: _t("Agora") }),
+    h("p", { class: "now-text" }, icon(planned || waiting ? "list" : "check-circle"), h("span", { text })),
+    start || add ? h("div", { class: "now-actions" }, start, add) : null);
 }
 /** Opens or closes the live panel beside the board; the choice is remembered. */
 function setLiveOpen(open) {
@@ -3740,11 +3764,11 @@ function diagramView(pid, d, tools) {
 // each with its milestones. Items are dragged between them (or moved with "Mover para…",
 // on phones and from the keyboard); dropping one on "Nova release" makes a release.
 // Every release, published ones included, is one icon away (#/p/<id>/backlog/releases).
-/** Issues live in the Backlog: an icon with the open count; "Relatar problema" is on that page. */
+/** The history of requests (resolved and rejected), with the count still open; new ones come from "Novo pedido". */
 function issuesLink(l) {
   const n = l && l.counts ? l.counts.openIssues : 0;
   const href = `#/p/${state.project.id}/issues`;
-  if (!n) return iconLink(href, "bug", _t("Relatar problema"));
+  if (!n) return iconLink(href, "bug", _t("Pedidos resolvidos e rejeitados"));
   const label = _t("Problemas relatados: {0} em aberto", n);
   return h("a", { class: "btn btn-ghost btn-sm", href, title: label, "aria-label": label }, icon("bug"), h("span", { class: "num", text: String(n) }));
 }
@@ -3771,6 +3795,7 @@ function backlogBoard(l) {
       bui.q ? btn("", () => set(""), { size: "sm", variant: "ghost", ic: "x", title: _t("Limpar busca"), ariaLabel: _t("Limpar busca") }) : null),
     h("div", { class: "row" },
       p.canStart && manage ? btn(_t("Começar"), (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/start`); await refreshLifecycle(); invalidateTabData(); }, _t("As releases planejadas começaram.")), { variant: "primary", ic: "play", title: _t("Construir as releases planejadas") }) : null,
+      l.project.engine !== "idle" && canReport() ? btn("", () => newItemDialog(), { variant: "ghost", size: "sm", ic: "plus", title: _t("Novo pedido"), ariaLabel: _t("Novo pedido") }) : null,
       issuesLink(l),
       iconLink(`#/p/${pid}/backlog/releases`, "tag", _t("Todas as releases"))));
   if (bui.q) return [tools, ...[].concat(backlogSearch(l, bui))];
@@ -3925,6 +3950,37 @@ function renameRelease(r) {
     if (await act(ok, async () => { await api("PATCH", `/api/projects/${pid}/backlog/releases/${r.seq}`, { title }); invalidateTabData(); scheduleRender(); })) d.close();
   } }, head, h("div", { class: "dialog-body" }, field(_t("Nome"), input)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ok)));
   d.showModal(); input.select();
+}
+
+/** "Novo pedido": a bug, an improvement or a scope change, from anywhere in the project. */
+function newItemDialog() {
+  let d = $("newItemDialog");
+  if (!d) { d = h("dialog", { class: "dialog", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
+  const pid = state.project.id;
+  const title = h("input", { class: "input", required: true, minlength: 3, maxlength: 300 });
+  const kind = h("select", { class: "select" }, h("option", { value: "improvement", text: _t("Melhoria") }), h("option", { value: "bug", text: "Bug" }), h("option", { value: "change", text: _t("Mudança de escopo") }));
+  const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1) })));
+  const sevField = field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."));
+  const showSev = () => { sevField.style.display = kind.value === "bug" ? "" : "none"; };
+  kind.addEventListener("change", showSev); showSev();
+  const desc = h("textarea", { class: "textarea", rows: 5 });
+  const ok = btn(_t("Criar pedido"), null, { variant: "primary", type: "submit" });
+  const { head } = dialogHead(d, { title: _t("Novo pedido"), id: "newItemDialogTitle" });
+  d.replaceChildren(h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    let i = null;
+    const done = await act(ok, async () => {
+      i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+    });
+    if (!done) return;
+    d.close();
+    toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} reabre o PRD.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
+    await refreshLifecycle(); invalidateTabData(); scheduleRender();
+  } }, head,
+    h("div", { class: "dialog-body stack" }, field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), sevField),
+      field(_t("Descrição"), desc, _t("O que acontece, como reproduzir e o que se espera."))),
+    h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ok)));
+  d.showModal(); title.focus();
 }
 
 // ── Every release (#/p/<id>/backlog/releases, #/p/<id>/backlog/<seq>) ──
@@ -4170,25 +4226,10 @@ function tabIssues(l) {
     }), { variant: "secondary", ic: "branch" });
     buttons.append(imp);
   }
+  if (l.project.engine !== "idle" && canReport()) buttons.append(btn(_t("Novo pedido"), () => newItemDialog(), { variant: "primary", ic: "plus" }));
   const head = h("div", { class: "row-between" }, h("div", { class: "row" }, iconLink(`#/p/${pid}/backlog`, "chevron-left", _t("Voltar ao Backlog")), h("h2", { text: _t("Problemas relatados") })),
     buttons.children.length ? buttons : null);
   out.push(head);
-  if (l.project.engine !== "idle" && canReport()) {
-    const title = h("input", { class: "input", required: true });
-    const kind = h("select", { class: "select" }, h("option", { value: "bug", text: "Bug" }), h("option", { value: "improvement", text: _t("Melhoria") }), h("option", { value: "change", text: _t("Mudança de escopo") }));
-    const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1) })));
-    const desc = h("textarea", { class: "textarea", rows: 4 });
-    const submit = btn(_t("Abrir issue"), null, { variant: "primary", type: "submit" });
-    const form = h("form", { class: "stack", onsubmit: async (e) => {
-      e.preventDefault();
-      await act(submit, async () => {
-        const i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(sev.value ? { severity: sev.value } : {}) });
-        toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} reabre o PRD.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key)); await refreshLifecycle();
-      });
-    } }, field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."))),
-      field(_t("Descrição"), desc, _t("O que acontece, como reproduzir e o que se espera.")), h("div", {}, submit));
-    out.push(disclosure(h("span", { class: "row" }, icon("plus"), _t("Nova issue")), form));
-  }
   // One state at a time (open by default), a page at a time, searchable: projects can have thousands.
   if (!state.issuesUi || state.issuesUi.pid !== pid) state.issuesUi = { pid, status: "done", q: "", offset: 0, sort: "recent" };
   const ui = state.issuesUi;
