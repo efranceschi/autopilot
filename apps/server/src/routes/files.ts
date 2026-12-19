@@ -1,9 +1,10 @@
 /**
- * The project's files, read only, for the file viewer: the person's folder,
+ * The project's files for the file viewer: the person's folder,
  * the code of a release still being built (its branch, read with git), and the
  * copy of a task in progress (its worktree). Everything goes through the
  * project's agent, so the machine's own policy decides: only the allowed
- * folders, and files named like secrets are listed but never read.
+ * folders, and files named like secrets are listed but never read. Only files
+ * in the project's folder can be saved from the page, by who manages the project.
  */
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
@@ -11,7 +12,8 @@ import { requireUser, type AppContext } from "../app.js";
 import { projectAccess, type Req } from "./projects.js";
 import { MachineError } from "../runner/machine.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
-import { EMPTY_TREE, GitError, folderChanges, git, resolveBase, taskStart, worktreeDir } from "../runner/git.js";
+import { EMPTY_TREE, GitError, folderChanges, git, resolveBase, taskStart, withLock, worktreeDir } from "../runner/git.js";
+import { audit } from "../steps-repo.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
 
 type Params = { Params: { projectId: string }; Querystring: Record<string, string | undefined> };
@@ -60,9 +62,9 @@ function explain(e: unknown): FilesError {
 export function registerFileRoutes({ app, db, relay }: AppContext) {
   const P = "/api/projects/:projectId/files";
 
-  const guard = async (req: Req, reply: FastifyReply) => {
+  const guard = async (req: Req, reply: FastifyReply, action: "view" | "manage_project" = "view") => {
     if (!requireUser(req, reply)) return null;
-    return projectAccess(db, req, reply, (req.params as { projectId: string }).projectId, "view");
+    return projectAccess(db, req, reply, (req.params as { projectId: string }).projectId, action);
   };
 
   const remoteOf = async (projectId: string) => {
@@ -199,13 +201,41 @@ export function registerFileRoutes({ app, db, relay }: AppContext) {
         if (!st.exists || st.type !== "file") throw new FilesError(404, "Não existe mais.");
         if ((st.size ?? 0) > MAX_VIEW_BYTES) return { path: path.data, size: st.size, tooLarge: true };
         const r = await remote.machine.call("read_file", { path: file, maxBytes: MAX_VIEW_BYTES });
-        return { path: path.data, size: r.size, content: r.content };
+        // The hash lets the page save only over the version it showed.
+        return { path: path.data, size: r.size, content: r.content, sha256: source.data === "folder" ? r.sha256 : undefined };
       } catch (e) {
         if (e instanceof MachineError && /binary file/i.test(e.message)) return { path: path.data, binary: true };
         if (e instanceof MachineError && /too large/i.test(e.message)) return { path: path.data, tooLarge: true };
         if (e instanceof MachineError && e.denied && !/outside/i.test(e.message)) return { path: path.data, denied: true };
         throw e;
       }
+    });
+  });
+
+  /**
+   * Saves a file of the project's folder, edited on the page. `sha256`: the hash of the version
+   * the page opened; if the file changed since (an agent, another person), nothing is written.
+   */
+  app.put<Params>(`${P}/content`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const body = z
+      .object({ path: RelPath, content: z.string().max(MAX_VIEW_BYTES), sha256: z.string().regex(/^[0-9a-f]{64}$/) })
+      .safeParse(req.body);
+    if (!body.success || !body.data.path) return reply.code(400).send({ error: "pedido inválido" });
+    const { path, content, sha256 } = body.data;
+    if (Buffer.byteLength(content) > MAX_VIEW_BYTES) return reply.code(413).send({ error: "Arquivo grande demais para salvar daqui." });
+    return handle(reply, async () => {
+      const remote = await remoteOf(req.params.projectId);
+      const file = remote.path.join(remote.cwd, ...path.split("/"));
+      // Not while git is changing the folder (pull, merge, a task being integrated).
+      const r = await withLock(remote, remote.cwd, () => remote.machine.call("write_file", { path: file, content, expectedSha256: sha256 })).catch((e) => {
+        if (e instanceof MachineError && /changed since it was read/i.test(e.message))
+          throw new FilesError(409, "O arquivo mudou desde que você abriu. Abra de novo para ver a versão atual.");
+        if (e instanceof MachineError && e.denied) throw new FilesError(403, "A máquina do agente não deixa gravar este arquivo.");
+        throw e;
+      });
+      await db.tx(req.params.projectId, (c) => audit(c, req.params.projectId, "files.write", { userId: req.user!.id, target: req.params.projectId, detail: { path, size: r.size } }));
+      return { path, size: r.size, sha256: r.sha256 };
     });
   });
 

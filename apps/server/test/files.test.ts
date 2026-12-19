@@ -3,7 +3,7 @@
  * copy, read through the real agent with its policy (secrets listed, never read).
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -162,5 +162,36 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
     git(wt, "commit", "-qm", "T-003");
     expect((await owner.get(`${base}/changes?source=task:T-003`)).body.files.map((f: any) => f.path)).toEqual(["docs/backlog.md", "novo.md"]);
     expect((await outsider.get(`${base}/changes`)).status).toBe(404);
+  });
+
+  it("saves a file of the folder over the version shown, only for who manages the project", async () => {
+    const read = (await owner.get(`${base}/content?path=app.py`)).body;
+    expect(read.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Only the folder gives a hash to save over.
+    expect((await owner.get(`${base}/content?source=release:1&path=app.py`)).body.sha256).toBeUndefined();
+
+    const saved = await owner.put(`${base}/content`, { path: "app.py", content: "print('olá')\n", sha256: read.sha256 });
+    expect(saved.status).toBe(200);
+    expect(readFileSync(join(root, "app.py"), "utf8")).toBe("print('olá')\n");
+    expect(saved.body.sha256).toBe((await owner.get(`${base}/content?path=app.py`)).body.sha256);
+
+    // Saving again over the old version: the file changed since, nothing is written.
+    const stale = await owner.put(`${base}/content`, { path: "app.py", content: "print('velho')\n", sha256: read.sha256 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toContain("mudou desde que você abriu");
+    expect(readFileSync(join(root, "app.py"), "utf8")).toBe("print('olá')\n");
+
+    // Secrets are never written; paths stay inside the folder.
+    const env = (await owner.put(`${base}/content`, { path: ".env", content: "X=1\n", sha256: saved.body.sha256 })).status;
+    expect([403, 409]).toContain(env);
+    expect(readFileSync(join(root, ".env"), "utf8")).toBe("SECRET=1\n");
+    expect((await owner.put(`${base}/content`, { path: "../fora.txt", content: "x", sha256: saved.body.sha256 })).status).toBe(400);
+
+    // Someone who only sees the project cannot save.
+    const viewer = srv.client();
+    const viewerId = (await viewer.signup("leitor@example.com")).userId;
+    await owner.put(`/api/projects/${id}/members/${viewerId}`, { roles: ["viewer"] });
+    expect((await viewer.put(`${base}/content`, { path: "app.py", content: "x", sha256: saved.body.sha256 })).status).toBe(403);
+    expect((await outsider.put(`${base}/content`, { path: "app.py", content: "x", sha256: saved.body.sha256 })).status).toBe(404);
   });
 });
