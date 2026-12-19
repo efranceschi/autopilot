@@ -1903,4 +1903,13 @@ window.I18N_EN = {
   "escreva a mensagem para o Pilot": "write the message to Pilot",
   "Tempo de execução": "Run time",
   "Tempo de execução: {0}": "Run time: {0}",
+  "Novo pedido": "New request",
+  "Criar pedido": "Create request",
+  "Começar a release": "Start the release",
+  "A release começou.": "The release started.",
+  "Pedidos resolvidos e rejeitados": "Resolved and rejected requests",
+  "Uma release planejada espera para começar.": "A planned release is waiting to start.",
+  "{0} releases planejadas esperam para começar.": "{0} planned releases are waiting to start.",
+  "Um pedido espera uma release.": "One request is waiting for a release.",
+  "{0} pedidos esperam uma release.": "{0} requests are waiting for a release.",
 };

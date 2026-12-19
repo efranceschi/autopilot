@@ -312,7 +312,7 @@ export class Engine {
       const p = await lockProject(c, projectId);
       const r = await this.construction.adjust(c, projectId, key, note, userId);
       if ("error" in r) throw new EngineError(r.error);
-      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
       return r;
     });
     await this.advance(projectId);
@@ -335,7 +335,7 @@ export class Engine {
       if (p.engine === "blocked") await this.unblock(c, projectId, userId);
       const t = await this.construction.instruct(c, projectId, text, userId);
       if (t) {
-        if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+        if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
         return { task: t.key, queued: false };
       }
       const { title, description } = instructionTask(text);
@@ -390,7 +390,7 @@ export class Engine {
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
       const id = await this.construction.openMaintenance(c, projectId, userId);
       if (!id) throw new EngineError("não há issues na fila");
-      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', phase = 'construction' WHERE id = $1", [projectId]);
+      if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
     });
     await this.advance(projectId);
   }
