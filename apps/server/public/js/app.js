@@ -3819,7 +3819,7 @@ function fillPilotLog(toEnd = false) {
   // An open "what Pilot did" stays open across redraws.
   const open = new Set([...log.querySelectorAll("details[open] [data-visual]")].map((x) => x.dataset.visual));
   log.replaceChildren(...(steps.length ? steps.flatMap(pilotBubble)
-    : [h("p", { class: "small muted pilot-empty", text: _t("Pergunte algo sobre o projeto ou peça uma ação, como destravar o repositório.") })]));
+    : [pilotIntro()]));
   for (const d of log.querySelectorAll("details")) if (open.has((d.querySelector("[data-visual]") || {}).dataset?.visual)) d.open = true;
   if (end) log.scrollTop = log.scrollHeight;
 }
@@ -3865,7 +3865,7 @@ function syncPilot() {
   if (on && pilot.loaded && pilot.loaded !== state.project.id) { pilot.loaded = null; pilot.ids = []; if (!$("pilotPanel").hidden) loadPilotChat(); }
   root.hidden = !on;
   if (!on) pilotPanelOpen(false);
-  else fillPilotLog();
+  else { fillPilotLog(); firstTime("first.pilot", _t("Pode me pedir coisas pontuais por aqui, como rodar os testes ou explicar uma mudança.")); }
 }
 /** The overview before the lifecycle starts (afterwards it is overviewLayout). */
 function tabOverview() {
@@ -3887,6 +3887,7 @@ function overviewLayout(l) {
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
   const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
+  firstTimes(l);
   const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), landingBanner(l), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
@@ -4011,7 +4012,11 @@ function phaseRail(l) {
     const tasks = l.plan.filter((t) => t.key && t.releaseSeq === rel.releaseSeq);
     return _t("Release {0} · {1} de {2} tarefas", rel.releaseSeq, tasks.filter((t) => t.status === "done").length, tasks.length);
   })() : null;
-  const items = order.filter((ph, i) => i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
+  // The first time, every phase shows with the person's part in it, until a milestone lands or they dismiss it.
+  const explain = !tipSeen("route") && !l.plan.some((t) => t.milestoneStatus === "closed");
+  const ROLE = { conception: _t("Você responde algumas perguntas e confirma os requisitos."), planning: _t("Você aprova o plano."),
+    construction: _t("Os agentes constroem; você aprova cada marco."), stable: _t("Você pede mudanças quando quiser.") };
+  const items = order.filter((ph, i) => explain || i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
     const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
     const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph) : [];
     const counted = stages.filter((st) => st.status !== "skipped");
@@ -4021,9 +4026,13 @@ function phaseRail(l) {
       h("div", { class: "rail-body" },
         h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : null),
         where && cur ? h("span", { class: "xs muted", text: where }) : null,
+        explain ? h("span", { class: "xs rail-role", text: ROLE[ph] }) : null,
         stages.length ? h("ol", { class: "rail-stages" }, ...stages.map(stageRow)) : null));
   });
-  return h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  const rail = h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  if (!explain) return rail;
+  return h("div", { class: "rail-explain" }, h("div", { class: "row-between" }, h("span", { class: "eyebrow", text: _t("A rota") }),
+    btn("", () => { markTip("route"); scheduleRender(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Entendi"), ariaLabel: _t("Entendi") })), rail);
 }
 const STAGE_MARK = { done: "check", failed: "x", waiting: "hand" };
 /** One stage of the current phase: a mark on the line, its name, a word when it needs attention, and its executions. */
@@ -5666,6 +5675,9 @@ function keepStep(s) {
   }
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
+  if (s.modelChoice && s.modelChoice.from !== null && s.taskKey && isActive(s)) {
+    firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) });
+  }
   if (state.steps.size > STEPS_KEPT + 50) pruneSteps();
   return s;
 }
@@ -6400,6 +6412,7 @@ $("menuBtn").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("globalnav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
 document.addEventListener("click", (e) => { if ($("globalnav").dataset.open === "true" && !e.target.closest("#globalnav, #menuBtn")) closeMenu(); });
+$("tipsBtn").addEventListener("click", () => resetTips());
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
 
 // Section menu: collapse or expand (from 768px). Without a choice, large screens show it open and medium screens compact.

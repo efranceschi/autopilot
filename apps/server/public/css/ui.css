@@ -1291,3 +1291,12 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .flow-danger { background: var(--danger-soft); border-color: transparent; }
 .flow-success { background: var(--success-soft); border-color: transparent; }
 .flow-attention { background: var(--attention-soft); border-color: transparent; }
+/* First times: Capt. Tom's note; the phases explained once */
+.toast-pilot { border-color: var(--accent-soft); box-shadow: var(--shadow-3); }
+.toast-pilot .eyebrow { display: block; margin-bottom: 2px; }
+.toast-pilot .link-btn { margin-top: var(--space-1); font-weight: var(--weight-semibold); text-decoration: none; }
+.rail-explain { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-card); background: var(--accent-soft); }
+.rail-role { color: var(--text-muted); }
+.rail-current .rail-role { color: var(--text); }
+.pilot-intro .chip-examples { margin-top: 0; }
+.pilot-intro .chip-example { border-radius: var(--radius-md); text-align: left; line-height: var(--leading-snug, 1.35); }

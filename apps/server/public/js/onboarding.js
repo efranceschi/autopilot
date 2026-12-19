@@ -224,3 +224,45 @@ function landingBanner(l) {
     btn("", () => { markTip(key); el.remove(); }, { variant: "ghost", ic: "x", ariaLabel: _t("Dispensar"), title: _t("Dispensar") }));
   return el;
 }
+
+// ── O5: first times ──
+/**
+ * A short note from Capt. Tom the first time something important happens, once per person, with a link to the
+ * real thing. It stays until closed (or 12 s), above the other toasts.
+ */
+function firstTime(key, text, action) {
+  if (!state.me || tipSeen(key)) return;
+  markTip(key);
+  const t = h("div", { class: "toast toast-pilot", role: "status" }, pilotFace("sm"),
+    h("div", { class: "toast-body" }, h("span", { class: "eyebrow", text: _t("Primeira vez") }), h("div", { text }),
+      action ? h("button", { type: "button", class: "link-btn", onclick: () => { t.remove(); action.onclick ? action.onclick() : (location.hash = action.href); } }, action.label) : null),
+    btn("", () => t.remove(), { variant: "ghost", size: "sm", ic: "x", ariaLabel: _t("Fechar aviso") }));
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), 12_000);
+}
+/** What the project's state shows for the first time: a decision waiting, a passing test, files changed. */
+function firstTimes(l) {
+  if (!l || !state.project) return;
+  if (l.openCheckpoint) firstTime("first.decision", _t("Preciso de você aqui. O resto do projeto continua andando enquanto você decide."));
+  const passed = l.plan.find((t) => t.gateScore != null);
+  if (passed) firstTime("first.gate", _t("O marco {0} passou nos testes com nota {1}.", passed.label || `M${passed.releaseSeq}.${passed.milestoneSeq}`, passed.gateScore), { label: _t("Ver o diário de bordo"), onclick: () => logbookDialog(passed.releaseSeq, passed.milestoneSeq) });
+  const changed = l.plan.find((t) => t.key && t.changed && t.changed.files);
+  if (changed) firstTime("first.changes", _t("A tarefa “{0}” mudou arquivos. Dá para ver cada linha.", changed.title), { label: _t("Ver o que mudou"), onclick: () => taskChanges(changed) });
+}
+
+// ── V5: Capt. Tom introduces himself in an empty chat ──
+/** Suggestions taken from the project's state; a click writes them in the box, the person sends. */
+function pilotIntro() {
+  const l = state.lifecycle;
+  const blocked = l ? (l.plan || []).find((t) => t.key && t.status === "blocked") : null;
+  const ideas = [
+    _t("O que mudou hoje?"),
+    blocked ? _t("Por que a tarefa {0} parou?", blocked.key) : _t("Resuma o andamento do projeto."),
+    _t("Rode os testes e me diga o resultado."),
+  ];
+  const write = (text) => { const box = $("pilotText"); if (!box) return; box.value = text; box.focus(); };
+  return h("div", { class: "pilot-msg pilot-it pilot-intro" }, h("img", { class: "pilot-face-sm", src: PILOT_FACE, alt: "", width: "28", height: "28" }),
+    h("div", { class: "pilot-it-body stack-sm" },
+      h("p", { class: "small", text: _t("Oi! Sou o Cap. Tom. Posso responder sobre o projeto ou fazer algo pontual na pasta dele, sem mexer no plano.") }),
+      h("div", { class: "chip-examples" }, ...ideas.map((x) => h("button", { type: "button", class: "chip-example", onclick: () => write(x) }, x)))));
+}
