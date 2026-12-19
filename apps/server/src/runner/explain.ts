@@ -38,12 +38,18 @@ export function explainPrompt(i: ExplainInput) {
 }
 
 /** Asks the small model once (no tools) and returns its text, or null when it cannot answer. `model`: the provider's name for it. */
-export type Haiku = (env: Record<string, string> | undefined, prompt: string, observe?: (msg: SDKMessage) => void, model?: string) => Promise<string | null>;
+export type Haiku = (
+  env: Record<string, string> | undefined,
+  prompt: string,
+  observe?: (msg: SDKMessage) => void,
+  model?: string,
+  limits?: { maxChars?: number; timeoutMs?: number },
+) => Promise<string | null>;
 
 /** One turn of Claude Code with no tools. Returns null when it cannot answer. */
-export const askHaiku: Haiku = async (env, prompt, observe, model) => {
+export const askHaiku: Haiku = async (env, prompt, observe, model, limits) => {
   const abortController = new AbortController();
-  const timer = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => abortController.abort(), limits?.timeoutMs ?? TIMEOUT_MS);
   try {
     for await (const m of query({
       prompt,
@@ -54,7 +60,7 @@ export const askHaiku: Haiku = async (env, prompt, observe, model) => {
         abortController.abort();
         return null;
       }
-      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, 4000) : null;
+      if (m.type === "result") return m.subtype === "success" && m.result.trim() ? m.result.trim().slice(0, limits?.maxChars ?? 4000) : null;
     }
     return null;
   } catch {

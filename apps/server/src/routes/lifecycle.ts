@@ -7,6 +7,7 @@ import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { STAGES } from "../lifecycle/flow.js";
+import { IntakeError, IntakeInput } from "../intake.js";
 import { COMMAND_STYLE, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
@@ -40,7 +41,7 @@ const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 export const TAKE_OVER =
   "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
 
-export function registerLifecycleRoutes({ app, db, engine, relay, summaries, serverSettings }: AppContext) {
+export function registerLifecycleRoutes({ app, db, engine, relay, summaries, intake, serverSettings }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -910,6 +911,20 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     let out: unknown;
     if (!(await run(reply, async () => (out = await engine.chat(req.params.projectId, req.user!.id, body.data.text, body.data.language))))) return;
     return reply.code(201).send(out);
+  });
+
+  /** "Novo pedido": the next round of the interview (questions with options), or the finished card to review. */
+  app.post<Params>(`${P}/issues/interview`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "comment"))) return;
+    const body = IntakeInput.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "descreva o pedido em pelo menos 10 letras" });
+    if (!intake) return reply.code(409).send({ error: "O Pilot não está disponível neste servidor." });
+    try {
+      return await intake.next(req.params.projectId, req.user!.id, body.data);
+    } catch (e) {
+      if (e instanceof IntakeError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
   });
 
   // ---- issues (phase 4) ----

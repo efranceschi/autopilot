@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { askHaiku, explainPrompt, type Haiku } from "./runner/explain.js";
+import { Intake } from "./intake.js";
 import { Summaries } from "./summaries.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyCookie from "@fastify/cookie";
@@ -352,8 +353,9 @@ export async function buildServer(opts: ServerOptions) {
   agentUpdates.start();
 
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
+  const intake = haiku ? new Intake(db, credentials, haiku) : null;
   const tlsIdentity = new TlsIdentitySource(() => opts.publicUrl, signingKey, opts.tlsProbe);
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, agentBins, agentUpdates, serverSettings, tlsIdentity };
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity };
   registerAuthRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
@@ -452,6 +454,7 @@ export type AppContext = {
   tlsIdentity: TlsIdentitySource;
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
+  intake: Intake | null;
 };
 
 /** The users' roles in the project, and who of them owns it (created it). */

@@ -1,0 +1,156 @@
+/**
+ * The interview behind "Novo pedido": before a bug, an improvement or a scope
+ * change enters the backlog, the model reads what the person wrote and the
+ * project's own documents, asks a few questions (each with options drawn from
+ * the project and one suggestion), and then writes the card: a title, the
+ * type, and a description complete enough to build from. Nothing is left
+ * open: what the person did not settle becomes a stated decision.
+ *
+ * Stateless: the page sends the whole conversation each round.
+ */
+import { z } from "zod";
+import type { Db } from "./db/db.js";
+import type { ModelProviders } from "./model-provider.js";
+import type { Haiku } from "./runner/explain.js";
+import { tuning } from "./tuning.js";
+
+/** Rounds of questions before the card is written; the last one always writes it. */
+export const INTAKE_ROUNDS = 3;
+const DOC_CHARS = 5000;
+
+export const IntakeInput = z.object({
+  /** What the person wants, in their words. */
+  text: z.string().trim().min(10).max(5000),
+  /** The questions already answered, in order. */
+  answers: z.array(z.object({ question: z.string().max(500), answer: z.string().max(2000) })).max(30).default([]),
+  /** Rounds of questions already asked. */
+  round: z.number().int().min(0).max(INTAKE_ROUNDS).default(0),
+  language: z.string().max(10).optional(),
+});
+export type IntakeInput = z.infer<typeof IntakeInput>;
+
+const Option = z.object({ label: z.string().min(1).max(160), description: z.string().max(300).optional().default("") });
+const Question = z.object({
+  question: z.string().min(3).max(400),
+  options: z.array(Option).min(2).max(5),
+  recommended: z.number().int().min(0).max(99).optional().default(0),
+  multi: z.boolean().optional().default(false),
+});
+const Draft = z.object({
+  title: z.string().min(3).max(300),
+  kind: z.enum(["bug", "improvement", "change"]),
+  severity: z.enum(["critical", "high", "medium", "low"]).nullish(),
+  description: z.string().min(20).max(20_000),
+});
+const Reply = z.union([z.object({ questions: z.array(Question).min(1).max(6) }), z.object({ draft: Draft })]);
+export type IntakeReply = { questions: z.infer<typeof Question>[] } | { draft: z.infer<typeof Draft> };
+
+export class IntakeError extends Error {
+  constructor(
+    message: string,
+    readonly status = 502,
+  ) {
+    super(message);
+  }
+}
+
+export class Intake {
+  constructor(
+    private readonly db: Db,
+    private readonly credentials: ModelProviders,
+    private readonly ask: Haiku,
+  ) {}
+
+  /** The next round: questions, or the finished card. */
+  async next(projectId: string, userId: string, input: IntakeInput): Promise<IntakeReply> {
+    const credential = await this.credentials.forUser(userId);
+    if (!credential) throw new IntakeError("Configure seu provedor de modelos para o Pilot preparar o pedido.", 409);
+    const context = await this.context(projectId);
+    const language = input.language || context.language;
+    const mustWrite = input.round >= INTAKE_ROUNDS;
+    const prompt = intakePrompt({ ...input, language }, context.text, mustWrite);
+    let reply: IntakeReply | null = null;
+    try {
+      // Two tries: a reply that is not the JSON asked for is asked again once.
+      for (let n = 0; n < 2 && !reply; n++) {
+        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(tuning().models.docs || undefined), { maxChars: 24_000, timeoutMs: 150_000 });
+        if (!text) break;
+        reply = parseReply(text);
+        if (reply && "questions" in reply && (mustWrite || (input.round === 0 && reply.questions.length < 2))) reply = null;
+        if (reply && "draft" in reply && input.round === 0) reply = null; // the interview is never skipped
+      }
+    } finally {
+      await credential.dispose();
+    }
+    if (!reply) throw new IntakeError("O Pilot não conseguiu preparar o pedido. Tente de novo.");
+    if ("questions" in reply) reply.questions = reply.questions.map((q) => ({ ...q, recommended: Math.min(q.recommended, q.options.length - 1) }));
+    else if (reply.draft.kind !== "bug") reply.draft.severity = null;
+    return reply;
+  }
+
+  /** What the model knows of the project: its description, documents, what was delivered and what is already asked. */
+  private async context(projectId: string) {
+    return this.db.tx(projectId, async (c) => {
+      const p = (await c.query("SELECT name, description, language FROM projects WHERE id = $1", [projectId])).rows[0];
+      if (!p) throw new IntakeError("projeto não encontrado", 404);
+      const docs = (
+        await c.query<{ kind: string; title: string | null; content: string; summary: string | null }>(
+          `SELECT DISTINCT ON (kind) kind, title, content, summary FROM artifacts
+            WHERE project_id = $1 AND kind IN ('brief','prd','architecture','ux') ORDER BY kind, version DESC`,
+          [projectId],
+        )
+      ).rows;
+      const releases = (await c.query("SELECT seq, title, status FROM releases WHERE project_id = $1 ORDER BY seq DESC LIMIT 10", [projectId])).rows;
+      const issues = (
+        await c.query("SELECT key, title, kind, status FROM issues WHERE project_id = $1 AND status IN ('open','scheduled') ORDER BY created_at DESC LIMIT 30", [projectId])
+      ).rows;
+      const parts = [`Project: ${p.name}`, p.description ? `Description: ${p.description}` : ""];
+      for (const d of docs) parts.push(`<document kind="${d.kind}"${d.title ? ` title="${d.title}"` : ""}>\n${(d.content || d.summary || "").slice(0, DOC_CHARS)}\n</document>`);
+      if (releases.length) parts.push(`Releases: ${releases.map((r) => `R${r.seq} ${r.title} (${r.status})`).join("; ")}`);
+      if (issues.length) parts.push(`Requests already in the backlog: ${issues.map((i) => `${i.key} ${i.title} (${i.kind})`).join("; ")}`);
+      return { language: p.language as string, text: parts.filter(Boolean).join("\n") };
+    });
+  }
+}
+
+export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean) {
+  const lang = i.language || "pt-BR";
+  const qa = i.answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n");
+  const step = mustWrite
+    ? `Write the card now: reply with {"draft": …}.`
+    : i.round === 0
+      ? `This is the first round: reply with {"questions": …}, 3 to 5 questions. The interview cannot be skipped.`
+      : `If something that changes what gets built is still open, reply with {"questions": …} (at most 3 new questions, never one already answered). Otherwise write the card: reply with {"draft": …}.`;
+  return [
+    `You are the product analyst of a software project that is built automatically. A person is filing a new request (a bug, an improvement or a scope change). Interview them briefly so the request has everything a developer needs to build it without asking again.`,
+    `Rules:`,
+    `- Ask about what is really unclear in what they wrote, about this project: who uses it, where in the app, expected behaviour, edge cases, data, permissions, how to know it is done. Skip what the documents already answer.`,
+    `- Every question comes with 2 to 4 concrete options drawn from the project's context, never vague ones like "other". Mark the one you suggest with its index in "recommended", and give each option a one-line description of what it implies.`,
+    `- Use "multi": true only when several options can hold at once.`,
+    `- The card leaves nothing open: anything the person did not settle becomes a decision, the option you suggested, stated as such.`,
+    `- If it duplicates a request already in the backlog, say so in a question with options (join it, keep both, …).`,
+    `- Write everything (questions, options, title, description) in ${lang}. Short, plain words.`,
+    `- The card: "title" (at most 80 characters, says the outcome), "kind" (bug | improvement | change; change only when it alters the product's scope), "severity" (bug only: critical | high | medium | low, else null), "description" in Markdown with these sections, headings in ${lang}: context and goal; what to do; acceptance criteria as a checklist (- [ ]); out of scope; decisions taken in the interview.`,
+    `- Reply with JSON only, no prose and no code fence: {"questions":[{"question":"…","options":[{"label":"…","description":"…"}],"recommended":0,"multi":false}]} or {"draft":{"title":"…","kind":"improvement","severity":null,"description":"…"}}.`,
+    step,
+    ``,
+    `<project>\n${context}\n</project>`,
+    `<request>\n${i.text}\n</request>`,
+    qa ? `<interview>\n${qa}\n</interview>` : "",
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+}
+
+/** The model's reply as questions or a card; null when it is not what was asked. */
+export function parseReply(text: string): IntakeReply | null {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const r = Reply.safeParse(JSON.parse(text.slice(start, end + 1)));
+    return r.success ? (r.data as IntakeReply) : null;
+  } catch {
+    return null;
+  }
+}

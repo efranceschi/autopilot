@@ -3952,35 +3952,104 @@ function renameRelease(r) {
   d.showModal(); input.select();
 }
 
-/** "Novo pedido": a bug, an improvement or a scope change, from anywhere in the project. */
+/**
+ * "Novo pedido": a bug, an improvement or a scope change, from anywhere in the project.
+ * Never filed as typed: the Pilot interviews the person first (questions with options from the
+ * project, one suggested), then writes the card, which the person reviews before creating it.
+ */
 function newItemDialog() {
   let d = $("newItemDialog");
-  if (!d) { d = h("dialog", { class: "dialog", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
   const pid = state.project.id;
-  const title = h("input", { class: "input", required: true, minlength: 3, maxlength: 300 });
-  const kind = h("select", { class: "select" }, h("option", { value: "improvement", text: _t("Melhoria") }), h("option", { value: "bug", text: "Bug" }), h("option", { value: "change", text: _t("Mudança de escopo") }));
-  const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1) })));
-  const sevField = field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."));
-  const showSev = () => { sevField.style.display = kind.value === "bug" ? "" : "none"; };
-  kind.addEventListener("change", showSev); showSev();
-  const desc = h("textarea", { class: "textarea", rows: 5 });
-  const ok = btn(_t("Criar pedido"), null, { variant: "primary", type: "submit" });
-  const { head } = dialogHead(d, { title: _t("Novo pedido"), id: "newItemDialogTitle" });
-  d.replaceChildren(h("form", { onsubmit: async (e) => {
-    e.preventDefault();
-    let i = null;
-    const done = await act(ok, async () => {
-      i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+  const s = { text: "", answers: [], round: 0, questions: null, draft: null };
+  const frame = (title, body, actions, eyebrow) => {
+    const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
+    return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];
+  };
+  const asForm = (onsubmit, kids) => h("form", { onsubmit: (e) => { e.preventDefault(); onsubmit(); } }, ...kids);
+  const next = async () => {
+    const writing = s.round >= 1;
+    d.replaceChildren(...frame(_t("Novo pedido"), h("div", { class: "intake-wait", role: "status" }, h("span", { class: "spinner" }),
+      h("span", { text: writing ? _t("O Pilot está analisando suas respostas…") : _t("O Pilot está preparando as perguntas…") })), []));
+    try {
+      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG });
+      if (!d.open) return;
+      if (r.questions) { s.round++; s.questions = r.questions; showQuestions(); }
+      else { s.draft = r.draft; showDraft(); }
+    } catch (e) {
+      if (!d.open) return;
+      d.replaceChildren(...frame(_t("Novo pedido"), errorCard(e, () => next()), []));
+    }
+  };
+  const describe = () => {
+    const text = h("textarea", { class: "textarea", rows: 6, required: true, minlength: 10, maxlength: 5000, placeholder: _t("Ex.: quero filtrar a busca por faixa de preço") });
+    text.value = s.text;
+    const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
+    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.answers = []; s.round = 0; next(); },
+      frame(_t("Novo pedido"), field(_t("O que você quer?"), text), ok)));
+    text.focus();
+  };
+  const showQuestions = () => {
+    const pending = s.questions.map((q) => {
+      const multi = Boolean(q.multi), picked = new Set(multi ? [] : [q.recommended]);
+      const free = h("input", { class: "input" });
+      const sync = () => { for (const [n, x] of opts.entries()) x.setAttribute("aria-checked", String(picked.has(n))); };
+      const opts = q.options.map((o, n) => h("button", { type: "button", class: "option", role: multi ? "checkbox" : "radio", "aria-checked": "false", onclick: () => {
+        if (multi) { if (picked.has(n)) picked.delete(n); else picked.add(n); } else { picked.clear(); picked.add(n); }
+        free.value = ""; sync();
+      } }, h("span", { class: `opt-mark ${multi ? "opt-mark-check" : "opt-mark-radio"}`, "aria-hidden": "true" }, multi ? icon("check", "icon-sm") : null),
+        h("span", { class: "stack-sm", style: "gap:0" },
+          h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: o.label }), n === q.recommended ? h("span", { class: "badge badge-accent", text: _t("Sugestão") }) : null),
+          o.description ? h("span", { class: "opt-desc", text: o.description }) : null)));
+      free.addEventListener("input", () => { if (free.value.trim()) { picked.clear(); sync(); } });
+      sync();
+      const answer = () => free.value.trim() || q.options.filter((_, n) => picked.has(n)).map((o) => o.description ? `${o.label} (${o.description})` : o.label).join("; ");
+      const el = h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field(_t("Ou responda com suas palavras"), free));
+      return { q, el, answer };
     });
-    if (!done) return;
-    d.close();
-    toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} reabre o PRD.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
-    await refreshLifecycle(); invalidateTabData(); scheduleRender();
-  } }, head,
-    h("div", { class: "dialog-body stack" }, field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), sevField),
-      field(_t("Descrição"), desc, _t("O que acontece, como reproduzir e o que se espera."))),
-    h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ok)));
-  d.showModal(); title.focus();
+    const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
+    d.replaceChildren(asForm(() => {
+      const missing = pending.find((p) => !p.answer());
+      if (missing) { toast(_t("Responda: {0}", missing.q.question)); return; }
+      s.answers.push(...pending.map((p) => ({ question: p.q.question, answer: p.answer() })));
+      next();
+    }, frame(_t("Algumas perguntas"), [h("blockquote", { class: "intake-quote small muted", text: s.text }), ...pending.map((p) => p.el)], ok, _t("Rodada {0}", s.round))));
+  };
+  const showDraft = () => {
+    const x = s.draft;
+    const title = h("input", { class: "input", required: true, minlength: 3, maxlength: 300, value: x.title });
+    const kind = h("select", { class: "select" }, ...[["improvement", _t("Melhoria")], ["bug", "Bug"], ["change", _t("Mudança de escopo")]].map(([v, t]) => h("option", { value: v, text: t, selected: x.kind === v })));
+    const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1), selected: x.severity === v })));
+    const sevField = field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."));
+    const showSev = () => { sevField.style.display = kind.value === "bug" ? "" : "none"; };
+    kind.addEventListener("change", showSev); showSev();
+    const desc = h("textarea", { class: "textarea mono", rows: 16, required: true });
+    desc.value = x.description;
+    const view = h("div", { class: "prose md intake-draft" }, mdBlocks(x.description));
+    const editor = h("div", { style: "display:none" }, desc);
+    const edit = btn("", () => {
+      const editing = editor.style.display === "none";
+      if (!editing) view.replaceChildren(mdBlocks(desc.value));
+      editor.style.display = editing ? "" : "none"; view.style.display = editing ? "none" : "";
+      edit.setAttribute("aria-pressed", String(editing));
+      if (editing) desc.focus();
+    }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Editar a descrição"), ariaLabel: _t("Editar a descrição") });
+    edit.setAttribute("aria-pressed", "false");
+    const ok = btn(_t("Criar pedido"), null, { variant: "primary", type: "submit", ic: "check" });
+    d.replaceChildren(asForm(async () => {
+      let i = null;
+      const done = await act(ok, async () => {
+        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+      });
+      if (!done) return;
+      d.close();
+      toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} reabre o PRD.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
+      await refreshLifecycle(); invalidateTabData(); scheduleRender();
+    }, frame(_t("Confira o pedido"), [field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), sevField),
+      h("div", { class: "stack-sm" }, h("div", { class: "row-between" }, h("span", { class: "label", text: _t("Descrição") }), edit), view, editor)], ok)));
+  };
+  describe();
+  d.showModal();
 }
 
 // ── Every release (#/p/<id>/backlog/releases, #/p/<id>/backlog/<seq>) ──
