@@ -1098,7 +1098,7 @@ const SETTINGS = [
   { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
   { id: "machines", label: _t("Agentes"), ic: "server" },
   { id: "people", label: _t("Pessoas"), ic: "users" },
-  { id: "tuning", label: _t("Modelos e notas"), ic: "sparkle" },
+  { id: "tuning", label: _t("Estratégia de modelos"), ic: "sparkle" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
 ];
@@ -1858,15 +1858,41 @@ let updatePoll = null;
 const MODEL_NAMES = { "": _t("Padrão do provedor"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
 const QUALITY_LEVELS = [["prototype", _t("Protótipo")], ["standard", _t("Padrão")], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
+/**
+ * Ready-made strategies over the same fields: models per kind of work and the model of corrections.
+ * Cut-offs and rounds stay as they are.
+ */
+const STRATEGIES = [
+  { id: "economy", name: _t("Econômico"), desc: _t("Médio para quase tudo, Rápido nos resumos e auditorias leves."), hint: _t("Menor custo"),
+    models: { docs: "medium", build: "medium", review: "medium", summary: "fast", auditDeep: "medium", auditLight: "fast" }, esc: "strong" },
+  { id: "balanced", name: _t("Equilibrado"), desc: _t("O modelo padrão para construir; o Forte só nas correções e auditorias críticas."), hint: _t("Recomendado"),
+    models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" }, esc: "strong" },
+  { id: "max", name: _t("Máxima qualidade"), desc: _t("Forte em documentos, código, revisões e correções."), hint: _t("Maior custo"),
+    models: { docs: "strong", build: "strong", review: "strong", summary: "medium", auditDeep: "strong", auditLight: "medium" }, esc: "strong" },
+];
+const strategyOf = (v) => STRATEGIES.find((x) => v.escalation.model === x.esc && Object.entries(x.models).every(([k, m]) => v.models[k] === m)) || null;
+/** How a task flies: the models and limits in force, as a picture. */
+function strategyFlow(v) {
+  const node = (title, sub, tone) => h("li", { class: `flow-node${tone ? " flow-" + tone : ""}` }, h("strong", { class: "small", text: title }), h("span", { class: "xs muted", text: sub }));
+  const lvl = (k, none) => (k ? MODEL_NAMES[k] || k : none || MODEL_NAMES[""]);
+  return h("ol", { class: "flow", "aria-label": _t("Como uma tarefa voa") },
+    node(_t("Tarefa"), _t("código")),
+    node(lvl(v.models.build), _t("constrói"), "accent"),
+    node(_t("Revisão"), _t("nota mínima {0}", v.cutoffs.standard.gate)),
+    node(_t("Reprovou?"), _t("achados e notas"), "danger"),
+    node(v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), _t("corrige"), "accent"),
+    node(_t("Aprovada"), v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds), "success"),
+    node(_t("Sua decisão"), _t("se não passar"), "attention"));
+}
 async function renderTuning() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Modelos e notas") })), card({}, skeleton(6)));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Estratégia de modelos") })), card({}, skeleton(6)));
   let s;
   try { s = await api("GET", "/api/admin/tuning"); } catch (e) { fail(e); return setView(errorCard(e, renderTuning)); }
   if (state.route.page !== "tuning") return;
   drawTuning(s);
 }
-function drawTuning(s) {
-  const v = structuredClone(s.value), d = s.defaults;
+function drawTuning(s, draft) {
+  const v = structuredClone(draft || s.value), d = s.defaults;
   const get = (path, o) => path.reduce((x, k) => x[k], o);
   const put = (path, val) => { path.slice(0, -1).reduce((x, k) => x[k], v)[path.at(-1)] = val; };
   const controls = [];
@@ -1933,8 +1959,19 @@ function drawTuning(s) {
     reset.disabled = JSON.stringify(s.value) === JSON.stringify(d) && JSON.stringify(v) === JSON.stringify(d);
   }
   sync();
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Modelos e notas") })),
-    models, escalation, cuts,
+  // Ready-made strategies first; the fields stay under "Personalizar", open when none of them matches.
+  const cur = strategyOf(v);
+  const pick = (x) => drawTuning(s, { ...v, models: { ...v.models, ...x.models }, escalation: { ...v.escalation, model: x.esc } });
+  const presets = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
+    h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(cur === x), onclick: () => pick(x) },
+      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
+        h("span", { class: `xs${x.id === "balanced" ? " accent-text" : " muted"}`, text: x.hint })))));
+  setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Estratégia de modelos") }),
+      h("p", { class: "muted", text: _t("Cada tipo de trabalho usa o modelo que vale o custo. Correções podem subir de nível sozinhas.") }))),
+    presets,
+    card({}, cardHead(_t("Como uma tarefa voa")), strategyFlow(v)),
+    disclosure(cur ? _t("Personalizar") : _t("Personalizar (em uso)"), h("div", { class: "stack-lg" }, models, escalation, cuts), { open: !cur }),
     h("div", { class: "row", style: "justify-content:flex-end" }, reset, save));
 }
 // ── Execução: how many tasks the server runs at once ──

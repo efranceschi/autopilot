@@ -1281,3 +1281,13 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .lb-overall { padding-top: var(--space-2); border-top: 1px solid var(--border); font-weight: var(--weight-semibold); }
 .landing { display: flex; flex-direction: row; gap: var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); border-left: 3px solid var(--success); }
 .landing-mark { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--success-soft); color: var(--success); flex: none; }
+/* Estratégia de modelos: ready-made strategies and how a task flies */
+.strategy-options { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.accent-text { color: var(--accent); font-weight: var(--weight-semibold); }
+.flow { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: stretch; }
+.flow-node { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-width: 112px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-card); border: 1px solid var(--border); background: var(--surface); }
+.flow-node:not(:last-child)::after { content: "→"; position: absolute; right: calc(-1 * var(--space-5) + 6px); top: 50%; transform: translateY(-50%); color: var(--text-subtle); }
+.flow-accent { background: var(--accent-soft); border-color: transparent; }
+.flow-danger { background: var(--danger-soft); border-color: transparent; }
+.flow-success { background: var(--success-soft); border-color: transparent; }
+.flow-attention { background: var(--attention-soft); border-color: transparent; }
