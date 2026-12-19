@@ -892,6 +892,11 @@ button.conflict-side-head:hover { color: var(--text); }
 .file-view > .empty { min-height: 240px; }
 .file-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); min-height: 44px; border-bottom: 1px solid var(--border); background: var(--surface-sunken); }
 .file-path { overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  /* Phones: the path gets its own line above the actions, instead of a narrow column */
+  .file-head { flex-wrap: wrap; padding-top: var(--space-2); }
+  .file-head .file-path { flex-basis: calc(100% - 40px); }
+}
 .file-body { min-width: 0; }
 .file-body > .stack { padding: var(--space-3); }
 .file-md { padding: var(--space-3) var(--space-4); max-height: calc(100vh - 260px); overflow: auto; }
@@ -1198,3 +1203,12 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .cm-panels input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .cm-panels button[name="close"] { top: 8px !important; right: var(--space-2) !important; width: 24px; height: 24px; font-size: 18px; line-height: 1; color: var(--text-muted); background: none; border: 0; border-radius: var(--radius-control); cursor: pointer; }
 .cm-panels button[name="close"]:hover { background: var(--bg-hover); color: var(--text); }
+/* One file's changes in the editor: before | after, or one column on phones */
+.cv-diff { min-width: 0; max-height: calc(100vh - 260px); overflow: auto; }
+.dialog .cv-diff { max-height: calc(100vh - 220px); }
+.cv-diff > .diff-file, .cv-diff > div:not(.cm-mergeView):not(.cm-editor) { padding: var(--space-3); }
+.cv-diff .cm-mergeView { min-width: 0; }
+.cv-diff .cm-mergeViewEditors { min-width: 0; }
+.cv-diff .cm-mergeViewEditor { min-width: 0; }
+.cv-diff .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--border); }
+.cv-diff .cm-editor { max-height: none; }

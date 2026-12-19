@@ -202,6 +202,15 @@ describe.skipIf(!pgUp || !agentBuilt())("what changed, on every screen", () => {
       await page.waitForSelector("#changesDialog .diff-file", { timeout: 20_000 });
       await page.waitForTimeout(400);
       await shot("03-diff-ao-vivo");
+      // One file of it, before and after, in the code editor.
+      const compare = page.locator("#changesDialog button[aria-label*='inventario.py']").filter({ has: page.locator("use[href$='#i-columns']") });
+      if (await compare.count()) {
+        await compare.first().click();
+        await page.waitForSelector("#fileDialog .cv-diff .cm-editor", { timeout: 20_000 });
+        await page.waitForTimeout(500);
+        await shot("03b-comparar");
+        await page.keyboard.press("Escape");
+      } else console.log("NO COMPARE BUTTON");
       await page.keyboard.press("Escape");
       // The Files tab on the task's copy: letters, a dot on src, then only the changed files.
       await page.goto(`${srv.base}/#/p/${id}/files/task%3AT-002`);
@@ -221,7 +230,7 @@ describe.skipIf(!pgUp || !agentBuilt())("what changed, on every screen", () => {
       await shot("04b-arquivos-busca");
       await page.locator(".files-only").click();
       await page.locator(".ft-row", { hasText: "inventario.py" }).first().click();
-      await page.waitForSelector(".file-diff .diff-file", { timeout: 20_000 });
+      await page.waitForSelector(".cv-diff .cm-changedLine, .cv-diff .cm-inlineChangedLine", { timeout: 20_000 });
       await page.waitForTimeout(400);
       await shot("05-arquivos-so-alterados");
       await ctx.close();

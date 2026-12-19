@@ -560,6 +560,23 @@ function codeView(text, path, line, marks, opts = {}) {
   return host;
 }
 /**
+ * One file's changes in the code editor: before and after side by side (one column on phones).
+ * `now`: the file's text (null when it was removed). Falls back to the diff table.
+ */
+function sideBySide(now, patch, path) {
+  const fallback = () => diffView(patch, null, null, { single: true });
+  const parsed = parseDiff(patch), f = parsed.files[0];
+  const before = f && f.deleted ? textBeforePatch("", patch) : now === null || now === undefined ? null : textBeforePatch(now, patch);
+  if (before === null || parsed.cut) return fallback();
+  const host = h("div", { class: "cv-diff", "aria-label": _t("Mudanças em {0}", path) }, fallback());
+  loadEditor().then((E) => {
+    const unified = window.matchMedia("(max-width: 767px)").matches;
+    const ed = E.diffEditor({ a: before, b: f && f.deleted ? "" : now, path, unified });
+    host.replaceChildren(ed.dom);
+  }, () => {});
+  return host;
+}
+/**
  * Where a file changed, line by line, from its diff: new lines (add), lines that replaced others
  * (mod) and places where lines were removed (del). Neighbouring lines of one kind make one mark.
  */
@@ -615,7 +632,8 @@ function fileViewer({ onBrowse } = {}) {
     const draw = () => {
       if (views) for (const b of views.children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
       if (toggle) toggle.hidden = view === "changes";
-      if (view === "changes") body.replaceChildren(h("div", { class: "file-diff" }, patch === null ? errorCard(new Error(_t("Não foi possível ler as mudanças."))) : diffView(patch, null, null, { single: true })));
+      if (view === "changes") body.replaceChildren(patch === null ? h("div", { class: "file-diff" }, errorCard(new Error(_t("Não foi possível ler as mudanças."))))
+        : f.content !== undefined || gone ? sideBySide(gone ? null : f.content, patch, path) : h("div", { class: "file-diff" }, diffView(patch, null, null, { single: true })));
       else if (f.denied) body.replaceChildren(empty("lock", _t("Arquivo protegido"), _t("A máquina do agente não deixa ler arquivos como este.")));
       else if (f.binary) body.replaceChildren(empty("file", _t("Arquivo binário"), _t("Não dá para mostrar como texto.")));
       else if (f.tooLarge) body.replaceChildren(empty("file", _t("Arquivo grande demais"), _t("{0}O visualizador mostra até 1 MB.", f.size ? fmtBytes(f.size) + ". " : "")));
@@ -832,7 +850,7 @@ function tabFiles() {
   return f.el;
 }
 /** One file in a dialog, on top of what is open (a diff, an execution). `prefer`: a task or release to read it from. */
-async function fileDialog({ source, prefer, path, line }) {
+async function fileDialog({ source, prefer, path, line, change }) {
   const pid = state.project.id;
   let d = $("fileDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "fileDialog", "aria-labelledby": "fileDialogTitle" }); document.body.append(d); }
@@ -849,8 +867,8 @@ async function fileDialog({ source, prefer, path, line }) {
       source = s.selected;
       sub.textContent = (s.sources.find((x) => x.id === source) || {}).label || "";
     }
-  } catch (e) { viewer.el.replaceChildren(errorCard(e, () => fileDialog({ source, prefer, path, line }))); return; }
-  viewer.open(source, path, line);
+  } catch (e) { viewer.el.replaceChildren(errorCard(e, () => fileDialog({ source, prefer, path, line, change }))); return; }
+  viewer.open(source, path, line, change ? { change, mode: "changes" } : {});
 }
 // Ids written in documents and notes (BL-02, T-012) open their source: a task, or the line of a file that defines it.
 const REF_STOP = new Set(["ISO", "SHA", "UTF", "RFC", "CVE", "HTTP", "TLS", "SSL", "AES", "RSA", "MD", "ES", "PEP", "GPT", "WCAG", "IEC", "IEEE", "NBR", "COVID", "PT", "EN", "UTC", "GMT", "X", "Y", "AWS", "GCP"]);
@@ -2967,26 +2985,6 @@ async function conflictDialog(t, repo) {
   render();
 }
 // ── Changes: what a task or a release changed in the code ──
-function parseDiff(text) {
-  const files = []; let f = null, o = 0, n = 0, cut = "";
-  for (const line of (text || "").split("\n")) {
-    if (line.startsWith("[… diff cortado")) { cut = line.slice(1, -1); continue; }
-    if (line.startsWith("diff --git ")) { const m = line.match(/ b\/(.*)$/); f = { name: m ? m[1] : line.slice(11), lines: [], add: 0, del: 0 }; files.push(f); continue; }
-    if (!f) continue;
-    if (line.startsWith("deleted file")) { f.deleted = true; continue; }
-    if (line.startsWith("new file")) { f.added = true; continue; }
-    if (line.startsWith("rename from ")) { f.from = line.slice(12); continue; }
-    if (/^(index |similarity|old mode|new mode|--- |\+\+\+ )/.test(line)) continue;
-    if (line.startsWith("rename to ")) { f.name = line.slice(10); continue; }
-    if (line.startsWith("Binary files")) { f.binary = true; continue; }
-    if (line.startsWith("@@")) { const m = line.match(/-(\d+)(?:,\d+)? \+(\d+)/); o = m ? +m[1] : 0; n = m ? +m[2] : 0; f.lines.push({ t: "hunk", text: line.replace(/^@@[^@]*@@\s?/, "") }); continue; }
-    if (line.startsWith("\\")) continue;
-    if (line.startsWith("+")) { f.lines.push({ t: "add", n: n++, text: line.slice(1) }); f.add++; }
-    else if (line.startsWith("-")) { f.lines.push({ t: "del", n: o++, text: line.slice(1) }); f.del++; }
-    else if (f.lines.length) { f.lines.push({ t: "ctx", n: n++, text: line.slice(1) }); o++; }
-  }
-  return { files, cut };
-}
 // ── What changed, everywhere: green is new, amber is changed, red is removed ──
 /** A file's state in git as a letter: A new, M changed, D removed, R renamed. */
 const fileStatus = (f) => f.deleted ? "D" : f.added ? "A" : f.from ? "R" : "M";
@@ -3091,6 +3089,8 @@ function diffView(text, onPick, onOpen, { single } = {}) {
       h("summary", {}, statusBadge(st, f.from), h("span", { class: `mono grow${st === "D" ? " chg-gone" : ""}`, text: f.name }),
         onOpen && !f.deleted && !f.binary ? btn("", (e) => { e.preventDefault(); const first = f.lines.find((x) => x.t === "add" || x.t === "ctx"); onOpen(f.name, first && first.t === "add" ? first.n : null); },
           { variant: "ghost", size: "sm", ic: "file", title: _t("Abrir o arquivo inteiro"), ariaLabel: _t("Abrir {0}", f.name) }) : null,
+        onOpen && !f.binary ? btn("", (e) => { e.preventDefault(); onOpen(f.name, null, { status: st, add: f.add, del: f.del, from: f.from }); },
+          { variant: "ghost", size: "sm", ic: "columns", title: _t("Comparar antes e depois"), ariaLabel: _t("Comparar {0} antes e depois", f.name) }) : null,
         f.binary ? h("span", { class: "xs muted", text: _t("binário") }) : h("span", { class: "xs num" }, h("span", { class: "diff-count-add", text: `+${f.add}` }), " ", h("span", { class: "diff-count-del", text: `−${f.del}` }))),
       rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : null);
   };
@@ -3126,7 +3126,7 @@ function changesDialog({ eyebrow, title, load, adjust, prefer }) {
   load().then((r) => body.replaceChildren(...[
     r.live ? h("p", { class: "small muted row" }, h("span", { class: "spinner", "aria-hidden": "true" }), _t("A tarefa ainda está rodando: isto é o que ela mudou até agora, salvo ou não.")) : null,
     r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null,
-    r.list ? editsView(r.list) : diffView(r.diff, pick, prefer ? (path, line) => fileDialog({ prefer, path, line }) : null)].filter(Boolean)))
+    r.list ? editsView(r.list) : diffView(r.diff, pick, prefer ? (path, line, change) => fileDialog({ prefer, path, line, change }) : null)].filter(Boolean)))
     .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
 }
 /** The release's pull request: a link, and its checks and review as GitHub sees them now. */
