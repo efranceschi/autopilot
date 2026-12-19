@@ -303,6 +303,16 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/loja/api" })).body.error).toBe("a pasta está dentro da pasta do projeto Todo");
       expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes", check: true })).body.error).toBe("a pasta contém a pasta do projeto Todo");
       expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/vizinho" })).status).toBe(200);
+      // A new project comes with its agent and folder: checked first, then created with both.
+      const fresh = { key: "praca", name: "Praça", machineId: cfg.agentId };
+      expect((await owner.post("/api/projects", { ...fresh, path: "clientes/loja/x", check: true })).body.error).toBe("a pasta está dentro da pasta do projeto Todo");
+      expect((await owner.post("/api/projects", { ...fresh, key: "todo", path: "praca", check: true })).status).toBe(409);
+      expect((await owner.post("/api/projects", { ...fresh, path: "praca", check: true })).body).toEqual({ ok: true });
+      expect((await owner.get("/api/projects")).body.some((p: { key: string }) => p.key === "praca")).toBe(false);
+      const praca = (await owner.post("/api/projects", { ...fresh, path: " praca/ " })).body;
+      expect((await owner.get(`/api/projects/${praca.id}/agent`)).body.agent).toMatchObject({ id: cfg.agentId, path: "praca" });
+      expect((await owner.post("/api/projects", { ...fresh, key: "praca2", path: "praca" })).body.error).toBe("a pasta já é do projeto Praça");
+      expect((await owner.req("DELETE", `/api/projects/${praca.id}`)).status).toBeLessThan(300);
       // An older project left on the whole shared folder does not start, nor go on, until it has a folder.
       await env.db.pool.query("UPDATE machine_projects SET path = NULL WHERE project_id = $1", [other.id]);
       const start = await owner.post(`/api/projects/${other.id}/lifecycle/start`, { idea: "um site da vizinhança" });
