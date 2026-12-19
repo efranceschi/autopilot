@@ -32,7 +32,7 @@ const TONE = {
 translateStatic();
 
 // ── State ──
-const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", liveOpen: localStorage.getItem("autopilot.liveOpen") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -3180,8 +3180,9 @@ function overviewLayout(l) {
   const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
     head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine(), say);
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
-  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board,
-    nowRunning(board ? (s) => !s.taskKey : null), queueCard()].filter(Boolean));
+  // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
+  const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
+  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
@@ -3232,15 +3233,37 @@ function nowCard(l, board) {
     h("a", { class: "btn btn-primary", href: "#decisao", onclick: (e) => { e.preventDefault(); const d = $("decisao") || document.querySelector(".ov-main .card-attention, .ov-main .ask"); if (d) { d.scrollIntoView({ behavior: "smooth", block: "start" }); d.focus({ preventScroll: true }); } } }, _t("Ver agora")));
   if (pr.settings && pr.settings.paused) return h("section", { class: "now-card" },
     h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado") })), h("p", { class: "small muted", text: _t("Nada novo começa até alguém retomar.") }));
-  const running = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).length;
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const waiting = [...state.steps.values()].filter(inQueue).length;
   const m = board && board.moment;
+  const counts = [active.length > 1 ? _t("+{0} em andamento", active.length - 1) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
+  const countLine = counts ? h("p", { class: "xs muted", text: counts }) : null;
+  // A step running is what happens now: it takes the card, with its stop and the live view one click away.
+  const s = active[0];
+  if (s) return h("section", { class: "now-card now-info now-running" },
+    h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), liveToggle()),
+    h("p", { class: "now-text" }, h("span", { class: "pulse", "aria-hidden": "true" }),
+      h("span", { class: "grow" }, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }))),
+    s.state === "waiting" ? h("p", { class: "small muted", text: _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") }) : null,
+    idleWarning(s), countLine, h("div", {}, stopButton(s)));
   const text = m ? m.text : pr.engine === "done" || pr.phase === "stable" ? _t("Pronto. Nada depende de você.") : `${PHASE_VERB[pr.phase] || _t("Trabalhando")}.`;
-  const counts = [running ? _t("{0} em andamento", running) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
   return h("section", { class: `now-card${m ? ` now-${m.tone}` : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
-    h("p", { class: "now-text" }, icon(m ? m.ic : running ? "activity" : "clock"), h("span", { text: text })),
-    counts ? h("p", { class: "xs muted row", style: "gap:var(--space-2)" }, running ? h("span", { class: "pulse", "aria-hidden": "true" }) : null, counts) : null);
+    h("p", { class: "now-text" }, icon(m ? m.ic : "clock"), h("span", { text: text })),
+    countLine);
+}
+/** Opens or closes the live panel beside the board; the choice is remembered. */
+function setLiveOpen(open) {
+  state.liveOpen = open;
+  localStorage.setItem("autopilot.liveOpen", open ? "1" : "0");
+  scheduleRender();
+}
+function liveToggle() {
+  const shown = state.liveOpen || state.verbose;
+  if (state.verbose) return null; // "Detalhado" keeps the panel open; its switch is the way back.
+  const b = btn("", () => setLiveOpen(!shown), { size: "sm", variant: "ghost", ic: "monitor", title: shown ? _t("Esconder o ao vivo") : _t("Acompanhar ao vivo"), ariaLabel: _t("Acompanhar ao vivo") });
+  b.setAttribute("aria-pressed", String(shown));
+  return b;
 }
 /** The phases, top to bottom; the current one says where it is. In conception and planning its stages are the moment, so they show under it. */
 function phaseRail(l) {
@@ -4541,10 +4564,11 @@ function queueCard() {
 }
 
 // The overview card: what runs right now, with the end of its console.
-function nowRunning(only) {
+function nowRunning(only, { closable = false } = {}) {
   const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s) && (!only || only(s))).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
-  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), _t("Agora")), verboseSwitch()));
+  const close = closable && !state.verbose ? btn("", () => setLiveOpen(false), { size: "sm", variant: "ghost", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar o ao vivo") }) : null;
+  const c = card({ class: "now", id: "aoVivo" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), closable ? _t("Ao vivo") : _t("Agora")), verboseSwitch(), close));
   for (const s of active.slice(0, 3)) {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
