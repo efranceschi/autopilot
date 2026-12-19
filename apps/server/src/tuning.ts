@@ -108,3 +108,17 @@ export function modelForStep(step: Pick<StepEnvelope, "type" | "attempt" | "inpu
   const m = DOC_STEPS.has(step.type) ? t.models.docs : REVIEW_STEPS.has(step.type) ? t.models.review : t.models.build;
   return m || undefined;
 }
+
+/**
+ * Why a step runs with the model it does, for the pages (task card, execution): the kind of work, the level
+ * chosen for it ("" = the provider's default) and, for a correction with a stronger model, the level it came from.
+ * Read from the tuning in force, as the step was given it when it started.
+ */
+export function modelChoice(step: Pick<StepEnvelope, "type" | "attempt" | "input">) {
+  const t = current;
+  const correction = isCorrection(step);
+  const work = DOC_STEPS.has(step.type) ? "docs" : REVIEW_STEPS.has(step.type) ? "review" : "build";
+  const base = t.models[work];
+  const escalated = correction && !!t.escalation.model && t.escalation.model !== base;
+  return { work, level: (escalated ? t.escalation.model : base) as string, from: escalated ? (base as string) : null, correction };
+}

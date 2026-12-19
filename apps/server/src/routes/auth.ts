@@ -340,7 +340,29 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   app.get("/api/me", async (req, reply) => {
     if (!requireUser(req, reply)) return;
     // The cut-offs in force name the quality levels on the new-project form.
-    return { user: req.user, auth: mode, cutoffs: tuning().cutoffs };
+    // tips: the first-time tips this person has already seen; provider: whether their model provider is saved
+    // (the pre-flight checklist on an empty Painel).
+    const me = await db.one<{ tips: Record<string, string>; provider: boolean }>(
+      "SELECT tips, EXISTS (SELECT 1 FROM model_provider WHERE user_id = $1) AS provider FROM users WHERE id = $1",
+      [req.user.id],
+    );
+    return { user: req.user, auth: mode, cutoffs: tuning().cutoffs, tips: me?.tips ?? {}, provider: me?.provider ?? false };
+  });
+
+  /** Marks first-time tips as seen ({ seen: [...] }) or shows them all again ({ reset: true }). */
+  app.post("/api/me/tips", async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = z.object({ seen: z.array(z.string().regex(/^[a-z0-9_.-]{1,40}$/)).max(20).optional(), reset: z.boolean().optional() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const now = new Date().toISOString();
+    const add = Object.fromEntries((body.data.seen ?? []).map((k) => [k, now]));
+    const row = await db.one<{ tips: Record<string, string> }>(
+      body.data.reset
+        ? "UPDATE users SET tips = '{}'::jsonb WHERE id = $1 RETURNING tips"
+        : "UPDATE users SET tips = $2::jsonb || tips WHERE id = $1 RETURNING tips",
+      body.data.reset ? [req.user.id] : [req.user.id, JSON.stringify(add)],
+    );
+    return { tips: row?.tips ?? {} };
   });
 
   app.post("/api/invites/accept", async (req, reply) => {

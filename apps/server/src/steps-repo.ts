@@ -1,4 +1,8 @@
 import type { Client } from "./db/db.js";
+import { modelChoice } from "./tuning.js";
+
+/** Steps whose model is not chosen by the tuning (no Claude, or Capt. Tom's chat with its own fast model). */
+const CLAUDE_FREE = new Set(["echo", "finalize_release", "deploy_release", "pilot_chat"]);
 
 export const FINAL_STATES = ["succeeded", "failed", "cancelled", "timed_out"];
 export type FinalState = "succeeded" | "failed" | "cancelled" | "timed_out";
@@ -78,6 +82,8 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     releaseId: (s.stage_meta?.releaseId as string | undefined) ?? null,
     attempt: s.attempt as number,
     input: s.input,
+    /** Why it runs with its model: kind of work, level, and the level a correction escalated from. */
+    modelChoice: CLAUDE_FREE.has(s.type as string) ? null : modelChoice({ type: s.type, attempt: s.attempt, input: s.input ?? {} }),
     state: s.state as string,
     output: s.output ?? undefined,
     error: s.error ?? undefined,

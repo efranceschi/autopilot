@@ -113,8 +113,10 @@ function autonomySlider(level, { onChange } = {}) {
   return { el, value: () => Number(input.value) };
 }
 
+/** An empty state: an icon, or one of the illustrations when the name starts with "ill:". */
 function empty(ic, title, text, action) {
-  return h("div", { class: "empty" }, icon(ic, "icon-lg"), h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
+  const art = ic.startsWith("ill:") ? h("img", { class: "ill empty-ill", src: `/brand/ill/${ic.slice(4)}.webp`, alt: "", decoding: "async" }) : icon(ic, "icon-lg");
+  return h("div", { class: "empty" }, art, h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
 }
 function skeleton(lines = 3) {
   return h("div", { class: "stack", role: "status", "aria-busy": "true", "aria-label": _t("Carregando") }, h("span", { class: "skeleton sk-title" }),
@@ -381,6 +383,7 @@ async function boot() {
   bellStart();
   planStart();
   route();
+  maybeWelcome();
 }
 
 async function showAuth() {
@@ -1069,7 +1072,15 @@ function setView(...nodes) {
   const r = state.route;
   if (r && r.settings) nodes = settingsFrame(nodes);
   else if (!r || r.page !== "project") setLocalNav(null);
-  $("view").replaceChildren(...nodes);
+  const view = $("view");
+  view.replaceChildren(...nodes);
+  // A new page fades in once; live redraws of the same page don't move.
+  if (view.dataset.page !== location.hash) {
+    view.dataset.page = location.hash;
+    view.classList.remove("view-enter"); void view.offsetWidth; view.classList.add("view-enter");
+    clearTimeout(setView.enter);
+    setView.enter = setTimeout(() => view.classList.remove("view-enter"), 400);
+  }
   syncPilot();
 }
 /**
@@ -1097,7 +1108,7 @@ const SETTINGS = [
   { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
   { id: "machines", label: _t("Agentes"), ic: "server" },
   { id: "people", label: _t("Pessoas"), ic: "users" },
-  { id: "tuning", label: _t("Modelos e notas"), ic: "sparkle" },
+  { id: "tuning", label: _t("Estratégia de modelos"), ic: "sparkle" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
 ];
@@ -1142,7 +1153,7 @@ async function renderDashboard(again) {
   dash.timer = setInterval(loadDashboard, 30_000);
   if (!again) focusMain();
 }
-const money = (n) => `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
+const money = (n) => LANG === "en" ? `$${(Number(n) || 0).toFixed(2)}` : `US$ ${(Number(n) || 0).toFixed(2).replace(".", DECIMAL)}`;
 /** Tokens of steps paid by a gateway or an API key, which have no cost here. */
 const tokensText = (n) => {
   n = Number(n) || 0;
@@ -1221,12 +1232,18 @@ function drawDashboard() {
   const facts = [t.running ? _t("{0} executando{1}", t.running, t.queued ? _t(" · {0} na fila", t.queued) : "") : _t("Nada executando"), _t("{0} em 7 dias", money(t.cost7d))];
   const alerts = [
     t.failed7d ? h("a", { class: "badge badge-danger", href: d.failures[0] ? `#/p/${d.failures[0].projectId}/step/${d.failures[0].stepId}` : "#/" }, icon("x-circle"), _t("{0} {1} em 7 dias", t.failed7d, t.failed7d === 1 ? _t("falha") : _t("falhas"))) : null,
-    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? `${t.machines - t.machinesOnline} agente(s) offline`.replace("agente(s)", t.machines - t.machinesOnline === 1 ? _t("agente") : _t("agentes")) : _t("Nenhum agente online")) : null,
+    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? (t.machines - t.machinesOnline === 1 ? _t("1 agente offline") : _t("{0} agentes offline", t.machines - t.machinesOnline)) : _t("Nenhum agente online")) : null,
   ].filter(Boolean);
   const head = h("div", { class: "page-head" },
-    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Painel") }),
+    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: t.projects ? greeting() : _t("Painel") }),
       h("div", { class: "row" }, h("span", { class: "muted small num", text: facts.join(" · ") }), ...alerts)));
-  if (!t.projects) return setView(head, card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
+  // Nothing yet: the pre-flight checklist (model, machine, first project) instead of an empty page.
+  if (!t.projects && (isAdmin() || !(state.me && state.me.provider))) {
+    const left = (state.me && state.me.provider ? 0 : 1) + (isAdmin() ? (t.machinesOnline ? 0 : 1) + 1 : 0);
+    return setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: greeting() }),
+      h("span", { class: "muted", text: left === 1 ? _t("Falta um passo para o primeiro voo.") : _t("Faltam {0} passos para o primeiro voo.", left) }))), preflightCard(t));
+  }
+  if (!t.projects) return setView(head, card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
     isAdmin() ? _t("Comece pelo que você quer construir.") : _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui."),
     isAdmin() ? h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), _t("Novo projeto")) : null)));
 
@@ -1253,7 +1270,7 @@ function drawDashboard() {
       pane);
   } else {
     inbox.key = null; inbox.node = null;
-    inboxEl = h("div", { class: "card dash-calm" }, icon("check-circle"), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
+    inboxEl = h("div", { class: "card dash-calm" }, h("img", { class: "ill dash-calm-ill", src: "/brand/ill/empty-clear-sky.webp", alt: "", width: 160, height: 100 }), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
   }
 
   const flight = d.inFlight.length ? card({ class: "card-flush" }, cardHead(_t("Em andamento")),
@@ -1271,7 +1288,7 @@ function drawDashboard() {
   // Only projects with something going on; the projects page has them all.
   const projects = rows.length ? card({ class: "card-flush" }, cardHead(_t("Projetos em movimento"), iconLink("#/projects", "chevron-right", _t("Ver todos os projetos"))),
     table([_t("Projeto"), _t("Estado"), _t("Agora"), { label: _t("Custo 7 dias"), num: true }, _t("Última atividade")], rows)) : null;
-  setView(head, inboxEl, flight, projects);
+  setView(head, sinceCard(), inboxEl, flight, projects);
 }
 
 /** One state per project, in the same words everywhere: Construindo, Esperando você, Pausado, Parado, Pronto. */
@@ -1411,7 +1428,7 @@ function renderProjects() {
     h("div", { class: "row" },
       canCreate ? btn(_t("Novo projeto"), () => { formCard.hidden = !formCard.hidden; if (!formCard.hidden) formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   if (state.projects.length) draw();
-  const body = state.projects.length ? slot : card({}, topEmpty("folder", _t("Nenhum projeto ainda"),
+  const body = state.projects.length ? slot : card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
     canCreate ? _t("Crie o primeiro projeto para descrever uma ideia e deixar o Auto Pilot conduzir a concepção.") : _t("Quando alguém adicionar você a um projeto, ele aparece aqui."),
     canCreate ? btn(_t("Criar projeto"), () => { formCard.hidden = false; formCard.querySelector("input").focus(); }, { variant: "primary", ic: "plus" }) : null));
   setView(head, formCard, tools, body);
@@ -1421,7 +1438,44 @@ function renderProjects() {
  * Two steps: the name and the agent that runs the project, then its folder on that agent
  * (the agent's folders are suggested as the person types). The project is created with both.
  */
+/** The quality levels of a new project, with what each asks of reviews (cut-offs from the server). */
+function levelOptions(initial = "standard") {
+  let value = initial;
+  const cut = (k) => (state.me && state.me.cutoffs && state.me.cutoffs[k]) || null;
+  const LEVELS = [
+    ["prototype", _t("Protótipo"), _t("Rápido para testar a ideia. Revisões leves.")],
+    ["standard", _t("Padrão"), _t("Pronto para uso real. Testes e revisão em cada tarefa.")],
+    ["premium", "Premium", _t("Mais exigente em segurança e testes.")],
+  ];
+  const opts = LEVELS.map(([k, label, desc]) => h("button", { type: "button", class: "option level-option", role: "radio", "aria-checked": String(k === value), "data-level": k,
+    onclick: () => { value = k; for (const o of opts) o.setAttribute("aria-checked", String(o.dataset.level === value)); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc }),
+      cut(k) ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", cut(k).review) }) : null)));
+  const el = h("div", { class: "field" }, h("span", { class: "label", id: "levelLabel", text: _t("Nível de rigor") }),
+    h("div", { class: "options level-options", role: "radiogroup", "aria-labelledby": "levelLabel" }, ...opts));
+  return { el, value: () => value };
+}
+
 function newProjectForm() {
+  // The idea comes first: it is what the person came to do. Taking over code already in the folder needs none.
+  const idea = h("textarea", { class: "textarea idea-input", name: "idea", rows: 4, placeholder: _t("O problema, quem usa e o que precisa fazer.") });
+  let takeOver = false;
+  const ideaLabel = h("label", { for: "newIdea", class: "idea-label", text: _t("O que você quer construir?") });
+  idea.id = "newIdea";
+  const example = (text, onpick) => h("button", { type: "button", class: "chip-example", onclick: onpick || (() => { takeOver = false; syncIdea(); idea.value = text; idea.focus(); }) }, text);
+  const takeOverChip = example(_t("Continuar um projeto que já existe"), () => { takeOver = !takeOver; syncIdea(); idea.focus(); });
+  const syncIdea = () => {
+    ideaLabel.textContent = takeOver ? _t("O que você quer mudar (opcional)") : _t("O que você quer construir?");
+    takeOverChip.setAttribute("aria-pressed", String(takeOver));
+  };
+  syncIdea();
+  const ideaField = h("div", { class: "field idea-field" }, ideaLabel, idea,
+    h("div", { class: "chip-examples" },
+      example(_t("Um site de agendamento para um consultório, com lembrete por e-mail.")),
+      example(_t("Uma API de estoque com entradas, saídas e alerta de estoque mínimo.")),
+      takeOverChip));
+  const level = levelOptions();
   const name = h("input", { class: "input", name: "name", required: true, autocomplete: "off" });
   const key = h("input", { class: "input mono", name: "key", pattern: "[a-z0-9][a-z0-9-]{1,39}", autocomplete: "off" });
   const slug = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -1453,14 +1507,14 @@ function newProjectForm() {
   let step = 1, picker = null;
   const back = btn(_t("Voltar"), () => show(1), { variant: "ghost" });
   const submit = btn(_t("Continuar"), null, { variant: "primary", type: "submit" });
-  const one = h("div", { class: "form-grid" }, field(_t("Nome"), name), agentSlot, keyField);
+  const one = h("div", { class: "stack" }, ideaField, h("div", { class: "form-grid" }, field(_t("Nome"), name), agentSlot, keyField), level.el);
   const two = h("div", { class: "form-grid" });
   const buttons = h("div", { class: "btn-group" });
   const cancel = btn(_t("Cancelar"), () => { form.hidden = true; show(1); }, { variant: "ghost" });
   function show(n) {
     step = n;
     one.hidden = n !== 1; two.hidden = n !== 2;
-    submit.lastChild.textContent = n === 1 ? _t("Continuar") : _t("Criar projeto");
+    submit.lastChild.textContent = n === 1 ? _t("Continuar") : _t("Decolar");
     buttons.replaceChildren(...(n === 1 ? [submit, cancel] : [submit, back]));
     if (n === 1) return;
     picker = folderPicker(agentOf, key.value || slug(name.value));
@@ -1476,6 +1530,7 @@ function newProjectForm() {
     e.preventDefault();
     if (!key.value) key.value = slug(name.value) || "projeto";
     if (step === 1) {
+      if (!takeOver && idea.value.trim().length < 10) { toast(_t("Descreva a ideia com pelo menos 10 caracteres."), "error"); idea.focus(); return; }
       if (!agentOf()) { toast(_t("Escolha o agente que vai rodar o projeto."), "error"); return; }
       show(2);
       return;
@@ -1493,7 +1548,20 @@ function newProjectForm() {
       catch (err) { if (err.status === 409) keyTaken(); throw err; }
       state.projects = await api("GET", "/api/projects");
     }, null);
-    if (ok && created) { toast(_t("Projeto criado.")); if (created.id) location.hash = `#/p/${created.id}/overview`; else renderProjects(); }
+    if (!ok || !created) return;
+    if (!created.id) { toast(_t("Projeto criado.")); renderProjects(); return; }
+    // An empty folder takes off from the idea right away; a folder with code asks how to start, with the idea kept.
+    const pid = created.id, start = { idea: idea.value.trim(), preset: level.value(), takeOver };
+    let started = false;
+    if (!takeOver) {
+      const ws = await workspaceScan(pid);
+      if (ws.state === "empty") {
+        started = await act(submit, () => api("POST", `/api/projects/${pid}/lifecycle/start`, { idea: start.idea, mode: "idea", preset: start.preset, language: LANG }), null);
+      }
+    }
+    if (!started) sessionStorage.setItem(`autopilot.start.${pid}`, JSON.stringify(start));
+    toast(started ? _t("Decolamos. O Cap. Tom começa com algumas perguntas sobre a ideia.") : _t("Projeto criado."));
+    location.hash = `#/p/${pid}/overview`;
   } }, cardHead(_t("Novo projeto")), one, two, buttons);
   show(1);
   loadAgents();
@@ -1580,7 +1648,7 @@ async function renderMachines() {
   const head = h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Agentes") }),
     h("p", { class: "muted small", text: _t("{0} de {1} online. Os agentes executam os comandos dos passos para os projetos atribuídos; o Cap. Tom roda no servidor.", online, ms.filter((m) => !m.revoked_at).length) })),
     h("div", { class: "row" }, updateAll, pairBtn));
-  if (!ms.length) return setView(head, pairOut, card({}, empty("server", _t("Nenhum agente pareado"),
+  if (!ms.length) return setView(head, pairOut, card({}, empty("ill:agent-offline", _t("Nenhum agente pareado"),
     isAdmin() ? _t("Instale o agente com um comando copiado daqui. É um binário único que só precisa de git e conecta por um túnel só de saída.") : _t("Peça a um administrador para parear um agente."),
     pairBtn ? btn(_t("Gerar código de pareamento"), () => pairBtn.click(), { variant: "secondary" }) : null)));
   const list = h("ul", { class: "list" });
@@ -1800,15 +1868,41 @@ let updatePoll = null;
 const MODEL_NAMES = { "": _t("Padrão do provedor"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
 const QUALITY_LEVELS = [["prototype", _t("Protótipo")], ["standard", _t("Padrão")], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
+/**
+ * Ready-made strategies over the same fields: models per kind of work and the model of corrections.
+ * Cut-offs and rounds stay as they are.
+ */
+const STRATEGIES = [
+  { id: "economy", name: _t("Econômico"), desc: _t("Médio para quase tudo, Rápido nos resumos e auditorias leves."), hint: _t("Menor custo"),
+    models: { docs: "medium", build: "medium", review: "medium", summary: "fast", auditDeep: "medium", auditLight: "fast" }, esc: "strong" },
+  { id: "balanced", name: _t("Equilibrado"), desc: _t("O modelo padrão para construir; o Forte só nas correções e auditorias críticas."), hint: _t("Recomendado"),
+    models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" }, esc: "strong" },
+  { id: "max", name: _t("Máxima qualidade"), desc: _t("Forte em documentos, código, revisões e correções."), hint: _t("Maior custo"),
+    models: { docs: "strong", build: "strong", review: "strong", summary: "medium", auditDeep: "strong", auditLight: "medium" }, esc: "strong" },
+];
+const strategyOf = (v) => STRATEGIES.find((x) => v.escalation.model === x.esc && Object.entries(x.models).every(([k, m]) => v.models[k] === m)) || null;
+/** How a task flies: the models and limits in force, as a picture. */
+function strategyFlow(v) {
+  const node = (title, sub, tone) => h("li", { class: `flow-node${tone ? " flow-" + tone : ""}` }, h("strong", { class: "small", text: title }), h("span", { class: "xs muted", text: sub }));
+  const lvl = (k, none) => (k ? MODEL_NAMES[k] || k : none || MODEL_NAMES[""]);
+  return h("ol", { class: "flow", "aria-label": _t("Como uma tarefa voa") },
+    node(_t("Tarefa"), _t("código")),
+    node(lvl(v.models.build), _t("constrói"), "accent"),
+    node(_t("Revisão"), _t("nota mínima {0}", v.cutoffs.standard.gate)),
+    node(_t("Reprovou?"), _t("achados e notas"), "danger"),
+    node(v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), _t("corrige"), "accent"),
+    node(_t("Aprovada"), v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds), "success"),
+    node(_t("Sua decisão"), _t("se não passar"), "attention"));
+}
 async function renderTuning() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Modelos e notas") })), card({}, skeleton(6)));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Estratégia de modelos") })), card({}, skeleton(6)));
   let s;
   try { s = await api("GET", "/api/admin/tuning"); } catch (e) { fail(e); return setView(errorCard(e, renderTuning)); }
   if (state.route.page !== "tuning") return;
   drawTuning(s);
 }
-function drawTuning(s) {
-  const v = structuredClone(s.value), d = s.defaults;
+function drawTuning(s, draft) {
+  const v = structuredClone(draft || s.value), d = s.defaults;
   const get = (path, o) => path.reduce((x, k) => x[k], o);
   const put = (path, val) => { path.slice(0, -1).reduce((x, k) => x[k], v)[path.at(-1)] = val; };
   const controls = [];
@@ -1875,8 +1969,20 @@ function drawTuning(s) {
     reset.disabled = JSON.stringify(s.value) === JSON.stringify(d) && JSON.stringify(v) === JSON.stringify(d);
   }
   sync();
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Modelos e notas") })),
-    models, escalation, cuts,
+  // Ready-made strategies first; the fields stay under "Personalizar", open when none of them matches.
+  const cur = strategyOf(v);
+  const pick = (x) => drawTuning(s, { ...v, models: { ...v.models, ...x.models }, escalation: { ...v.escalation, model: x.esc } });
+  const presets = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
+    h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(cur === x), onclick: () => pick(x) },
+      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.id}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
+        h("span", { class: `xs${x.id === "balanced" ? " accent-text" : " muted"}`, text: x.hint })))));
+  setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Estratégia de modelos") }),
+      h("p", { class: "muted", text: _t("Cada tipo de trabalho usa o modelo que vale o custo. Correções podem subir de nível sozinhas.") }))),
+    presets,
+    card({}, cardHead(_t("Como uma tarefa voa")), strategyFlow(v)),
+    disclosure(cur ? _t("Personalizar") : _t("Personalizar (em uso)"), h("div", { class: "stack-lg" }, models, escalation, cuts), { open: !cur }),
     h("div", { class: "row", style: "justify-content:flex-end" }, reset, save));
 }
 // ── Execução: how many tasks the server runs at once ──
@@ -2792,6 +2898,7 @@ function taskDialog(t, l) {
     (t.dependsOn || []).length ? [_t("Depende de"), h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
     runTime(t, taskStep(t.key)) ? [_t("Tempo de execução"), h("span", {}, runTime(t, taskStep(t.key)), runDetail(t.run, true) ? ` · ${runDetail(t.run, true)}` : "")] : null,
     taskCost(t.key) ? [_t("Custo"), h("span", { class: "num", text: money(taskCost(t.key)) })] : null,
+    modelChip(t, taskStep(t.key)) ? [_t("Modelo"), h("div", { class: "stack-sm" }, h("div", {}, modelChip(t, taskStep(t.key))), modelWhyLine(taskStep(t.key)))] : null,
     t.commit ? ["Commit", h("span", { class: "mono", text: t.commit.slice(0, 12) })] : null,
     t.blockedReason ? [_t("Por que parou"), h("div", { class: "stack-sm" }, h("span", { text: humanFailure(t.blockedReason) }),
       isConflict(t) && can("run_steps") ? h("div", {}, btn(_t("Resolver conflito"), () => { d.close(); conflictDialog(t); }, { variant: "primary", ic: "branch" })) : null,
@@ -3447,6 +3554,7 @@ function boardCard(t, l) {
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), _t("bloqueada")) : null,
       cost ? h("span", { class: "num", text: cost }) : null,
       changedStat(t, s),
+      modelChip(t, s),
       time)),
     s || t.commit ? h("span", { class: "bcard-actions" },
       hasChanges(t, s) ? btn("", () => taskChanges(t), { variant: "ghost", size: "sm", ic: "branch", title: _t("Ver mudanças"), ariaLabel: _t("Ver mudanças de {0}", t.key) }) : null,
@@ -3474,6 +3582,47 @@ const shortTime = (ms) => {
 };
 /** A model by its family ("Sonnet"), or as Claude Code names it. */
 const modelName = (m) => { const f = /(opus|sonnet|haiku|fable)/i.exec(m || ""); return f ? f[1][0].toUpperCase() + f[1].slice(1).toLowerCase() : m; };
+/** The model levels of Administração › Estratégia de modelos. */
+const MODEL_LEVEL = { strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
+const levelName = (k) => (k ? MODEL_LEVEL[k] || k : _t("Padrão do provedor"));
+/** Distinct models of a task's runs, in the order they ran ("Sonnet", then "Opus" for a fix). */
+const runModels = (run) => [...new Set(((run && run.models) || []).map(modelName))];
+/**
+ * The model on a task card: the running step's level (with the escalation of a correction), or the models its
+ * finished runs used. A stronger model after the first one shows as "↑ Sonnet → Opus".
+ */
+function modelChip(t, s) {
+  const c = s && s.modelChoice;
+  if (c && c.from !== null) {
+    const tip = _t("Correção com um modelo mais forte: {0} → {1}", levelName(c.from), levelName(c.level));
+    return h("span", { class: "model-chip model-chip-up", title: tip, "aria-label": tip }, "↑ ", levelName(c.from), " → ", levelName(c.level));
+  }
+  if (c && c.level) return h("span", { class: "model-chip", title: _t("Modelo desta etapa"), text: levelName(c.level) });
+  const ms = runModels(t.run);
+  if (!ms.length) return null;
+  if (ms.length > 1) {
+    const tip = _t("Começou com {0} e corrigiu com {1}", ms[0], ms[ms.length - 1]);
+    return h("span", { class: "model-chip model-chip-up", title: tip, "aria-label": tip }, "↑ ", ms[0], " → ", ms[ms.length - 1]);
+  }
+  return h("span", { class: "model-chip", title: _t("Modelo usado"), text: ms[0] });
+}
+/** In plain words, why a step runs with its model (execution and task dialog). */
+function modelWhy(s) {
+  const c = s && s.modelChoice;
+  if (!c) return null;
+  const used = [...new Set(((s.usage && s.usage.models) || []).map(modelName))].join(", ");
+  const name = used ? `${levelName(c.level)} (${used})` : levelName(c.level);
+  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
+  if (c.correction) return { text: _t("Correção com o mesmo modelo do trabalho original: {0}.", name) };
+  const WORK = { docs: _t("Documento"), build: _t("Código"), review: _t("Revisão") };
+  return { text: _t("{0}: modelo {1}.", WORK[c.work] || WORK.build, name) };
+}
+function modelWhyLine(s) {
+  const w = modelWhy(s);
+  if (!w) return null;
+  return h("div", { class: `model-why${w.up ? " model-why-up" : ""}` }, icon("sparkle"),
+    h("div", {}, w.title ? h("strong", { class: "small", text: w.title }) : null, h("div", { class: "small", text: w.text })));
+}
 /** Models and tokens of a task's runs, in a few words ("Sonnet · 42k tokens"). */
 function runDetail(run, full) {
   const models = [...new Set(((run && run.models) || []).map(full ? (m) => m : modelName))];
@@ -3514,6 +3663,7 @@ function constructionBoard(l) {
     const st = m.milestoneStatus === "closed" ? "done" : m === cur ? "current" : "todo";
     return h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
       st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
+      st === "done" && m.gateScore != null ? h("span", { class: "jscore num", title: _t("Nota dos testes do marco"), text: String(m.gateScore) }) : null,
       st === "current" ? h("span", { class: "jname", text: m.milestone }) : null);
   }));
   const scopePick = h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar tarefas de") },
@@ -3577,7 +3727,12 @@ function startFormFor(pid, ws, ask = false) {
   // The choice shows when the folder has code, when it could not be looked at, or when the person asks for it.
   const choose = existing || ws.state === "unknown" || ask;
   let mode = devkit ? "devkit" : existing || ask ? "existing" : "idea";
+  // What the person wrote when creating the project (new-project form), kept until the lifecycle starts.
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(`autopilot.start.${pid}`) || "null"); } catch { kept = null; }
   const idea = h("textarea", { class: "textarea", rows: 6 });
+  if (kept && kept.idea) idea.value = kept.idea;
+  if (kept && kept.idea && !kept.takeOver && !existing && !devkit) mode = "idea";
   const submit = btn(_t("Iniciar concepção"), null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
   const sync = () => {
@@ -3609,8 +3764,8 @@ function startFormFor(pid, ws, ask = false) {
       await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/import-devkit`, {}); await refreshLifecycle(); }, _t("Projeto importado. Confira e clique em Retomar."));
       return;
     }
-    const body = { idea: idea.value, mode, language: LANG };
-    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Cap. Tom estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Cap. Tom vai estudar o código.") : _t("Concepção iniciada."));
+    const body = { idea: idea.value, mode, language: LANG, ...(kept && kept.preset ? { preset: kept.preset } : {}) };
+    await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); sessionStorage.removeItem(`autopilot.start.${pid}`); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Cap. Tom estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Cap. Tom vai estudar o código.") : _t("Concepção iniciada."));
   } }, cardHead(existing ? _t("Esta pasta já tem um projeto") : choose ? _t("Como você quer começar?") : _t("Comece pela ideia"), takeOverLink),
     choose ? h("div", { class: "options", role: "radiogroup", "aria-label": _t("Como começar") }, ...options) : null,
     ideaField,
@@ -3658,7 +3813,9 @@ function pilotBubble(s) {
   const steps = visualTimeline(s, { tail: live ? 6 : 0 });
   if (live) kids.push(h("p", { class: "small muted row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: inQueue(s) ? _t("Na fila…") : _t("O Cap. Tom está trabalhando…") })), steps);
   else kids.push(h("details", { class: "pilot-steps" }, h("summary", { class: "xs muted", text: _t("O que o Cap. Tom fez") }), steps));
-  out.push(h("div", { class: "pilot-msg pilot-it" }, h("img", { class: "pilot-face-sm", src: PILOT_IMG, alt: "", width: "28", height: "28" }), h("div", { class: "pilot-it-body" }, ...kids)));
+  // Capt. Tom's face follows the message: working on it, worried when it failed.
+  const mood = live ? "tom-working" : ["failed", "timed_out"].includes(s.state) ? "tom-concerned" : null;
+  out.push(h("div", { class: "pilot-msg pilot-it" }, h("img", { class: "pilot-face-sm", src: mood ? `/brand/ill/${mood}.webp` : PILOT_IMG, alt: "", width: "28", height: "28" }), h("div", { class: "pilot-it-body" }, ...kids)));
   return out;
 }
 /** Redraws the conversation; keeps the reader at the end when they were there. */
@@ -3675,7 +3832,7 @@ function fillPilotLog(toEnd = false) {
   // An open "what Pilot did" stays open across redraws.
   const open = new Set([...log.querySelectorAll("details[open] [data-visual]")].map((x) => x.dataset.visual));
   log.replaceChildren(...(steps.length ? steps.flatMap(pilotBubble)
-    : [h("p", { class: "small muted pilot-empty", text: _t("Pergunte algo sobre o projeto ou peça uma ação, como destravar o repositório.") })]));
+    : [pilotIntro()]));
   for (const d of log.querySelectorAll("details")) if (open.has((d.querySelector("[data-visual]") || {}).dataset?.visual)) d.open = true;
   if (end) log.scrollTop = log.scrollHeight;
 }
@@ -3721,7 +3878,7 @@ function syncPilot() {
   if (on && pilot.loaded && pilot.loaded !== state.project.id) { pilot.loaded = null; pilot.ids = []; if (!$("pilotPanel").hidden) loadPilotChat(); }
   root.hidden = !on;
   if (!on) pilotPanelOpen(false);
-  else fillPilotLog();
+  else { fillPilotLog(); firstTime("first.pilot", _t("Pode me pedir coisas pontuais por aqui, como rodar os testes ou explicar uma mudança.")); }
 }
 /** The overview before the lifecycle starts (afterwards it is overviewLayout). */
 function tabOverview() {
@@ -3743,7 +3900,8 @@ function overviewLayout(l) {
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
   const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
-  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), board, live, queueCard()].filter(Boolean));
+  firstTimes(l);
+  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), landingBanner(l), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
@@ -3782,6 +3940,7 @@ function nowCard(l, board) {
       : actions ? null : _t("Quem gerencia o projeto precisa decidir como seguir.");
     return h("section", { class: "now-card now-danger", role: "alert" },
       h("h2", { class: "now-title" }, icon("alert"), h("span", { text: title })),
+      noAgent ? h("img", { class: "ill now-ill", src: "/brand/ill/agent-offline.webp", alt: "", width: 480, height: 278, decoding: "async" }) : null,
       summary || h("p", { class: "small", text: plain }),
       actions, who ? h("p", { class: "small muted", text: who }) : null,
       h("div", { class: "row" }, noAgent ? null : explainButton("blocked"),
@@ -3841,6 +4000,7 @@ function stableCard(l) {
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
+    attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
     h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
     start || add ? h("div", { class: "now-actions" }, start, add) : null);
 }
@@ -3867,7 +4027,11 @@ function phaseRail(l) {
     const tasks = l.plan.filter((t) => t.key && t.releaseSeq === rel.releaseSeq);
     return _t("Release {0} · {1} de {2} tarefas", rel.releaseSeq, tasks.filter((t) => t.status === "done").length, tasks.length);
   })() : null;
-  const items = order.filter((ph, i) => i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
+  // The first time, every phase shows with the person's part in it, until a milestone lands or they dismiss it.
+  const explain = !tipSeen("route") && !l.plan.some((t) => t.milestoneStatus === "closed");
+  const ROLE = { conception: _t("Você responde algumas perguntas e confirma os requisitos."), planning: _t("Você aprova o plano."),
+    construction: _t("Os agentes constroem; você aprova cada marco."), stable: _t("Você pede mudanças quando quiser.") };
+  const items = order.filter((ph, i) => explain || i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
     const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
     const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph) : [];
     const counted = stages.filter((st) => st.status !== "skipped");
@@ -3877,9 +4041,13 @@ function phaseRail(l) {
       h("div", { class: "rail-body" },
         h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : null),
         where && cur ? h("span", { class: "xs muted", text: where }) : null,
+        explain ? h("span", { class: "rail-role-row" }, h("img", { class: "ill rail-ill", src: `/brand/ill/phase-${ph}.webp`, alt: "", width: 40, height: 36, decoding: "async" }), h("span", { class: "xs rail-role", text: ROLE[ph] })) : null,
         stages.length ? h("ol", { class: "rail-stages" }, ...stages.map(stageRow)) : null));
   });
-  return h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  const rail = h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  if (!explain) return rail;
+  return h("div", { class: "rail-explain" }, h("div", { class: "row-between" }, h("span", { class: "eyebrow", text: _t("A rota") }),
+    btn("", () => { markTip("route"); scheduleRender(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Entendi"), ariaLabel: _t("Entendi") })), rail);
 }
 const STAGE_MARK = { done: "check", failed: "x", waiting: "hand" };
 /** One stage of the current phase: a mark on the line, its name, a word when it needs attention, and its executions. */
@@ -4548,7 +4716,8 @@ function milestoneBlock(l, r, m, ui) {
   const right = h("div", { class: "row" }, badge(m.status, MS[m.status] || m.status),
     m.fixRound ? h("span", { class: "badge badge-warning", text: corrected(m.fixRound) }) : null,
     m.forced ? h("span", { class: "badge badge-warning", text: _t("aceito sem passar") }) : null,
-    m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado"))
+    m.status === "closed" ? btn("", () => logbookDialog(r.seq, m.seq), { size: "sm", variant: "ghost", ic: "file", title: _t("Diário de bordo"), ariaLabel: _t("Diário de bordo de {0}", title) }) : null,
+    m.gate ? (m.gate.passed ? h("span", { class: "badge badge-success num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff) }, icon("check", "icon-sm"), _t("testado · nota {0}", m.gate.overall))
       : h("span", { class: "badge badge-danger num", title: _t("Nota {0} de {1} necessários", m.gate.overall, m.gate.cutoff), text: _t("testes não passaram") })) : null,
     btn("", toggle, { size: "sm", variant: "ghost", ic: open ? "chevron-down" : "chevron-right", title: open ? _t("Recolher") : _t("Abrir"), ariaLabel: `${open ? _t("Recolher") : _t("Abrir")} ${title}` }));
   const progress = m.tasks ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: _t("{0} de {1} tarefas feitas", m.done, m.tasks) }), h("span", { class: "num", text: `${pct}%` })),
@@ -4673,7 +4842,7 @@ function tabIssues(l) {
   if (!d.data) { out.push(tabDataState(d)); return out; }
   const data = d.data;
   const all = Object.values(data.counts).reduce((n, x) => n + x, 0);
-  if (!all) { out.push(card({}, empty("bug", _t("Nenhuma issue"), l.project.engine === "idle" ? _t("Issues ficam disponíveis depois que o ciclo de vida começa.") : _t("Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui.")))); return out; }
+  if (!all) { out.push(card({}, empty("ill:empty-requests", _t("Nenhuma issue"), l.project.engine === "idle" ? _t("Issues ficam disponíveis depois que o ciclo de vida começa.") : _t("Quando alguém relatar um problema ou pedir uma mudança, ele aparece aqui.")))); return out; }
   const set = (patch) => { Object.assign(ui, patch); scheduleRender(); };
   const states = h("div", { class: "segmented", role: "group", "aria-label": _t("Estado das issues") },
     ...[["done", _t("Resolvidas")], ["rejected", _t("Rejeitadas")]].map(([id, label]) =>
@@ -5521,6 +5690,9 @@ function keepStep(s) {
   }
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
+  if (s.modelChoice && s.modelChoice.from !== null && s.taskKey && isActive(s)) {
+    firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) }, "working");
+  }
   if (state.steps.size > STEPS_KEPT + 50) pruneSteps();
   return s;
 }
@@ -5559,6 +5731,8 @@ function stepEntry(s, { open: openDefault } = {}) {
   const errTitle = { timed_out: _t("O passo esgotou o tempo"), cancelled: _t("O passo foi cancelado") }[s.state] || _t("O passo falhou");
   if (s.error) details.push(h("div", { class: `alert ${s.state === "failed" ? "alert-danger" : "alert-warning"}` }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: errTitle }), h("span", { class: `small${state.verbose ? " mono" : ""}`, style: "white-space:pre-wrap;word-break:break-word", text: state.verbose ? s.error : s.error.split("\n")[0].slice(0, 300) }), credentialFix(s.error))));
   if (inQueue(s)) { const why = waitReason(s); details.push(h("div", { class: "stack-sm" }, h("p", { class: `small wait-why wait-${why.tone}`, text: why.text }), queueActions(s))); }
+  const why = modelWhyLine(s);
+  if (why) details.push(why);
   details.push(h("div", { class: "stack-sm" }, h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: isActive(s) ? _t("Ao vivo") : _t("Execução") }), inQueue(s) ? null : stopButton(s), retryButton(s)),
     idleWarning(s), olderLines(s), stepActivity(s, { tall: true })));
   if (out) details.push(h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: _t("Resultado") }), out));
@@ -5789,7 +5963,7 @@ function peoplePicker({ load, add: addPerson, extra, submitLabel }) {
       if (n !== asked) return;
       people = r; input.disabled = false;
       if (!q && !r.some((p) => !p.member)) hint.textContent = _t("Todas as pessoas do servidor já estão aqui.");
-      else if (hint.textContent === "Carregando a lista de pessoas…") hint.textContent = _t("Só aparecem pessoas que já entraram no Auto Pilot.");
+      else if (hint.textContent === _t("Carregando a lista de pessoas…")) hint.textContent = _t("Só aparecem pessoas que já entraram no Auto Pilot.");
       if (show) draw();
     }).catch((e) => { if (n === asked) { hint.textContent = _t("Não foi possível carregar a lista de pessoas."); fail(e); } });
   }
@@ -6253,6 +6427,7 @@ $("menuBtn").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("globalnav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
 document.addEventListener("click", (e) => { if ($("globalnav").dataset.open === "true" && !e.target.closest("#globalnav, #menuBtn")) closeMenu(); });
+$("tipsBtn").addEventListener("click", () => resetTips());
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
 
 // Section menu: collapse or expand (from 768px). Without a choice, large screens show it open and medium screens compact.
