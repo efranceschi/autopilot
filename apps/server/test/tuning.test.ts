@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Finding } from "@auto-pilot/protocol";
 import { cutoffs, scoreReview } from "../src/lifecycle/scoring.js";
-import { DEFAULT_TUNING, loadTuning, modelForStep, tuning, type Tuning } from "../src/tuning.js";
+import { DEFAULT_TUNING, effortForStep, loadTuning, modelForStep, tuning, type Tuning } from "../src/tuning.js";
 import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
@@ -43,6 +43,11 @@ describe.skipIf(!pgUp)("tuning settings", () => {
   const changed = (): Tuning => ({
     models: { docs: "strong", build: "medium", review: "strong", summary: "fast", auditDeep: "strong", auditLight: "" },
     escalation: { model: "strong", reviewRounds: 5, conflictRounds: 2 },
+    levels: {
+      prototype: { model: "fast", effort: "low", escalation: "medium" },
+      standard: { model: "", effort: "", escalation: "" },
+      premium: { model: "", effort: "high", escalation: "" },
+    },
     cutoffs: { prototype: { gate: 60, review: 60 }, standard: { gate: 90, review: 75 }, premium: { gate: 95, review: 90 } },
     minimums: { default: 65, security: 95, spec: 85, tests: 70, testability: 80, a11y: 80 },
   });
@@ -85,6 +90,15 @@ describe.skipIf(!pgUp)("tuning settings", () => {
     expect(modelForStep(step("implement_task", { task: { kind: "fix" } }))).toBe("strong");
     expect(modelForStep(step("write_plan", { findings: [{ id: "x" }] }))).toBe("strong");
     expect(modelForStep(step("qa_gate", {}, 2))).toBe("strong");
+    // A project's quality level wins over the strategy, with its own effort and escalation.
+    const proto = { preset: "prototype", task: { kind: "feature" } };
+    expect(modelForStep(step("implement_task", proto))).toBe("fast");
+    expect(modelForStep(step("write_plan", { preset: "prototype" }))).toBe("fast");
+    expect(modelForStep(step("implement_task", { ...proto, task: { kind: "fix" } }))).toBe("medium");
+    expect(effortForStep(step("implement_task", proto))).toBe("low");
+    expect(effortForStep(step("implement_task", { preset: "premium", task: { kind: "feature" } }))).toBe("high");
+    expect(modelForStep(step("implement_task", { preset: "premium", task: { kind: "feature" } }))).toBe("medium");
+    expect(effortForStep(step("implement_task", { task: { kind: "feature" } }))).toBeUndefined();
     // The new minimums count in the score.
     const finding: Finding = { id: "F1", dimension: "tests", severity: "medium", title: "t", detail: "", artifact: "code" } as any;
     expect(scoreReview(["tests"], [finding, { ...finding, id: "F2" }, { ...finding, id: "F3" }, { ...finding, id: "F4" }], 50).passed).toBe(false);
@@ -112,5 +126,21 @@ describe.skipIf(!pgUp)("tuning settings", () => {
     await loadTuning(env.db);
     expect(tuning()).toEqual(DEFAULT_TUNING);
     expect(modelForStep(step("implement_task", { task: { kind: "fix" } }))).toBeUndefined();
+    // Out of the box a prototype runs on the mid model thinking little, and a failed try goes to the strong one.
+    expect(modelForStep(step("implement_task", { preset: "prototype", task: { kind: "feature" } }))).toBe("medium");
+    expect(effortForStep(step("implement_task", { preset: "prototype", task: { kind: "feature" } }))).toBe("low");
+    expect(modelForStep(step("implement_task", { preset: "prototype", task: { kind: "feature" } }, 2))).toBe("strong");
+  });
+
+  it("keeps a level saved without a field at its default", async () => {
+    await admin.put("/api/admin/tuning", changed());
+    await env.db.pool.query(`UPDATE server_settings SET value = value #- '{levels,prototype,effort}' WHERE key = 'tuning'`);
+    await loadTuning(env.db);
+    expect(tuning().levels.prototype).toEqual({ model: "fast", effort: "low", escalation: "medium" });
+    await env.db.pool.query(`UPDATE server_settings SET value = value - 'levels' WHERE key = 'tuning'`);
+    await loadTuning(env.db);
+    expect(tuning().levels).toEqual(DEFAULT_TUNING.levels);
+    await admin.del("/api/admin/tuning");
+    await loadTuning(env.db);
   });
 });

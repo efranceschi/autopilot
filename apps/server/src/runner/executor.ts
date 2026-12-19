@@ -51,6 +51,8 @@ export interface StepContext {
   idle?: (ms: number) => Promise<void>;
   /** The model this step's Claude runs with (Administração › Modelos); undefined: Claude Code's own choice. */
   claudeModel?: () => string | undefined;
+  /** How hard Claude thinks (the project's quality level); undefined is the model's default. */
+  claudeEffort?: () => "low" | "medium" | "high" | "xhigh" | "max" | undefined;
 }
 
 /**

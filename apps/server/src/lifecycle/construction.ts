@@ -92,7 +92,7 @@ export class Construction {
         const loose = (await c.query("SELECT 1 FROM milestones WHERE release_id = $1 AND kind = 'loose' LIMIT 1", [release.id])).rowCount;
         if (loose) {
           if (await this.hasRunning(c, p.id, "organize_release", "releaseId", release.id)) return { dispatch: [], stop: true };
-          const input = await organizeInput(c, p.id, release.id, p.language, await this.host.sources(c, p.id));
+          const input = await organizeInput(c, p.id, release.id, p.language, await this.host.sources(c, p.id), p.quality_preset);
           if (input) {
             const id = await this.host.createStep(c, p.id, "organize_release", "organize_release", input, { releaseId: release.id });
             if (id) await this.host.setEngine(c, p.id, "running", `R${release.seq}: organizando os itens em marcos`);
@@ -156,12 +156,13 @@ export class Construction {
       const input = {
         language: p.language,
         autoAnswer: true,
+        preset: p.quality_preset,
         ...baseOf(p),
         releaseBranch: branch,
         ...(ms.base_commit ? { baseCommit: ms.base_commit } : {}),
         milestone: { ...milestone, exit_check: ms.exit_check },
         round,
-        dimensions: await this.gateDimensions(c, p.id),
+        dimensions: await this.gateDimensions(c, p),
         tasks: tasks.map((t) => ({ key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind })),
         sources: await this.host.sources(c, p.id),
         previousFindings: previous?.findings ?? [],
@@ -194,6 +195,7 @@ export class Construction {
       const input = {
         language: p.language,
         autoAnswer: autonomyPolicy(p.autonomy).taskQuestions,
+        preset: p.quality_preset,
         ...baseOf(p),
         releaseBranch: branch,
         milestone,
@@ -266,8 +268,11 @@ export class Construction {
         const summary = `**Release R${r.seq}** · versão ${o.version}\n\n${o.summary}`;
         // Highest autonomy: a release whose milestones all passed their gates (none accepted with findings) is approved by the policy.
         const forced = (await c.query("SELECT 1 FROM milestones WHERE release_id = $1 AND forced LIMIT 1", [s.stage_meta.releaseId])).rowCount;
-        if (autonomyPolicy(p.autonomy).releases && !forced) {
-          await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", summary, { decision: "approve", note: "aprovada pela política (autonomia máxima)" });
+        // A prototype's release goes out by itself: what it delivers is tried, not approved.
+        const prototype = p.quality_preset === "prototype";
+        if ((autonomyPolicy(p.autonomy).releases || prototype) && !forced) {
+          const note = prototype ? "aprovada sozinha (protótipo)" : "aprovada pela política (autonomia máxima)";
+          await this.host.openCheckpoint(c, p.id, `release:${s.stage_meta.releaseId}`, "release", summary, { decision: "approve", note });
           await this.decide(c, p, `release:${s.stage_meta.releaseId}`, "approve");
           return true;
         }
@@ -624,14 +629,15 @@ export class Construction {
     const round = s.stage_meta.round ?? ms.fix_round + 1;
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
     // A dimension its auditor found nothing to judge in (no data layer, no app to open) stays out of the score.
-    const dims = (await this.gateDimensions(c, p.id)).filter((d) => !o.skipped.includes(d));
+    const dims = (await this.gateDimensions(c, p)).filter((d) => !o.skipped.includes(d));
     const result = scoreReview(dims, findings, cutoffs(p.quality_preset).gate);
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
     if (!o.hard_floor.tests_ok) floor.push("os testes falharam");
     if (o.hard_floor.secrets_found) floor.push("há segredo no código");
     if (!o.exit_check.passed) floor.push("o critério de saída não foi cumprido");
-    const reasons = [...floor, ...result.reasons];
+    // A prototype's gate is its floor: it builds, its tests pass, no secret, the exit check holds. No score.
+    const reasons = p.quality_preset === "prototype" ? floor : [...floor, ...result.reasons];
     const passed = reasons.length === 0;
     await c.query(
       `INSERT INTO gates(project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
@@ -689,7 +695,10 @@ export class Construction {
     await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
   }
 
-  private async gateDimensions(c: Client, projectId: string) {
+  private async gateDimensions(c: Client, p: { id: string; quality_preset: Preset }) {
+    // A prototype runs only the floor auditor (build, tests, secrets, exit check).
+    if (p.quality_preset === "prototype") return ["tests"];
+    const projectId = p.id;
     const hasUi = (await c.query("SELECT 1 FROM artifacts WHERE project_id = $1 AND kind = 'ui' LIMIT 1", [projectId])).rowCount;
     // One auditor per group of dimensions (runner/auditors.ts); the interface ones only when the product has one.
     return GATE_DIMENSIONS.filter((d) => hasUi || !UI_DIMENSIONS.includes(d));
@@ -711,6 +720,7 @@ export class Construction {
     return {
       language: p.language,
       autoAnswer: true,
+      preset: p.quality_preset,
       ...baseOf(p),
       releaseBranch: branch,
       release: { seq: release.seq, title: release.title, goal: release.goal, kind: release.kind },

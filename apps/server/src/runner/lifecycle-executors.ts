@@ -104,7 +104,9 @@ function greenfieldInterview(input: any) {
     `Interview the product owner about the idea below with the AskUserQuestion tool, in at most ${input.maxRounds} rounds.`,
     "Each round asks up to 4 questions; every question has 2-4 options and the FIRST option is the one you recommend (end its label with ' (Recomendado)').",
     "Cover: the problem and who has it; the MVP scope; platforms and whether there is a user interface; data, integrations and accounts;",
-    "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
+    input.preset === "prototype"
+      ? "This is a PROTOTYPE (a proof of concept): ask only what changes what gets built first (scope, platform, data). Skip compliance, metrics and the long term. When the idea is clear enough, ask nothing."
+      : "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
     "Then write the brief: the idea restated, the answers, the decisions taken, and open points. Leave codebase_markdown empty.",
     `brief_markdown: ${MARKDOWN_DOC}`,
     "Do not create or edit files.",
@@ -164,7 +166,15 @@ function prompt(type: LifecycleStepType, input: any): string {
     case "write_plan": {
       const kind = type === "write_plan" ? "plan" : input.kind;
       const guide =
-        type === "write_plan"
+        type === "write_plan" && input.preset === "prototype"
+          ? [
+              "This is a PROTOTYPE (a proof of concept): speed matters more than polish. Write a quick plan from the brief: one release with ONE milestone",
+              "whose exit_check is that the main flow works end to end. Start with a short section on what will be built and how (stack, structure, data),",
+              "chosen for speed (the simplest stack that does the job, few dependencies, no auth, deploy or scale work unless the brief asks).",
+              "Then 2-6 tasks, each a meaningful slice (M or L is fine), with a description, 1-3 acceptance criteria and depends_on listing titles of earlier tasks it needs.",
+              "Use class 'current' for all tasks. plan_markdown presents the same plan for people: the what/how section, then a table of tasks (task, size, depends on).",
+            ].join(" ")
+          : type === "write_plan"
           ? [
               "Write the implementation plan: releases, each with milestones, each with tasks. The first release is the smallest useful product.",
               "Every milestone has a goal and an exit_check (a verifiable condition). Every task is small (S or M; L only when unavoidable), has a description,",
@@ -180,7 +190,9 @@ function prompt(type: LifecycleStepType, input: any): string {
             findingsBlock(input.findings ?? []),
             input.changeRequest ? `## Change request from the product owner\n${input.changeRequest}` : "",
           ]
-        : [];
+        : input.changeRequest
+          ? [`## Note from the product owner\n${input.changeRequest}`]
+          : [];
       return [
         `You are the author of the ${DOC_TITLES[kind]} in Auto Pilot.`,
         guide,

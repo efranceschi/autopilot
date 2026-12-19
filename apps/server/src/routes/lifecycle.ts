@@ -400,6 +400,12 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     const { presence, autonomy, preset, ...rest } = body.data;
     const level = autonomy ?? (presence ? autonomyFromPresence(presence) : undefined);
+    // A prototype takes a shorter path: once started, it leaves it only by Promover (which writes the specs it skipped).
+    if (preset) {
+      const cur = await db.tx(req.params.projectId, async (c) => (await c.query("SELECT quality_preset, engine FROM projects WHERE id = $1", [req.params.projectId])).rows[0]);
+      if (cur && cur.engine !== "idle" && cur.quality_preset !== preset && (cur.quality_preset === "prototype" || preset === "prototype"))
+        return reply.code(409).send({ error: "o nível Protótipo não muda depois do início: use Promover a Padrão" });
+    }
     const settings = await db.tx(req.params.projectId, async (c) => {
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
       if (preset) await c.query("UPDATE projects SET quality_preset = $2 WHERE id = $1", [req.params.projectId, preset]);
@@ -1118,6 +1124,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
   app.post<Params>(`${P}/changes/start`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
     if (!(await run(reply, () => engine.startChanges(req.params.projectId, req.user!.id)))) return;
+    return { ok: true };
+  });
+
+  /** A prototype becomes a standard project: specs written from the code, then the work the standard level asks for. */
+  app.post<Params>(`${P}/promote`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!(await run(reply, () => engine.promote(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });
 
