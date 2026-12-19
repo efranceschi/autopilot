@@ -829,6 +829,10 @@ button.conflict-side-head:hover { color: var(--text); }
 .conflict-dot .icon { width: 14px; height: 14px; stroke-width: 3; }
 .conflict-result-box { display: flex; flex-direction: column; border: 1px solid var(--accent); border-radius: var(--radius-control); background: var(--surface); overflow: hidden; }
 .conflict-result-head { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); font-size: var(--text-sm); border-bottom: 1px solid var(--border); background: var(--accent-soft); }
+.conflict-result-host { display: flex; flex-direction: column; min-width: 0; }
+.conflict-result-host .cm-editor { min-height: 5em; max-height: 40vh; font-size: var(--text-sm); }
+.conflict-result-host .cm-editor .cm-scroller { line-height: 1.6; }
+.conflict-result-host .cm-content { padding: var(--space-2) 0; }
 .conflict-result { border: 0; border-radius: 0; min-height: 5em; max-height: 40vh; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; resize: vertical; }
 .conflict-clash { margin: 0; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); }
 @media (max-width: 720px) { .conflict-sides { grid-template-columns: 1fr; } }

@@ -130,9 +130,9 @@ function markedLine(n) {
 }
 
 /** Common extensions of every editor (read-only or not). */
-export function baseExtensions({ readOnly, wrap } = {}) {
+export function baseExtensions({ readOnly, wrap, numbers = true } = {}) {
   return [
-    phrases(), theme, lineNumbers(), foldGutter(), highlightSpecialChars(), drawSelection(),
+    phrases(), theme, numbers ? [lineNumbers(), foldGutter()] : [], highlightSpecialChars(), drawSelection(),
     syntaxHighlighting(highlighter), bracketMatching(), highlightSelectionMatches(), search({ top: true }),
     EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly),
     EditorView.contentAttributes.of({ spellcheck: "false", autocorrect: "off", autocapitalize: "off", ...(readOnly ? { tabindex: "0" } : {}) }),
@@ -154,10 +154,11 @@ export function loadLanguage(view, compartment, path) {
  * `line`: highlighted and scrolled to. `marks`: [{ kind: add|mod|del, from, to }] change bars.
  * `onChange(text)` when edited, `onSave()` on Ctrl+S.
  */
-export function codeEditor({ text, path, line, marks, readOnly = true, onChange, onSave, wrap }) {
+export function codeEditor({ text, path, line, marks, readOnly = true, onChange, onSave, wrap, numbers, label }) {
   const lang = new Compartment();
   const extensions = [
-    baseExtensions({ readOnly, wrap }), lang.of([]), changeGutter(), markedLine(line),
+    baseExtensions({ readOnly, wrap, numbers }), lang.of([]), changeGutter(), markedLine(line),
+    label ? EditorView.contentAttributes.of({ "aria-label": label }) : [],
     onSave ? keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { onSave(); return true; } }]) : [],
     onChange ? EditorView.updateListener.of((u) => { if (u.docChanged) onChange(u.state.doc.toString()); }) : [],
   ];
@@ -206,7 +207,6 @@ export function diffEditor({ a, b, path, unified }) {
     const lang = new Compartment();
     const view = new EditorView({ state: EditorState.create({ doc: b, extensions: [side(lang), CM.unifiedMergeView({ original: a, mergeControls: false, collapseUnchanged, gutter: true })] }) });
     loadLanguage(view, lang, path);
-    view.dom.classList.add("cm-unified");
     return { dom: view.dom, destroy: () => view.destroy(), next: () => CM.goToNextChunk(view), previous: () => CM.goToPreviousChunk(view) };
   }
   const la = new Compartment(), lb = new Compartment();

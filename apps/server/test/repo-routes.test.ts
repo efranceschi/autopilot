@@ -158,10 +158,28 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
         await dots.nth(k).click();
         const path = await page.locator(".conflict-where .mono").textContent();
         if (path === "CHANGELOG.md") {
-          expect(await page.locator(".conflict-result").inputValue()).toContain("- T-745");
-          expect(await page.locator(".conflict-result").inputValue()).toContain("- T-720");
+          // The result is in the code editor once it loads.
+          const result = page.locator(".conflict-result-host .cm-content");
+          await result.waitFor({ timeout: 20_000 });
+          expect(await result.innerText()).toContain("- T-745");
+          expect(await result.innerText()).toContain("- T-720");
           await page.waitForTimeout(200);
           await page.screenshot({ path: join(shots!, "04-conflito-changelog.png") });
+          // The whole file as it will be, the stretch marked.
+          await page.click(".conflict-where button[aria-label]");
+          await page.waitForSelector("#wholeFileDialog .cm-editor .cm-chg", { timeout: 20_000 });
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(shots!, "04b-arquivo-inteiro.png") });
+          await page.keyboard.press("Escape");
+          // Typing in the result counts as the person's own edit.
+          await result.click();
+          await page.keyboard.press("Control+End");
+          await page.keyboard.press("Enter"); // a Markdown list goes on by itself: "- "
+          await page.keyboard.type("T-999: escrito à mão.");
+          expect(await result.innerText()).toContain("\n- T-999: escrito à mão.");
+          await page.waitForSelector(".conflict-result-head .row:has-text('Editado por você'), .conflict-result-head .row:has-text('Edited by you')", { timeout: 5_000 });
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: join(shots!, "04c-editado.png") });
         } else {
           await page.click('.conflict-side[data-side="theirs"] .conflict-side-head');
         }
