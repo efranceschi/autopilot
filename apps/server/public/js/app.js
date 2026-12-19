@@ -1328,7 +1328,7 @@ function machineActivityPoke() {
 /** How to install and pair an agent with a fresh pairing code (Agentes page and the project's "choose an agent" dialog). */
 function pairingSteps(c) {
   return [
-    h("p", { class: "small", text: _t("Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git; não precisa de Claude Code.") }),
+    h("p", { class: "small", text: _t("Copie e cole no terminal da máquina. O comando baixa o agente deste servidor (um binário único) e faz algumas perguntas: rodar como serviço ou só quando você iniciar, qual usuário roda o agente e onde ficam os projetos. Depois pareia a máquina. Só precisa de git.") }),
     h("span", { class: "eyebrow", text: _t("Linux e macOS") }),
     codeBlock(c.install.unix),
     disclosure("Windows (PowerShell, experimental)", [codeBlock(c.install.windows)]),
@@ -1601,7 +1601,7 @@ let updatePoll = null;
 // ── Administração › Modelos e notas ──
 // Models per kind of work, when work escalates and the review cut-offs, for the whole server (server: tuning.ts).
 // Levels, not names: each person's model provider says which model is each level.
-const MODEL_NAMES = { "": _t("Padrão do Claude Code"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
+const MODEL_NAMES = { "": _t("Padrão do provedor"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
 const QUALITY_LEVELS = [["prototype", _t("Protótipo")], ["standard", _t("Padrão")], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
 async function renderTuning() {
@@ -1904,7 +1904,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
       h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null));
   };
   const testBtn = btn(_t("Testar"), () => act(testBtn, async () => showTest(await api("POST", `${base}/test`, {}))),
-    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code uma vez por este provedor (usa alguns tokens)") });
+    { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Faz um teste rápido com este provedor (usa alguns tokens)") });
   const removeBtn = c.configured ? btn(_t("Remover"), async () => {
     if (!(await confirmDialog({ title: _t("Remover o provedor?"), text: _t("{0} passa a falhar até um novo provedor ser salvo.", fails), ok: _t("Remover provedor") }))) return;
     if (await act(removeBtn, () => api("DELETE", base), _t("Provedor removido."))) rerender();
