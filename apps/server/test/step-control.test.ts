@@ -3,7 +3,7 @@
  * limits end a step as timed_out (apart from a cancel), failed steps run again,
  * and nothing a step started keeps running on the machine after it.
  */
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -88,6 +88,9 @@ describe.skipIf(!pgUp || !agentBuilt())("running steps", () => {
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     root = realpathSync(mkdtempSync(join(tmpdir(), "ap-ctl-")));
     tunnel = await pairAgent(srv.base, code, root);
+    // The project's own folder is <shared folder>/<key>.
+    root = join(root, "ctl");
+    mkdirSync(root);
     agentId = tunnel.agentId;
     await owner.put(`/api/machines/${agentId}/projects`, { projectIds: [projectId] });
     tunnel.start();

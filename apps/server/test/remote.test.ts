@@ -2,7 +2,7 @@
  * Steps run on the server and reach the machine only through signed calls:
  * real server, Postgres, relay and agent; an executor that uses the machine.
  */
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -87,6 +87,9 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     root = realpathSync(mkdtempSync(join(tmpdir(), "ap-remote-")));
     const cfg = await pairAgent(srv.base, code, root);
+    // The project's own folder is <shared folder>/<key>.
+    root = join(root, "notas");
+    mkdirSync(root);
     expect(cfg.config().serverPublicKey).toBe(srv.relay.serverKey); // pinned at pairing
     await owner.put(`/api/machines/${cfg.agentId}/projects`, { projectIds: [projectId] });
     tunnel = cfg;
@@ -123,7 +126,7 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
     expect(done.output.stdout).toMatch(/^olá\n\w+/);
     expect(done.output.streamed).toContain("olá");
     expect(done.output.refused).toMatch(/outside the folders allowed/);
-    // No folder chosen for the project: it works in the agent's allowed folder itself.
+    // A project new on an agent works in <shared folder>/<key>.
     expect(readFileSync(join(root, "nota.txt"), "utf8")).toBe("olá");
     // Command output is stored per stream and reached the page while the step ran.
     const stored = (k: string) => done.events.filter((e: { kind: string }) => e.kind === k).map((e: { text: string }) => e.text).join("");

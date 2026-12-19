@@ -22,6 +22,7 @@ import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 import type { RunCredentialOrMissing } from "./model-provider.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
+import { NO_FOLDER } from "./project-folder.js";
 
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -729,7 +730,9 @@ export class Relay {
       const chosen = await this.db.tx(s.projectId, async (c) =>
         (await c.query<{ path: string | null }>("SELECT path FROM machine_projects WHERE machine_id = $1 AND project_id = $2", [s.machineId, s.projectId])).rows[0]?.path,
       );
-      const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen || "." }, { signal: r.abort.signal });
+      // Never in the agent's whole shared folder: a project without a folder of its own does not run.
+      if (!chosen) throw new Error(NO_FOLDER);
+      const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen }, { signal: r.abort.signal });
       // While a person is asked, the step gives its place to other steps and takes one again when answered.
       let asking = 0;
       const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) =>

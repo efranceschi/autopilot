@@ -21,6 +21,7 @@ import { checkoutChanges, detectBase, diff, ensureRepo, GitError, readConflict, 
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
+import { NO_FOLDER } from "../project-folder.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
 const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
@@ -245,6 +246,21 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
    * reason, or null (ready, or the agent is not reachable now: the
    * construction prepares the folder itself then).
    */
+  /** True when the project has an agent but no folder of its own there: it does not start or go on. */
+  const folderMissing = async (projectId: string) =>
+    (
+      await db.pool.query(
+        `SELECT 1 FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id
+          WHERE mp.project_id = $1 AND m.revoked_at IS NULL AND coalesce(mp.path, '') = ''`,
+        [projectId],
+      )
+    ).rowCount! > 0;
+  const refuseWithoutFolder = async (projectId: string, reply: FastifyReply) => {
+    if (!(await folderMissing(projectId))) return false;
+    reply.code(409).send({ error: NO_FOLDER, noFolder: true });
+    return true;
+  };
+
   const prepareFolder = async (projectId: string) => {
     const signal = AbortSignal.timeout(120_000);
     try {
@@ -281,6 +297,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     });
     if (!found.key) return reply.code(404).send({ error: "projeto não encontrado" });
     if (!found.machine) return { state: "unknown", reason: found.assigned ? "offline" : "no_agent" };
+    if (!found.machine.path) return { state: "unknown", reason: "no_folder" };
     const signal = AbortSignal.timeout(30_000);
     try {
       const machine = relay.machine(found.machine.id, null);
@@ -315,6 +332,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     }
     const { presence, autonomy, ...fields } = body.data;
     const data = { ...fields, autonomy: (autonomy ?? autonomyFromPresence(presence)) as Autonomy, idea: body.data.idea || (body.data.mode === "operate" ? OPERATE : TAKE_OVER) };
+    if (await refuseWithoutFolder(req.params.projectId, reply)) return;
     const problem = await prepareFolder(req.params.projectId);
     if (problem) return reply.code(409).send({ error: problem });
     if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
@@ -973,6 +991,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
 
   app.post<Params>(`${P}/lifecycle/resume`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "resume"))) return;
+    if (await refuseWithoutFolder(req.params.projectId, reply)) return;
     if (!(await run(reply, () => engine.resume(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });
@@ -988,6 +1007,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
   });
   app.post<Params>(`${P}/lifecycle/unpause`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "resume"))) return;
+    if (await refuseWithoutFolder(req.params.projectId, reply)) return;
     if (!(await run(reply, () => engine.unpause(req.params.projectId, req.user!.id)))) return;
     return { ok: true };
   });

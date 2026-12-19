@@ -303,6 +303,12 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/loja/api" })).body.error).toBe("a pasta está dentro da pasta do projeto Todo");
       expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes", check: true })).body.error).toBe("a pasta contém a pasta do projeto Todo");
       expect((await owner.put(otherPath, { machineId: cfg.agentId, path: "clientes/vizinho" })).status).toBe(200);
+      // An older project left on the whole shared folder does not start, nor go on, until it has a folder.
+      await env.db.pool.query("UPDATE machine_projects SET path = NULL WHERE project_id = $1", [other.id]);
+      const start = await owner.post(`/api/projects/${other.id}/lifecycle/start`, { idea: "um site da vizinhança" });
+      expect(start.status).toBe(409);
+      expect(start.body).toMatchObject({ noFolder: true, error: expect.stringMatching(/pasta própria/) });
+      expect((await owner.post(`/api/projects/${other.id}/lifecycle/resume`)).body.noFolder).toBe(true);
       expect((await owner.put(otherPath, { machineId: null })).status).toBe(200);
 
       // Choosing the folder: the agent's folders are suggested, a new one is created only when asked.
