@@ -18,7 +18,7 @@ import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_DIFF } from "@auto-pilot/protocol";
-import { checkoutChanges, detectBase, diff, ensureRepo, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, withLock } from "../runner/git.js";
+import { checkoutChanges, detectBase, diff, ensureRepo, folderChanges, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
@@ -600,12 +600,27 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     const t = await db.tx(req.params.projectId, async (c) =>
       (
         await c.query(
-          "SELECT key, title, status, summary, commit, files, diff FROM tasks WHERE project_id = $1 AND key = $2",
+          `SELECT t.key, t.title, t.status, t.summary, t.commit, t.files, t.diff, r.seq AS "releaseSeq"
+             FROM tasks t JOIN milestones m ON m.id = t.milestone_id LEFT JOIN releases r ON r.id = m.release_id
+            WHERE t.project_id = $1 AND t.key = $2`,
           [req.params.projectId, req.params.key],
         )
       ).rows[0],
     );
-    return t ?? reply.code(404).send({ error: "tarefa não encontrada" });
+    if (!t) return reply.code(404).send({ error: "tarefa não encontrada" });
+    const { releaseSeq, ...task } = t;
+    if (task.commit || task.status !== "doing") return task;
+    // Still being built: what its copy holds right now, saved or not.
+    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(60_000)).catch(() => null);
+    if (!remote || "offline" in remote) return task;
+    const dir = worktreeDir(remote, remote.cwd, task.key);
+    try {
+      if (!(await remote.machine.call("stat", { path: dir })).exists) return task;
+      const now = await folderChanges(remote, dir, await taskStart(remote, dir, releaseSeq), { live: true, max: MAX_DIFF });
+      return { ...task, files: now.files.map((f) => f.path), diff: now.diff, live: true };
+    } catch {
+      return task;
+    }
   });
 
   /** A release's changes, read live from the project's agent: base...release while it is open, the merge once it is out. */

@@ -7,7 +7,7 @@ import type { RunCredentialOrMissing } from "../model-provider.js";
  * What a step tells the people watching it. `stdout`/`stderr` is what a command
  * prints on the machine, as it prints it; `tool_result` is a tool's answer, cut short.
  */
-export type EventKind = "status" | "assistant_text" | "tool_use" | "tool_result" | "stdout" | "stderr" | "log";
+export type EventKind = "status" | "assistant_text" | "tool_use" | "tool_result" | "stdout" | "stderr" | "log" | "change";
 
 /** Kinds that arrive in many small pieces: the relay joins them before storing. */
 export const STREAM_KINDS: readonly EventKind[] = ["stdout", "stderr"];

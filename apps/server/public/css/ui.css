@@ -748,6 +748,38 @@ a.pcol-title:hover { text-decoration: underline; }
 .diff-n button { font: inherit; color: inherit; background: none; border: 0; padding: 0 var(--space-1); cursor: pointer; min-width: 3ch; }
 .diff-n button:hover, .diff-n button:focus-visible { color: var(--accent); text-decoration: underline; }
 .diff-add { background: var(--success-soft); } .diff-del { background: var(--danger-soft); }
+/* What changed, everywhere: green new, amber changed, red removed; the letter says it without color too. */
+.chg-badge { display: inline-block; flex: none; width: 16px; text-align: center; font-family: var(--font-mono); font-size: 11px; font-weight: var(--weight-semibold, 600); line-height: 16px; border-radius: 3px; }
+.chg-A { color: var(--success); background: var(--success-soft); }
+.chg-M { color: var(--warning); background: var(--warning-soft); }
+.chg-D { color: var(--danger); background: var(--danger-soft); }
+.chg-R { color: var(--info); background: var(--info-soft); }
+.chg-gone { text-decoration: line-through; color: var(--danger); }
+.line-stat { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.diff-word-add { background: color-mix(in srgb, var(--success) 32%, transparent); border-radius: 2px; }
+.diff-word-del { background: color-mix(in srgb, var(--danger) 32%, transparent); border-radius: 2px; }
+.mini-diff { border: 1px solid var(--border); border-radius: var(--radius-control); overflow: hidden; }
+.mini-diff .diff-code { padding: 0 var(--space-2); white-space: pre; overflow-wrap: normal; }
+.mini-diff-note { margin: 0; padding: var(--space-1) var(--space-2); border-top: 1px solid var(--border); background: var(--surface-sunken); }
+.tl-diff { margin-top: var(--space-1); }
+.tl-change { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: var(--space-2); padding: 0 var(--space-1); min-height: 24px; border: 0; border-radius: var(--radius-control); background: none; color: var(--text-muted); font: inherit; font-size: var(--text-xs); cursor: pointer; vertical-align: middle; }
+.tl-change:hover { background: var(--bg-hover); color: var(--text); }
+.tl-change:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.chip-btn { gap: var(--space-1); border: 0; cursor: pointer; font-family: var(--font-mono); }
+.chip-btn .chip-name { overflow: hidden; text-overflow: ellipsis; }
+.chip-btn:hover, .chip-btn.is-open { box-shadow: inset 0 0 0 1px var(--secondary); }
+.chip-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.stat-changes .line-stat { margin-left: 2px; }
+.bcard-changes { display: inline-flex; align-items: center; gap: 3px; }
+.file-diff { padding: var(--space-3); }
+.cv-chg { position: absolute; left: 0; width: 3px; z-index: 3; pointer-events: none; }
+.cv-chg-add { background: var(--success); } .cv-chg-mod { background: var(--warning); } .cv-chg-del { background: var(--danger); width: 8px; margin-top: -2px; border-radius: 0 2px 2px 0; }
+.ft-mark { margin-left: auto; display: inline-flex; align-items: center; padding-left: var(--space-1); }
+.ft-mark:empty { display: none; }
+.ft-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
+.ft-stat { margin-left: auto; padding-left: var(--space-1); }
+.ft-row.ft-changed .ft-name { color: var(--text); }
+.files-only { margin-left: auto; }
 .diff-hunk td { color: var(--text-muted); background: var(--surface-sunken); }
 .link-btn { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .text-danger { color: var(--danger); }

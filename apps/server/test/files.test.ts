@@ -118,4 +118,49 @@ describe.skipIf(!pgUp || !agentBuilt())("file viewer", () => {
     expect((await owner.get(`${base}/find?ref=BL-01`)).body).toEqual({ source: "folder", path: "docs/backlog.md", line: 3 });
     expect((await owner.get(`${base}/find?ref=BL-02`)).status).toBe(404);
   });
+
+  it("shows what changed: the folder's uncommitted work, a release's branch and a task's copy", async () => {
+    const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    writeFileSync(join(root, ".git", "info", "exclude"), ".autopilot/\n");
+    writeFileSync(join(root, "app.py"), "print('olá')\nprint('fim')\n");
+    const folder = (await owner.get(`${base}/changes`)).body;
+    expect(folder.files).toEqual([
+      { path: ".env", status: "A", add: 0, del: 0, denied: true },
+      { path: "app.py", status: "M", add: 2, del: 1 },
+      { path: "big.txt", status: "A", add: 0, del: 0, binary: true },
+      { path: "logo.bin", status: "A", add: 0, del: 0, binary: true },
+    ]);
+    expect(folder.diff).toContain("+print('fim')");
+    expect(folder.diff).not.toContain("SECRET");
+    const one = (await owner.get(`${base}/changes?path=app.py`)).body;
+    expect(one.files.map((f: any) => f.path)).toEqual(["app.py"]);
+
+    const rel = (await owner.get(`${base}/changes?source=release:1`)).body;
+    expect(rel.files).toEqual([{ path: "docs/backlog.md", status: "M", add: 2, del: 0 }]);
+    expect(rel.diff).toContain("+## BL-02 Backup");
+
+    // A real copy for a task of release 1, with work not yet saved.
+    await env.db.tx(id, async (c) => {
+      const ms = (await c.query("SELECT id FROM milestones WHERE project_id = $1", [id])).rows[0].id;
+      await c.query("INSERT INTO tasks(project_id, milestone_id, key, seq, title, status) VALUES ($1, $2, 'T-003', 3, 'Docs', 'doing')", [id, ms]);
+    });
+    const wt = join(root, ".autopilot", "worktrees", "T-003");
+    git(root, "worktree", "add", "-q", "-b", "task/T-003", wt, "release/R1");
+    writeFileSync(join(wt, "docs", "backlog.md"), "# Backlog\n");
+    writeFileSync(join(wt, "novo.md"), "a\nb\n");
+    const task = (await owner.get(`${base}/changes?source=task:T-003`)).body;
+    expect(task.files).toEqual([
+      { path: "docs/backlog.md", status: "M", add: 0, del: 4 },
+      { path: "novo.md", status: "A", add: 2, del: 0 },
+    ]);
+    // The task's changes say the same while it is built.
+    const live = (await owner.get(`/api/projects/${id}/tasks/T-003/changes`)).body;
+    expect(live).toMatchObject({ key: "T-003", live: true, files: ["docs/backlog.md", "novo.md"] });
+    expect(live.diff).toContain("+a");
+    // Once the task saved its work, its changes still start where it met its release.
+    git(wt, "add", "-A");
+    git(wt, "commit", "-qm", "T-003");
+    expect((await owner.get(`${base}/changes?source=task:T-003`)).body.files.map((f: any) => f.path)).toEqual(["docs/backlog.md", "novo.md"]);
+    expect((await outsider.get(`${base}/changes`)).status).toBe(404);
+  });
 });

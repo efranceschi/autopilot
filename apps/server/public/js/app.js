@@ -538,19 +538,44 @@ function loadPrism() {
 }
 const FILE_LINE_PX = 20;
 /** Text with line numbers and syntax colors; `line` is marked and scrolled to. */
-function codeView(text, path, line) {
+function codeView(text, path, line, marks) {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const gutter = h("pre", { class: "cv-gutter", "aria-hidden": "true", text: lines.map((_, i) => i + 1).join("\n") });
   const code = h("code", { text: lines.join("\n") });
   const mark = line ? h("div", { class: "cv-mark", style: `top:${(line - 1) * FILE_LINE_PX + 12}px` }) : null;
-  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": _t("Conteúdo de {0}", path) }, h("div", { class: "cv" }, mark, gutter, h("pre", { class: "cv-code" }, code)));
+  const bars = (marks || []).map((m) => h("div", { class: `cv-chg cv-chg-${m.kind}`, title: STATUS_WORD[m.kind === "add" ? "A" : m.kind === "del" ? "D" : "M"](),
+    style: `top:${(m.from - 1) * FILE_LINE_PX + 12}px;height:${m.kind === "del" ? 4 : (m.to - m.from + 1) * FILE_LINE_PX}px` }));
+  const scroller = h("div", { class: "cv-scroll", tabindex: "0", "aria-label": _t("Conteúdo de {0}", path) }, h("div", { class: "cv" }, mark, ...bars, gutter, h("pre", { class: "cv-code" }, code)));
   const lang = fileLang(path);
   if (lang && text.length < 400_000) loadPrism().then((P) => {
     if (P && P.languages[lang]) code.innerHTML = P.highlight(lines.join("\n"), P.languages[lang], lang); // Prism escapes the text
   });
   if (line) requestAnimationFrame(() => { scroller.scrollTop = Math.max(0, (line - 1) * FILE_LINE_PX - 120); });
   return scroller;
+}
+/**
+ * Where a file changed, line by line, from its diff: new lines (add), lines that replaced others
+ * (mod) and places where lines were removed (del). Neighbouring lines of one kind make one mark.
+ */
+function changeMarks(diffText) {
+  const f = parseDiff(diffText).files[0];
+  if (!f) return [];
+  const marks = [];
+  const put = (kind, n) => {
+    const last = marks[marks.length - 1];
+    if (last && last.kind === kind && kind !== "del" && last.to === n - 1) last.to = n; else marks.push({ kind, from: n, to: n });
+  };
+  const L = f.lines;
+  for (let k = 0; k < L.length;) {
+    if (L[k].t !== "del" && L[k].t !== "add") { k++; continue; }
+    let dels = 0; while (k < L.length && L[k].t === "del") { dels++; k++; }
+    const adds = [];
+    while (k < L.length && L[k].t === "add") adds.push(L[k++].n);
+    if (!adds.length) { const next = L.slice(k).find((x) => x.t === "ctx"); put("del", next ? next.n : Math.max(1, (L[k - 1] && L[k - 1].n) || 1)); continue; }
+    adds.forEach((n, i) => put(i < dels ? "mod" : "add", n));
+  }
+  return marks;
 }
 /**
  * The viewer of one file. `onBrowse`: an icon that opens the file in the Files tab (in the dialog).
@@ -561,25 +586,36 @@ function fileViewer({ onBrowse } = {}) {
   let current = null;
   const blank = () => el.replaceChildren(empty("file", _t("Escolha um arquivo"), null));
   blank();
-  async function open(source, path, line) {
+  /** `change`: how the file changed in this source (the Files tab knows it); it adds "File | Changes". */
+  async function open(source, path, line, { change, mode } = {}) {
     const pid = state.project.id;
     current = { source, path, line };
     const me = current;
     el.replaceChildren(h("div", { class: "file-head" }, h("span", { class: "mono small grow file-path", text: path })), h("div", { class: "file-body" }, skeleton(8)));
-    let f;
-    try { f = await api("GET", `/api/projects/${pid}/files/content?${new URLSearchParams({ source, path })}`); }
-    catch (e) { if (current === me) el.replaceChildren(errorCard(e, () => open(source, path, line))); return; }
+    const gone = change && change.status === "D";
+    const diffLoad = change ? api("GET", `/api/projects/${pid}/files/changes?${new URLSearchParams({ source, path })}`).then((r) => r.diff, () => null) : Promise.resolve(null);
+    let f, patch;
+    try {
+      [f, patch] = await Promise.all([gone ? Promise.resolve({ path }) : api("GET", `/api/projects/${pid}/files/content?${new URLSearchParams({ source, path })}`), diffLoad]);
+    } catch (e) { if (current === me) el.replaceChildren(errorCard(e, () => open(source, path, line, { change, mode }))); return; }
     if (current !== me) return;
+    let view = gone ? "changes" : change && mode === "changes" && !line ? "changes" : "file";
     const isMd = fileLang(path) === "markdown" && f.content !== undefined;
-    let rendered = isMd && !line;
+    let rendered = isMd && !line && !change;
     const body = h("div", { class: "file-body" });
     const toggle = isMd ? btn("", () => { rendered = !rendered; draw(); }, { variant: "ghost", size: "sm" }) : null;
+    const views = change && !gone && patch !== null ? h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar") },
+      ...[["file", _t("Arquivo")], ["changes", _t("Mudanças")]].map(([k, label]) => h("button", { type: "button", class: "seg-btn", "data-view": k, "aria-pressed": String(view === k), text: label,
+        onclick: () => { view = k; draw(); } }))) : null;
     const draw = () => {
-      if (f.denied) body.replaceChildren(empty("lock", _t("Arquivo protegido"), _t("A máquina do agente não deixa ler arquivos como este.")));
+      if (views) for (const b of views.children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+      if (toggle) toggle.hidden = view === "changes";
+      if (view === "changes") body.replaceChildren(h("div", { class: "file-diff" }, patch === null ? errorCard(new Error(_t("Não foi possível ler as mudanças."))) : diffView(patch, null, null, { single: true })));
+      else if (f.denied) body.replaceChildren(empty("lock", _t("Arquivo protegido"), _t("A máquina do agente não deixa ler arquivos como este.")));
       else if (f.binary) body.replaceChildren(empty("file", _t("Arquivo binário"), _t("Não dá para mostrar como texto.")));
       else if (f.tooLarge) body.replaceChildren(empty("file", _t("Arquivo grande demais"), _t("{0}O visualizador mostra até 1 MB.", f.size ? fmtBytes(f.size) + ". " : "")));
       else if (rendered) body.replaceChildren(h("div", { class: "file-md md" }, mdBlocks(f.content)));
-      else body.replaceChildren(f.content ? codeView(f.content, path, line) : h("p", { class: "small muted file-empty", text: _t("Arquivo vazio.") }));
+      else body.replaceChildren(f.content ? codeView(f.content, path, line, patch ? changeMarks(patch) : null) : h("p", { class: "small muted file-empty", text: _t("Arquivo vazio.") }));
       if (toggle) {
         const label = rendered ? _t("Ver código") : _t("Ver formatado");
         toggle.replaceChildren(icon(rendered ? "code" : "file"));
@@ -588,9 +624,11 @@ function fileViewer({ onBrowse } = {}) {
     };
     draw();
     el.replaceChildren(h("div", { class: "file-head" },
-      h("span", { class: "mono small grow file-path", text: path }),
-      f.size !== undefined && !f.tooLarge ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
-      toggle, f.content ? copyButton(f.content) : null,
+      change ? statusBadge(change.status, change.from) : null,
+      h("span", { class: `mono small grow file-path${gone ? " chg-gone" : ""}`, text: path }),
+      change ? lineStat(change.add, change.del, "xs") : null,
+      f.size !== undefined && !f.tooLarge && !change ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
+      views, toggle, f.content ? copyButton(f.content) : null,
       onBrowse ? btn("", () => onBrowse(source, path), { variant: "ghost", size: "sm", ic: "folder", title: _t("Abrir na aba Arquivos"), ariaLabel: _t("Abrir na aba Arquivos") }) : null),
     body);
   }
@@ -605,9 +643,11 @@ function tabFiles() {
   if (f && f.pid === pid) {
     if (want && (want.source !== f.source || want.path !== f.path || want.line)) f.go(want);
     r.fileSource = null; r.fileLine = null;
+    // What changed moves while tasks run: read again when the tab is shown again.
+    if (f.changes && Date.now() - f.changes.at > 15000) f.loadChanges();
     return f.el;
   }
-  f = state.files = { pid, source: null, path: null, sources: [], nodes: new Map() };
+  f = state.files = { pid, source: null, path: null, sources: [], nodes: new Map(), lists: new Map(), changes: null, only: false };
   const picker = h("div", { class: "files-source" });
   const tree = h("div", { class: "files-tree", role: "navigation", "aria-label": _t("Pastas e arquivos") });
   const viewer = fileViewer();
@@ -629,13 +669,70 @@ function tabFiles() {
     } catch (e) { if (n === findSeq) tree.replaceChildren(h("div", { class: "ft-wait xs muted", text: humanError(e)[0] })); }
   }
   findInput.addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(() => find(findInput.value.trim()), 300); });
-  f.el = card({ class: "files-card" }, h("div", { class: "toolbar" }, picker, findInput), h("div", { class: "files" }, tree, viewer.el));
+  // "Só alterados": the tree becomes the list of changed files, each opening on its changes.
+  const onlySwitch = h("button", { type: "button", class: "switch files-only", role: "switch", "aria-checked": "false", hidden: true, title: _t("Mostrar só os arquivos que mudaram") },
+    h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })), h("span", { class: "switch-label" }));
+  onlySwitch.addEventListener("click", () => { f.only = !f.only; showTree(); });
+  f.el = card({ class: "files-card" }, h("div", { class: "toolbar" }, picker, findInput, onlySwitch), h("div", { class: "files" }, tree, viewer.el));
+  /** The tree, or the changed files alone. */
+  function showTree() {
+    const n = f.changes ? f.changes.list.length : 0;
+    onlySwitch.hidden = !f.changes;
+    onlySwitch.setAttribute("aria-checked", String(f.only));
+    onlySwitch.querySelector(".switch-label").textContent = n ? _t("Só alterados · {0}", n) : _t("Só alterados");
+    findInput.value = ""; findSeq++;
+    if (!f.only || !f.changes) { if (f.root) tree.replaceChildren(f.root); mark(); return; }
+    tree.replaceChildren(h("ul", { class: "ft-list ft-root", "aria-label": _t("Arquivos que mudaram") },
+      ...(n ? f.changes.list.map((c) => {
+        const b = h("button", { type: "button", class: `ft-row${c.path === f.path ? " is-active" : ""}`, title: c.path, onclick: () => openFile(c.path) },
+          statusBadge(c.status, c.from), h("span", { class: `ft-name${c.status === "D" ? " chg-gone" : ""}`, text: c.path }), lineStat(c.add, c.del, "ft-stat xs"));
+        return h("li", {}, b);
+      }) : [h("li", { class: "ft-wait xs muted", text: _t("Nada mudou aqui.") })])));
+  }
+  /** Reads what changed in the source shown and marks the tree. */
+  f.loadChanges = async () => {
+    const source = f.source;
+    try {
+      const r = await api("GET", `/api/projects/${pid}/files/changes?${new URLSearchParams({ source })}`);
+      if (state.files !== f || f.source !== source) return;
+      const first = !f.changes;
+      const dirs = new Set();
+      for (const c of r.files) { const parts = c.path.split("/"); for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/")); }
+      f.changes = { at: Date.now(), list: r.files, map: new Map(r.files.map((c) => [c.path, c])), dirs };
+      // A file opened before this came: it gets its "File | Changes" now.
+      if (first && f.path && f.changes.map.has(f.path)) viewer.open(f.source, f.path, null, { change: f.changes.map.get(f.path) });
+    } catch { if (state.files === f && f.source === source) f.changes = null; }
+    decorate();
+    showTree();
+  };
+  /** Letters on changed files, a dot on folders with changes inside, removed files where they were. */
+  function decorate() {
+    const ch = f.changes;
+    for (const [p, n] of f.nodes) {
+      const slot = n.btn.querySelector(".ft-mark");
+      if (!slot) continue;
+      const c = ch && n.file && ch.map.get(p);
+      slot.replaceChildren(c ? statusBadge(c.status, c.from) : !n.file && ch && ch.dirs.has(p) ? h("span", { class: "ft-dot", title: _t("Tem mudanças dentro") }) : "");
+      n.btn.classList.toggle("ft-changed", Boolean(c));
+    }
+    for (const g of tree.querySelectorAll(".ft-ghost")) g.remove();
+    if (!ch) return;
+    for (const c of ch.list) {
+      if (c.status !== "D") continue;
+      const dir = c.path.includes("/") ? c.path.slice(0, c.path.lastIndexOf("/")) : "";
+      const at = f.lists.get(dir);
+      if (!at || f.nodes.has(c.path)) continue;
+      at.list.append(h("li", { class: "ft-ghost" }, h("button", { type: "button", class: "ft-row", style: `padding-left:${8 + at.depth * 16}px`, title: _t("Removido"), onclick: () => openFile(c.path) },
+        h("span", { class: "ft-chev" }), icon("file", "icon-sm"), h("span", { class: "ft-name chg-gone", text: c.path.split("/").pop() }), h("span", { class: "ft-mark" }, statusBadge("D")))));
+    }
+  }
 
   const url = () => history.replaceState(null, "", filesHash(pid, f.source === "folder" ? (f.path ? "folder" : null) : f.source, f.path));
   const mark = () => { for (const [p, n] of f.nodes) if (n.file) n.btn.classList.toggle("is-active", p === f.path); };
   function openFile(path, line) {
     f.path = path; mark(); url();
-    viewer.open(f.source, path, line);
+    if (f.only && f.changes) for (const b of tree.querySelectorAll(".ft-row")) b.classList.toggle("is-active", b.title === path);
+    viewer.open(f.source, path, line, { change: f.changes && f.changes.map.get(path), mode: f.only ? "changes" : "file" });
     if (window.matchMedia("(max-width: 767px)").matches) viewer.el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   function entryNode(dir, e, depth) {
@@ -644,13 +741,13 @@ function tabFiles() {
     const pad = `padding-left:${8 + depth * 16}px`;
     if (!isDir) {
       const b = h("button", { type: "button", class: "ft-row", style: pad, disabled: e.denied || e.type === "other", title: e.denied ? _t("A máquina do agente não deixa ler este arquivo") : null, onclick: () => openFile(path) },
-        h("span", { class: "ft-chev" }), icon(e.denied ? "lock" : "file", "icon-sm"), h("span", { class: "ft-name", text: e.name }));
+        h("span", { class: "ft-chev" }), icon(e.denied ? "lock" : "file", "icon-sm"), h("span", { class: "ft-name", text: e.name }), h("span", { class: "ft-mark" }));
       f.nodes.set(path, { file: true, btn: b });
       return h("li", {}, b);
     }
     const kids = h("ul", { class: "ft-list", hidden: true });
     const b = h("button", { type: "button", class: "ft-row ft-dir", style: pad, "aria-expanded": "false", onclick: () => toggle(path) },
-      h("span", { class: "ft-chev" }, icon("chevron-right", "icon-sm")), icon("folder", "icon-sm"), h("span", { class: "ft-name", text: e.name }));
+      h("span", { class: "ft-chev" }, icon("chevron-right", "icon-sm")), icon("folder", "icon-sm"), h("span", { class: "ft-name", text: e.name }), h("span", { class: "ft-mark" }));
     f.nodes.set(path, { file: false, btn: b, kids, depth: depth + 1, loaded: false });
     return h("li", {}, b, kids);
   }
@@ -661,6 +758,8 @@ function tabFiles() {
       list.replaceChildren(...res.entries.map((e) => entryNode(dir, e, depth)),
         ...(res.entries.length ? [] : [h("li", { class: "ft-wait xs muted", style: `padding-left:${8 + depth * 16}px`, text: _t("Pasta vazia") })]),
         ...(res.truncated ? [h("li", { class: "ft-wait xs muted", style: `padding-left:${8 + depth * 16}px`, text: _t("Mostrando só os primeiros itens.") })] : []));
+      f.lists.set(dir, { list, depth });
+      decorate();
       mark();
       return true;
     } catch (e) {
@@ -689,13 +788,15 @@ function tabFiles() {
     if (n) n.btn.scrollIntoView({ block: "nearest" });
   }
   async function useSource(source, path, line) {
-    f.source = source; f.nodes = new Map();
+    f.source = source; f.nodes = new Map(); f.lists = new Map(); f.changes = null;
     const select = picker.querySelector("select");
     if (select) select.value = source;
     const root = h("ul", { class: "ft-list ft-root" });
     f.root = root; findInput.value = ""; findSeq++;
     tree.replaceChildren(root);
     viewer.blank(); f.path = null;
+    showTree();
+    f.loadChanges();
     if (await load("", root, 0) && path) await reveal(path, line);
     else url();
   }
@@ -2623,7 +2724,7 @@ function taskDialog(t, l) {
     h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])), asked, result, acc, taskControls(t, d),
     t.status !== "todo" || taskStep(t.key) ? taskRun(t, d) : null),
     h("div", { class: "dialog-actions" }, h("a", { class: "btn btn-ghost", href: `#/p/${state.project.id}/backlog`, onclick: () => d.close() }, _t("Ver no backlog")),
-      t.commit ? btn(_t("Ver mudanças"), () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
+      t.commit || t.status === "doing" ? btn(_t("Ver mudanças"), () => { d.close(); taskChanges(t); }, { ic: "branch" }) : null));
   d.showModal(); x.focus();
 }
 // ── Conflicts: a task that could not be integrated, resolved in the browser (no command line) ──
@@ -2837,7 +2938,9 @@ function parseDiff(text) {
     if (line.startsWith("diff --git ")) { const m = line.match(/ b\/(.*)$/); f = { name: m ? m[1] : line.slice(11), lines: [], add: 0, del: 0 }; files.push(f); continue; }
     if (!f) continue;
     if (line.startsWith("deleted file")) { f.deleted = true; continue; }
-    if (/^(index |new file|deleted file|similarity|rename from|old mode|new mode|--- |\+\+\+ )/.test(line)) continue;
+    if (line.startsWith("new file")) { f.added = true; continue; }
+    if (line.startsWith("rename from ")) { f.from = line.slice(12); continue; }
+    if (/^(index |similarity|old mode|new mode|--- |\+\+\+ )/.test(line)) continue;
     if (line.startsWith("rename to ")) { f.name = line.slice(10); continue; }
     if (line.startsWith("Binary files")) { f.binary = true; continue; }
     if (line.startsWith("@@")) { const m = line.match(/-(\d+)(?:,\d+)? \+(\d+)/); o = m ? +m[1] : 0; n = m ? +m[2] : 0; f.lines.push({ t: "hunk", text: line.replace(/^@@[^@]*@@\s?/, "") }); continue; }
@@ -2848,26 +2951,123 @@ function parseDiff(text) {
   }
   return { files, cut };
 }
-function diffView(text, onPick, onOpen) {
+// ── What changed, everywhere: green is new, amber is changed, red is removed ──
+/** A file's state in git as a letter: A new, M changed, D removed, R renamed. */
+const fileStatus = (f) => f.deleted ? "D" : f.added ? "A" : f.from ? "R" : "M";
+const STATUS_WORD = { A: () => _t("Novo"), M: () => _t("Alterado"), D: () => _t("Removido"), R: () => _t("Renomeado") };
+function statusBadge(st, from) {
+  const word = STATUS_WORD[st] ? STATUS_WORD[st]() : st;
+  return h("span", { class: `chg-badge chg-${st}`, title: st === "R" && from ? _t("Renomeado de {0}", from) : word, "aria-label": word, text: st });
+}
+/** "+12 −3": lines added in green, removed in red (a side with nothing is left out). */
+function lineStat(add, del, cls = "") {
+  add = Number(add) || 0; del = Number(del) || 0;
+  if (!add && !del) return null;
+  return h("span", { class: `line-stat num ${cls}`.trim(), "aria-label": _t("{0} linhas a mais, {1} a menos", add, del) },
+    add ? h("span", { class: "diff-count-add", text: `+${add}` }) : null, add && del ? " " : null, del ? h("span", { class: "diff-count-del", text: `−${del}` }) : null);
+}
+/** Lines of `a` and `b` as kept (ctx), removed (del) and added (add), by their longest common run. */
+function lineDiff(a, b) {
+  const x = a ? a.replace(/\n$/, "").split("\n") : [], y = b ? b.replace(/\n$/, "").split("\n") : [];
+  let s = 0; while (s < x.length && s < y.length && x[s] === y[s]) s++;
+  let e = 0; while (e < x.length - s && e < y.length - s && x[x.length - 1 - e] === y[y.length - 1 - e]) e++;
+  const xs = x.slice(s, x.length - e), ys = y.slice(s, y.length - e), mid = [];
+  if (xs.length && ys.length && xs.length * ys.length <= 250000) {
+    const T = Array.from({ length: xs.length + 1 }, () => new Uint32Array(ys.length + 1));
+    for (let i = xs.length - 1; i >= 0; i--) for (let j = ys.length - 1; j >= 0; j--) T[i][j] = xs[i] === ys[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < xs.length && j < ys.length) {
+      if (xs[i] === ys[j]) { mid.push({ t: "ctx", text: xs[i] }); i++; j++; }
+      else if (T[i + 1][j] >= T[i][j + 1]) mid.push({ t: "del", text: xs[i++] });
+      else mid.push({ t: "add", text: ys[j++] });
+    }
+    while (i < xs.length) mid.push({ t: "del", text: xs[i++] });
+    while (j < ys.length) mid.push({ t: "add", text: ys[j++] });
+  } else { xs.forEach((t) => mid.push({ t: "del", text: t })); ys.forEach((t) => mid.push({ t: "add", text: t })); }
+  // Removed lines first, then the added ones that replace them: the way a diff reads.
+  const ordered = [];
+  for (let k = 0; k < mid.length;) {
+    if (mid[k].t === "ctx") { ordered.push(mid[k++]); continue; }
+    const dels = [], adds = [];
+    while (k < mid.length && mid[k].t !== "ctx") (mid[k].t === "del" ? dels : adds).push(mid[k++]);
+    ordered.push(...dels, ...adds);
+  }
+  // Two lines of context around the change are enough.
+  const head = x.slice(Math.max(0, s - 2), s).map((t) => ({ t: "ctx", text: t }));
+  const tail = x.slice(x.length - e, x.length - e + 2).map((t) => ({ t: "ctx", text: t }));
+  return [...head, ...ordered, ...tail];
+}
+/**
+ * A changed line next to the line it replaced: the part that differs gets a stronger color,
+ * so a small change in a long line is seen at once. Returns the two lines as nodes.
+ */
+function wordPair(oldText, newText) {
+  let p = 0; const max = Math.min(oldText.length, newText.length);
+  while (p < max && oldText[p] === newText[p]) p++;
+  // Starts at a word boundary, so "carregar(x)" → "carregar(y)" marks "x", not a piece of a word.
+  const w = (c) => /\w/.test(c || "");
+  while (p > 0 && w(oldText[p - 1]) && (w(oldText[p]) || w(newText[p]))) p--;
+  let q = 0;
+  while (q < max - p && oldText[oldText.length - 1 - q] === newText[newText.length - 1 - q]) q++;
+  while (q > 0 && w(oldText[oldText.length - q]) && (w(oldText[oldText.length - q - 1]) || w(newText[newText.length - q - 1]))) q--;
+  const part = (t, cls) => {
+    const a = t.slice(0, p), m = t.slice(p, t.length - q), z = t.slice(t.length - q);
+    // A line that changed almost whole gets no inner mark: the line's own color says it.
+    if (!m || m.length > t.length * 0.8) return [t];
+    return [a, h("span", { class: cls, text: m }), z];
+  };
+  return [part(oldText, "diff-word-del"), part(newText, "diff-word-add")];
+}
+/** Each run of removed lines followed by as many added ones: their inner changes marked. */
+function markWords(lines) {
+  const out = lines.map((x) => ({ ...x, parts: null }));
+  for (let k = 0; k < out.length;) {
+    if (out[k].t !== "del") { k++; continue; }
+    let d = k; while (d < out.length && out[d].t === "del") d++;
+    let a = d; while (a < out.length && out[a].t === "add") a++;
+    if (a - d === d - k) for (let i = 0; i < d - k; i++) [out[k + i].parts, out[d + i].parts] = wordPair(out[k + i].text, out[d + i].text);
+    k = a > d ? a : d;
+  }
+  return out;
+}
+/** A small diff (an edit of a run): a table like the full diff's, without line numbers. */
+function miniDiff(rows, note) {
+  const lines = markWords(rows);
+  return h("div", { class: "mini-diff" }, h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {},
+    ...lines.map((x) => h("tr", { class: `diff-${x.t}` }, h("td", { class: "diff-code" }, `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} `, ...(x.parts || [x.text])))))),
+    note ? h("p", { class: "xs muted mini-diff-note", text: note }) : null));
+}
+function diffView(text, onPick, onOpen, { single } = {}) {
   const { files, cut } = parseDiff(text);
   if (!files.length) return h("p", { class: "small muted", text: _t("Nenhuma mudança de código.") });
   const fileBox = (f) => {
-    const rows = f.lines.map((x) => x.t === "hunk"
+    const rows = markWords(f.lines).map((x) => x.t === "hunk"
       ? h("tr", { class: "diff-hunk" }, h("td", { class: "diff-n", text: "⋯" }), h("td", { class: "diff-code", text: x.text }))
       : h("tr", { class: `diff-${x.t}` },
         h("td", { class: "diff-n" }, onPick && x.t !== "del"
           ? h("button", { type: "button", "aria-label": _t("Citar a linha {0} de {1}", x.n, f.name), onclick: () => onPick(f.name, x.n), text: String(x.n) })
           : h("span", { text: String(x.n) })),
-        h("td", { class: "diff-code", text: `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} ${x.text}` })));
-    return h("details", { class: "diff-file", open: f.lines.length <= 400 },
-      h("summary", {}, h("span", { class: "mono grow", text: f.name }),
+        h("td", { class: "diff-code" }, `${x.t === "add" ? "+" : x.t === "del" ? "−" : " "} `, ...(x.parts || [x.text]))));
+    const st = fileStatus(f);
+    // One file in the file viewer: its header already names it.
+    if (single) return h("div", { class: "diff-file" }, rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : h("p", { class: "small muted", style: "padding:var(--space-3)", text: f.binary ? _t("binário") : _t("Nenhuma mudança de código.") }));
+    return h("details", { class: "diff-file", open: f.lines.length <= 400, "data-path": f.name },
+      h("summary", {}, statusBadge(st, f.from), h("span", { class: `mono grow${st === "D" ? " chg-gone" : ""}`, text: f.name }),
         onOpen && !f.deleted && !f.binary ? btn("", (e) => { e.preventDefault(); const first = f.lines.find((x) => x.t === "add" || x.t === "ctx"); onOpen(f.name, first && first.t === "add" ? first.n : null); },
           { variant: "ghost", size: "sm", ic: "file", title: _t("Abrir o arquivo inteiro"), ariaLabel: _t("Abrir {0}", f.name) }) : null,
         f.binary ? h("span", { class: "xs muted", text: _t("binário") }) : h("span", { class: "xs num" }, h("span", { class: "diff-count-add", text: `+${f.add}` }), " ", h("span", { class: "diff-count-del", text: `−${f.del}` }))),
       rows.length ? h("div", { class: "diff-scroll" }, h("table", { class: "diff" }, h("tbody", {}, ...rows))) : null);
   };
+  if (single) return h("div", {}, ...files.map(fileBox), cut ? h("p", { class: "xs muted", text: _t("As mudanças são grandes demais para mostrar inteiras.") }) : null);
   return h("div", {}, h("p", { class: "xs muted", text: _t("{0} arquivo(s) · +{1} −{2}", files.length, files.reduce((a, f) => a + f.add, 0), files.reduce((a, f) => a + f.del, 0)) }),
     ...files.map(fileBox), cut ? h("p", { class: "xs muted", text: _t("As mudanças são grandes demais para mostrar inteiras.") }) : null);
+}
+/** The edits of a run, one box per edit, as the story shows them. */
+function editsView(list) {
+  if (!list.length) return h("p", { class: "small muted", text: _t("Nenhuma mudança de código.") });
+  return h("div", {}, ...list.map((a) => h("details", { class: "diff-file", open: true },
+    h("summary", {}, statusBadge(a.change.k === "new" ? "A" : "M"), h("span", { class: "mono grow", text: a.change.p }), lineStat(a.change.a, a.change.d, "xs")),
+    rewrite(a) ? h("p", { class: "small muted", style: "padding:var(--space-2) var(--space-3)", text: _t("O arquivo foi reescrito inteiro.") }) : changeBody(a))));
 }
 /** A dialog with a task's or a release's diff. With `adjust`, the reader can ask for a change (it becomes a fix task). */
 function changesDialog({ eyebrow, title, load, adjust, prefer }) {
@@ -2887,7 +3087,10 @@ function changesDialog({ eyebrow, title, load, adjust, prefer }) {
     note ? field(_t("O que precisa mudar"), note, _t("Clique no número de uma linha para citá-la.")) : null),
     ...(send ? [h("div", { class: "dialog-actions" }, send)] : []));
   d.showModal(); x.focus();
-  load().then((r) => body.replaceChildren(...[r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null, diffView(r.diff, pick, prefer ? (path, line) => fileDialog({ prefer, path, line }) : null)].filter(Boolean)))
+  load().then((r) => body.replaceChildren(...[
+    r.live ? h("p", { class: "small muted row" }, h("span", { class: "spinner", "aria-hidden": "true" }), _t("A tarefa ainda está rodando: isto é o que ela mudou até agora, salvo ou não.")) : null,
+    r.summary ? h("div", { class: "summary md-box" }, mdView(r.summary)) : null,
+    r.list ? editsView(r.list) : diffView(r.diff, pick, prefer ? (path, line) => fileDialog({ prefer, path, line }) : null)].filter(Boolean)))
     .catch((e) => body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })));
 }
 /** The release's pull request: a link, and its checks and review as GitHub sees them now. */
@@ -3114,8 +3317,26 @@ function boardCard(t, l) {
       t.kind === "fix" ? h("span", { class: "bcard-tag", text: _t("correção") }) : t.instruction ? h("span", { class: "bcard-tag", text: _t("pedido") }) : null,
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), _t("bloqueada")) : null,
       cost ? h("span", { class: "num", text: cost }) : null,
+      changedStat(t, s),
       time)),
-    s ? h("span", { class: "bcard-actions" }, execButton({ stepId: s.stepId, title: t.title }), stopButton(s, true)) : null);
+    s || t.commit ? h("span", { class: "bcard-actions" },
+      hasChanges(t, s) ? btn("", () => taskChanges(t), { variant: "ghost", size: "sm", ic: "branch", title: _t("Ver mudanças"), ariaLabel: _t("Ver mudanças de {0}", t.key) }) : null,
+      s ? execButton({ stepId: s.stepId, title: t.title }) : null, s ? stopButton(s, true) : null) : null);
+}
+/** What a task changed so far: its run's edits while it runs, its integrated diff once done. */
+function taskChangeTotals(t, s) {
+  if (s && s.changes && s.changes.paths.length) return { files: s.changes.paths.length, add: s.changes.add, del: s.changes.del };
+  if (t.changed && t.changed.files) return t.changed;
+  return null;
+}
+const hasChanges = (t, s) => Boolean(t.commit || taskChangeTotals(t, s));
+/** "3 · +20 −5" on a card: files and lines, with the words in the tooltip. */
+function changedStat(t, s) {
+  const c = taskChangeTotals(t, s);
+  // A running task with no change yet: a place for the first one.
+  if (!c) return s ? h("span", { class: "bcard-changes", hidden: true, "data-changes": s.stepId }) : null;
+  const tip = _t("{0} · {1} linhas a mais, {2} a menos", c.files === 1 ? _t("1 arquivo") : _t("{0} arquivos", c.files), c.add, c.del);
+  return h("span", { class: "bcard-changes num", title: tip, "aria-label": tip, ...(s ? { "data-changes": s.stepId } : {}) }, icon("file", "icon-sm"), String(c.files), " ", lineStat(c.add, c.del));
 }
 /** A short time for a card: "45 s", "3 min", "1 h 5 min". */
 const shortTime = (ms) => {
@@ -4381,6 +4602,10 @@ function consoleLine(e) {
     }
     case "tool_result": return h("div", { class: `cl cl-result${/^falhou/.test(e.text) ? " cl-fail" : ""}`, text: e.text });
     case "assistant_text": return h("div", { class: "cl cl-say", text: e.text });
+    case "change": {
+      let c = null; try { c = JSON.parse(e.text.replace(/^#[A-Za-z0-9]{1,8} /, "")); } catch { /* shown as text */ }
+      return c ? h("div", { class: "cl cl-tool" }, h("span", { class: "cl-tool-name", text: "change" }), h("span", { class: "cl-tool-arg" }, `${c.p} `, lineStat(c.a, c.d) || "")) : h("div", { class: "cl cl-status", text: e.text });
+    }
     case "log": return h("div", { class: `cl cl-log${/fail|error|denied|erro|falhou|recusad/i.test(e.text) ? " cl-fail" : ""}`, text: e.text });
     default: return h("div", { class: "cl cl-status", text: e.text });
   }
@@ -4417,6 +4642,13 @@ function onStepEvent(stepId, e) {
   if (!s || s.events.some((x) => x.seq === e.seq)) return;
   s.events.push(e);
   s.eventCount = Math.max((s.eventCount || 0) + 1, s.events.length);
+  if (e.kind === "change" && s.changes) {
+    try {
+      const c = JSON.parse(e.text.replace(/^#[A-Za-z0-9]{1,8} /, ""));
+      if (!s.changes.paths.includes(c.p)) s.changes.paths.push(c.p);
+      s.changes.add += Number(c.a) || 0; s.changes.del += Number(c.d) || 0;
+    } catch { /* a line that is not a change */ }
+  }
   s.events.sort((a, b) => a.seq - b.seq);
   for (const box of document.querySelectorAll(`[data-console="${stepId}"]`)) {
     if (Number(box.dataset.seq || -1) > e.seq) continue;
@@ -4428,6 +4660,10 @@ function onStepEvent(stepId, e) {
   for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) fillTimeline(box, s);
   if (state.stepsDialog && state.stepsDialog.host) followTaskRun(state.stepsDialog);
   for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
+  if (e.kind === "change") for (const el of document.querySelectorAll(`[data-changes="${stepId}"]`)) {
+    const t = { key: s.taskKey }, next = changedStat(t, s);
+    if (next) el.replaceWith(next);
+  }
 }
 /** What the step is doing now, in one line. */
 function lastAction(s) {
@@ -4568,8 +4804,10 @@ const GROUP_DONE = { read: (n) => _t("Leu {0} arquivos", n), change: (n) => _t("
  * Also follows what runs beside the main line: subagents (their events carry "#<id> ") and commands in the background. */
 function summarizeEvents(events, stepId = null) {
   const items = [], open = [];
-  const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0 };
+  const stats = { commands: 0, read: 0, changed: new Set(), searches: 0, failures: 0, add: 0, del: 0 };
   const agents = new Map(), jobs = new Map();
+  /** Edits and writes, in order: each "change" line that follows one says what it did to the file. */
+  const changers = [];
   let finished = null;
   const agentFor = (id) => {
     let ag = agents.get(id);
@@ -4603,6 +4841,7 @@ function summarizeEvents(events, stepId = null) {
       }
       const d = describeTool(text);
       const a = { type: "action", ...d, status: "running", at: e.at, owner, step: stepId, seq: e.seq };
+      if (d.group === "change") changers.push(a);
       if (/^bash_output: /.test(text)) a.followJob = d.arg;
       if (/^kill_shell: /.test(text)) a.killJob = d.arg;
       if (ag) { ag.actions.push(a); ag.open.push(a); if (d.command) stats.commands++; continue; }
@@ -4622,6 +4861,16 @@ function summarizeEvents(events, stepId = null) {
       }
       const a = ag ? ag.open.shift() : open.shift();
       if (a) closeAction(a, text, e.at);
+    } else if (e.kind === "change") {
+      let c; try { c = JSON.parse(text); } catch { continue; }
+      for (let i = changers.length - 1; i >= 0; i--) {
+        const a = changers[i];
+        if (a.change || a.owner !== owner || base(a.arg) !== base(c.p)) continue;
+        a.change = c;
+        if (c.k === "write") { a.done = _t("Reescreveu {0}", base(c.p)); }
+        break;
+      }
+      stats.add += Number(c.a) || 0; stats.del += Number(c.d) || 0;
     } else if (e.kind === "stderr") {
       const a = open[0] || items.filter((x) => x.type === "action" && x.command).pop();
       if (a) a.stderr = ((a.stderr || "") + text).split("\n").filter((l) => l.trim()).slice(-3).join("\n");
@@ -4850,31 +5099,110 @@ function timelineItem(it, live) {
     h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: it.text }), it.detail ? h("p", { class: "tl-meta mono", text: it.detail }) : null));
   const status = it.status === "running" && !live ? "stopped" : it.status === "bg" ? "ok" : it.status;
   const meta = [];
-  if (it.type === "group") meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
-    it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
-  else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`, "tl-meta", it.step && it.seq != null ? `${it.step}/${it.seq}` : null));
+  if (it.type === "group") {
+    meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => a.change ? changeChip(a)
+      : h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
+      it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
+    for (const a of it.actions.slice(0, 8)) if (a.change && openChanges.has(changeKey(a))) meta.push(changeBody(a));
+  } else if (it.change) {
+    if (openChanges.has(changeKey(it))) meta.push(changeBody(it));
+  } else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`, "tl-meta", it.step && it.seq != null ? `${it.step}/${it.seq}` : null));
   if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
   return h("li", { class: `tl-item tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),
     h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, itemTitle(it),
-      status === "ok" ? h("span", { class: "visually-hidden", text: _t(" (concluído)") }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: _t("interrompido") }) : null), ...meta),
+      status === "ok" ? h("span", { class: "visually-hidden", text: _t(" (concluído)") }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: _t("interrompido") }) : null,
+      it.type !== "group" && it.change ? changeToggle(it) : null), ...meta),
     status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
+}
+// ── A run's edits, each one opened as a small diff in the story ──
+const openChanges = new Set();
+const changeKey = (a) => `${a.step}/${a.seq}`;
+/** Redraws the story of the step an element belongs to (after opening or closing an edit). */
+function redrawStory(el) {
+  const box = el && el.closest("[data-visual]");
+  if (box) fillTimeline(box, state.steps.get(box.dataset.visual) || box._step);
+}
+function flipChange(a, el) {
+  const k = changeKey(a);
+  if (openChanges.has(k)) openChanges.delete(k); else openChanges.add(k);
+  redrawStory(el);
+}
+/** A rewritten file: the run kept no "before", so its changes come from git. */
+const rewrite = (a) => a.change.k === "write";
+function openRewrite(a) {
+  const s = state.steps.get(a.step);
+  fileChangesDialog({ prefer: s && s.taskKey ? `task:${s.taskKey}` : null, path: a.change.p });
+}
+/** "+2 −1" and an arrow that opens (or closes) the edit under it. */
+function changeToggle(a) {
+  const open = openChanges.has(changeKey(a));
+  const label = rewrite(a) ? _t("Ver as mudanças de {0}", base(a.change.p)) : open ? _t("Esconder a mudança") : _t("Ver a mudança");
+  return h("button", { type: "button", class: "tl-change", title: label, "aria-label": label, "aria-expanded": rewrite(a) ? null : String(open),
+    onclick: (e) => rewrite(a) ? openRewrite(a) : flipChange(a, e.currentTarget) },
+    lineStat(a.change.a, a.change.d), icon(rewrite(a) ? "branch" : open ? "chevron-down" : "chevron-right", "icon-sm"));
+}
+/** A file in "Changed N files": its name and lines; a click opens its edit below. */
+function changeChip(a) {
+  const open = openChanges.has(changeKey(a));
+  return h("button", { type: "button", class: `chip chip-btn${open ? " is-open" : ""}${a.status === "fail" ? " chip-fail" : ""}`, title: a.change.p, "aria-expanded": rewrite(a) ? null : String(open),
+    onclick: (e) => rewrite(a) ? openRewrite(a) : flipChange(a, e.currentTarget) },
+    h("span", { class: "chip-name", text: a.target || a.arg }), lineStat(a.change.a, a.change.d));
+}
+/** The edit itself: what was there and what came in, with the changed words marked. */
+function changeBody(a) {
+  const c = a.change;
+  const notes = [];
+  if (c.x > 1) notes.push(_t("A troca foi feita em {0} lugares.", c.x));
+  if (c.cut) notes.push(_t("Trecho longo: mostrando só o começo."));
+  let rows = c.k === "new" ? (c.n || "").replace(/\n$/, "").split("\n").map((t) => ({ t: "add", text: t })) : lineDiff(c.o || "", c.n || "");
+  if (rows.length > 300) { rows = rows.slice(0, 300); notes.push(_t("Mostrando as primeiras 300 linhas.")); }
+  return h("div", { class: "tl-diff" }, miniDiff(rows, notes.join(" ")));
+}
+/** One file's changes in a source (`prefer`: a task's copy), in the changes dialog. */
+async function fileChangesDialog({ prefer, path }) {
+  const pid = state.project.id;
+  changesDialog({ eyebrow: _t("Mudanças"), title: path.split("/").pop(), load: async () => {
+    const s = await api("GET", `/api/projects/${pid}/files/sources?${new URLSearchParams(prefer ? { prefer } : {})}`);
+    return api("GET", `/api/projects/${pid}/files/changes?${new URLSearchParams({ source: s.selected, path })}`);
+  }, prefer });
+}
+/** What a step changed: a task's whole diff (live while it runs); for other steps, the edits in its story. */
+function stepChanges(s) {
+  if (s.taskKey) {
+    const t = (state.lifecycle && (state.lifecycle.plan || []).find((x) => x.key === s.taskKey)) || { key: s.taskKey, title: stepLabel(s) };
+    return taskChanges(t);
+  }
+  const sum = summarizeEvents(s.events, s.stepId);
+  const edits = [];
+  const walk = (list) => { for (const a of list) { if (a.type === "group" || a.type === "agent") walk(a.actions); else if (a.change) edits.push(a); } };
+  walk(sum.items);
+  changesDialog({ eyebrow: stepLabel(s), title: _t("Mudanças desta execução"), load: async () => ({ list: edits }) });
 }
 /** Totals in one line of chips: what the step did, at a glance. */
 function statChips(sum, s, onFailures) {
   const st = sum.stats, chips = [];
   if (st.commands) chips.push([`${st.commands} ${st.commands === 1 ? _t("comando") : _t("comandos")}`, "play"]);
   if (st.read) chips.push([`${st.read} ${st.read === 1 ? _t("arquivo lido") : _t("arquivos lidos")}`, "file"]);
-  if (st.changed.size) chips.push([`${st.changed.size} ${st.changed.size === 1 ? _t("arquivo alterado") : _t("arquivos alterados")}`, "file"]);
+  const ch = changeTotals(sum, s);
+  if (ch.files) chips.push([`${ch.files} ${ch.files === 1 ? _t("arquivo alterado") : _t("arquivos alterados")}`, "changes", ch]);
   if (st.searches) chips.push([`${st.searches} ${st.searches === 1 ? _t("busca") : _t("buscas")}`, "list"]);
   if (sum.agents.length) chips.push([`${sum.agents.length} ${sum.agents.length === 1 ? _t("subagente") : _t("subagentes")}`, "users"]);
   if (sum.jobs.length) chips.push([_t("{0} em segundo plano", sum.jobs.length), "clock"]);
   if (st.failures) chips.push([_t("{0} {1} no caminho", st.failures, st.failures === 1 ? _t("falha") : _t("falhas")), "alert"]);
   if (sum.finished) chips.push([money(sum.finished.cost), "tag"]);
   if (!chips.length) return null;
-  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic]) => ic === "alert" && onFailures
+  return h("div", { class: "stat-chips" }, ...chips.map(([t, ic, ch]) => ic === "alert" && onFailures
     ? h("button", { type: "button", class: "stat-chip stat-warn stat-go", title: _t("Ir para a próxima falha"), onclick: onFailures }, icon(ic, "icon-sm"), t)
+    : ic === "changes" ? h("button", { type: "button", class: "stat-chip stat-go stat-changes", title: _t("Ver o que mudou"), onclick: () => stepChanges(state.steps.get(s.stepId) || s) },
+      icon("file", "icon-sm"), t, lineStat(ch.add, ch.del))
     : h("span", { class: `stat-chip${ic === "alert" ? " stat-warn" : ""}` }, icon(ic, "icon-sm"), t)));
+}
+/** Files a step changed and their lines: the server's totals for the whole run, else the lines loaded. */
+function changeTotals(sum, s) {
+  const c = s && s.changes;
+  if (c && (c.paths.length || c.add || c.del)) return { files: c.paths.length, add: c.add, del: c.del };
+  return { files: sum.stats.changed.size, add: sum.stats.add, del: sum.stats.del };
 }
 /** The visual view of a step. `tail`: how many story items to show (the newest). */
 function visualTimeline(s, { tail } = {}) {

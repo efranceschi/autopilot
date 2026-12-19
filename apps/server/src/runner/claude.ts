@@ -13,6 +13,7 @@ import type { StepContext } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
 import { OAUTH_EXPIRED } from "../databricks-oauth.js";
 import { KINDS, MissingCredentialError, modelFor, REJECTED_CREDENTIAL, type ProviderSession } from "../model-provider.js";
+import { CHANGE_TOOLS, changeEvent } from "./change-event.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -148,6 +149,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
+  /** What an edit or a write was called with, until its answer says it worked: then it becomes a "change" line. */
+  const changeInputs = new Map<string, unknown>();
   const found = ctx.claudeCredential ? await ctx.claudeCredential() : undefined;
   if (found === null) throw new MissingCredentialError();
   if (found && "missing" in found) throw new MissingCredentialError(found.name);
@@ -260,6 +263,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               if (block.type === "tool_use") {
                 const name = shortName(block.name) ?? block.name;
                 toolNames.set(block.id, name);
+                if (CHANGE_TOOLS.has(name)) changeInputs.set(block.id, block.input);
                 if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_use", sub + agentSummary(block.id, block.input));
                 else ctx.emit("tool_use", sub + toolSummary(name, block.input));
               }
@@ -272,6 +276,12 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               const isError = block.is_error === true;
               if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_result", `${sub}agent#${shortId(block.tool_use_id)} ${isError ? `falhou: ${resultText(block.content).slice(0, 500)}` : "ok"}`);
               else ctx.emit("tool_result", sub + resultSummary(name, resultText(block.content), isError));
+              const input = changeInputs.get(block.tool_use_id);
+              if (input !== undefined) {
+                changeInputs.delete(block.tool_use_id);
+                const change = isError ? null : changeEvent(name, input, resultText(block.content), root, ctx.path);
+                if (change) ctx.emit("change", sub + JSON.stringify(change));
+              }
             }
           } else if (msg.type === "result") {
             const u = msg.usage;
