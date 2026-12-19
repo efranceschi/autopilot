@@ -1887,4 +1887,6 @@ window.I18N_EN = {
   "Acompanhar ao vivo": "Watch live",
   "Esconder o ao vivo": "Hide the live view",
   "Fechar o ao vivo": "Close the live view",
+  "Tempo de execução": "Run time",
+  "Tempo de execução: {0}": "Run time: {0}",
 };

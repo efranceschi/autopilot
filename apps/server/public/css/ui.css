@@ -637,7 +637,8 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .bcard:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .bcard-title { font-size: var(--text-sm); line-height: var(--lh-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .bcard-meta { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--text-muted); }
-.bcard-meta .spinner { margin-left: auto; }
+.bcard-meta .bcard-time { margin-left: auto; white-space: nowrap; }
+.bcard-doing .bcard-time { color: var(--info); }
 .bcard-tag { display: inline-flex; align-items: center; gap: 2px; padding: 0 var(--space-1); border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); }
 .bcard-tag-danger { background: var(--danger-soft); color: var(--danger); }
 .bcard-blocked { border-left: 3px solid var(--danger); }

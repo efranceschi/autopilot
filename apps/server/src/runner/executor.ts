@@ -63,6 +63,8 @@ export interface StepUsage {
   turns?: number;
   /** Input, output and cache tokens together. */
   tokens?: number;
+  /** The models that ran (Claude Code's own name for each). */
+  models?: string[];
 }
 
 export interface StepOutcome {
@@ -78,7 +80,13 @@ export function addUsage(a: StepUsage | undefined, b: StepUsage | undefined): St
     durationMs: (a.durationMs ?? 0) + (b.durationMs ?? 0),
     turns: (a.turns ?? 0) + (b.turns ?? 0),
     tokens: (a.tokens ?? 0) + (b.tokens ?? 0),
+    ...modelsOf(a, b),
   };
+}
+/** The models of several runs, each once; nothing when none says. */
+export function modelsOf(...us: (StepUsage | undefined)[]): { models?: string[] } {
+  const models = [...new Set(us.flatMap((u) => u?.models ?? []))];
+  return models.length ? { models } : {};
 }
 
 export type Executor = (ctx: StepContext) => Promise<StepOutcome>;
