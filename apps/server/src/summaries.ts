@@ -11,7 +11,7 @@ import type { ModelProviders } from "./model-provider.js";
 import { DETAILED, PLAIN, type Haiku } from "./runner/explain.js";
 import { tuning } from "./tuning.js";
 
-export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask" | "command";
+export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask" | "command" | "agent" | "agent_result";
 
 export interface SummaryMaterial {
   /** What the model is asked to do with the material. */
@@ -82,6 +82,9 @@ export const SUMMARY_ASK: Record<SummaryKind, string> = {
   ask: "A coding agent paused its task and asks a person to answer a question or to allow an action. Explain to that person what is being asked and what each answer would lead to.",
   command:
     "A coding agent ran a shell command on the project's machine while working on a task. Explain to a person who may not read shell or code what the command does and why the agent most likely ran it for this task.",
+  agent:
+    "A coding agent started a subagent (a helper that works in parallel on one part of the job). Say what this subagent is doing, from its task and its first actions.",
+  agent_result: "A subagent (a helper of a coding agent) finished its part of the job. Say what it concluded, from its final message.",
   conflict:
     "Two pieces of work changed the same parts of the code and could not be merged automatically. Explain to the person what each side did in the conflicting parts and what each option on the screen would mean. Do not choose for them.",
 };
@@ -94,3 +97,26 @@ export const COMMAND_STYLE = (language = "pt-BR") =>
     `End with one sentence on whether it changes files or only reads, when the material shows it.`,
     `Plain words; explain any technical term in a few words the first time. Put names of files and programs in backticks. Do not repeat the whole command. Never invent facts: say so when the material does not tell.`,
   ].join(" ");
+
+/** One short line for the list of subagents: what it does (`agent`) or what it concluded (`agent_result`). */
+export const AGENT_LINE_STYLE = (kind: "agent" | "agent_result", language = "pt-BR") =>
+  [
+    `Write in ${language} one single line, ${kind === "agent" ? "at most 8 words" : "at most 12 words"}, no period at the end, no quotes, no Markdown, no preamble.`,
+    kind === "agent"
+      ? `Name the activity as it goes on, specific to this task (for example, in English, "Reviewing accessibility of the Administration menu"; in Portuguese, "Revisando acessibilidade do menu Administração").`
+      : `Say the conclusion itself, not that it finished (for example, in English, "Nothing grows with the data"; in Portuguese, "Nada cresce com os dados"). If it failed, say why in plain words.`,
+    `Never invent facts that are not in the material.`,
+  ].join(" ");
+
+/** The model's line, cleaned: the first line, without quotes, Markdown or a final period, at most 120 characters. */
+export function oneLineOf(text: string | null): string | null {
+  if (!text) return null;
+  const line = (text.split("\n").map((l) => l.trim()).find(Boolean) ?? "")
+    .replace(/^[-*#>\s]+/, "")
+    .replace(/[*_`]/g, "")
+    .replace(/^["“'«]+|["”'»]+$/g, "")
+    .replace(/\.$/, "")
+    .trim();
+  if (!line) return null;
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
