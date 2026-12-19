@@ -22,6 +22,7 @@ import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 import { NO_FOLDER } from "../project-folder.js";
+import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
 const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
@@ -302,6 +303,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     try {
       const machine = relay.machine(found.machine.id, null);
       const ws = await machine.call("workspace", { projectKey: found.key, ...(found.machine.path ? { path: found.machine.path } : {}) }, { signal });
+      // A project the dev-kit built: offered to import while the dev-kit is still supported.
+      if (devkitImportOpen() && (await hasDevkit({ machine, path: pathFor(ws.platform), signal, cwd: ws.path }))) {
+        return { state: "existing", devkit: { until: DEVKIT_IMPORT_LAST_DAY } };
+      }
       // A visible folder at the top (src, app...) already says there is a project: one cheap listing.
       const top = await machine.call("folders", { path: ws.path }, { signal }).catch(() => null);
       if (top?.folders.some((f) => !OWN_FOLDERS.has(f))) return { state: "existing" };
@@ -337,6 +342,30 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, ser
     if (problem) return reply.code(409).send({ error: problem });
     if (!(await run(reply, () => engine.start(req.params.projectId, req.user!.id, data)))) return;
     return reply.code(201).send({ ok: true });
+  });
+
+  /** Imports a project built with the dev-kit from its `.dev/` folder (offered until DEVKIT_IMPORT_LAST_DAY). */
+  app.post<Params>(`${P}/lifecycle/import-devkit`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    if (!devkitImportOpen()) return reply.code(410).send({ error: "A importação de projetos do dev-kit não está mais disponível." });
+    const projectId = req.params.projectId;
+    if (await refuseWithoutFolder(projectId, reply)) return;
+    const remote = await projectRemote(db, relay, projectId, AbortSignal.timeout(120_000)).catch(() => null);
+    if (!remote) return reply.code(502).send({ error: "O agente do projeto não respondeu." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    let imp;
+    try {
+      if (!(await hasDevkit(remote))) return reply.code(404).send({ error: "A pasta do projeto não tem um projeto do dev-kit." });
+      imp = parseDevkit(await readDevkit(remote));
+    } catch (e) {
+      if (e instanceof DevkitImportError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
+    const problem = await prepareFolder(projectId);
+    if (problem) return reply.code(409).send({ error: problem });
+    let counts;
+    if (!(await run(reply, async () => (counts = await engine.importDevkit(projectId, req.user!.id, imp))))) return;
+    return reply.code(201).send({ ok: true, ...counts! });
   });
 
   app.patch<Params>(`${P}/settings`, async (req, reply) => {

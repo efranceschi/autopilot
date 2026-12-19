@@ -38,6 +38,7 @@ import {
 } from "./construction.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
 import { NO_FOLDER } from "../project-folder.js";
+import { applyDevkit, type DevkitImport, type ImportCounts } from "./devkit-import.js";
 
 export interface EngineDeps {
   db: Db;
@@ -156,6 +157,21 @@ export class Engine {
       await audit(c, projectId, "lifecycle.started", { userId, target: projectId, detail: { autonomy: opts.autonomy, preset: opts.preset, mode: opts.mode ?? null } });
     });
     return this.advance(projectId);
+  }
+
+  /**
+   * Brings in a project built with the dev-kit (its `.dev/` folder, already read
+   * and parsed): documents, stages, releases, milestones, tasks and issues.
+   * The project stays paused until a person resumes it.
+   */
+  async importDevkit(projectId: string, userId: string, imp: DevkitImport): Promise<ImportCounts> {
+    const counts = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      if (p.engine !== "idle") throw new EngineError("o ciclo de vida deste projeto já começou");
+      return applyDevkit(c, projectId, userId, imp);
+    });
+    await this.advance(projectId);
+    return counts;
   }
 
   /** Unblocks a project: a failed stage runs again, a missing machine is looked up again. */
