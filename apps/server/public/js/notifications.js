@@ -144,11 +144,21 @@ function closeNotif(returnFocus = true) {
   if (returnFocus) $("bellBtn").focus();
 }
 
-/** Reloads soon after live changes: step updates, lifecycle changes or a server notice. */
+/** What makes the bell ask again, and how soon (ms). */
+const BELL_POKES = { notifications: 0, write: 300, agent: 1000, lifecycle: 2000, step: 2000 };
+/**
+ * Reloads soon after a change: the person's own action (an answer, a decision, a saved provider),
+ * a step or lifecycle update, an agent coming or going, or a server notice. A sooner poke wins.
+ */
 function bellPoke(m) {
-  if (!m || !(m.type === "notifications" || m.type === "lifecycle" || m.type === "step")) return;
-  if (bell.pending) return;
-  bell.pending = setTimeout(() => { bell.pending = null; loadNotifications(); }, m.type === "notifications" ? 0 : 2000);
+  const delay = m && BELL_POKES[m.type];
+  // Not signed in yet (the bell starts after sign-in), or nothing the bell shows.
+  if (!bell.timer || delay === undefined) return;
+  if (bell.pending) {
+    if (bell.pending.at <= Date.now() + delay) return;
+    clearTimeout(bell.pending.timer);
+  }
+  bell.pending = { at: Date.now() + delay, timer: setTimeout(() => { bell.pending = null; loadNotifications(); }, delay) };
 }
 function bellStart() {
   loadNotifications();
@@ -156,6 +166,8 @@ function bellStart() {
   bell.timer = setInterval(loadNotifications, 60_000);
 }
 
+// A page left in the background may have missed changes: it asks again when the person comes back.
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") bellPoke({ type: "notifications" }); });
 $("bellBtn").addEventListener("click", () => ($("notifPanel").hidden ? openNotif() : closeNotif()));
 $("notifPanel").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeNotif(); } });
 $("notifReadAll").addEventListener("click", async (e) => {

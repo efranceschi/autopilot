@@ -328,6 +328,8 @@ async function api(method, path, body) {
   } catch { throw Object.assign(new Error("network"), { network: true }); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || ""), { status: r.status, body: j });
+  // Something the person did may have settled what the bell counts: it asks again right away.
+  if (method !== "GET" && path !== "/api/notifications/read" && typeof bellPoke === "function") bellPoke({ type: "write" });
   return j;
 }
 const isAdmin = () => !!(state.me && state.me.user.isAdmin);
