@@ -370,7 +370,7 @@ async function boot() {
   $("menuName").textContent = _tx(state.me.user.name); $("menuEmail").textContent = state.me.user.email || "";
   $("userBtn").setAttribute("aria-label", _t("Conta de {0}", _tx(state.me.user.name)));
   $("adminBadge").hidden = !isAdmin();
-  syncThemeMenu(); syncNavToggle();
+  syncNavToggle();
   for (const n of document.querySelectorAll("[data-admin]")) n.hidden = !isAdmin();
   for (const n of document.querySelectorAll("[data-password]")) n.hidden = !hasPassword();
   for (const n of document.querySelectorAll("[data-login]")) n.hidden = state.me.auth === "none";
@@ -833,13 +833,13 @@ function parseRoute() {
   if (parts[0] === "inbox" && parts[1] && parts[2]) return { page: "dashboard", sel: `${parts[1]}/${parts[2]}/${parts[3] || ""}` };
   if (parts[0] === "projects") return { page: "projects", create: parts[1] === "new" };
   if (parts[0] === "machines" && isAdmin()) return { page: "machines", settings: true };
-  // Each person's own Claude subscription (the old organization and server pages lead here too).
-  if (parts[0] === "claude" || parts[0] === "orgs" || (parts[0] === "settings" && parts[1] === "claude")) return { page: "claude" };
+  // Each person's own Claude subscription (the old organization pages lead here too).
+  if (parts[0] === "claude" || parts[0] === "orgs") return { page: "claude", settings: true };
   // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
   // One person, opened from Pessoas.
   if (isAdmin() && parts[0] === "settings" && parts[1] === "people" && /^[0-9a-f-]{36}$/.test(parts[2] || "")) return { page: "people", settings: true, personId: parts[2] };
-  const section = parts[0] === "settings" ? (parts[1] || "people") : parts[0];
-  if (isAdmin() && (parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && SETTINGS.some((x) => x.id === section)) return { page: section, settings: true };
+  const section = parts[0] === "settings" ? (parts[1] || adminSections()[0].id) : parts[0];
+  if ((parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && adminSections().some((x) => x.id === section)) return { page: section, settings: true };
   return { page: "dashboard" };
 }
 async function route() {
@@ -864,6 +864,7 @@ async function route() {
   if (r.page === "tuning") return renderTuning();
   if (r.page === "execution") return renderExecution();
   if (r.page === "language") return renderLanguage();
+  if (r.page === "theme") return renderTheme();
   if (r.page === "claude") return renderClaude();
   if (sameProject) { renderProject(true); return openRouteStep(r); }
   await openProject(r.id);
@@ -911,15 +912,19 @@ const SETTINGS = [
   { id: "tuning", label: _t("Modelos e notas"), ic: "sparkle" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
-  { id: "language", label: _t("Idioma"), ic: "globe" },
+  { id: "claude", label: _t("Provedor de modelos"), ic: "key", personal: true },
+  { id: "theme", label: _t("Tema"), ic: "sun", personal: true },
+  { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
 ];
+/** Sections the person sees: administrators all; everyone else only their own (provider, theme, language). */
+const adminSections = () => SETTINGS.filter((x) => x.personal || isAdmin());
 function settingsFrame(nodes) {
   for (const n of nodes) for (const h1 of n.querySelectorAll ? [...(n.matches("h1") ? [n] : []), ...n.querySelectorAll("h1")] : []) {
     const h2 = h("h2", { class: "h-section", text: h1.textContent }); h1.replaceWith(h2);
   }
   const cur = state.route.page;
-  setLocalNav({ sig: "settings", items: SETTINGS.map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur })) });
-  return [h("div", { class: "page-head" }, h("div", {}, h("h1", { text: _t("Administração") }), h("p", { class: "muted small", text: _t("Do servidor inteiro. Só administradores veem.") }))),
+  setLocalNav({ sig: "settings", items: adminSections().map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur })) });
+  return [h("div", { class: "page-head" }, h("h1", { text: _t("Administração") })),
     h("div", { class: "stack-lg" }, ...nodes)];
 }
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
@@ -1701,6 +1706,20 @@ async function renderExecution() {
     } }, cardHead(_t("Paralelismo")),
       h("div", { class: "form-grid" }, field(_t("Tarefas ao mesmo tempo"), max, _t("Vale para o servidor inteiro, de 1 a {0}. As demais esperam na fila.", s.limit))),
       h("div", { class: "row" }, save)));
+}
+
+// Theme: automatic (system), light or dark; applied before paint by theme.js.
+function renderTheme() {
+  const cur = () => document.documentElement.dataset.theme || "auto";
+  const opt = (id, label, ic) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(id === cur()), onclick: (e) => {
+    if (id === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = id;
+    try { localStorage.setItem("autopilot.theme", id); } catch {}
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-checked", String(b === e.currentTarget));
+    announce(_t("Tema: {0}.", label));
+  } }, h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }), icon(ic), h("span", { class: "opt-label", text: label }));
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Tema") })),
+    card({}, h("div", { class: "options", role: "radiogroup", "aria-label": _t("Tema") }, opt("auto", _t("Automático"), "monitor"), opt("light", _t("Claro"), "sun"), opt("dark", _t("Escuro"), "moon"))));
+  focusMain();
 }
 
 // Language: English by default, or Português (Brasil); changing it reloads the page.
@@ -5394,19 +5413,6 @@ $("navToggle").addEventListener("click", () => {
   syncNavToggle();
 });
 wideNav.addEventListener("change", syncNavToggle);
-
-// Theme: automatic (system), light or dark; applied before paint by theme.js.
-function syncThemeMenu() {
-  const t = document.documentElement.dataset.theme || "auto";
-  for (const b of document.querySelectorAll("[data-theme-pick]")) b.setAttribute("aria-checked", String(b.dataset.themePick === t));
-}
-for (const b of document.querySelectorAll("[data-theme-pick]")) b.addEventListener("click", () => {
-  const t = b.dataset.themePick;
-  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
-  try { localStorage.setItem("autopilot.theme", t); } catch {}
-  syncThemeMenu();
-  announce(_t("Tema: {0}.", b.textContent.trim()));
-});
 
 // Account menu on the avatar: a menu button with arrow-key navigation (WAI-ARIA menu pattern).
 const menuItems = () => [...$("userMenu").querySelectorAll('[role^="menuitem"]')].filter((x) => x.offsetParent !== null);
