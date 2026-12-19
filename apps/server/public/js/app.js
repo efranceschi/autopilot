@@ -2904,8 +2904,9 @@ async function conflictDialog(t, repo) {
       h("button", { type: "button", class: `conflict-dot${resolved(y) ? " is-done" : ""}`, "aria-current": k === step ? "step" : null,
         title: `${_t("Trecho {0} de {1}", k + 1, hunks.length)} · ${resolved(y) ? _t("resolvido") : _t("falta decidir")}`, "aria-label": _t("Trecho {0} de {1}", k + 1, hunks.length),
         onclick: () => { step = k; render(); } }, resolved(y) ? icon("check", "icon-sm") : String(k + 1)))) : null;
+    const whole = x.file ? null : btn("", () => wholeFile(x), { variant: "ghost", size: "sm", ic: "maximize", title: _t("Ver o arquivo inteiro"), ariaLabel: _t("Ver o arquivo inteiro") });
     const where = h("div", { class: "row-between conflict-where" },
-      h("span", { class: "small row", style: "gap:var(--space-2);min-width:0" }, icon("file", "icon-sm"), h("span", { class: "mono", text: x.f.path })),
+      h("span", { class: "small row", style: "gap:var(--space-2);min-width:0" }, icon("file", "icon-sm"), h("span", { class: "mono", text: x.f.path }), whole),
       nav || null);
 
     let main;
@@ -2948,22 +2949,31 @@ async function conflictDialog(t, repo) {
       const order = both && (merged.clash || x.s.ours.length && x.s.theirs.length)
         ? btn("", () => { x.first = x.first === "ours" ? "theirs" : "ours"; render(); }, { variant: "ghost", size: "sm", ic: "swap", title: _t("Inverter a ordem"), ariaLabel: _t("Inverter a ordem") }) : null;
       const undo = x.edited != null ? btn("", () => { x.edited = null; render(); }, { variant: "ghost", size: "sm", ic: "undo", title: _t("Desfazer a edição"), ariaLabel: _t("Desfazer a edição") }) : null;
-      result.addEventListener("input", () => {
+      const edit = (value) => {
         // What the person types keeps the indentation that was hidden.
         const pad = cut ? (x.s.ours.concat(x.s.theirs).find((l) => l.trim()) || "").slice(0, cut) : "";
-        x.edited = result.value.split("\n").map((l) => l.trim() ? pad + l : l).join("\n");
+        x.edited = value.split("\n").map((l) => l.trim() ? pad + l : l).join("\n");
         x.done = true;
         label.textContent = _t("Editado por você");
         body.querySelectorAll(".conflict-side").forEach((el) => el.classList.remove("is-kept"));
         body.querySelectorAll(".conflict-side-head[role=checkbox]").forEach((el) => el.setAttribute("aria-checked", "false"));
         syncFooter();
-      });
+      };
+      result.addEventListener("input", () => edit(result.value));
+      // The code editor takes the textarea's place once it is loaded: colors, undo, search.
+      const resultHost = h("div", { class: "conflict-result-host" }, result);
+      const seq = renderSeq;
+      loadEditor().then((E) => {
+        if (seq !== renderSeq || !result.isConnected) return;
+        const ed = E.codeEditor({ text: result.value, path: x.f.path, readOnly: false, numbers: false, label: _t("Resultado do trecho"), onChange: edit });
+        resultHost.replaceChildren(ed.dom);
+      }, () => {});
       main = h("div", { class: "conflict-hunk" },
         ctx(x.before),
         h("div", { class: "conflict-sides" }, side("ours"), side("theirs")),
         h("div", { class: "conflict-result-box" },
           h("div", { class: "conflict-result-head" }, h("span", { class: "grow row", style: "gap:var(--space-2)" }, h("strong", { text: _t("Resultado") }), label), order, undo),
-          result,
+          resultHost,
           merged && merged.clash ? h("p", { class: "xs text-warning conflict-clash", text: _t("Os dois mudaram as mesmas linhas: confira o resultado.") }) : null),
         ctx(x.after));
     }
@@ -2981,7 +2991,31 @@ async function conflictDialog(t, repo) {
     syncFooter();
   }
 
-  function render() { if (step < 0) renderPlan(); else renderHunk(); }
+  /**
+   * The whole file as it will be, with each stretch in conflict marked: green once decided,
+   * amber (both versions, one after the other) while it is still open.
+   */
+  function wholeFile(at) {
+    const lines = [], marks = [];
+    let line = null;
+    for (const seg of at.f.segments) {
+      if ("same" in seg) { lines.push(...seg.same); continue; }
+      const y = hunks.find((z) => z.s === seg);
+      const part = resolved(y) ? hunkLines(y) : [...seg.ours, ...seg.theirs];
+      const from = lines.length + 1;
+      if (y === at) line = from;
+      lines.push(...part);
+      marks.push(part.length ? { kind: resolved(y) ? "add" : "mod", from, to: from + part.length - 1 } : { kind: "del", from });
+    }
+    let w = $("wholeFileDialog");
+    if (!w) { w = h("dialog", { class: "dialog dialog-wide", id: "wholeFileDialog", "aria-labelledby": "wholeFileTitle" }); document.body.append(w); }
+    const { x: close, head } = dialogHead(w, { eyebrow: at.f.path, title: _t("Como o arquivo vai ficar"), id: "wholeFileTitle" });
+    w.replaceChildren(head, h("div", { class: "dialog-body" }, h("div", { class: "file-view" }, codeView(lines.join("\n"), at.f.path, null, marks, { onReady: (ed) => requestAnimationFrame(() => ed.reveal(line)) }))));
+    w.showModal(); close.focus();
+  }
+
+  let renderSeq = 0;
+  function render() { renderSeq++; if (step < 0) renderPlan(); else renderHunk(); }
   render();
 }
 // ── Changes: what a task or a release changed in the code ──

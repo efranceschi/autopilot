@@ -2025,4 +2025,6 @@ window.I18N_EN = {
   "Mudanças em {0}": "Changes in {0}",
   "Comparar antes e depois": "Compare before and after",
   "Comparar {0} antes e depois": "Compare {0} before and after",
+  "Ver o arquivo inteiro": "See the whole file",
+  "Como o arquivo vai ficar": "How the file will look",
 };
