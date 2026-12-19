@@ -159,7 +159,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         }
         from = step.release;
         if (!step.conflicted.length) continue; // merged cleanly in the worktree: try again
-        ctx.emit("log", `${task.key}: conflito com ${input.releaseBranch} em ${step.conflicted.slice(0, 10).join(", ")}; o Claude vai resolver`);
+        ctx.emit("log", `${task.key}: conflito com ${input.releaseBranch} em ${step.conflicted.slice(0, 10).join(", ")}; o Pilot vai resolver`);
         const fix = await claude(ctx, resolvePrompt(input, step.conflicted), ImplementClaudeOutput, {
           tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],
           autoAnswer: input.autoAnswer,
