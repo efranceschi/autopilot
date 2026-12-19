@@ -2027,4 +2027,12 @@ window.I18N_EN = {
   "Comparar {0} antes e depois": "Compare {0} before and after",
   "Ver o arquivo inteiro": "See the whole file",
   "Como o arquivo vai ficar": "How the file will look",
+  "Descartar o que você mudou?": "Discard your changes?",
+  "As mudanças em {0} ainda não foram salvas.": "Your changes to {0} are not saved yet.",
+  "Salvar (Ctrl+S)": "Save (Ctrl+S)",
+  "Arquivo salvo.": "File saved.",
+  "O arquivo mudou desde que você abriu. Abra de novo para ver a versão atual.": "The file changed since you opened it. Open it again to see the current version.",
+  "A máquina do agente não deixa gravar este arquivo.": "The agent's machine does not allow writing this file.",
+  "Arquivo grande demais para salvar daqui.": "File too large to save from here.",
+  "pedido inválido": "invalid request",
 };

@@ -1216,3 +1216,7 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .cv-diff .cm-mergeViewEditor { min-width: 0; }
 .cv-diff .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid var(--border); }
 .cv-diff .cm-editor { max-height: none; }
+/* A textarea turned code editor (documents, notes in Markdown) */
+.code-area .cm-editor { min-height: 240px; max-height: 70vh; border: 1px solid var(--border-strong); border-radius: var(--radius-control); font-size: var(--text-sm); }
+.code-area .cm-editor.cm-focused { border-color: var(--accent); box-shadow: var(--focus-ring); }
+.code-area .cm-content { padding: var(--space-2) 0; }

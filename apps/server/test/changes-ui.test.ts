@@ -233,6 +233,22 @@ describe.skipIf(!pgUp || !agentBuilt())("what changed, on every screen", () => {
       await page.waitForSelector(".cv-diff .cm-changedLine, .cv-diff .cm-inlineChangedLine", { timeout: 20_000 });
       await page.waitForTimeout(400);
       await shot("05-arquivos-so-alterados");
+      // The project's folder: a file edited and saved from the page.
+      await page.goto(`${srv.base}/#/p/${id}/files/folder/.gitignore`);
+      await page.waitForSelector(".file-view .cm-editor", { timeout: 20_000 });
+      await page.click(".file-head button[aria-label*='.gitignore']:has(use[href$='#i-edit'])");
+      await page.waitForSelector(".file-view.is-editing .cm-content[contenteditable=true]", { timeout: 20_000 });
+      await page.keyboard.press("Control+End");
+      await page.keyboard.type(`dist/\n# ${v.name}\n`);
+      await page.waitForSelector(".file-view.is-dirty", { timeout: 5_000 });
+      await page.waitForTimeout(300);
+      await shot("06-editando");
+      // (The test server's public address is the one it was built with, port 0, so its CSRF check would refuse the page's origin.)
+      await page.route("**/files/content", async (r: any) => r.fulfill({ response: await r.fetch({ headers: { ...r.request().headers(), origin: "http://127.0.0.1:0" } }) }));
+      await page.keyboard.press("Control+s");
+      await page.waitForSelector(".file-view:not(.is-editing) .cm-editor", { timeout: 20_000 });
+      await page.waitForTimeout(600);
+      await shot("07-salvo");
       await ctx.close();
     }
     await browser.close();

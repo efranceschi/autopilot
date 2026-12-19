@@ -533,6 +533,8 @@ function loadEditor() {
   return editorLoading;
 }
 const FILE_LINE_PX = 20;
+// A file being edited and not saved yet: the browser asks before leaving the page.
+window.addEventListener("beforeunload", (e) => { if (document.querySelector(".file-view.is-dirty")) e.preventDefault(); });
 /** Plain text with line numbers: shown while the editor loads, and if it can't load. */
 function plainCodeView(text, path, line) {
   const lines = text.split("\n");
@@ -603,13 +605,24 @@ function changeMarks(diffText) {
  * The viewer of one file. `onBrowse`: an icon that opens the file in the Files tab (in the dialog).
  * Returns { el, open(source, path, line) }.
  */
-function fileViewer({ onBrowse } = {}) {
+function fileViewer({ onBrowse, onSaved } = {}) {
   const el = h("div", { class: "file-view" });
   let current = null;
   const blank = () => el.replaceChildren(empty("file", _t("Escolha um arquivo"), null));
   blank();
+  /** Before showing something else: true when nothing would be lost, or the person lets the edit go. */
+  async function leave() {
+    if (!el.classList.contains("is-dirty")) return true;
+    const ok = await confirmDialog({ title: _t("Descartar o que você mudou?"), text: _t("As mudanças em {0} ainda não foram salvas.", current ? current.path : ""), ok: _t("Descartar") });
+    if (ok) el.classList.remove("is-editing", "is-dirty");
+    return ok;
+  }
   /** `change`: how the file changed in this source (the Files tab knows it); it adds "File | Changes". */
   async function open(source, path, line, { change, mode } = {}) {
+    // The page refreshing the file being edited (what changed came in again): the edit stays.
+    if (el.classList.contains("is-editing") && current && current.source === source && current.path === path) return;
+    if (!(await leave())) return;
+    el.classList.remove("is-editing", "is-dirty");
     const pid = state.project.id;
     current = { source, path, line };
     const me = current;
@@ -629,6 +642,56 @@ function fileViewer({ onBrowse } = {}) {
     const views = change && !gone && patch !== null ? h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar") },
       ...[["file", _t("Arquivo")], ["changes", _t("Mudanças")]].map(([k, label]) => h("button", { type: "button", class: "seg-btn", "data-view": k, "aria-pressed": String(view === k), text: label,
         onclick: () => { view = k; draw(); } }))) : null;
+    // Editing: only files of the project's folder, by who manages the project, saved over the version shown.
+    let editing = null;
+    const canEdit = !!onSaved && source === "folder" && !!f.sha256 && f.content !== undefined && !f.denied && canManage();
+    const headEl = h("div", { class: "file-head" });
+    const setDirty = (on) => { el.classList.toggle("is-dirty", on); if (editing && editing.saveBtn) editing.saveBtn.disabled = !on; };
+    const save = () => {
+      if (!editing || !el.classList.contains("is-dirty")) return;
+      const text = editing.text, b = editing.saveBtn;
+      act(b, async () => {
+        const r = await api("PUT", `/api/projects/${pid}/files/content`, { path, content: text, sha256: f.sha256 });
+        f.content = text; f.sha256 = r.sha256; f.size = r.size;
+        stopEdit();
+        if (onSaved) onSaved(path);
+      }, _t("Arquivo salvo."));
+    };
+    function startEdit() {
+      view = "file"; rendered = false;
+      editing = { text: f.content };
+      el.classList.add("is-editing");
+      editing.saveBtn = btn(_t("Salvar"), save, { variant: "primary", size: "sm", ic: "check", title: _t("Salvar (Ctrl+S)") });
+      editing.saveBtn.disabled = true;
+      body.replaceChildren(codeView(f.content, path, line, null, {
+        readOnly: false,
+        onChange: (t) => { if (editing) { editing.text = t; setDirty(t !== f.content); } },
+        onSave: save,
+        onReady: (ed) => requestAnimationFrame(() => ed.focus()),
+      }));
+      renderHead();
+    }
+    async function stopEdit(ask) {
+      if (ask && !(await leave())) return;
+      editing = null;
+      el.classList.remove("is-editing", "is-dirty");
+      draw(); renderHead();
+    }
+    function renderHead() {
+      if (editing) {
+        headEl.replaceChildren(icon("edit", "icon-sm"), h("span", { class: "mono small grow file-path", text: path }),
+          btn(_t("Cancelar"), () => stopEdit(true), { variant: "ghost", size: "sm" }), editing.saveBtn);
+        return;
+      }
+      headEl.replaceChildren(...[
+        change ? statusBadge(change.status, change.from) : null,
+        h("span", { class: `mono small grow file-path${gone ? " chg-gone" : ""}`, text: path }),
+        change ? lineStat(change.add, change.del, "xs") : null,
+        f.size !== undefined && !f.tooLarge && !change ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
+        views, toggle, f.content ? copyButton(f.content) : null,
+        canEdit ? btn("", startEdit, { variant: "ghost", size: "sm", ic: "edit", title: _t("Editar"), ariaLabel: _t("Editar {0}", path) }) : null,
+        onBrowse ? btn("", () => onBrowse(source, path), { variant: "ghost", size: "sm", ic: "folder", title: _t("Abrir na aba Arquivos"), ariaLabel: _t("Abrir na aba Arquivos") }) : null].filter(Boolean));
+    }
     const draw = () => {
       if (views) for (const b of views.children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
       if (toggle) toggle.hidden = view === "changes";
@@ -646,16 +709,10 @@ function fileViewer({ onBrowse } = {}) {
       }
     };
     draw();
-    el.replaceChildren(h("div", { class: "file-head" },
-      change ? statusBadge(change.status, change.from) : null,
-      h("span", { class: `mono small grow file-path${gone ? " chg-gone" : ""}`, text: path }),
-      change ? lineStat(change.add, change.del, "xs") : null,
-      f.size !== undefined && !f.tooLarge && !change ? h("span", { class: "xs muted num", text: fmtBytes(f.size) }) : null,
-      views, toggle, f.content ? copyButton(f.content) : null,
-      onBrowse ? btn("", () => onBrowse(source, path), { variant: "ghost", size: "sm", ic: "folder", title: _t("Abrir na aba Arquivos"), ariaLabel: _t("Abrir na aba Arquivos") }) : null),
-    body);
+    renderHead();
+    el.replaceChildren(headEl, body);
   }
-  return { el, open, blank };
+  return { el, open, blank, leave };
 }
 const filesHash = (pid, source, path) => `#/p/${pid}/files${source ? `/${encodeURIComponent(source)}` : ""}${path ? "/" + path.split("/").map(encodeURIComponent).join("/") : ""}`;
 /** The Files tab. Its tree and open file stay as they were while the page updates live. */
@@ -673,7 +730,8 @@ function tabFiles() {
   f = state.files = { pid, source: null, path: null, sources: [], nodes: new Map(), lists: new Map(), changes: null, only: false };
   const picker = h("div", { class: "files-source" });
   const tree = h("div", { class: "files-tree", role: "navigation", "aria-label": _t("Pastas e arquivos") });
-  const viewer = fileViewer();
+  // A file saved here: what changed in the folder is read again.
+  const viewer = fileViewer({ onSaved: () => { if (f.source === "folder" && f.loadChanges) f.loadChanges(); } });
   // Find a file by name anywhere in the project (big folders show only their first entries).
   const findInput = h("input", { class: "input", type: "search", placeholder: _t("Buscar arquivo pelo nome"), "aria-label": _t("Buscar arquivo pelo nome") });
   let findSeq = 0, findTimer = 0;
@@ -752,7 +810,8 @@ function tabFiles() {
 
   const url = () => history.replaceState(null, "", filesHash(pid, f.source === "folder" ? (f.path ? "folder" : null) : f.source, f.path));
   const mark = () => { for (const [p, n] of f.nodes) if (n.file) n.btn.classList.toggle("is-active", p === f.path); };
-  function openFile(path, line) {
+  async function openFile(path, line) {
+    if (path !== f.path && !(await viewer.leave())) return;
     f.path = path; mark(); url();
     if (f.only && f.changes) for (const b of tree.querySelectorAll(".ft-row")) b.classList.toggle("is-active", b.title === path);
     viewer.open(f.source, path, line, { change: f.changes && f.changes.map.get(path), mode: f.only ? "changes" : "file" });
@@ -4043,7 +4102,7 @@ function docView(pid, a) {
     const edit = can("edit_specs") && a.kind !== "plan" ? btn("", () => {
       const ta = h("textarea", { class: "textarea mono", rows: 22, "aria-label": _t("Texto de {0}", DOCS[a.kind] || a.kind) }); ta.value = d.content;
       const save = btn(_t("Salvar nova versão"), () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, _t("Documento salvo.")), { variant: "primary" });
-      body.replaceChildren(h("div", { class: "stack", style: "padding:var(--space-3)" }, ta, h("div", { class: "btn-group" }, save, btn(_t("Cancelar"), show, { variant: "ghost" }))));
+      body.replaceChildren(h("div", { class: "stack", style: "padding:var(--space-3)" }, codeArea(ta, "doc.md"), h("div", { class: "btn-group" }, save, btn(_t("Cancelar"), show, { variant: "ghost" }))));
       actions.replaceChildren();
       ta.focus();
     }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Editar"), ariaLabel: _t("Editar o documento") }) : null;
