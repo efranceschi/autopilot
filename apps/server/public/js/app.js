@@ -3158,9 +3158,11 @@ function startForm(pid) {
 
 function startFormFor(pid, ws, ask = false) {
   const existing = ws.state === "existing";
+  // A project the dev-kit built is imported by default (offered until the date the server gives).
+  const devkit = existing && ws.devkit ? ws.devkit : null;
   // The choice shows when the folder has code, when it could not be looked at, or when the person asks for it.
   const choose = existing || ws.state === "unknown" || ask;
-  let mode = existing || ask ? "existing" : "idea";
+  let mode = devkit ? "devkit" : existing || ask ? "existing" : "idea";
   const idea = h("textarea", { class: "textarea", rows: 6 });
   const submit = btn(_t("Iniciar concepção"), null, { variant: "primary", type: "submit", ic: "play" });
   const ideaField = h("div");
@@ -3168,26 +3170,31 @@ function startFormFor(pid, ws, ask = false) {
     const takeOver = mode === "existing" || mode === "operate";
     idea.required = !takeOver;
     idea.minLength = takeOver ? 0 : 10;
-    ideaField.replaceChildren(mode === "operate" ? h("span")
+    ideaField.replaceChildren(mode === "operate" || mode === "devkit" ? h("span")
       : takeOver ? field(_t("O que você quer mudar (opcional)"), idea)
       : field(_t("O que você quer construir?"), idea, _t("O problema, quem usa e o que precisa fazer.")));
-    submit.lastChild.textContent = mode === "operate" ? _t("Começar a manutenção") : takeOver ? _t("Assumir o projeto") : _t("Iniciar concepção");
+    submit.lastChild.textContent = mode === "devkit" ? _t("Importar") : mode === "operate" ? _t("Começar a manutenção") : takeOver ? _t("Assumir o projeto") : _t("Iniciar concepção");
     for (const o of options) o.setAttribute("aria-checked", String(o.dataset.mode === mode));
   };
   const choice = (m, label, desc) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": "false", "data-mode": m, onclick: () => { mode = m; sync(); } },
     h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
     h("span", { class: "stack-sm", style: "gap:0" }, optLabel(label), h("span", { class: "opt-desc", text: desc })));
   const options = choose ? [
-    choice("existing", existing ? _t("Assumir o projeto existente (Recomendado)") : _t("Assumir o projeto existente"), _t("O Claude estuda o código antes de perguntar.")),
+    devkit ? choice("devkit", _t("Importar do dev-kit (Recomendado)"), _t("Traz documentos, plano, tarefas e issues. Disponível até {0}.", new Date(`${devkit.until}T12:00:00Z`).toLocaleDateString(LANG, { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }))) : null,
+    choice("existing", existing && !devkit ? _t("Assumir o projeto existente (Recomendado)") : _t("Assumir o projeto existente"), _t("O Claude estuda o código antes de perguntar.")),
     choice("operate", _t("Só manutenção"), _t("Issues e hotfixes, sem PRD nem plano.")),
     choice("idea", _t("Começar pela ideia"), _t("Como um projeto novo.")),
-  ] : [];
+  ].filter(Boolean) : [];
   sync();
   let form;
   // An empty folder goes straight to the idea; one small link covers a folder the check got wrong.
   const takeOverLink = choose ? null : btn(_t("A pasta já tem código?"), () => form.replaceWith(startFormFor(pid, ws, true)), { variant: "ghost", size: "sm" });
   form = h("form", { class: "card stack", onsubmit: async (e) => {
     e.preventDefault();
+    if (mode === "devkit") {
+      await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/import-devkit`, {}); await refreshLifecycle(); }, _t("Projeto importado. Confira e clique em Retomar."));
+      return;
+    }
     const body = { idea: idea.value, mode, language: LANG };
     await act(submit, async () => { await api("POST", `/api/projects/${pid}/lifecycle/start`, body); await refreshLifecycle(); }, mode === "operate" ? _t("Pronto: o Claude estuda o código e você já pode abrir issues.") : mode === "existing" ? _t("Projeto assumido: o Claude vai estudar o código.") : _t("Concepção iniciada."));
   } }, cardHead(existing ? _t("Esta pasta já tem um projeto") : choose ? _t("Como você quer começar?") : _t("Comece pela ideia"), takeOverLink),
