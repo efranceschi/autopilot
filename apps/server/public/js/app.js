@@ -894,12 +894,12 @@ function setView(...nodes) {
  */
 function setLocalNav(spec) {
   const nav = $("localnav"), shell = $("appView");
-  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.href, x.label, !!x.current, x.count || 0])]) : "";
+  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.heading || x.href, x.label, !!x.current, x.count || 0])]) : "";
   if (nav.dataset.sig === sig) return;
   nav.dataset.sig = sig;
   shell.dataset.local = String(!!spec);
   $("localnavHead").replaceChildren(...(spec && spec.head ? [spec.head] : []));
-  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
+  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => x.heading ? h("span", { class: "nav-group", role: "presentation", text: x.heading }) : h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
     icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)) : []));
   // Phones: the current section stays visible in the strip.
   const cur = spec && nav.querySelector('[aria-current="page"]');
@@ -907,14 +907,14 @@ function setLocalNav(spec) {
 }
 // Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
 const SETTINGS = [
+  { id: "claude", label: _t("Provedor de modelos"), ic: "key", personal: true },
+  { id: "theme", label: _t("Tema"), ic: "sun", personal: true },
+  { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
   { id: "machines", label: _t("Agentes"), ic: "server" },
   { id: "people", label: _t("Pessoas"), ic: "users" },
   { id: "tuning", label: _t("Modelos e notas"), ic: "sparkle" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
-  { id: "claude", label: _t("Provedor de modelos"), ic: "key", personal: true },
-  { id: "theme", label: _t("Tema"), ic: "sun", personal: true },
-  { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
 ];
 /** Sections the person sees: administrators all; everyone else only their own (provider, theme, language). */
 const adminSections = () => SETTINGS.filter((x) => x.personal || isAdmin());
@@ -923,7 +923,13 @@ function settingsFrame(nodes) {
     const h2 = h("h2", { class: "h-section", text: h1.textContent }); h1.replaceWith(h2);
   }
   const cur = state.route.page;
-  setLocalNav({ sig: "settings", items: adminSections().map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur })) });
+  // Administrators see two groups, their own account and the server; everyone else only the first, with no heading.
+  const items = adminSections().map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur }));
+  if (isAdmin()) {
+    items.splice(SETTINGS.filter((x) => x.personal).length, 0, { heading: _t("Servidor") });
+    items.unshift({ heading: _t("Sua conta") });
+  }
+  setLocalNav({ sig: "settings", items });
   return [h("div", { class: "page-head" }, h("h1", { text: _t("Administração") })),
     h("div", { class: "stack-lg" }, ...nodes)];
 }
