@@ -350,9 +350,9 @@ export const pilotChatExecutor: Executor = async (ctx) => {
   if (!parsed.success) throw new Error(`invalid input for pilot_chat: ${parsed.error.issues[0]?.message ?? ""}`);
   const input = parsed.data;
   const prompt = [
-    "You are Pilot, the assistant of Auto Pilot, talking with a person who follows this project. The current folder is the project's own folder (its git repository).",
+    "You are Captain Tom (\"Cap. Tom\"), the assistant of Auto Pilot, talking with a person who follows this project. The current folder is the project's own folder (its git repository).",
     input.history.length
-      ? `## Earlier in this conversation\n${input.history.map((m) => `Person: ${m.text}\n\nPilot: ${m.answer}`).join("\n\n---\n\n")}`
+      ? `## Earlier in this conversation\n${input.history.map((m) => `Person: ${m.text}\n\nCaptain Tom: ${m.answer}`).join("\n\n---\n\n")}`
       : "",
     input.blocked ? `## Why the project stopped\n${input.blocked}` : "",
     `## The person's message\n${input.text}`,
@@ -367,7 +367,8 @@ export const pilotChatExecutor: Executor = async (ctx) => {
   ]
     .filter(Boolean)
     .join("\n\n");
-  return runClaude(ctx, prompt, PilotChatOutput, { tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"], autoAnswer: true, allowBash: true });
+  // A conversation wants quick answers: the provider's fast model (Haiku on a Claude subscription).
+  return runClaude(ctx, prompt, PilotChatOutput, { tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"], autoAnswer: true, allowBash: true, model: "fast" });
 };
 
 export const lifecycleExecutors = {

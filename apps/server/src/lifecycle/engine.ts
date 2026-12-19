@@ -104,6 +104,13 @@ export const CHECKPOINT_OPTIONS = {
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
 
+/**
+ * Where this person's conversation in the Pilot box starts: their last "Nova conversa"
+ * (SQL, with the project as $1 and the person as $2).
+ */
+export const CHAT_START =
+  "COALESCE((SELECT max(at) FROM audit_log WHERE project_id = $1 AND actor_user_id = $2 AND action = 'pilot.cleared'), '-infinity'::timestamptz)";
+
 export class EngineError extends Error {
   constructor(
     message: string,
@@ -328,7 +335,7 @@ export class Engine {
     const r = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle" || !["construction", "stable"].includes(p.phase)) {
-        throw new EngineError("Os pedidos ao Pilot ficam disponíveis quando a construção começar.");
+        throw new EngineError("Os pedidos ao Cap. Tom ficam disponíveis quando a construção começar.");
       }
       // A person asking for work on a stopped project means "go on": the request would otherwise wait
       // behind the very problem it may be about (the same as Retomar, which tries what failed again).
@@ -436,12 +443,12 @@ export class Engine {
       const r = (await c.query("SELECT id, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
       if (!r) throw new EngineError("release não encontrada", 404);
       if (r.status !== "planned" || r.kind === "hotfix") throw new EngineError("a release já começou");
-      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Pilot já está organizando esta release");
+      if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Cap. Tom já está organizando esta release");
       const input = await organizeInput(c, projectId, r.id, p.language, await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]));
       if (!input) throw new EngineError("não há itens a organizar nesta release");
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "organize_release", "organize_release", input, { releaseId: r.id });
-      if (!step) throw new EngineError("Não foi possível chamar o Pilot agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
       await audit(c, projectId, "release.organize_requested", { userId, target: r.id, detail: { seq } });
       return step;
     });
@@ -453,12 +460,12 @@ export class Engine {
   async drawDiagrams(projectId: string, userId: string, kinds: DiagramKind[]) {
     const id = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
-      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Pilot já está gerando os diagramas");
+      if (await this.diagramsRunning(c, projectId)) throw new EngineError("o Cap. Tom já está gerando os diagramas");
       const brief = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'brief' ORDER BY version DESC LIMIT 1", [projectId])).rows[0];
       const input = { language: p.language, autoAnswer: true, kinds, existing: Boolean(brief?.data?.existing), sources: await latestDocs(c, projectId, ["brief", "prd", "architecture"]) };
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       const step = await this.createStep(c, projectId, "draw_diagrams", "draw_diagrams", input, { kinds });
-      if (!step) throw new EngineError("Não foi possível chamar o Pilot agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
       await audit(c, projectId, "diagrams.requested", { userId, target: step, detail: { kinds } });
       return step;
     });
@@ -477,6 +484,7 @@ export class Engine {
         await c.query(
           `SELECT input->>'text' AS text, output->>'answer_markdown' AS answer FROM steps
             WHERE project_id = $1 AND stage = 'pilot_chat' AND created_by = $2 AND state = 'succeeded' AND output ? 'answer_markdown'
+              AND created_at > ${CHAT_START}
             ORDER BY created_at DESC LIMIT 4`,
           [projectId, userId],
         )
@@ -484,7 +492,7 @@ export class Engine {
       const input = { language: language ?? p.language, autoAnswer: true, text, history, blocked: p.engine === "blocked" ? (p.engine_note ?? "").slice(0, 4000) || null : null };
       const step = await this.createStep(c, projectId, "pilot_chat", "pilot_chat", input, {}, userId);
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
-      if (!step) throw new EngineError("Não foi possível chamar o Pilot agora: verifique o agente e o orçamento do projeto.");
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
       // A conversation does not wait behind the project's tasks.
       await c.query("UPDATE steps SET priority = 1000 WHERE id = $1", [step]);
       await audit(c, projectId, "pilot.chat", { userId, target: step });
@@ -493,6 +501,15 @@ export class Engine {
     await this.deps.dispatch(projectId, id);
     this.deps.changed(projectId);
     return { stepId: id };
+  }
+
+  /** "Nova conversa": what this person said before is left out of the next messages' context and of the box. */
+  async clearChat(projectId: string, userId: string) {
+    await this.deps.db.tx(projectId, async (c) => {
+      await lockProject(c, projectId);
+      await audit(c, projectId, "pilot.cleared", { userId });
+    });
+    this.deps.changed(projectId);
   }
 
   async diagramsRunning(c: Client, projectId: string) {

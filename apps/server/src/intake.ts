@@ -64,7 +64,7 @@ export class Intake {
   /** The next round: questions, or the finished card. */
   async next(projectId: string, userId: string, input: IntakeInput): Promise<IntakeReply> {
     const credential = await this.credentials.forUser(userId);
-    if (!credential) throw new IntakeError("Configure seu provedor de modelos para o Pilot preparar o pedido.", 409);
+    if (!credential) throw new IntakeError("Configure seu provedor de modelos para o Cap. Tom preparar o pedido.", 409);
     const context = await this.context(projectId);
     const language = input.language || context.language;
     const mustWrite = input.round >= INTAKE_ROUNDS;
@@ -82,7 +82,7 @@ export class Intake {
     } finally {
       await credential.dispose();
     }
-    if (!reply) throw new IntakeError("O Pilot não conseguiu preparar o pedido. Tente de novo.");
+    if (!reply) throw new IntakeError("O Cap. Tom não conseguiu preparar o pedido. Tente de novo.");
     if ("questions" in reply) reply.questions = reply.questions.map((q) => ({ ...q, recommended: Math.min(q.recommended, q.options.length - 1) }));
     else if (reply.draft.kind !== "bug") reply.draft.severity = null;
     return reply;
