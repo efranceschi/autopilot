@@ -166,6 +166,8 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     expect(r.milestones.map((m: any) => [m.title, m.exitCheck, m.tasks])).toEqual([
       ["Primeiro", "e1", 1],
       ["Segundo", "e2", 1],
+      // The release gate of the Quality phase: its own milestone, with no task when it passes the first time.
+      ["Qualidade da release R3", "O build e a suíte inteira passam na branch da release, e cada história dos requisitos entregue nesta release funciona de ponta a ponta.", 0],
     ]);
     // R2's emptied plan milestone was dropped before building.
     const r2 = (await owner.get(`${base}/backlog/releases/2`)).body;

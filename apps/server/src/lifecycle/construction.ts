@@ -3,8 +3,9 @@
  * release are built one after the other; inside a milestone, tasks run in
  * dependency order, a few at once; a QA gate closes the milestone (hard floor,
  * exit check, scored review) or creates fix tasks; when every milestone of a
- * release is closed, a release review waits for an approver, and approval
- * merges the release into main and tags it.
+ * release is closed, the release enters the Quality phase: a release gate checks
+ * it as a whole (fix tasks and another round when it fails), then a release
+ * review waits for an approver, and approval merges it into main and tags it.
  *
  * Everything here runs inside the engine's transaction, with the project row
  * locked; nothing is kept in memory.
@@ -59,6 +60,20 @@ export type ActResult = { dispatch: string[]; stop: boolean };
 
 const releaseBranch = (seq: number) => `release/R${seq}`;
 
+/** Release statuses that belong to the Quality phase (after the release gate passed). */
+const QUALITY_STATUSES = ["reviewing", "awaiting_approval", "finalizing", "deploying"];
+
+/** The milestone that holds the release gate: its goal and exit check say what "the whole release" means. */
+const QUALITY_MILESTONE = {
+  title: (seq: number) => `Qualidade da release R${seq}`,
+  goal: "A release inteira funciona junta: os marcos não quebraram uns aos outros e as histórias dos requisitos fecham de ponta a ponta.",
+  exitCheck: "O build e a suíte inteira passam na branch da release, e cada história dos requisitos entregue nesta release funciona de ponta a ponta.",
+};
+
+/** A gate that runs only its floor: every gate of a prototype, and the release gate of a hotfix (one fix, already gated). */
+const floorOnly = (p: { quality_preset: Preset }, release: { kind: string }, ms: { kind: string }) =>
+  p.quality_preset === "prototype" || (ms.kind === "quality" && release.kind === "hotfix");
+
 export class Construction {
   constructor(private readonly host: Host) {}
 
@@ -85,8 +100,8 @@ export class Construction {
       return { dispatch: [], stop: true };
     }
     const branch = releaseBranch(release.seq);
-    // A release being built means the project is building, not "stable": its state and phases say so everywhere.
-    await c.query("UPDATE projects SET phase = 'construction' WHERE id = $1 AND phase = 'stable'", [p.id]);
+    // A release being built means the project is building, not "stable"; once its milestones are done it is in Quality.
+    if (QUALITY_STATUSES.includes(release.status)) await this.setPhase(c, p.id, "quality");
 
     switch (release.status) {
       case "planned": {
@@ -139,10 +154,31 @@ export class Construction {
       await c.query("SELECT * FROM milestones WHERE release_id = $1 AND status <> 'closed' ORDER BY seq LIMIT 1", [release.id])
     ).rows[0];
     if (!ms) {
+      // Every milestone passed its gate: the release gate checks them together, again after any later milestone (fixes, requests).
+      // A release of one milestone that passed its gate needs no second look: that gate already judged the whole release branch.
+      const last = (await c.query("SELECT kind FROM milestones WHERE release_id = $1 ORDER BY seq DESC LIMIT 1", [release.id])).rows[0];
+      const built = (
+        await c.query(
+          "SELECT count(*) FILTER (WHERE kind <> 'quality')::int AS n FROM milestones WHERE release_id = $1",
+          [release.id],
+        )
+      ).rows[0] as { n: number };
+      if (last && last.kind !== "quality" && built.n > 1) {
+        await this.openQuality(c, p.id, release);
+        return { dispatch: [], stop: false };
+      }
+      await this.setPhase(c, p.id, "quality");
       await c.query("UPDATE releases SET status = 'reviewing' WHERE id = $1", [release.id]);
       return { dispatch: [], stop: false };
     }
-    const label = `M${release.seq}.${ms.seq}`;
+    const quality = ms.kind === "quality";
+    await this.setPhase(c, p.id, quality ? "quality" : "construction");
+    // Milestones count without the release gates: M1.1, M1.2, Q1, M1.3.
+    const label =
+      ms.label ??
+      (quality
+        ? `Q${release.seq}`
+        : `M${release.seq}.${(await c.query("SELECT count(*)::int AS n FROM milestones WHERE release_id = $1 AND kind <> 'quality' AND seq <= $2", [release.id, ms.seq])).rows[0].n}`);
     if (ms.status === "planned") {
       await c.query("UPDATE milestones SET status = 'active', label = $2, started_at = now() WHERE id = $1", [ms.id, label]);
       await audit(c, p.id, "milestone.started", { target: ms.id, detail: { label } });
@@ -153,7 +189,16 @@ export class Construction {
     if (ms.status === "qa") {
       if (await this.hasRunning(c, p.id, "qa_gate", "milestoneId", ms.id)) return { dispatch: [], stop: true };
       const round = ms.fix_round + 1;
-      const tasks = (await c.query("SELECT key, title, description, acceptance, kind FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])).rows;
+      // The release gate looks at every task of the release; a milestone gate at its own.
+      const tasks = (
+        quality
+          ? await c.query(
+              `SELECT t.key, t.title, t.description, t.acceptance, t.kind FROM tasks t JOIN milestones m ON m.id = t.milestone_id
+                WHERE m.release_id = $1 AND t.status <> 'skipped' ORDER BY m.seq, t.seq LIMIT 500`,
+              [release.id],
+            )
+          : await c.query("SELECT key, title, description, acceptance, kind FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])
+      ).rows;
       const previous = (await c.query("SELECT findings FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [ms.id])).rows[0];
       const input = {
         language: p.language,
@@ -163,14 +208,17 @@ export class Construction {
         releaseBranch: branch,
         ...(ms.base_commit ? { baseCommit: ms.base_commit } : {}),
         milestone: { ...milestone, exit_check: ms.exit_check },
+        scope: quality ? "release" : "milestone",
         round,
-        dimensions: await this.gateDimensions(c, p),
+        dimensions: await this.gateDimensions(c, p, floorOnly(p, release, ms)),
         tasks: tasks.map((t) => ({ key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind })),
         sources: await this.host.sources(c, p.id),
         previousFindings: previous?.findings ?? [],
         commands: p.settings.commands ?? {},
       };
-      return this.started(await this.host.createStep(c, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round }));
+      const gateId = await this.host.createStep(c, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round });
+      if (gateId && quality) await this.host.setEngine(c, p.id, "running", `${label}: testando a release inteira`);
+      return this.started(gateId);
     }
 
     // active: start the tasks whose dependencies are done, up to the parallel limit.
@@ -628,18 +676,20 @@ export class Construction {
   private async absorbGate(c: Client, p: ConstructionProject, s: StepRow, o: z.infer<typeof GateOutput>) {
     const msId = s.stage_meta.milestoneId!;
     const ms = (await c.query("SELECT * FROM milestones WHERE id = $1", [msId])).rows[0];
+    const release = (await c.query("SELECT kind FROM releases WHERE id = $1", [ms.release_id])).rows[0];
+    const floorGate = floorOnly(p, release, ms);
     const round = s.stage_meta.round ?? ms.fix_round + 1;
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
     // A dimension its auditor found nothing to judge in (no data layer, no app to open) stays out of the score.
-    const dims = (await this.gateDimensions(c, p)).filter((d) => !o.skipped.includes(d));
+    const dims = (await this.gateDimensions(c, p, floorGate)).filter((d) => !o.skipped.includes(d));
     const result = scoreReview(dims, findings, cutoffs(p.quality_preset).gate);
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
     if (!o.hard_floor.tests_ok) floor.push("os testes falharam");
     if (o.hard_floor.secrets_found) floor.push("há segredo no código");
     if (!o.exit_check.passed) floor.push("o critério de saída não foi cumprido");
-    // A prototype's gate is its floor: it builds, its tests pass, no secret, the exit check holds. No score.
-    const reasons = p.quality_preset === "prototype" ? floor : [...floor, ...result.reasons];
+    // A floor gate (a prototype's, a hotfix's release gate) passes on its floor: it builds, its tests pass, no secret, the exit check holds. No score.
+    const reasons = floorGate ? floor : [...floor, ...result.reasons];
     const passed = reasons.length === 0;
     await c.query(
       `INSERT INTO gates(project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
@@ -697,9 +747,9 @@ export class Construction {
     await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
   }
 
-  private async gateDimensions(c: Client, p: { id: string; quality_preset: Preset }) {
-    // A prototype runs only the floor auditor (build, tests, secrets, exit check).
-    if (p.quality_preset === "prototype") return ["tests"];
+  private async gateDimensions(c: Client, p: { id: string; quality_preset: Preset }, floorGate: boolean) {
+    // A prototype, and a hotfix's release gate, run only the floor auditor (build, tests, secrets, exit check).
+    if (floorGate) return ["tests"];
     const projectId = p.id;
     const hasUi = (await c.query("SELECT 1 FROM artifacts WHERE project_id = $1 AND kind = 'ui' LIMIT 1", [projectId])).rowCount;
     // One auditor per group of dimensions (runner/auditors.ts); the interface ones only when the product has one.
@@ -751,6 +801,45 @@ export class Construction {
       notes: release.review_markdown ?? "",
       ...(viaGitHub ? { github: { pr: release.pr!.number }, closeIssues } : {}),
     };
+  }
+
+  /**
+   * Opens the Quality phase of a release: the milestone of its release gate, straight to its gate.
+   * After a later milestone (fixes, requests) the same one comes back to the end of the release
+   * for another round, with a fresh budget of rounds.
+   */
+  private async openQuality(c: Client, projectId: string, release: { id: string; seq: number }) {
+    const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM milestones WHERE release_id = $1", [release.id])).rows[0].n as number;
+    const again = (
+      await c.query(
+        `UPDATE milestones m SET seq = $2, status = 'qa', closed_at = NULL, forced = false,
+                fix_round = g.last, extra_rounds = g.last
+           FROM (SELECT coalesce(max(round), 0) AS last FROM gates WHERE milestone_id = (SELECT id FROM milestones WHERE release_id = $1 AND kind = 'quality')) g
+          WHERE m.release_id = $1 AND m.kind = 'quality' RETURNING m.id`,
+        [release.id, seq],
+      )
+    ).rows[0]?.id as string | undefined;
+    if (again) {
+      await audit(c, projectId, "milestone.started", { target: again, detail: { label: `Q${release.seq}`, quality: true, again: true } });
+      return;
+    }
+    const id = (
+      await c.query(
+        `INSERT INTO milestones(project_id, release_id, seq, title, goal, exit_check, kind, status, label, started_at)
+         VALUES ($1,$2,$3,$4,$5,$6,'quality','qa',$7, now()) RETURNING id`,
+        [projectId, release.id, seq, QUALITY_MILESTONE.title(release.seq), QUALITY_MILESTONE.goal, QUALITY_MILESTONE.exitCheck, `Q${release.seq}`],
+      )
+    ).rows[0].id as string;
+    await audit(c, projectId, "milestone.started", { target: id, detail: { label: `Q${release.seq}`, quality: true } });
+  }
+
+  /** Construction, Quality and Stable follow the release; conception and planning are left alone (a hotfix can run during them). */
+  private async setPhase(c: Client, projectId: string, phase: "construction" | "quality") {
+    const r = await c.query(
+      "UPDATE projects SET phase = $2::project_phase WHERE id = $1 AND phase IN ('construction', 'quality', 'stable') AND phase <> $2::project_phase",
+      [projectId, phase],
+    );
+    if (r.rowCount) await audit(c, projectId, "lifecycle.phase", { target: projectId, detail: { phase } });
   }
 
   async hasRunning(c: Client, projectId: string, stage: string, metaKey: string, id: string) {
