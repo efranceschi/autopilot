@@ -2431,17 +2431,28 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   if (runNow && c.configured) setTimeout(runTest, 0);
 
   // The model per level, picked from what the gateway offers.
-  const modelsCard = c.configured && k.gateway && !(oauth && c.expired) ? card({}, cardHead(_t("Modelos"))) : null;
+  // Fills each level with the best model the provider offers (left out: the ones the last test saw fail); saving stays with the person.
+  let autoPick = null;
+  const autoBtn = btn("", () => autoPick && autoPick(), { variant: "ghost", size: "sm", ic: "sparkle", disabled: true, title: _t("Escolher os modelos automaticamente"), ariaLabel: _t("Escolher os modelos automaticamente") });
+  const modelsCard = c.configured && k.gateway && !(oauth && c.expired) ? card({}, cardHead(_t("Modelos"), autoBtn)) : null;
   if (modelsCard) {
     const body = h("div", { class: "stack" }, skeleton(3));
     modelsCard.append(body);
-    api("GET", `${base}/models`).then(({ models, error }) => {
+    api("GET", `${base}/models`).then(({ models, error, auto }) => {
       const listed = models.length > 0;
       const unavailable = new Set(Object.entries(c.modelChecks || {}).filter(([, v]) => !v.ok).map(([m]) => m));
       const pick = Object.fromEntries(LEVEL_NAMES.map(([l]) => {
         const now = c.models[l];
         return [l, modelCombo(now, models, `model-${l}`, { unavailable })];
       }));
+      if (auto) {
+        autoBtn.disabled = false;
+        autoPick = () => {
+          const same = LEVEL_NAMES.every(([l]) => pick[l].input.value.trim() === auto[l]);
+          for (const [l] of LEVEL_NAMES) pick[l].input.value = auto[l];
+          toast(same ? _t("Os modelos escolhidos já são os melhores disponíveis.") : _t("Modelos escolhidos. Salve para usar."));
+        };
+      }
       const saveModels = btn(_t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
       body.replaceChildren(h("form", { class: "stack", onsubmit: async (e) => {
         e.preventDefault();
