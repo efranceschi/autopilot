@@ -212,7 +212,7 @@ describe.skipIf(!pgUp)("each person's model provider", () => {
     expect(strict.at(-1)).toMatchObject({ betas: false });
   }, 180_000);
 
-  it("steps of a gateway count tokens per stage and no money, so the budget only sees the subscription", async () => {
+  it("steps count tokens and money per stage", async () => {
     await makeAdmin(env.db, meId);
     const pid = (await me.post("/api/projects", { key: "tok", name: "Tokens" })).body.id as string;
     const machine = (await env.db.one<{ id: string }>("INSERT INTO machines(hostname, public_key, paired_by) VALUES ('m', 'k', $1) RETURNING id", [meId]))!.id;

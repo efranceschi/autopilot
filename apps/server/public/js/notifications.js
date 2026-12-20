@@ -135,6 +135,7 @@ function drawNotifPanel() {
 }
 
 function openNotif() {
+  if (typeof closeUsage === "function") closeUsage(false);
   closeUserMenu(false);
   $("notifPanel").hidden = false; $("bellBtn").setAttribute("aria-expanded", "true");
   drawNotifPanel();

@@ -34,6 +34,16 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     return credentials.status(req.user.id);
   });
 
+  // A gateway's price against the list price, for the cost estimates (Databricks, LiteLLM...).
+  app.put(`${C}/price-adjust`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const body = z.object({ pct: z.number().int().min(-100).max(1000) }).strict().safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "use um número inteiro entre -100 e 1000" });
+    await credentials.setPriceAdjust(req.user.id, body.data.pct);
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.price_adjust", { userId: req.user.id, target: req.user.id, detail: { pct: body.data.pct } }));
+    return credentials.status(req.user.id);
+  });
+
   app.put(`${C}/token`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const body = Token.safeParse(req.body);

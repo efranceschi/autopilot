@@ -8,7 +8,7 @@
  */
 import { Finding, GateInput, GateOutput, HardFloor } from "@auto-pilot/protocol";
 import { z } from "zod";
-import { modelsOf, type StepContext, type StepUsage } from "./executor.js";
+import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./executor.js";
 import { tuning } from "../tuning.js";
 import { LANGUAGE, docsBlock, findingsBlock } from "./lifecycle-executors.js";
 import type { ClaudeRunOptions, runClaude } from "./claude.js";
@@ -358,7 +358,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     usage.durationMs = Math.max(usage.durationMs!, u?.durationMs ?? 0);
     usage.turns! += u?.turns ?? 0;
     usage.tokens! += u?.tokens ?? 0;
-    Object.assign(usage, modelsOf(usage, u));
+    Object.assign(usage, modelsOf(usage, u), spendOfBoth(usage, u));
     if (a.floor) floor = o as z.infer<typeof FloorOutput>;
     if (!o.applicable && !a.floor) skipped.push(...a.dimensions);
     for (const f of o.findings) findings.push({ ...f, dimension: a.dimensions.includes(f.dimension) ? f.dimension : a.dimensions[0]!, artifact: "code" } as Finding);

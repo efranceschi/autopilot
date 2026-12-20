@@ -65,7 +65,7 @@ describe("the plan's limit during a run", () => {
     ];
     const { ctx, statuses, idled } = makeCtx();
     const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
-    expect(out).toEqual({ output: { ok: true }, usage: { costUsd: 1, durationMs: 2000, turns: 4, tokens: 0, models: ["m"] } });
+    expect(out).toEqual({ output: { ok: true }, usage: { costUsd: 1, durationMs: 2000, turns: 4, tokens: 0, models: ["m"], provider: "subscription" } });
     expect(calls).toEqual([{ prompt: "faça", resume: undefined }, { prompt: expect.stringMatching(/Continue exatamente de onde parou/), resume: "sess-1" }]);
     expect(idled).toHaveLength(1);
     expect(idled[0]).toBeGreaterThan(3600_000);
@@ -99,7 +99,7 @@ describe("the plan's limit during a run", () => {
     ];
     const { ctx, statuses, idled } = makeCtx();
     const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
-    expect(out.usage).toEqual({ costUsd: 1, durationMs: 2000, turns: 7, tokens: 0, models: ["m"] });
+    expect(out.usage).toEqual({ costUsd: 1, durationMs: 2000, turns: 7, tokens: 0, models: ["m"], provider: "subscription" });
     expect(calls).toEqual([{ prompt: "faça", resume: undefined }, { prompt: expect.stringMatching(/usou todos os passos/), resume: "sess-1" }]);
     expect(statuses).toContain(`Limite de 5 passos atingido: continuando a mesma conversa (prorrogação 1 de ${MAX_TURN_EXTENSIONS})`);
     expect(idled).toHaveLength(0);
