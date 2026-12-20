@@ -87,6 +87,8 @@ function drawBell() {
   $("bellBtn").title = label;
   pageTitle.needs = needs;
   applyTitle();
+  // The installed app's icon shows the same number.
+  if (d && navigator.setAppBadge) (needs ? navigator.setAppBadge(needs) : navigator.clearAppBadge()).catch(() => {});
 }
 
 function notifItem(n) {

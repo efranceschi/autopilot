@@ -43,10 +43,11 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const c = srv.client();
       const { userId } = await c.signup("ana@example.com");
       const me = await c.get("/api/me");
-      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, auth: "oidc", cutoffs: expect.any(Object), tips: {}, provider: false });
+      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, auth: "oidc", cutoffs: expect.any(Object), tips: {}, provider: false, passkeys: 0 });
       // Besides the account: the cut-offs in force (they name the quality levels on the new-project form),
-      // the tips already seen and whether a model provider is saved (the pre-flight checklist).
-      expect(Object.keys(me.body)).toEqual(["user", "auth", "cutoffs", "tips", "provider"]);
+      // the tips already seen and whether a model provider is saved (the pre-flight checklist),
+      // and how many passkeys they registered (the installed app offers one).
+      expect(Object.keys(me.body)).toEqual(["user", "auth", "cutoffs", "tips", "provider", "passkeys"]);
       await c.post("/api/auth/logout");
       expect((await c.get("/api/me")).status).toBe(401);
       // Later accounts are not administrators and start with no projects.
@@ -58,7 +59,7 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
     it("creates accounts only through OIDC", async () => {
       const r = await srv.client().post("/api/auth/signup", { email: "x@example.com", password: "correct horse battery", name: "x" });
       expect(r.status).toBe(403);
-      expect((await srv.client().get("/api/auth/config")).body).toEqual({ mode: "oidc", oidc: { label: "Teste" }, setup: false });
+      expect((await srv.client().get("/api/auth/config")).body).toEqual({ mode: "oidc", oidc: { label: "Teste" }, setup: false, passkeys: true });
       const n = await env.db.one("SELECT count(*)::int AS n FROM users WHERE email = 'x@example.com'");
       expect(n.n).toBe(0);
     });

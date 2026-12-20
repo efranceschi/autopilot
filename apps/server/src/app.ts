@@ -28,6 +28,9 @@ import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription.j
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
 import { forgetNotifications } from "./notifications.js";
+import { PushNotifier, type PushSender } from "./push.js";
+import { registerPasskeyRoutes } from "./routes/passkeys.js";
+import { registerPushRoutes } from "./routes/push.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { ModelProviders, SecretBox, type CredentialProbe } from "./model-provider.js";
@@ -106,6 +109,12 @@ export interface ServerOptions {
   signInPort?: number | null;
   /** The small model that writes plain-words summaries (permission requests, failures, reviews, conflicts). Default: Claude Haiku with the project's credential; false turns them off. */
   haiku?: Haiku | false;
+  /** How notices reach the phones (tests pass a fake; default: the browsers' push services). */
+  pushSend?: PushSender;
+  /** How often conditions without an event are looked at for notices (default 60 s; 0: never). */
+  pushSweepMs?: number;
+  /** How long after a change the notices are looked at (default 1.5 s). */
+  pushDebounceMs?: number;
 }
 
 export type AuthMode = "oidc" | "password" | "none";
@@ -370,8 +379,19 @@ export async function buildServer(opts: ServerOptions) {
   const summaries = haiku ? new Summaries(db, credentials, haiku) : null;
   const intake = haiku ? new Intake(db, credentials, haiku) : null;
   const tlsIdentity = new TlsIdentitySource(() => opts.publicUrl, signingKey, opts.tlsProbe);
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity };
+  // Notices on the phone when something starts needing a person.
+  const push = new PushNotifier(db, { db, relay, updater, credentials }, {
+    publicUrl: () => opts.publicUrl,
+    send: opts.pushSend,
+    everyMs: opts.pushSweepMs,
+    debounceMs: opts.pushDebounceMs,
+    log: (e) => app.log.warn({ err: e }, "push notice failed"),
+  });
+  await push.start();
+  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
   registerAuthRoutes(ctx);
+  registerPasskeyRoutes(ctx);
+  registerPushRoutes(ctx);
   registerAdminRoutes(ctx);
   registerProjectRoutes(ctx);
   registerLifecycleRoutes(ctx);
@@ -445,6 +465,7 @@ export async function buildServer(opts: ServerOptions) {
   }
 
   app.addHook("onClose", async () => {
+    push.stop();
     clearTimeout(compactTimer);
     clearTimeout(checkTimer);
     clearInterval(reconcileTimer);
@@ -472,6 +493,8 @@ export type AppContext = {
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
   intake: Intake | null;
+  /** Notices on the phone (Web Push). */
+  push: PushNotifier;
 };
 
 /** The users' roles in the project, and who of them owns it (created it). */

@@ -27,7 +27,7 @@ describe.skipIf(!pgUp)("sign-in with e-mail and password for everyone (AUTOPILOT
 
   it("asks for the first account, makes it the administrator, then never again", async () => {
     const c = srv.client();
-    expect((await c.get("/api/auth/config")).body).toEqual({ mode: "password", oidc: null, setup: true });
+    expect((await c.get("/api/auth/config")).body).toEqual({ mode: "password", oidc: null, setup: true, passkeys: true });
     // OIDC is off even with a provider configured.
     expect((await c.raw("GET", "/api/auth/oidc/start")).status).toBe(404);
     expect((await c.post("/api/auth/setup", { name: "Ana", email: "ana@example.com", password: "curta" })).status).toBe(400);

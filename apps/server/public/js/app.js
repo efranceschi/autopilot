@@ -391,6 +391,7 @@ async function boot() {
   connectWs();
   bellStart();
   planStart();
+  pwaStart();
   route();
   maybeWelcome();
 }
@@ -405,6 +406,14 @@ async function showAuth() {
     if (!ok) return;
     if (cfg.mode === "oidc") localStorage.setItem(GUEST_KEY, "1");
     location.replace(back);
+  };
+  // A fingerprint or face registered on this device signs in without the provider or a password.
+  const pk = $("passkeyLogin");
+  pk.hidden = !(cfg.passkeys && passkeySupported());
+  pk.onclick = async () => {
+    if (!(await passkeyLogin(pk))) return;
+    // The same address (only its #part) would not load the page again.
+    if (location.pathname + location.search + location.hash === back) location.reload(); else location.replace(back);
   };
   if (cfg.mode === "password") return showPasswordAuth(cfg);
   const b = $("ssoButton");

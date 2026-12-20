@@ -1,12 +1,17 @@
 {
+  "id": "/",
   "name": "Auto Pilot",
   "short_name": "Auto Pilot",
+  "description": "From idea to release, with agents and you in control.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#F6F7F9",
   "theme_color": "#1E2638",
   "icons": [
-    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
