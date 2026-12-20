@@ -181,7 +181,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
           ctx.emit("log", `${task.key}: o conflito continua em ${left.slice(0, 10).join(", ")}`);
           throw step.error;
         }
-        await withLock(ctx, ws, () => finishWorktreeMerge(ctx, dir));
+        await withLock(ctx, ws, () => finishWorktreeMerge(ctx, dir, `${task.key}: traz ${input.releaseBranch}`));
       }
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, dir));
