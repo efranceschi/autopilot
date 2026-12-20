@@ -146,6 +146,9 @@ export const InterviewInput = z.object({
   /** idea: a new product; existing: take over the code in the folder. Absent: decided from the folder's contents. */
   mode: z.enum(["idea", "existing"]).optional(),
 });
+/** The project's commands: build, tests, and run (starts the app for development, Iniciar on the page). */
+export const Commands = z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional(), run: z.string().max(500).optional() });
+
 export const InterviewOutput = z.object({
   title: z.string().min(1).max(200),
   brief_markdown: z.string().min(1).max(200_000),
@@ -155,6 +158,8 @@ export const InterviewOutput = z.object({
    * features, data, tests, how to run). Empty for a new project.
    */
   codebase_markdown: z.string().max(200_000).default(""),
+  /** Brownfield: the command that starts the app for development (empty: none, or a new project). */
+  run_command: z.string().max(500).default(""),
   /** Brownfield: the diagrams of the system as it is. */
   ...Diagrams,
 });
@@ -266,7 +271,7 @@ export const ImplementInput = z.object({
   milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default("") }),
   task: TaskSpec,
   sources: z.array(SourceDoc).max(10),
-  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+  commands: Commands.default({}),
 });
 /** How many changed files a task keeps in its record. */
 export const MAX_TASK_FILES = 500;
@@ -307,7 +312,7 @@ export const GateInput = z.object({
   tasks: z.array(TaskSpec).max(500),
   sources: z.array(SourceDoc).max(10),
   previousFindings: z.array(Finding).max(200).default([]),
-  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+  commands: Commands.default({}),
 });
 export const GateOutput = z.object({
   hard_floor: HardFloor,
@@ -315,7 +320,7 @@ export const GateOutput = z.object({
   findings: z.array(Finding).max(200),
   summary: z.string().max(4000).default(""),
   /** Commands the gate used, so later rounds and tasks run the same ones. */
-  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
+  commands: Commands.default({}),
   /** Dimensions whose auditor found nothing to judge (no data layer, no app to open...): left out of the score. */
   skipped: z.array(z.string().max(40)).max(20).default([]),
 });

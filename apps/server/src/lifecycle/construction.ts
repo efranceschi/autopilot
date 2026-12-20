@@ -32,7 +32,7 @@ export interface ConstructionProject {
 
 export interface ProjectSettings {
   parallel?: number;
-  commands?: { build?: string; test?: string };
+  commands?: { build?: string; test?: string; run?: string };
   deploy?: { enabled?: boolean };
   /** The branch releases come from and merge into; learned from the repository on the first task. */
   baseBranch?: string;
@@ -698,8 +698,17 @@ export class Construction {
         result.overall, result.cutoff, passed, JSON.stringify(reasons), o.summary, s.id],
     );
     // The gate learns the build and test commands once; later tasks and rounds use them.
-    if (!p.settings.commands?.test && (o.commands.test || o.commands.build)) {
-      await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(o.commands)]);
+    // The command that starts the app, once, never over one a person set.
+    const { run, ...buildTest } = o.commands;
+    if (!p.settings.commands?.test && (buildTest.test || buildTest.build)) {
+      await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(buildTest)]);
+    }
+    if (run?.trim() && !run.includes("\n")) {
+      await c.query(
+        `UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || jsonb_build_object('run', $2::text))
+          WHERE id = $1 AND COALESCE(settings->'commands'->>'run', '') = ''`,
+        [p.id, run.trim()],
+      );
     }
     await audit(c, p.id, passed ? "gate.passed" : "gate.failed", { target: msId, detail: { round, overall: result.overall, reasons } });
     if (passed) {

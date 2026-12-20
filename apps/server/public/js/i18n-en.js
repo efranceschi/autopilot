@@ -2413,4 +2413,8 @@ window.I18N_EN = {
   "O agente não deixa rodar este comando: {0}": "The agent doesn't allow this command: {0}",
   "O app não está rodando.": "The app isn't running.",
   "O agente não conseguiu: {0}": "The agent couldn't do it: {0}",
+  "Não encontrei como iniciar o app. Escreva o comando no campo.": "Couldn't find how to start the app. Type the command in the field.",
+  "Qual comando inicia o app?": "Which command starts the app?",
+  "Detectar o comando": "Detect the command",
+  "O agente não conseguiu ler a pasta: {0}": "The agent couldn't read the folder: {0}",
 };

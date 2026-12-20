@@ -69,7 +69,7 @@ const fakes: Record<string, Executor> = {
       exit_check: { passed: s.exit ?? true, evidence: "" },
       findings: (s.findings ?? []).map((f, n) => ({ id: `F-${n + 1}`, dimension: "spec", severity: "high", artifact: "code", title: "falta", ...f })),
       summary: "",
-      commands: { test: "npm test" },
+      commands: { test: "npm test", run: "npm start" },
     });
   },
   release_review: async (c) => {
@@ -188,7 +188,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(gates.total).toBe(5);
     expect((await owner.get(`${base}/steps?stage=avulso`)).body.total).toBe(0);
     expect((await owner.get(`${base}/steps?release=x`)).status).toBe(400);
-    expect(l.project.settings.commands).toEqual({ test: "npm test" }); // learned by the gate
+    expect(l.project.settings.commands).toEqual({ test: "npm test", run: "npm start" }); // learned by the gate
 
     // Release approval belongs to approvers: not the product owner.
     const cp = l.openCheckpoint.id;

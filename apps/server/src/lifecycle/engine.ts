@@ -1010,6 +1010,14 @@ export class Engine {
         const content = existing ? `${o.brief_markdown.trimEnd()}\n\n---\n\n# Código existente\n\n${existing}` : o.brief_markdown;
         await insertArtifact(c, projectId, "brief", { title: o.title, content, summary: "", data: { has_ui: o.has_ui, existing: Boolean(existing) } }, s.id);
         if (existing) await storeDiagrams(c, projectId, s.id, "built", o.diagrams);
+        // The survey found how the app starts: Iniciar shows on the page, unless a person set a command already.
+        const run = o.run_command.trim();
+        if (existing && run && !run.includes("\n"))
+          await c.query(
+            `UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || jsonb_build_object('run', $2::text))
+              WHERE id = $1 AND COALESCE(settings->'commands'->>'run', '') = ''`,
+            [projectId, run],
+          );
         await setStage(c, projectId, stage.key, { status: "done", data: {} });
         const mode = (await c.query("SELECT start_mode FROM projects WHERE id = $1", [projectId])).rows[0]?.start_mode;
         if (mode === "operate") {
