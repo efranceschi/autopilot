@@ -17,7 +17,7 @@ import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
 import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
-import { MAX_DIFF } from "@auto-pilot/protocol";
+import { MAX_COMMAND, MAX_DIFF } from "@auto-pilot/protocol";
 import { checkoutChanges, detectBase, diff, ensureRepo, folderChanges, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
@@ -372,7 +372,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
 
   app.patch<Params>(`${P}/settings`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    const Cmd = z.string().trim().max(500).optional();
+    // A command may be a script of several lines.
+    const Cmd = z.string().trim().max(MAX_COMMAND).optional();
     const body = z
       .object({
         // The project's name as people see it (the key in addresses does not change).

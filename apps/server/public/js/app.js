@@ -6582,16 +6582,26 @@ function settingsPatch(body, after) {
   return act(null, async () => { await api("PATCH", `/api/projects/${state.project.id}/settings`, body); if (after) await after(); }, _t("Salvo."));
 }
 function onChange(el, fn) { let last = el.type === "checkbox" ? el.checked : el.value; el.addEventListener("change", () => { const v = el.type === "checkbox" ? el.checked : el.value; if (v === last) return; last = v; fn(v); }); return el; }
+/** A text box for a command that may take several lines; it grows with them (up to 12) and keeps them as typed. */
+function scriptBox(value, placeholder) {
+  const t = h("textarea", { class: "input mono script-box", rows: 1, spellcheck: false, autocapitalize: "off", autocomplete: "off", placeholder, value });
+  t.fit = () => { t.rows = Math.min(12, Math.max(1, t.value.split("\n").length)); };
+  t.addEventListener("input", t.fit);
+  t.fit();
+  return t;
+}
 /** How the project is built: autonomy, demands, budget, parallel tasks, commands, deploy. */
 function settingsExecution(l) {
   const pr = l.project, st = pr.settings || {}, patch = settingsPatch;
   const parMax = l.maxParallel || 6;
   const par = onChange(h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) }), (v) => patch({ parallel: Math.min(parMax, Math.max(1, Number(v) || 1)) }));
   const cmds = () => ({ commands: { build: build.value, test: test.value, run: run.value } });
-  const build = onChange(h("input", { class: "input mono", placeholder: _t("Descobre sozinho"), value: (st.commands && st.commands.build) || "" }), () => patch(cmds()));
-  const test = onChange(h("input", { class: "input mono", placeholder: _t("Descobre sozinho"), value: (st.commands && st.commands.test) || "" }), () => patch(cmds()));
+  // Each command may be a script of several lines (prepare the environment, then the command), run in one shell.
+  const build = onChange(scriptBox((st.commands && st.commands.build) || "", _t("Descobre sozinho")), () => patch(cmds()));
+  const test = onChange(scriptBox((st.commands && st.commands.test) || "", _t("Descobre sozinho")), () => patch(cmds()));
   // Iniciar / Parar at the bottom of the project's pages show once there is a command.
-  const run = onChange(h("input", { id: "appRunCmd", class: "input mono", placeholder: "npm run dev", value: (st.commands && st.commands.run) || "" }), () => patch(cmds(), refreshLifecycle));
+  const run = onChange(scriptBox((st.commands && st.commands.run) || "", "npm run dev"), () => patch(cmds(), refreshLifecycle));
+  run.id = "appRunCmd";
   // Detectar: reads the project's files on its agent (and asks Pilot when they say nothing); the pick saves like a typed one.
   const detect = btn("", async () => {
     detect.setAttribute("aria-busy", "true");
@@ -6602,6 +6612,7 @@ function settingsExecution(l) {
         options: candidates.map((c) => ({ id: c.command, ic: "play", label: c.command })) });
       if (!pick || pick === run.value) return;
       run.value = pick;
+      run.fit();
       patch(cmds(), refreshLifecycle);
     } catch (e) { fail(e); }
     finally { detect.removeAttribute("aria-busy"); }
@@ -6621,8 +6632,9 @@ function settingsExecution(l) {
     .map(([v, t]) => h("option", { value: v, text: t, selected: pr.quality_preset === v }))), (v) => patch({ preset: v }, refreshLifecycle));
   return card({ class: "stack" },
     autonomy.el,
-    h("div", { class: "form-grid" }, field(_t("Exigência nas revisões"), quality), field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par),
-      field(_t("Comando de build"), build), field(_t("Comando de testes"), test), h("div", { class: "field" }, h("label", { for: "appRunCmd", text: _t("Comando para iniciar o app") }), h("div", { class: "input-with-btn" }, run, detect))),
+    h("div", { class: "form-grid" }, field(_t("Exigência nas revisões"), quality), field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par)),
+    field(_t("Comando de build"), build), field(_t("Comando de testes"), test),
+    h("div", { class: "field" }, h("label", { for: "appRunCmd", text: _t("Comando para iniciar o app") }), h("div", { class: "input-with-btn" }, run, detect)),
     h("label", { class: "check" }, oncall, _t("Outros desenvolvedores também podem autorizar comandos e continuar o projeto")),
     h("label", { class: "check" }, deploy, _t("Fazer deploy depois de cada release aprovada")),
     deployCmd);

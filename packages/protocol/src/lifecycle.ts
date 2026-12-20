@@ -147,7 +147,19 @@ export const InterviewInput = z.object({
   mode: z.enum(["idea", "existing"]).optional(),
 });
 /** The project's commands: build, tests, and run (starts the app for development, Iniciar on the page). */
-export const Commands = z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional(), run: z.string().max(500).optional() });
+/** A command may be a script of several lines (preparing the environment, then the command itself). */
+export const MAX_COMMAND = 4000;
+export const Commands = z.object({ build: z.string().max(MAX_COMMAND).optional(), test: z.string().max(MAX_COMMAND).optional(), run: z.string().max(MAX_COMMAND).optional() });
+
+/** The build and test commands as Markdown lines for a prompt; a script of several lines goes in a code block. */
+export function commandLines(c: { build?: string; test?: string }) {
+  const one = (name: string, cmd?: string) => {
+    const t = cmd?.trim();
+    if (!t) return "";
+    return t.includes("\n") ? `- ${name} (a script: run all of its lines together, in one shell):\n\n\`\`\`sh\n${t}\n\`\`\`` : `- ${name}: \`${t}\``;
+  };
+  return [one("build", c.build), one("test", c.test)].filter(Boolean);
+}
 
 export const InterviewOutput = z.object({
   title: z.string().min(1).max(200),

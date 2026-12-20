@@ -45,7 +45,7 @@ import {
   withLock,
   worktreeDir,
 } from "./git.js";
-import { MAX_DIFF } from "@auto-pilot/protocol";
+import { MAX_DIFF, commandLines } from "@auto-pilot/protocol";
 import { tuning } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 import { runAudits } from "./auditors.js";
@@ -53,7 +53,7 @@ import { runAudits } from "./auditors.js";
 type Runner = typeof runClaude;
 
 function commandsBlock(c: { build?: string; test?: string }) {
-  const lines = [c.build ? `- build: \`${c.build}\`` : "", c.test ? `- test: \`${c.test}\`` : ""].filter(Boolean);
+  const lines = commandLines(c);
   return lines.length ? `## Project commands\n${lines.join("\n")}` : "No build/test commands are known yet: find them from the project files.";
 }
 

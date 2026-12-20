@@ -1430,3 +1430,6 @@ body.has-dock .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-4)); }
 .input-with-btn { display: flex; gap: var(--space-2); align-items: center; min-width: 0; }
 .input-with-btn > .input { flex: 1; min-width: 0; }
 .input-with-btn > .btn { flex: none; }
+/* Commands that may be scripts of several lines: no wrapping, scroll sideways, grow with the lines. */
+.script-box { font-family: var(--font-mono); resize: vertical; white-space: pre; overflow-x: auto; min-height: 44px; line-height: 1.5; font-size: var(--text-sm); }
+.input-with-btn:has(.script-box) { align-items: flex-start; }
