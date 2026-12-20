@@ -452,30 +452,44 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
     return (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
   }
 
-  it("Testar tells each check as it starts and ends", async () => {
+  const H = "system.ai.claude-haiku-5-5", S = "system.ai.claude-sonnet-5-5", O = "system.ai.claude-opus-5-5", O4 = "system.ai.claude-opus-4-5";
+  const states = (lines: { step?: { id: string; state: string } }[]) =>
+    Object.fromEntries(lines.filter((l) => l.step && l.step.state !== "running").map((l) => [l.step!.id, l.step!.state]));
+
+  it("Testar tries every model the provider lists, each as it starts and ends", async () => {
     const lines = await testLines();
-    expect(lines.map((l) => (l.step ? `${l.step.id}:${l.step.state}` : "result"))).toEqual([
-      "access:running", "access:ok", "fast:running", "fast:ok", "medium:running", "medium:ok", "strong:running", "strong:ok", "result",
-    ]);
-    expect(lines.at(-1).result.ok).toBe(true);
-    expect(lines[2].step.model).toBe("system.ai.claude-haiku-5-5");
-    refuse.add("system.ai.claude-sonnet-5-5");
-    const failed = await testLines();
-    expect(failed.map((l) => (l.step ? `${l.step.id}:${l.step.state}` : "result")).slice(-2)).toEqual(["medium:fail", "result"]);
-    expect(failed.at(-2).step.note).toBe("modelo recusado");
-    expect(failed.at(-1).result).toMatchObject({ ok: false, message: "system.ai.claude-sonnet-5-5: modelo recusado" });
-    // Without asking for the lines, the answer is the result alone.
-    expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: false });
+    expect(lines.slice(0, 2).map((l) => `${l.step.id}:${l.step.state}`)).toEqual(["access:running", "access:ok"]);
+    expect(states(lines)).toEqual({ access: "ok", [H]: "ok", [O4]: "ok", [O]: "ok", [S]: "ok" });
+    expect(lines.at(-1).result).toMatchObject({ ok: true, message: "O Claude Code respondeu por este provedor: 4 de 4 modelos disponíveis." });
   });
 
-  it("a 403 on one model after others answered is a model the account may not use, not a sign-in to redo", async () => {
-    refuse.clear();
-    forbid.add("system.ai.claude-opus-5-5");
+  it("a model that fails does not stop the others: it is marked unavailable, and its level moves to one that answered", async () => {
+    forbid.add(O);
     const lines = await testLines();
-    expect(lines.at(-2).step).toMatchObject({ id: "strong", state: "fail", note: MODEL_DENIED });
-    expect(lines.at(-1).result).toMatchObject({ ok: false, reason: "model", message: `system.ai.claude-opus-5-5: ${MODEL_DENIED}` });
-    // The first model refused: nothing says it is only that model.
-    forbid.add("system.ai.claude-haiku-5-5");
+    expect(states(lines)).toEqual({ access: "ok", [H]: "ok", [O4]: "ok", [O]: "fail", [S]: "ok" });
+    // A 403 while other models answered: the account may not use that model (not a sign-in to redo).
+    expect(lines.findLast((l) => l.step?.id === O && l.step.state === "fail").step.note).toBe(MODEL_DENIED);
+    expect(lines.at(-1).result).toMatchObject({
+      ok: true,
+      notes: ["1 modelo ficou marcado como indisponível.", `Modelo forte trocado por um que respondeu: ${O} → ${O4}.`],
+    });
+    const c = (await me.get("/api/me/claude-credential")).body;
+    expect(c.models.strong).toBe(O4);
+    expect(c.modelChecks[O]).toEqual({ ok: false, note: MODEL_DENIED });
+    expect(c.modelChecks[H]).toEqual({ ok: true, note: null });
+  });
+
+  it("a level with nothing to move to fails the test with that model's reason", async () => {
+    forbid.clear();
+    refuse.add(S);
+    const lines = await testLines();
+    expect(states(lines)[S]).toBe("fail");
+    expect(lines.at(-1).result).toMatchObject({ ok: false, message: `${S}: modelo recusado` });
+    // Without asking for the lines, the answer is the result alone.
+    expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: false });
+    // The first model refused alone: nothing says it is only that model.
+    refuse.clear();
+    forbid.add(H).add(S).add(O).add(O4);
     expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: false, reason: "refused" });
     forbid.clear();
   });

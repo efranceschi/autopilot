@@ -104,8 +104,18 @@ const ANTHROPIC_MODELS: ProviderModels = { strong: "claude-opus-5-5", medium: "c
 
 /** What each kind needs and how it starts. The page reads the same list (GET /api/model-provider-kinds). */
 /** One check of Testar, as it starts and ends (id: access, reply, or a level). */
+/** What a gateway's model did in the last Testar. */
+export interface ModelCheck {
+  ok: boolean;
+  note: string | null;
+}
+
+/** The levels' names, as the page shows them (each sentence with one is translated whole). */
+const TIER_NAMES: Record<Tier, string> = { strong: "Modelo forte", medium: "Modelo médio", fast: "Modelo rápido" };
+
 export interface TestStep {
-  id: "access" | "reply" | Tier;
+  /** "access", "reply" (one model), or the model's name (a gateway: every model it lists). */
+  id: string;
   state: "running" | "ok" | "fail";
   model?: string;
   note?: string;
@@ -287,6 +297,8 @@ export interface CredentialStatus {
   updatedBy?: string | null;
   /** The last Testar, when there was one. */
   check?: { ok: boolean; note: string | null; at: string } | null;
+  /** A gateway: what each model did in the last Testar (absent: not tested since the provider was saved). */
+  modelChecks?: Record<string, ModelCheck>;
 }
 
 /** What one Claude run gets: the environment for its process and the names of its models. */
@@ -348,6 +360,8 @@ export interface CredentialTestResult {
    * "refused" (a 403 for another reason, such as a budget).
    */
   reason?: "auth" | "model" | "refused";
+  /** More sentences to show under the message, one per line. */
+  notes?: string[];
   /** What was checked, or why it failed, in Portuguese. */
   message: string;
   detail?: string;
@@ -377,6 +391,7 @@ type Row = {
   paused_at: Date | null;
   paused_note: string | null;
   price_adjust_pct: number;
+  model_checks: Record<string, ModelCheck> | null;
 };
 
 /** A sign-in in progress: what it saves when the person pastes the address back. */
@@ -525,7 +540,7 @@ export class ModelProviders {
     return this.db.one<Row>(
       `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast,
               checked_at, check_ok, check_note, updated_at, updated_by,
-              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, oauth_signed_out_at, paused_at, paused_note, price_adjust_pct
+              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, oauth_signed_out_at, paused_at, paused_note, price_adjust_pct, model_checks
          FROM model_provider WHERE user_id = $1`,
       [userId],
     );
@@ -547,6 +562,7 @@ export class ModelProviders {
       priceAdjustPct: r.price_adjust_pct,
       updatedAt: r.updated_at.toISOString(),
       check: r.checked_at ? { ok: !!r.check_ok, note: r.check_note, at: r.checked_at.toISOString() } : null,
+      ...(r.model_checks ? { modelChecks: r.model_checks } : {}),
     };
   }
 
@@ -584,7 +600,7 @@ export class ModelProviders {
       `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        ON CONFLICT (user_id) DO UPDATE SET kind = $2, base_url = $3, secret_enc = $4, secret_hint = $5, model_strong = $6, model_medium = $7,
-              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
+              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL, model_checks = NULL,
               auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL, oauth_signed_out_at = NULL, paused_at = NULL, paused_note = NULL`,
       [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by],
     );
@@ -724,7 +740,7 @@ export class ModelProviders {
                                    auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at)
        VALUES ($1, 'databricks', $2, $3, 'OAuth', $4, $5, $6, $7, now(), 'oauth', $8, $9, NULL)
        ON CONFLICT (user_id) DO UPDATE SET kind = 'databricks', base_url = $2, secret_enc = $3, secret_hint = 'OAuth', model_strong = $4,
-              model_medium = $5, model_fast = $6, updated_by = $7, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
+              model_medium = $5, model_fast = $6, updated_by = $7, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL, model_checks = NULL,
               auth = 'oauth', oauth_refresh_enc = $8, oauth_expires_at = $9, oauth_expired_at = NULL, oauth_signed_out_at = NULL, paused_at = NULL, paused_note = NULL`,
       [userId, p.baseUrl, this.box.seal(t.accessToken), p.models.strong, p.models.medium, p.models.fast, p.by, this.box.seal(t.refreshToken), t.expiresAt],
     );
@@ -863,7 +879,7 @@ export class ModelProviders {
     if (Date.now() - last < every) return;
     this.rechecked.set(userId, Date.now());
     // A test that works clears the pause (see test()).
-    await this.test(userId).catch(() => {});
+    await this.test(userId, undefined, { only: "levels" }).catch(() => {});
   }
 
   private pauseOf(userId: string): ProviderPause {
@@ -957,10 +973,14 @@ export class ModelProviders {
 
   /**
    * Checks the person's provider the way runs use it, and keeps the result. A
-   * gateway is tried with each of its three models. onStep tells the page
-   * each check as it starts and ends.
+   * gateway is tried with every Claude model it lists (and the ones the levels
+   * use), without stopping at the first that fails: each model is kept as
+   * available or not. A level whose model failed moves to the newest model of
+   * its family that answered. onStep tells the page each check as it starts
+   * and ends. only: "levels" tries just the levels' models (the paused steps'
+   * recheck, which runs by itself and should spend little).
    */
-  async test(userId: string, onStep: (s: TestStep) => void = () => {}): Promise<CredentialTestResult> {
+  async test(userId: string, onStep: (s: TestStep) => void = () => {}, { only }: { only?: "levels" } = {}): Promise<CredentialTestResult> {
     const run = await this.forUser(userId);
     const r = await this.row(userId);
     if (!run || !r) return { ok: false, message: "Nenhum provedor configurado." };
@@ -973,32 +993,78 @@ export class ModelProviders {
     }
     onStep({ id: "access", state: "ok" });
     const probe = this.opts.probe ?? claudeCodeProbe;
-    const tiers: Tier[] = KINDS[r.kind].gateway ? ["fast", "medium", "strong"] : ["fast"];
-    const tried = new Map<string, CredentialTestResult>();
-    let result: CredentialTestResult = { ok: false, message: "" };
-    for (const tier of tiers) {
-      const model = { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast }[tier];
-      const id = tiers.length > 1 ? tier : "reply";
-      onStep({ id, state: "running", model });
-      result = tried.get(model) ?? (await probe(run.env, run.observe, model));
-      // A 403 after another model answered with the same sign-in: the account works, only this model is not allowed.
-      if (result.reason === "refused" && [...tried.values()].some((t) => t.ok)) result = { ...result, reason: "model", message: MODEL_DENIED };
-      tried.set(model, result);
-      onStep({ id, state: result.ok ? "ok" : "fail", model, ...(result.ok ? {} : { note: result.message }) });
-      if (!result.ok) {
-        if (tiers.length > 1) result = { ...result, message: `${model}: ${result.message}` };
-        break;
-      }
+    const gateway = KINDS[r.kind].gateway;
+    let levels: ProviderModels = { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast };
+    if (!gateway) {
+      onStep({ id: "reply", state: "running", model: levels.fast });
+      const result = await probe(run.env, run.observe, levels.fast);
+      onStep({ id: "reply", state: result.ok ? "ok" : "fail", model: levels.fast, ...(result.ok ? {} : { note: result.message }) });
+      await this.keepCheck(userId, result, null);
+      return result;
     }
-    if (result.ok && tiers.length > 1) result = { ok: true, message: `O Claude Code respondeu por este provedor com os modelos ${[...tried.keys()].join(", ")}.` };
+    const listed = only === "levels" ? [] : (await this.listModels(userId)).models;
+    const names = [...new Set([...listed, levels.fast, levels.medium, levels.strong])];
+    const tried = new Map<string, CredentialTestResult>();
+    // A few at a time: each check is a Claude Code process.
+    let next = 0;
+    const worker = async () => {
+      for (let i = next++; i < names.length; i = next++) {
+        const model = names[i];
+        onStep({ id: model, state: "running", model });
+        const res = await probe(run.env, run.observe, model).catch((e) => ({ ok: false, message: (e as Error).message }) as CredentialTestResult);
+        tried.set(model, res);
+        onStep({ id: model, state: res.ok ? "ok" : "fail", model, ...(res.ok ? {} : { note: res.message }) });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, names.length) }, worker));
+    // A 403 on a model while another answered with the same sign-in: the account works, only that model is not allowed.
+    const anyOk = [...tried.values()].some((t) => t.ok);
+    for (const [model, t] of tried) {
+      if (!anyOk || t.reason !== "refused") continue;
+      tried.set(model, { ...t, reason: "model", message: MODEL_DENIED });
+      onStep({ id: model, state: "fail", model, note: MODEL_DENIED });
+    }
+    const available = names.filter((n) => tried.get(n)?.ok);
+    // A level on a model that failed takes the newest one of its family that answered.
+    const moved: string[] = [];
+    if (available.length) {
+      const picked = pickModels(available, levels);
+      for (const tier of TIERS) {
+        if (tried.get(levels[tier])?.ok || !tried.get(picked[tier])?.ok) continue;
+        moved.push(`${TIER_NAMES[tier]} trocado por um que respondeu: ${levels[tier]} → ${picked[tier]}.`);
+        levels = { ...levels, [tier]: picked[tier] };
+      }
+      if (moved.length)
+        await this.db.pool.query("UPDATE model_provider SET model_strong = $2, model_medium = $3, model_fast = $4 WHERE user_id = $1", [userId, levels.strong, levels.medium, levels.fast]);
+    }
+    const broken = TIERS.filter((tier) => !tried.get(levels[tier])?.ok);
+    let result: CredentialTestResult;
+    if (!broken.length) {
+      const extra = names.length - available.length;
+      result = {
+        ok: true,
+        message: `O Claude Code respondeu por este provedor: ${available.length} de ${names.length} modelos disponíveis.`,
+        ...(extra ? { notes: [extra === 1 ? "1 modelo ficou marcado como indisponível." : `${extra} modelos ficaram marcados como indisponíveis.`] } : {}),
+      };
+    } else {
+      const first = tried.get(levels[broken[0]])!;
+      result = { ...first, message: `${levels[broken[0]]}: ${first.message}` };
+    }
+    if (moved.length) result.notes = [...(result.notes ?? []), ...moved];
+    await this.keepCheck(userId, result, Object.fromEntries([...tried].map(([n, t]) => [n, { ok: t.ok, note: t.ok ? null : t.message }])), only === "levels");
+    return result;
+  }
+
+  /** Keeps a test's result and, for a gateway, which models answered. merge: adds to the models already known. */
+  private async keepCheck(userId: string, result: CredentialTestResult, models: Record<string, ModelCheck> | null, merge = false) {
     // A test that worked shows the provider takes requests again: paused steps go on.
     await this.db.pool.query(
       `UPDATE model_provider SET checked_at = now(), check_ok = $2, check_note = $3,
+              model_checks = CASE WHEN $4::jsonb IS NULL THEN NULL WHEN $5 THEN coalesce(model_checks, '{}'::jsonb) || $4::jsonb ELSE $4::jsonb END,
               paused_at = CASE WHEN $2 THEN NULL ELSE paused_at END, paused_note = CASE WHEN $2 THEN NULL ELSE paused_note END
         WHERE user_id = $1`,
-      [userId, result.ok, result.message],
+      [userId, result.ok, result.message, models ? JSON.stringify(models) : null, merge],
     );
-    return result;
   }
 
   /** Asks Anthropic for a fresh reading of the person's plan usage (subscriptions only; throttled, see PlanUsage.refresh). */
