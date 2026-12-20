@@ -16,7 +16,7 @@ const SEVERITY = { critical: _t("crítica"), high: _t("alta"), medium: _t("médi
 const STEP_STATE = { queued: _t("na fila"), dispatched: _t("executando"), succeeded: _t("concluído"), timed_out: _t("tempo esgotado"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), failed: _t("falhou"), cancelled: _t("cancelado") };
 const TABS = [
   ["overview", _t("Visão geral"), "layers"], ["backlog", "Backlog", "list"], ["quality", _t("Qualidade"), "gauge"],
-  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["settings", _t("Configurações"), "settings"],
+  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["costs", _t("Custos"), "coin"], ["settings", _t("Configurações"), "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -2783,7 +2783,7 @@ function renderProject(keepScroll) {
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
     const attention = tab === "overview" ? renderAttention(l) : null;
-    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), settings: tabSettings }[tab];
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), costs: tabCosts, settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
     setView(head, attention, panel);
   }
@@ -2857,23 +2857,8 @@ function budgetChip(l) {
   const limit = Number(l.project.settings && l.project.settings.budget && l.project.settings.budget.limitUsd) || 0;
   const spent = l.costs.reduce((n, c) => n + Number(c.costUsd || 0), 0);
   if (!limit || spent < limit * 0.8) return null;
-  return h("button", { type: "button", class: "chip chip-warning num", title: _t("Ao chegar no limite, o projeto para até alguém aumentá-lo. Ver custos"), onclick: () => costsDialog(l) },
-    icon("gauge", "icon-sm"), `${money(spent)} de ${money(limit)}`);
-}
-/** Costs per stage, behind the status line's icon (they are history, not the moment). */
-function costsDialog(l) {
-  let d = $("costsDialog");
-  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "costsDialog", "aria-labelledby": "costsTitle" }); document.body.append(d); }
-  const total = l.costs.reduce((n, c) => n + Number(c.costUsd), 0);
-  const tokens = l.costs.reduce((n, c) => n + Number(c.tokens || 0), 0);
-  const { head } = dialogHead(d, { title: _t("Custos: {0}", [total || !tokens ? money(total) : null, tokens ? tokensText(tokens) : null].filter(Boolean).join(" · ")), id: "costsTitle" });
-  // Money for every provider: the subscription as what the API would charge, a gateway as an estimate.
-  const rows = l.costs.map((c) => h("tr", {}, td(_t("Etapa"), stageName(l, c.stage)),
-    td(_t("Passos"), String(c.steps), "num"), td(_t("Custo"), money(c.costUsd), "num"), tokens ? td("Tokens", tokensText(c.tokens).replace(/ tokens$/, ""), "num") : null,
-    td(_t("Tempo"), `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
-  const cols = [_t("Etapa"), { label: _t("Passos"), num: true }, { label: _t("Custo"), num: true }, tokens ? { label: "Tokens", num: true } : null, { label: _t("Tempo"), num: true }].filter(Boolean);
-  d.replaceChildren(head, h("div", { class: "dialog-body" }, l.costs.length ? table(cols, rows) : empty("gauge", _t("Nada gasto ainda"), "")));
-  d.showModal();
+  return h("a", { class: "chip chip-warning num", href: `#/p/${state.project.id}/costs`, title: _t("Ao chegar no limite, o projeto para até alguém aumentá-lo. Ver custos") },
+    icon("coin", "icon-sm"), `${money(spent)} de ${money(limit)}`);
 }
 /** A dialog with a few choices; resolves to the chosen id, or null when closed. */
 function choiceDialog({ title, options }) {
@@ -4398,7 +4383,7 @@ function overviewTools(l) {
   const history = l.checkpoints.filter((c) => c.status !== "open");
   const tool = (ic, label, title, onclick) => { const b = h("button", { type: "button", class: "btn btn-ghost btn-sm ov-tool num", title, onclick }, icon(ic, "icon-sm"), label); return b; };
   return h("div", { class: "ov-tools" },
-    spent || tokens ? tool("gauge", spent ? money(spent) : tokensText(tokens), _t("Custos por etapa"), () => costsDialog(l)) : null,
+    spent || tokens ? tool("coin", spent ? money(spent) : tokensText(tokens), _t("Custos"), () => { location.hash = `#/p/${state.project.id}/costs`; }) : null,
     history.length ? tool("check-circle", _t("Decisões · {0}", history.length), _t("Decisões tomadas"), () => decisionsDialog(l)) : null,
     l.stages.length ? tool("layers", _t("Etapas"), _t("Todas as etapas"), () => stagesDialog(l)) : null);
 }

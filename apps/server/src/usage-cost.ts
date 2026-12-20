@@ -62,18 +62,33 @@ export function familyOf(model: string): string | null {
   return f ? f[0]!.toUpperCase() + f.slice(1) : null;
 }
 
+/** The version written after (or, in older names, before) the family: 5.5 in "claude-opus-5-5", 3.5 in "claude-3-5-sonnet". */
+function versionOf(name: string, family: string): number | null {
+  // "opus-4-5", "opus-4.5", "opus-5", "opus-4-5-20251101": the number right after the family.
+  const m = name.slice(name.indexOf(family) + family.length).match(/^[-._ ]?(\d+)(?:[-._](\d)(?!\d))?/);
+  // An older spelling puts the version first ("claude-3-5-sonnet").
+  const before = m ? null : name.slice(0, name.indexOf(family)).match(/(\d+)(?:[-._](\d))?[-._ ]*$/);
+  const v = m ?? before;
+  return v ? Number(`${v[1]}.${v[2] ?? 0}`) : null;
+}
+
+/** A model as people name it ("Opus 5.5", "Sonnet"), whatever the provider calls it; null for one we do not know. */
+export function modelLabel(model: string): string | null {
+  const name = model.toLowerCase();
+  const family = FAMILIES.find((x) => name.includes(x));
+  if (!family) return null;
+  const v = versionOf(name, family);
+  const label = family[0]!.toUpperCase() + family.slice(1);
+  return v === null ? label : `${label} ${Number.isInteger(v) ? v : v.toFixed(1)}`;
+}
+
 /** The list price for a model name in any provider's spelling ("databricks-claude-opus-4-5", "claude-sonnet-5-5"). */
 export function listPrice(model: string): Price | null {
   const name = model.toLowerCase();
   const family = FAMILIES.find((x) => name.includes(x));
   if (!family) return null;
   const rows = PRICES.filter((p) => p.family === family);
-  // "opus-4-5", "opus-4.5", "opus-5", "opus-4-5-20251101": the number right after the family.
-  const m = name.slice(name.indexOf(family) + family.length).match(/^[-._ ]?(\d+)(?:[-._](\d)(?!\d))?/);
-  // An older spelling puts the version first ("claude-3-5-sonnet").
-  const before = m ? null : name.slice(0, name.indexOf(family)).match(/(\d+)(?:[-._](\d))?[-._ ]*$/);
-  const v = m ?? before;
-  const version = v ? Number(`${v[1]}.${v[2] ?? 0}`) : Infinity;
+  const version = versionOf(name, family) ?? Infinity;
   return (rows.find((r) => version >= r.version) ?? rows[rows.length - 1]!).price;
 }
 
