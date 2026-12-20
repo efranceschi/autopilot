@@ -368,6 +368,25 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     if (!n) return reply.code(409).send({ error: "este agente já está na versão atual" });
     return { requested: n };
   });
+  /** Restarts an agent remotely. Busy (steps running there): 409 with busy, unless force. */
+  app.post<{ Params: { machineId: string } }>("/api/machines/:machineId/restart", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = req.params.machineId;
+    const body = z.object({ force: z.boolean().default(false) }).safeParse(req.body ?? {});
+    if (!Uuid.safeParse(id).success || !body.success) return reply.code(400).send({ error: "dados inválidos" });
+    if (!relay.isOnline(id)) return reply.code(409).send({ error: "o agente está offline", offline: true });
+    try {
+      await relay.call(id, null, "agent_restart", { force: body.data.force }, { signal: AbortSignal.timeout(30_000) });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/unknown operation/i.test(msg)) return reply.code(409).send({ error: "Atualize o agente: a versão dele não sabe reiniciar." });
+      if (/^busy: \d+/.test(msg)) return reply.code(409).send({ error: "O agente está rodando passos agora.", busy: true });
+      if (/^busy/.test(msg)) return reply.code(409).send({ error: "O agente já está se atualizando." });
+      return reply.code(409).send({ error: `O agente não conseguiu reiniciar: ${msg.slice(0, 200)}` });
+    }
+    await db.tx(null, (c) => audit(c, null, "machine.restart", { userId: req.user.id, target: id, detail: { force: body.data.force } }));
+    return { restarting: true };
+  });
   app.delete<{ Params: { machineId: string } }>("/api/machines/:machineId/update", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     if (!Uuid.safeParse(req.params.machineId).success) return reply.code(400).send({ error: "dados inválidos" });

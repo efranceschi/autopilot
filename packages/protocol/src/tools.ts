@@ -284,6 +284,8 @@ export const TOOL_OPS = {
   grep_ref: { args: GrepRefArgs, result: GrepResult },
   deploy: { args: DeployArgs, result: DeployResult },
   agent_update: { args: AgentUpdateArgs, result: AgentUpdateResult },
+  /** Restarts the agent (Reiniciar on the Agentes page); refused while steps run there unless forced. */
+  agent_restart: { args: z.object({ force: z.boolean().default(false) }), result: z.object({ restarting: z.boolean() }) },
   app_start: { args: AppStartArgs, result: z.object({ already: z.boolean(), app: AppInfo }) },
   app_stop: { args: AppKeyArgs, result: z.object({ stopped: z.boolean(), app: AppInfo.nullable() }) },
   app_status: { args: z.object({}), result: z.object({ apps: z.array(AppInfo) }) },

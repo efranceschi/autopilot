@@ -205,6 +205,10 @@ func run(args []string) error {
 			},
 		})
 		err = t.Run(ctx)
+		if t.Restarting() && next == "" {
+			// Asked to restart (not an update): the same binary again.
+			next, _ = os.Executable()
+		}
 		if t.Restarting() && next != "" {
 			stop()
 			return restartInto(next, append([]string{cmd}, args...))
