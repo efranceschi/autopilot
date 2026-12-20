@@ -375,6 +375,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     const Cmd = z.string().trim().max(500).optional();
     const body = z
       .object({
+        // The project's name as people see it (the key in addresses does not change).
+        name: z.string().trim().min(1).max(120).optional(),
         parallel: z.number().int().min(1).max(MAX_PARALLEL_LIMIT).optional(),
         commands: z.object({ build: Cmd, test: Cmd }).optional(),
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
@@ -398,7 +400,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
-    const { presence, autonomy, preset, ...rest } = body.data;
+    const { presence, autonomy, preset, name, ...rest } = body.data;
     const level = autonomy ?? (presence ? autonomyFromPresence(presence) : undefined);
     // A prototype takes a shorter path: once started, it leaves it only by Promover (which writes the specs it skipped).
     if (preset) {
@@ -409,6 +411,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     const settings = await db.tx(req.params.projectId, async (c) => {
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
       if (preset) await c.query("UPDATE projects SET quality_preset = $2 WHERE id = $1", [req.params.projectId, preset]);
+      if (name) await c.query("UPDATE projects SET name = $2 WHERE id = $1", [req.params.projectId, name]);
       const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
         req.params.projectId,
         JSON.stringify(rest),

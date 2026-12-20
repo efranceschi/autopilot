@@ -112,7 +112,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
   });
 
   it("pauses a project: nothing new starts until it is resumed; quality preset changes in settings", async () => {
-    const { base } = await project("pausa");
+    const { id, base } = await project("pausa");
     expect((await dev.post(`${base}/lifecycle/pause`, {})).status).toBe(403);
     expect((await owner.post(`${base}/lifecycle/pause`, {})).status).toBe(200);
     expect((await owner.post(`${base}/lifecycle/start`, { mode: "operate", presence: "supervised" })).status).toBe(201);
@@ -128,6 +128,10 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     expect(l.project.settings.paused).toBeUndefined();
     expect((await owner.patch(`${base}/settings`, { preset: "premium" })).status).toBe(200);
     expect((await projectView(owner, base)).project.quality_preset).toBe("premium");
+    // Renaming keeps the key; who only develops cannot rename, and an empty name is refused.
+    expect((await owner.patch(`${base}/settings`, { name: "  Novo nome  " })).status).toBe(200);
+    expect((await owner.get(`/api/projects/${id}`)).body.name).toBe("Novo nome");
+    expect((await owner.patch(`${base}/settings`, { name: " " })).status).toBe(400);
   });
 
   it("lets a developer steer blocked tasks, and on call unblock the project", async () => {
