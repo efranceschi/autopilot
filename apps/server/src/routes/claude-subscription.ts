@@ -78,6 +78,14 @@ export function registerClaudeSubscriptionRoutes({ app, db, credentials }: AppCo
     return credentials.status(req.user.id);
   });
 
+  // Sair: leaves the Databricks sign-in, so a new one starts from nothing.
+  app.post(`${C}/oauth/sign-out`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    if (!(await credentials.signOut(req.user.id))) return reply.code(409).send({ error: "O provedor não está conectado com login do Databricks." });
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.signed_out", { userId: req.user.id, target: req.user.id }));
+    return credentials.status(req.user.id);
+  });
+
   // How the sign-in is going, for the page waiting on this machine to catch it.
   app.get(`${C}/oauth/status`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
