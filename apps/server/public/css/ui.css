@@ -1065,7 +1065,6 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 .now-success .now-text .icon { color: var(--success); }
 .now-attention .now-text .icon { color: var(--attention); }
 .now-card .ask-explain { margin: 0; }
-.now-running .now-text .pulse { flex: none; margin-top: 8px; color: var(--accent); }
 .now-running .btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .now-actions { display: flex; flex-direction: column; gap: var(--space-2); }
 .now-actions > .btn, .btn-row > .btn { width: 100%; justify-content: center; }
@@ -1192,7 +1191,6 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 @media (max-width: 767px) { .localnav .nav-group { display: none; } }
 
 /* "Novo pedido": the interview before the card. */
-.intake-wait { display: flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 160px; color: var(--text-muted); }
 .intake-quote { margin: 0; padding: var(--space-2) var(--space-3); border-left: 3px solid var(--accent); background: var(--surface-sunken); border-radius: 0 var(--radius-control) var(--radius-control) 0; white-space: pre-wrap; }
 .intake-draft { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); }
 /* The editor's search and go-to-line panels, in the app's own controls */
@@ -1376,3 +1374,14 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .brand-mark { width: auto; height: 28px; }
 .auth-brand { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-bold); color: var(--nav-text); }
 .auth-brand img { height: 48px; width: auto; display: block; }
+
+/* Capt. Tom keeps the person company while something runs or waits (tomWait). */
+.tom-wait { display: flex; align-items: center; gap: var(--space-3); }
+.tom-wait-face { width: 40px; height: 40px; border-radius: 50%; flex: none; user-select: none; pointer-events: none; animation: tom-bob 2.4s var(--ease) infinite; }
+.tom-wait-text { min-width: 0; overflow-wrap: anywhere; }
+.tom-wait-text > p { margin: 0; }
+.tom-wait-lg { color: var(--text-muted); flex-direction: column; justify-content: center; text-align: center; min-height: 200px; padding: var(--space-4) 0; }
+.tom-wait-lg .tom-wait-face { width: 96px; height: 96px; }
+.tom-wait-md .tom-wait-face { width: 64px; height: 64px; }
+@keyframes tom-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .tom-wait-face { animation: none; } }

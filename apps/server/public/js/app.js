@@ -118,6 +118,15 @@ function empty(ic, title, text, action) {
   const art = ic.startsWith("ill:") ? h("img", { class: "ill empty-ill", src: `/brand/ill/${ic.slice(4)}.webp`, alt: "", decoding: "async" }) : icon(ic, "icon-lg");
   return h("div", { class: "empty" }, art, h("h3", { text: title }), text ? h("p", { text }) : null, action || null);
 }
+/**
+ * A wait with Capt. Tom's face, so a screen that makes the person wait never shows only a line of text.
+ * `mood`: tom-working (he is on it), tom-thinking (waiting on someone or something). `size`: "sm" inline, "lg" centered.
+ */
+function tomWait(body, { mood = "tom-working", size = "sm", live = true } = {}) {
+  return h("div", { class: `tom-wait tom-wait-${size}`, role: live ? "status" : null, "aria-live": live ? "polite" : null },
+    h("img", { class: "tom-wait-face", src: `/brand/ill/${mood}.webp`, alt: "", decoding: "async" }),
+    h("div", { class: "tom-wait-text" }, ...[].concat(body)));
+}
 function skeleton(lines = 3) {
   return h("div", { class: "stack", role: "status", "aria-busy": "true", "aria-label": _t("Carregando") }, h("span", { class: "skeleton sk-title" }),
     ...Array.from({ length: lines }, (_, i) => h("span", { class: "skeleton sk-line", style: `width:${90 - i * 15}%` })));
@@ -1608,12 +1617,14 @@ async function renderMachines() {
   if (state.route.page !== "machines") return;
   const pairOut = h("div", { hidden: true });
   // After a code is created: watch for the new machine, then "Pronto" closes the card and shows it in the list.
-  const pairStatus = h("p", { class: "small", role: "status", "aria-live": "polite" });
+  const pairStatus = h("div", { class: "small", role: "status", "aria-live": "polite" });
+  // Capt. Tom waits with the person: thinking while the code is unused, happy when the agent connects, worried when the code expires.
+  const setPair = (mood, ...kids) => pairStatus.replaceChildren(tomWait(h("p", {}, ...kids), { mood, live: false }));
   let watching = 0;
   const done = btn(_t("Pronto"), () => { watching++; renderMachines(); }, { variant: "primary" });
   const watchPairing = async (known, until) => {
     const me = ++watching;
-    pairStatus.replaceChildren(badge("pending", _t("Aguardando o agente…")), h("span", { class: "muted", text: _t(" Rode o comando na máquina; esta tela avisa quando o agente parear e conectar.") }));
+    setPair("tom-thinking", badge("pending", _t("Aguardando o agente…")), h("span", { class: "muted", text: _t(" Rode o comando na máquina; esta tela avisa quando o agente parear e conectar.") }));
     while (me === watching && state.route.page === "machines" && Date.now() < until + 60_000) {
       await new Promise((r) => setTimeout(r, 3000));
       if (me !== watching || state.route.page !== "machines") return;
@@ -1622,13 +1633,13 @@ async function renderMachines() {
       const fresh = list.find((m) => !known.has(m.id));
       if (!fresh) continue;
       if (fresh.online) {
-        pairStatus.replaceChildren(badge("done", _t("Pareado e online")), h("span", {}, " ", h("strong", { text: fresh.hostname }), _t(" já está conectado. Clique em Pronto; depois escolha este agente nas Configurações de cada projeto.")));
+        setPair("tom-celebrating", badge("done", _t("Pareado e online")), h("span", {}, " ", h("strong", { text: fresh.hostname }), _t(" já está conectado. Clique em Pronto; depois escolha este agente nas Configurações de cada projeto.")));
         done.focus();
         return;
       }
-      pairStatus.replaceChildren(badge("pending", _t("Pareado")), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), _t(" foi registrado; aguardando o agente conectar…")));
+      setPair("tom-thinking", badge("pending", _t("Pareado")), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), _t(" foi registrado; aguardando o agente conectar…")));
     }
-    if (me === watching && Date.now() >= until) pairStatus.replaceChildren(badge("failed", _t("Código expirado")), h("span", { class: "muted", text: _t(" Nenhum agente usou o código. Gere outro se precisar.") }));
+    if (me === watching && Date.now() >= until) setPair("tom-concerned", badge("failed", _t("Código expirado")), h("span", { class: "muted", text: _t(" Nenhum agente usou o código. Gere outro se precisar.") }));
   };
   const pairBtn = isAdmin() ? btn(_t("Adicionar agente"), async () => {
     await act(pairBtn, async () => {
@@ -2204,11 +2215,12 @@ function renderUpdateWaiting(head, s) {
     renderUpdates();
   }, { variant: "secondary", ic: "x" });
   setView(head, card({ class: "card-attention" }, cardHead(_t("Esperando os passos terminarem"), badge("waiting", _t("aguardando"))),
-    h("p", { class: "small" }, _t("{0}. Nenhum passo novo começa; o servidor atualiza{1}", n === 1 ? _t("1 passo em andamento") : _t("{0} passos em andamento", n), target ? _t(" para ") : ""),
+    tomWait([h("p", { class: "small" }, _t("{0}. Nenhum passo novo começa; o servidor atualiza{1}", n === 1 ? _t("1 passo em andamento") : _t("{0} passos em andamento", n), target ? _t(" para ") : ""),
       target ? h("span", { class: "mono", text: shortSha(target) }) : null, _t(" e reinicia assim que terminarem.")),
     s.waitingOnPeople ? h("p", { class: "small muted", text: s.waitingOnPeople === n
       ? (n === 1 ? _t("Ele espera uma resposta de alguém.") : _t("Todos esperam uma resposta de alguém."))
-      : _t("{0} {1} uma resposta de alguém.", s.waitingOnPeople, s.waitingOnPeople === 1 ? _t("deles espera") : _t("deles esperam")) }) : null,
+      : _t("{0} {1} uma resposta de alguém.", s.waitingOnPeople, s.waitingOnPeople === 1 ? _t("deles espera") : _t("deles esperam")) }) : null],
+    { mood: "tom-thinking", size: "md" }),
     h("div", { class: "row" }, force, cancel)));
   const poll = async () => {
     if (state.route.page !== "updates") return;
@@ -2243,7 +2255,7 @@ function renderUpdateProgress(head, s) {
   const phase = s.job.phase === "restarting" ? _t("Reiniciando o servidor") : _t("Atualizando");
   const target = s.pending ? s.pending.to : s.lastCheck && s.lastCheck.target;
   setView(head, card({ class: "card-attention" }, cardHead(phase, badge("running", s.job.phase === "restarting" ? _t("reiniciando") : _t("em andamento"))),
-    h("p", { class: "small" }, _t("Indo para "), h("span", { class: "mono", text: shortSha(target) }), _t(". Esta página recarrega sozinha quando o servidor voltar.")),
+    tomWait(h("p", { class: "small" }, _t("Indo para "), h("span", { class: "mono", text: shortSha(target) }), _t(". Esta página recarrega sozinha quando o servidor voltar.")), { size: "md" }),
     h("div", { class: "row-between" }, h("span", { class: "eyebrow", text: state.verbose ? "Log" : _t("Etapas") }), verboseSwitch()),
     state.verbose ? (s.job.log && s.job.log.length ? codeBlock(s.job.log.join("\n"), { copy: false, log: true }) : h("p", { class: "small muted", text: _t("Sem registro ainda.") })) : updateStepper(s)));
   const startedAt = Date.now();
@@ -2419,7 +2431,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     const address = h("input", { class: "input mono", autocomplete: "off", spellcheck: false, placeholder: "http://localhost:8020/?code=…" });
     const finish = btn(_t("Concluir"), null, { variant: "primary", type: "submit", ic: "check" });
     const status = h("div", { "aria-live": "polite" });
-    const waiting = () => status.replaceChildren(h("p", { class: "small muted row" }, h("span", { class: "spinner" }), _t("Esperando você entrar no Databricks…")));
+    const waiting = () => status.replaceChildren(tomWait(h("p", { class: "small muted", text: _t("Esperando você entrar no Databricks…") }), { mood: "tom-thinking", live: false }));
     const open = h("a", { class: "btn btn-primary", href: url, target: "_blank", rel: "noopener", onclick: () => { if (auto) waiting(); else address.focus(); } }, icon("key"), _t("Abrir o Databricks"));
     const pasteField = field(_t("Endereço da página em localhost"), address);
     const steps = h("ol", { class: "stack-sm small", style: "padding-left:1.25em;margin:0" },
@@ -2909,7 +2921,7 @@ function renderCheckpoint(pid, cp) {
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
   const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
   if (rel) c.append(h("div", { class: "stack-sm" }, prLine(rel), h("div", {}, btn(_t("Ver mudanças"), () => releaseChanges(rel), { ic: "branch", variant: "ghost" }))));
-  if (!allowed) { c.append(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
+  if (!allowed) { c.append(tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
   const note = h("textarea", { class: "textarea", rows: 3, placeholder: _t("Escreva e clique de novo para enviar") });
   // The note opens only for a decision that needs it (send back with changes); approving takes one click.
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? _t("O que precisa mudar") : _t("Mudanças pedidas"), note) : null;
@@ -3004,7 +3016,7 @@ function renderAsk(step, ask) {
       code,
       h("p", { class: "small muted", text: _t("Pedido por {0}", stepLabel(step)) }));
     const explain = explainButton("ask", `${step.stepId}/${ask.askId}`);
-    if (!canAnswer(ask)) { c.append(h("p", { class: "small muted", text: _t("Aguardando quem pode autorizar comandos neste projeto.") }), h("div", {}, explain)); return c; }
+    if (!canAnswer(ask)) { c.append(tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode autorizar comandos neste projeto.") }), { mood: "tom-thinking", live: false }), h("div", {}, explain)); return c; }
     const allow = btn(_t("Permitir"), () => send(allow, {}, true), { variant: high ? "danger" : "primary", ic: "check" });
     const deny = btn(_t("Negar"), () => send(deny, {}, false), { variant: "secondary", ic: "x" });
     const always = alwaysAllowButton(step, ask, high, send);
@@ -3013,7 +3025,7 @@ function renderAsk(step, ask) {
     return c;
   }
   if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Cap. Tom tem perguntas") })),
-    h("p", { class: "small muted", text: _t("Aguardando resposta de quem participa do projeto.") }));
+    tomWait(h("p", { class: "small muted", text: _t("Aguardando resposta de quem participa do projeto.") }), { mood: "tom-thinking", live: false }));
   const answers = {};
   const qs = ask.questions.map((q) => {
     // One choice shows a radio dot; several choices (multiSelect) show checkboxes. The mark fills when chosen, so the state is never only a tint.
@@ -3637,8 +3649,9 @@ async function chooseAgentDialog(then) {
     try { c = await api("POST", "/api/pairing-codes", {}); }
     catch (e) { body.replaceChildren(h("p", { class: "small", text: humanError(e)[0] })); return; }
     if (me !== watching) return;
-    const status = h("p", { class: "small", role: "status", "aria-live": "polite" },
-      badge("pending", _t("Aguardando o agente…")), h("span", { class: "muted", text: _t(" Rode o comando na máquina; esta tela avisa quando o agente conectar.") }));
+    const status = h("div", { class: "small", role: "status", "aria-live": "polite" });
+    const setStatus = (mood, ...kids) => status.replaceChildren(tomWait(h("p", {}, ...kids), { mood, live: false }));
+    setStatus("tom-thinking", badge("pending", _t("Aguardando o agente…")), h("span", { class: "muted", text: _t(" Rode o comando na máquina; esta tela avisa quando o agente conectar.") }));
     body.replaceChildren(h("p", { text: _t("Instale o agente na máquina que vai executar os passos") }), ...pairingSteps(c), status);
     footer.hidden = !agents.length;
     if (agents.length) footer.replaceChildren(btn(_t("Voltar"), () => choose(), { variant: "secondary" }));
@@ -3651,9 +3664,9 @@ async function chooseAgentDialog(then) {
       try { list = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at); } catch { continue; }
       const fresh = list.find((m) => !known.has(m.id));
       if (fresh && fresh.online) { agents = list; toast(_t("{0} conectou.", fresh.hostname)); choose(fresh.id); return; }
-      if (fresh) status.replaceChildren(badge("pending", _t("Pareado")), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), _t(" foi registrado; aguardando o agente conectar…")));
+      if (fresh) setStatus("tom-thinking", badge("pending", _t("Pareado")), h("span", { class: "muted" }, " ", h("strong", { text: fresh.hostname }), _t(" foi registrado; aguardando o agente conectar…")));
     }
-    if (me === watching) status.replaceChildren(badge("failed", _t("Código expirado")), h("span", { class: "muted", text: _t(" Nenhum agente usou o código. Gere outro se precisar.") }));
+    if (me === watching) setStatus("tom-concerned", badge("failed", _t("Código expirado")), h("span", { class: "muted", text: _t(" Nenhum agente usou o código. Gere outro se precisar.") }));
   };
 
   if (agents.length) choose(); else pair();
@@ -4179,8 +4192,9 @@ function nowCard(l, board) {
   const s = active[0];
   if (s) return h("section", { class: "now-card now-info now-running" },
     h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), liveToggle()),
-    h("p", { class: "now-text" }, h("span", { class: "pulse", "aria-hidden": "true" }),
+    tomWait(h("p", { class: "now-text" },
       h("span", { class: "grow" }, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }))),
+      { mood: s.state === "waiting" ? "tom-thinking" : "tom-working", live: false }),
     s.state === "waiting" ? h("p", { class: "small muted", text: _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") }) : null,
     idleWarning(s), countLine, h("div", {}, stopButton(s)));
   if (pr.engine === "done" && !waiting) return stableCard(l);
@@ -4430,9 +4444,9 @@ function tabDiagrams(l) {
   const failed = !!(run && (run.state === "failed" || run.state === "timed_out"));
   const exec = run ? execButton({ title: _t("Geração dos diagramas"), query: { stage: "draw_diagrams" } }) : null;
   if (!diagrams.length) {
-    const action = running ? h("div", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: _t("O Cap. Tom está gerando os diagramas.") }), exec)
-      : canManage() ? h("div", { class: "row" }, drawDiagramsButton(pid, { label: _t("Gerar diagramas") }), failed ? h("span", { class: "small text-danger", text: _t("A última tentativa falhou.") }) : null, failed ? exec : null)
+    const action = canManage() ? h("div", { class: "row" }, drawDiagramsButton(pid, { label: _t("Gerar diagramas") }), failed ? h("span", { class: "small text-danger", text: _t("A última tentativa falhou.") }) : null, failed ? exec : null)
       : null;
+    if (running) return card({}, tomWait([h("p", { text: _t("O Cap. Tom está gerando os diagramas.") }), exec], { size: "lg" }));
     return card({}, empty("diagram", _t("Nenhum diagrama ainda"), _t("O Cap. Tom desenha o sistema a partir do código e dos documentos."), action));
   }
   const tools = running ? h("span", { class: "row", role: "status", style: "gap:var(--space-1)" }, h("span", { class: "spinner", title: _t("O Cap. Tom está gerando os diagramas"), "aria-label": _t("Gerando os diagramas") }), exec)
@@ -4736,8 +4750,8 @@ function newItemDialog() {
   const asForm = (onsubmit, kids) => h("form", { onsubmit: (e) => { e.preventDefault(); onsubmit(); } }, ...kids);
   const next = async () => {
     const writing = s.round >= 1;
-    d.replaceChildren(...frame(_t("Novo pedido"), h("div", { class: "intake-wait", role: "status" }, h("span", { class: "spinner" }),
-      h("span", { text: writing ? _t("O Cap. Tom está analisando suas respostas…") : _t("O Cap. Tom está preparando as perguntas…") })), []));
+    d.replaceChildren(...frame(_t("Novo pedido"), tomWait(h("p", { text: writing ? _t("O Cap. Tom está analisando suas respostas…") : _t("O Cap. Tom está preparando as perguntas…") }),
+      { mood: writing ? "tom-working" : "tom-thinking", size: "lg" }), []));
     try {
       const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG });
       if (!d.open) return;
@@ -5756,7 +5770,7 @@ function fillTimeline(box, s) {
   const items = limit ? sum.items.slice(-limit) : sum.items;
   const hidden = sum.items.length - items.length;
   const kids = [statChips(sum, s, () => goToFailure(box, s)), parallelPanel(sum, live, s.stepId)];
-  if (!sum.items.length) kids.push(h("p", { class: "small muted", text: live ? _t("Esperando o agente começar…") : _t("Nenhuma ação registrada.") }));
+  if (!sum.items.length) kids.push(live ? tomWait(h("p", { class: "small muted", text: _t("Esperando o agente começar…") }), { mood: "tom-thinking" }) : h("p", { class: "small muted", text: _t("Nenhuma ação registrada.") }));
   else kids.push(h("ol", { class: "timeline", "aria-label": _t("O que {0} fez", stepLabel(s)) },
     hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? _t("etapa anterior") : _t("etapas anteriores")}` }))) : null,
     ...items.map((it) => timelineItem(it, live))));
