@@ -265,7 +265,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
       ).rows[0];
       // The milestone's steps: its tasks' and its tests'.
       const steps = `SELECT s.* FROM steps s WHERE s.project_id = $1 AND (s.stage_meta->>'milestoneId' = $2::text
-                       OR s.stage_meta->>'taskId' IN (SELECT id::text FROM tasks WHERE milestone_id = $2))`;
+                       OR s.stage_meta->>'taskId' IN (SELECT id::text FROM tasks WHERE milestone_id = $2::uuid))`;
       const run = (
         await c.query(
           `SELECT count(*)::int AS steps, coalesce(sum(usage_cost(usage)), 0)::float AS cost, coalesce(sum(usage_duration(usage)), 0)::bigint AS "modelMs",

@@ -97,4 +97,11 @@ describe.skipIf(!pgUp)("since the last visit", () => {
     expect((await outsider.get(`/api/dashboard/since?at=${encodeURIComponent(at)}`)).body).toMatchObject({ tasksDone: 0, milestones: [] });
     expect((await owner.get("/api/dashboard/since?at=ontem")).status).toBe(400);
   });
+
+  it("opens the logbook of a closed milestone", async () => {
+    const r = await owner.get(`/api/projects/${id}/logbook/1/2`);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ milestone: { label: "M1.2", title: "Fotos", releaseSeq: 1 }, tasks: { done: 2, total: 3 }, decisions: 0, gate: { overall: 91, passed: true } });
+    expect((await owner.get(`/api/projects/${id}/logbook/1/9`)).status).toBe(404);
+  });
 });

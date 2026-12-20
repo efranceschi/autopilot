@@ -206,6 +206,8 @@ async function logbookDialog(rel, ms, pid = state.project && state.project.id) {
   const { head } = dialogHead(d, { title: _t("Diário de bordo"), id: "lbTitle" });
   const body = h("div", { class: "dialog-body" }, skeleton(5));
   const copy = btn(_t("Copiar resumo"), null, { ic: "copy" });
+  copy.disabled = true;
+  const copyText = async (text, ok) => { try { await navigator.clipboard.writeText(text); toast(ok); } catch { toast(_t("Não deu para copiar."), "error"); } };
   d.append(head, body, h("div", { class: "dialog-actions" }, copy, btn(_t("Fechar"), () => d.close(), { variant: "primary" })));
   d.addEventListener("close", () => d.remove());
   document.body.append(d);
@@ -213,8 +215,15 @@ async function logbookDialog(rel, ms, pid = state.project && state.project.id) {
   try {
     const lb = await api("GET", `/api/projects/${pid}/logbook/${rel}/${ms}`);
     body.replaceChildren(logbookView(lb));
-    copy.onclick = async () => { try { await navigator.clipboard.writeText(logbookMarkdown(lb)); toast(_t("Resumo copiado.")); } catch { toast(_t("Não deu para copiar."), "error"); } };
-  } catch (e) { body.replaceChildren(errorCard(e, () => { d.close(); logbookDialog(rel, ms); })); }
+    copy.onclick = () => copyText(logbookMarkdown(lb), _t("Resumo copiado."));
+  } catch (e) {
+    body.replaceChildren(errorCard(e, () => { d.close(); logbookDialog(rel, ms, pid); }));
+    // Without a logbook there is no summary: the button copies what failed, to report it.
+    const [msg, detail] = humanError(e);
+    copy.replaceChildren(icon("copy"), _t("Copiar erro"));
+    copy.onclick = () => copyText([`${_t("Diário de bordo")} M${rel}.${ms}`, `GET /api/projects/${pid}/logbook/${rel}/${ms}`, e.status ? `HTTP ${e.status}` : null, msg, detail].filter(Boolean).join("\n"), _t("Erro copiado."));
+  }
+  copy.disabled = false;
 }
 /**
  * The landing of the last milestone closed in the board's release, once per person: one line with its score
