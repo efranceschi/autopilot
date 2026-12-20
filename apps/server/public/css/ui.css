@@ -560,7 +560,7 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .menu [role^="menuitem"]:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
 .menu [aria-current="page"] { font-weight: var(--weight-semibold); }
 .menu [aria-current="page"] .icon, .menu [aria-checked="true"] .icon { color: var(--accent); }
-.menu [role="menuitemradio"][aria-checked="true"]::after { content: ""; margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.menu [role="menuitemradio"][aria-checked="true"]::after, .menu [role="menuitemcheckbox"][aria-checked="true"]::after { content: ""; margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 @media (pointer: coarse) { .menu [role^="menuitem"] { min-height: var(--touch-min); } }
 
 /* ── Settings ── */
@@ -1385,3 +1385,8 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .tom-wait-md .tom-wait-face { width: 64px; height: 64px; }
 @keyframes tom-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .tom-wait-face { animation: none; } }
+
+/* Login com digital: one row per registered device. */
+.passkey-row { align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.passkey-row:last-child { border-bottom: 0; }
+.passkey-row > .icon { color: var(--accent); flex: none; }

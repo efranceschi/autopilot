@@ -50,7 +50,7 @@ export const EVENT_SEVERITY: Record<string, Severity> = {
   "checkpoint.decided_by_policy": "info",
 };
 
-interface Sources {
+export interface Sources {
   db: Db;
   relay: Relay;
   updater?: Updater;
@@ -181,9 +181,16 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
  * asking at the same time share the reading in flight. A change starts a fresh one.
  */
 const inFlight = new Map<string, Promise<Omit<Notification, "read">[]>>();
+const changeListeners = new Set<() => void>();
+/** Called after each change that may move what the bells show (notices on the phone listen). */
+export function onNotificationsChanged(fn: () => void) {
+  changeListeners.add(fn);
+  return () => void changeListeners.delete(fn);
+}
 /** Something changed on the server: the next reading is a fresh one. */
 export function forgetNotifications() {
   inFlight.clear();
+  for (const fn of changeListeners) fn();
 }
 function collectShared(src: Sources, user: SessionUser) {
   const key = `${user.id}:${user.isAdmin}`;
@@ -194,6 +201,11 @@ function collectShared(src: Sources, user: SessionUser) {
   const done = () => { if (inFlight.get(key) === items) inFlight.delete(key); };
   items.then(done, done);
   return items;
+}
+
+/** What needs the person now (decisions, questions, permissions, a blocked project...), newest first. */
+export async function needsFor(src: Sources, user: SessionUser) {
+  return (await collectShared(src, user)).filter((n) => n.pending && n.severity === "important");
 }
 
 /** The user's notifications with their read state, and the counts the bell shows. */
