@@ -1390,3 +1390,7 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .passkey-row { align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
 .passkey-row:last-child { border-bottom: 0; }
 .passkey-row > .icon { color: var(--accent); flex: none; }
+.install-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); counter-reset: step; }
+.install-step { display: flex; align-items: center; gap: var(--space-3); counter-increment: step; }
+.install-step::before { content: counter(step); flex: none; width: 1.5rem; height: 1.5rem; border-radius: 50%; display: grid; place-items: center; background: var(--surface-sunken); font-size: var(--text-xs, .75rem); font-weight: 600; }
+.install-step > .icon { color: var(--accent); flex: none; }
