@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GateInput, ReviewInput, type StepEnvelope } from "@auto-pilot/protocol";
-import { AUDITORS, auditorModel, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
+import { AUDITORS, auditorModel, auditorPrompt, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { GATE_DIMENSIONS, UI_DIMENSIONS } from "../src/lifecycle/scoring.js";
 import { DEFAULT_TUNING } from "../src/tuning.js";
@@ -50,6 +50,18 @@ describe("QA gate auditors", () => {
     expect(FROM_AUDITORS.length).toBeGreaterThan(12);
     expect(GateInput.shape.dimensions.safeParse(FROM_AUDITORS).success).toBe(true);
     expect(ReviewInput.shape.dimensions.safeParse(FROM_AUDITORS).success).toBe(true);
+  });
+
+  it("tells a release gate's auditors to judge the whole release together", () => {
+    const spec = AUDITORS.find((a) => a.prefix === "SPC")!;
+    const milestone = auditorPrompt(spec, GateInput.parse(input(["spec"])), "abc");
+    expect(milestone).toContain("You audit milestone M1 (Base)");
+    expect(milestone).not.toContain("release gate");
+    const release = auditorPrompt(spec, GateInput.parse({ ...input(["spec"]), scope: "release", milestone: { label: "Q1", title: "Qualidade da release R1", goal: "", exit_check: "" } }), "abc");
+    expect(release).toContain("You audit the whole release (Qualidade da release R1) for its release gate");
+    expect(release).toContain("a milestone that broke what another delivered");
+    expect(release).toContain("## Tasks of the release");
+    expect(release).toContain("The changes of this release: `git diff abc..HEAD`");
   });
 
   it("always runs the floor, and the others only for their dimensions", () => {

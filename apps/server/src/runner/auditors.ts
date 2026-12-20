@@ -250,10 +250,17 @@ export function auditorModel(a: Auditor, base: string | undefined, attempt: numb
 
 export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string) {
   const previous = input.previousFindings.filter((f) => a.dimensions.includes(f.dimension));
+  const release = input.scope === "release";
+  const unit = release ? "release" : "milestone";
   return [
-    `You audit milestone ${input.milestone.label} (${input.milestone.title}) for the QA gate of Auto Pilot, round ${input.round}. Other auditors cover the other dimensions at the same time.`,
+    release
+      ? `You audit the whole release (${input.milestone.title}) for its release gate, the Quality phase of Auto Pilot, round ${input.round}. Other auditors cover the other dimensions at the same time.`
+      : `You audit milestone ${input.milestone.label} (${input.milestone.title}) for the QA gate of Auto Pilot, round ${input.round}. Other auditors cover the other dimensions at the same time.`,
     "The current folder is the release branch as it is now (a detached worktree). Do not edit or create files of the project; you only judge.",
-    `The changes of this milestone: \`git diff ${base}..HEAD\` (and \`git log ${base}..HEAD\`).`,
+    `The changes of this ${unit}: \`git diff ${base}..HEAD\` (and \`git log ${base}..HEAD\`).`,
+    release
+      ? "Each milestone of this release already passed its own gate. Look for what only shows with all of them together: a milestone that broke what another delivered, flows that cross milestones, PRD stories of this release that do not work end to end, and parts that disagree with each other. Wherever the brief below says milestone, read release."
+      : "",
     a.brief,
     `Report findings only for your dimension(s): ${a.dimensions.join(", ")}. Each finding names its dimension, the file (with line when you can), a short title, what is wrong (detail) and a concrete suggestion. Ids are ${a.prefix}-1, ${a.prefix}-2...`,
     "Severity: critical = unsafe, loses data or breaks a core flow; high = wrong or missing behaviour of an acceptance criterion, or a real risk; medium = should fix; low = polish.",
@@ -262,8 +269,8 @@ export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base
     "summary is one sentence for the person who follows the project: what you checked and the verdict.",
     a.floor ? commandsBlock(input.commands) : "",
     LANGUAGE(input.language),
-    `## Milestone\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || "the milestone goal is met"}`,
-    `## Tasks of the milestone\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n") || "-"}`,
+    `## ${release ? "Release" : "Milestone"}\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || `the ${unit} goal is met`}`,
+    `## Tasks of the ${unit}\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n") || "-"}`,
     previous.length ? findingsBlock(previous).replace("Findings to address", "Findings of the previous round") : "",
     docsBlock("Project documents", input.sources),
   ]

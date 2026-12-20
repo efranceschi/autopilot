@@ -300,9 +300,11 @@ export const GateInput = z.object({
   releaseBranch: GitRef,
   baseCommit: z.string().max(64).optional(),
   milestone: z.object({ label: z.string().max(40), title: z.string().max(200), goal: z.string().max(2000).default(""), exit_check: z.string().max(2000).default("") }),
+  /** milestone: the gate that closes one milestone. release: the Quality phase, the whole release checked together. */
+  scope: z.enum(["milestone", "release"]).default("milestone"),
   round: z.number().int().min(1),
   dimensions: z.array(z.string().min(1).max(40)).min(1).max(40),
-  tasks: z.array(TaskSpec).max(200),
+  tasks: z.array(TaskSpec).max(500),
   sources: z.array(SourceDoc).max(10),
   previousFindings: z.array(Finding).max(200).default([]),
   commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),

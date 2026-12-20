@@ -3,7 +3,7 @@
 
 // ── Labels ──
 const STATUS = { pending: _t("a fazer"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), skipped: _t("não se aplica"), failed: _t("falhou") };
-const PHASES = { conception: _t("Concepção"), planning: _t("Planejamento"), construction: _t("Construção"), stable: _t("Estável") };
+const PHASES = { conception: _t("Concepção"), planning: _t("Planejamento"), construction: _t("Construção"), quality: _t("Qualidade"), stable: _t("Estável") };
 const ENGINE = { idle: _t("não iniciado"), running: _t("trabalhando"), waiting: _t("aguardando decisão"), blocked: _t("bloqueado"), done: _t("concluído") };
 const TASK = { todo: _t("a fazer"), doing: _t("em andamento"), review: _t("em revisão"), done: _t("feita"), blocked: _t("bloqueada"), skipped: _t("pulada") };
 const MS = { planned: _t("planejado"), active: _t("em construção"), qa: _t("no gate"), closed: _t("fechado") };
@@ -1319,7 +1319,7 @@ function projectState(p) {
   if (p.engine === "done") return badge("done", _t("Pronto"));
   return badge("running", `${PHASE_VERB[p.phase] || _t("Construindo")}`);
 }
-const PHASE_VERB = { conception: _t("Concebendo"), planning: _t("Planejando"), construction: _t("Construindo"), stable: _t("Construindo"), operate: _t("Mantendo") };
+const PHASE_VERB = { conception: _t("Concebendo"), planning: _t("Planejando"), construction: _t("Construindo"), quality: _t("Testando"), stable: _t("Construindo"), operate: _t("Mantendo") };
 
 // ── Projects ──
 // The projects page can show a list, small cards or medium cards; the choice is kept in this browser.
@@ -3949,7 +3949,7 @@ function constructionBoard(l) {
       st === "current" ? h("span", { class: "jname", text: m.milestone }) : null);
   }));
   const scopePick = h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar tarefas de") },
-    ...[["milestone", `Marco ${cur.label || ""}`.trim()], ["release", _t("Release inteira")]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(scope === id),
+    ...[["milestone", cur.milestoneKind === "quality" ? _t("Qualidade") : `${_t("Marco")} ${cur.label || ""}`.trim()], ["release", _t("Release inteira")]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(scope === id),
       onclick: () => { state.boardScope = id; localStorage.setItem("autopilot.boardScope", id); scheduleRender(); } }, label)));
   const cols = BOARD_COLS.map((c) => {
     let items = shown.filter(c.match);
@@ -3959,7 +3959,8 @@ function constructionBoard(l) {
     const extra = Math.max(0, items.length - cap);
     const list = c.id === "done" ? items.slice(-cap) : items.slice(0, cap);
     const qa = c.id === "review" && cur.milestoneStatus === "qa" && scope === "milestone" ? h("li", {}, h("a", { class: "bcard bcard-gate", href: `#/p/${state.project.id}/quality` },
-      h("span", { class: "bcard-title" }, icon("gauge", "icon-sm"), _t(" Testes do marco")), h("span", { class: "bcard-meta", text: cur.fixRound ? corrected(cur.fixRound) : _t("testes e revisão") }))) : null;
+      h("span", { class: "bcard-title" }, icon("gauge", "icon-sm"), cur.milestoneKind === "quality" ? _t(" Testes da release inteira") : _t(" Testes do marco")),
+      h("span", { class: "bcard-meta", text: cur.fixRound ? corrected(cur.fixRound) : _t("testes e revisão") }))) : null;
     return h("section", { class: `bcol bcol-${c.id}`, "aria-label": `${c.label}: ${items.length}` },
       h("h3", { class: "bcol-head" }, h("span", { text: c.label }), h("span", { class: "bcol-count num", text: String(items.length + (qa ? 1 : 0)) })),
       items.length || qa ? h("ul", { class: "bcol-list" }, qa, ...list.map((t) => boardCard(t, l)),
@@ -4331,19 +4332,21 @@ function liveToggle() {
 /** The phases, top to bottom; the current one says where it is. In conception and planning its stages are the moment, so they show under it. */
 function phaseRail(l) {
   const pr = l.project;
-  const order = ["conception", "planning", "construction", "stable"];
+  const order = ["conception", "planning", "construction", "quality", "stable"];
   const at = order.indexOf(pr.phase);
   const rel = l.plan.find((t) => t.key && t.releaseStatus !== "released") || null;
   const where = pr.phase === "construction" && rel ? (() => {
     const tasks = l.plan.filter((t) => t.key && t.releaseSeq === rel.releaseSeq);
     return _t("Release {0} · {1} de {2} tarefas", rel.releaseSeq, tasks.filter((t) => t.status === "done").length, tasks.length);
-  })() : null;
+  })() : pr.phase === "quality" && rel ? (rel.releaseStatus === "awaiting_approval" ? _t("Release {0} · espera sua aprovação", rel.releaseSeq)
+    : _t("Release {0} · teste da release inteira", rel.releaseSeq)) : null;
   // The first time, every phase shows with the person's part in it, until a milestone lands or they dismiss it.
   const explain = !tipSeen("route") && !l.plan.some((t) => t.milestoneStatus === "closed");
   const proto = pr.quality_preset === "prototype";
   const ROLE = { conception: proto ? _t("Você responde poucas perguntas.") : _t("Você responde algumas perguntas e confirma os requisitos."),
     planning: proto ? _t("Você confirma um plano rápido.") : _t("Você aprova o plano."),
-    construction: _t("Os agentes constroem; você aprova cada marco."), stable: _t("Você pede mudanças quando quiser.") };
+    construction: _t("Os agentes constroem e testam cada marco."),
+    quality: proto ? _t("Os agentes conferem build e testes; a release sai sozinha.") : _t("Os agentes testam a release inteira; você aprova a entrega."), stable: _t("Você pede mudanças quando quiser.") };
   const items = order.filter((ph, i) => explain || i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
     const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
     // A prototype leaves out the specs and reviews: only its short path shows.
@@ -4459,7 +4462,7 @@ function stagesDialog(l) {
   let d = $("stagesDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "stagesDialog", "aria-labelledby": "stagesTitle" }); document.body.append(d); }
   const { head } = dialogHead(d, { title: _t("Etapas"), id: "stagesTitle" });
-  const phases = ["conception", "planning", "construction", "stable"].filter((ph) => l.stages.some((x) => x.phase === ph));
+  const phases = ["conception", "planning", "construction", "quality", "stable"].filter((ph) => l.stages.some((x) => x.phase === ph));
   d.replaceChildren(head, h("div", { class: "dialog-body stack" }, ...phases.map((ph) => h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: PHASES[ph] }),
     h("ol", { class: "track", "aria-label": PHASES[ph] }, ...l.stages.filter((x) => x.phase === ph).map((st) => h("li", {},
       badge(st.status, st.label, { title: `${STATUS[st.status]}${st.forced ? _t(" (aceito sem passar)") : ""}${st.error ? ": " + st.error : ""}` }),

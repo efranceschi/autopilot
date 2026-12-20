@@ -62,6 +62,7 @@ const fakes: Record<string, Executor> = {
   qa_gate: async (c) => {
     const i = c.step.input as any;
     events.push(`gate ${i.milestone.label}#${i.round}`);
+    if (i.scope === "release") events.push(`scope ${i.milestone.label}: ${i.tasks.map((t: any) => t.key).join(",")}`);
     const s = gateScript(i.milestone.label, i.round);
     return ok({
       hard_floor: { build_ok: true, tests_ok: s.tests_ok ?? true, secrets_found: false, evidence: s.tests_ok === false ? "2 testes falharam" : "" },
@@ -138,7 +139,13 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect((await po.patch(`${base}/settings`, { parallel: 2 })).status).toBe(200);
 
     // M1.1: round 1 fails (a high finding and failing tests) -> fix tasks; round 2 passes.
-    gateScript = (label, round) => (label === "M1.1" && round === 1 ? { findings: [{ title: "cadastro aceita e-mail inválido" }], tests_ok: false } : {});
+    // Q1, the release gate of the Quality phase: round 1 finds what only shows with both milestones together.
+    gateScript = (label, round) =>
+      label === "M1.1" && round === 1
+        ? { findings: [{ title: "cadastro aceita e-mail inválido" }], tests_ok: false }
+        : label === "Q1" && round === 1
+          ? { findings: [{ title: "catálogo some depois do login" }] }
+          : {};
     expect((await po.post(`${base}/lifecycle/start`, { idea: "uma loja virtual simples", presence: "unattended" })).status).toBe(201);
     const life = async () => (await projectView(owner, base));
 
@@ -146,19 +153,26 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
       const x = await life();
       return x.openCheckpoint?.kind === "release" && x;
     }, 15000);
-    expect(l.project).toMatchObject({ phase: "construction", engine: "waiting" });
+    expect(l.project).toMatchObject({ phase: "quality", engine: "waiting" });
     expect(l.releases[0]).toMatchObject({ status: "awaiting_approval", version: "0.1.0" });
 
     // Dependencies and parallelism: T-002 starts only after T-001 is done; T-001 and T-003 run together.
     expect(events.indexOf("start T-002")).toBeGreaterThan(events.indexOf("done T-001"));
     expect(events.indexOf("start T-003")).toBeLessThan(events.indexOf("done T-001"));
-    expect(events.filter((e) => e.startsWith("gate"))).toEqual(["gate M1.1#1", "gate M1.1#2", "gate M1.2#1"]);
+    expect(events.filter((e) => e.startsWith("gate"))).toEqual(["gate M1.1#1", "gate M1.1#2", "gate M1.2#1", "gate Q1#1", "gate Q1#2"]);
+    // The release gate sees every task of the release, not one milestone's.
+    expect(events).toContain("scope Q1: T-001,T-002,T-003,T-005,T-006,T-004");
+    expect(events.indexOf("gate Q1#1")).toBeGreaterThan(events.indexOf("gate M1.2#1"));
+    expect(events.indexOf("review R1")).toBeGreaterThan(events.indexOf("gate Q1#2"));
 
     // The failed gate created fix tasks in the same milestone.
-    const fixes = l.plan.filter((t: any) => t.kind === "fix");
+    const fixes = l.plan.filter((t: any) => t.kind === "fix" && t.label === "M1.1");
     expect(fixes.map((t: any) => t.title)).toEqual(["Corrigir F-1: cadastro aceita e-mail inválido", "Fazer o build e os testes passarem"]);
-    expect(fixes.every((t: any) => t.label === "M1.1" && t.status === "done")).toBe(true);
-    expect(l.gates.map((g: any) => [g.label, g.round, g.passed])).toEqual([["M1.1", 1, false], ["M1.1", 2, true], ["M1.2", 1, true]]);
+    expect(fixes.every((t: any) => t.status === "done")).toBe(true);
+    // The failed release gate too: its fix task is built in the Quality milestone, then the gate runs again.
+    const qfix = l.plan.filter((t: any) => t.label === "Q1");
+    expect(qfix.map((t: any) => [t.title, t.milestoneKind, t.status])).toEqual([["Corrigir F-1: catálogo some depois do login", "quality", "done"]]);
+    expect(l.gates.map((g: any) => [g.label, g.round, g.passed])).toEqual([["M1.1", 1, false], ["M1.1", 2, true], ["M1.2", 1, true], ["Q1", 1, false], ["Q1", 2, true]]);
     expect(l.gates[0].reasons).toEqual(expect.arrayContaining(["os testes falharam"]));
 
     // Each item opens its own executions: a gate by its step, a task by key, a release by id.
@@ -171,7 +185,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(rel.items.map((s: any) => s.type)).toEqual(["release_review"]);
     expect(rel.items[0].releaseId).toBe(l.releases[0].id);
     const gates = (await owner.get(`${base}/steps?stage=qa_gate`)).body;
-    expect(gates.total).toBe(3);
+    expect(gates.total).toBe(5);
     expect((await owner.get(`${base}/steps?stage=avulso`)).body.total).toBe(0);
     expect((await owner.get(`${base}/steps?release=x`)).status).toBe(400);
     expect(l.project.settings.commands).toEqual({ test: "npm test" }); // learned by the gate
@@ -182,13 +196,15 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect((await approver.post(`${base}/checkpoints/${cp}/decide`, { decision: "reject" })).status).toBe(400);
     expect((await approver.post(`${base}/checkpoints/${cp}/decide`, { decision: "reject", note: "o checkout precisa de frete" })).status).toBe(200);
 
-    // Rejection: a fixes milestone, its gate, a new review, back to the approver.
+    // Rejection: a fixes milestone, its gate, the release gate again, a new review, back to the approver.
     l = await until(async () => {
       const x = await life();
       return x.openCheckpoint?.kind === "release" && x.openCheckpoint.id !== cp && x;
     }, 15000);
     const fixMs = l.plan.filter((t: any) => t.milestoneKind === "fixes");
     expect(fixMs.map((t: any) => [t.label, t.title])).toEqual([["M1.3", "Mudanças pedidas na release R1"]]);
+    expect(events.filter((e) => e.startsWith("gate")).slice(5)).toEqual(["gate M1.3#1", "gate Q1#3"]);
+    expect(l.project.phase).toBe("quality");
     expect(events).toContain("review R1 (após rejeição)");
 
     expect((await approver.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);

@@ -341,7 +341,7 @@ export class Engine {
   async instruct(projectId: string, userId: string, text: string): Promise<{ task?: string; issue?: string; queued: boolean }> {
     const r = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
-      if (p.engine === "idle" || !["construction", "stable"].includes(p.phase)) {
+      if (p.engine === "idle" || !["construction", "quality", "stable"].includes(p.phase)) {
         throw new EngineError("Os pedidos ao Cap. Tom ficam disponíveis quando a construção começar.");
       }
       // A person asking for work on a stopped project means "go on": the request would otherwise wait
