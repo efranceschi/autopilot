@@ -259,6 +259,14 @@ export async function buildServer(opts: ServerOptions) {
   await serverSettings.load();
   const interrupted = await relay.failInterrupted();
   if (interrupted) app.log.warn(`${interrupted} step(s) interrupted by a restart were marked failed`);
+  // Guardrail: tasks "in progress" whose step is gone are settled (checked every minute).
+  const reconcile = () =>
+    void engine
+      .reconcileTasks()
+      .then((n) => n && app.log.warn(`${n} task(s) left in progress without a step were settled`))
+      .catch((e) => app.log.error(e, "task reconciliation failed"));
+  const reconcileTimer = setInterval(reconcile, 60_000);
+  reconcileTimer.unref();
 
   await app.register(fastifyCookie);
   // permessage-deflate for the machines' tunnels (JSON, files and command output
@@ -460,6 +468,7 @@ export async function buildServer(opts: ServerOptions) {
     push.stop();
     clearTimeout(compactTimer);
     clearTimeout(checkTimer);
+    clearInterval(reconcileTimer);
     agentUpdates.stop();
     credentials.close();
     await relay.close();

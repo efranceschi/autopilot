@@ -30,6 +30,18 @@ export interface PermissionRisk {
   level?: "high" | "medium" | "low";
 }
 
+/** Why a step waits without working. */
+export interface StepHold {
+  /** provider: the model provider refused (a budget, a 403); plan: the Claude plan's limit; login: a new sign-in is needed. */
+  kind: "provider" | "plan" | "login";
+  /** Whose provider or plan it waits for. */
+  payer?: string | null;
+  /** When it goes on by itself (epoch ms), when known. */
+  until?: number | null;
+  /** What the provider said. */
+  note?: string | null;
+}
+
 export interface StepContext {
   step: StepEnvelope;
   machine: Machine;
@@ -49,6 +61,8 @@ export interface StepContext {
    * steps until it is back. Absent: a plain wait.
    */
   idle?: (ms: number) => Promise<void>;
+  /** Marks the step as waiting without working, and why (null: working again). Shown on the pages; set before the status event that says it. */
+  hold?: (hold: StepHold | null) => void;
   /** The model this step's Claude runs with (Administração › Modelos); undefined: Claude Code's own choice. */
   claudeModel?: () => string | undefined;
   /** How hard Claude thinks (the project's quality level); undefined is the model's default. */

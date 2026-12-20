@@ -246,7 +246,9 @@ describe.skipIf(!pgUp)("Databricks with OAuth", () => {
   function stepContext(onIdle: () => Promise<void> = async () => {}) {
     const statuses: string[] = [];
     const idled: number[] = [];
+    const holds: unknown[] = [];
     const ctx = {
+      hold: (h: unknown) => holds.push(h),
       step: { limits: { maxTurns: 5 } },
       machine: { call: async () => { throw new Error("no file"); } },
       cwd: "/w",
@@ -259,7 +261,7 @@ describe.skipIf(!pgUp)("Databricks with OAuth", () => {
         await onIdle();
       },
     } as unknown as StepContext;
-    return { ctx, statuses, idled };
+    return { ctx, statuses, idled, holds };
   }
 
   it("a step reads the token through apiKeyHelper, and a refused token is renewed and the conversation goes on", async () => {
@@ -320,6 +322,28 @@ describe.skipIf(!pgUp)("Databricks with OAuth", () => {
     expect(statuses.some((s) => /^Pausado: o provedor/.test(s))).toBe(true);
     expect(statuses.some((s) => /Provedor liberado/.test(s))).toBe(true);
     expect((await me.get("/api/notifications")).body.items.map((x: { type: string }) => x.type)).not.toContain("provider_paused");
+  }, 240_000);
+
+  it("a paused provider is checked again by itself: a budget that renews lets the step go on without anyone clicking", async () => {
+    const opts = (srv.credentials as unknown as { opts: { recheckMs?: number } }).opts;
+    opts.recheckMs = 0;
+    try {
+      ws.budgetOver = true;
+      const { ctx, statuses, idled, holds } = stepContext(async () => {
+        // The daily guardrail renews while the step waits; nobody continues by hand.
+        if (idled.length >= 1) ws.budgetOver = false;
+      });
+      const out = await runClaude(ctx, "faça", z.object({ ok: z.boolean() }), { tools: [], autoAnswer: true });
+      expect(out.output).toEqual({ ok: true });
+      expect(statuses.some((s) => /Provedor liberado/.test(s))).toBe(true);
+      // The pages saw why it waited, and that it went on.
+      expect(holds[0]).toMatchObject({ kind: "provider", payer: meId });
+      expect(holds.at(-1)).toBeNull();
+      expect((await me.get("/api/me/claude-credential")).body.paused).toBeNull();
+    } finally {
+      opts.recheckMs = undefined;
+      ws.budgetOver = false;
+    }
   }, 240_000);
 
   it("a new sign-in or a test that works ends the pause", async () => {

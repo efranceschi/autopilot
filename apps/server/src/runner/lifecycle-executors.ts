@@ -367,6 +367,9 @@ export const pilotChatExecutor: Executor = async (ctx) => {
       ? `## Earlier in this conversation\n${input.history.map((m) => `Person: ${m.text}\n\nCaptain Tom: ${m.answer}`).join("\n\n---\n\n")}`
       : "",
     input.blocked ? `## Why the project stopped\n${input.blocked}` : "",
+    input.status
+      ? `## Auto Pilot's own state of the project (now)\nThis is the truth about tasks and steps: the folder and the agent's logs do not show it. Answer questions like "what is running?" from it first.\n${input.status}`
+      : "",
     `## The person's message\n${input.text}`,
     [
       "If it is a question, look at the project (Read, Glob, Grep, read-only commands) and answer it. Change nothing.",

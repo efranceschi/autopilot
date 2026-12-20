@@ -133,6 +133,8 @@ export const PilotChatInput = z.object({
   history: z.array(z.object({ text: z.string(), answer: z.string() })).max(6).default([]),
   /** Why the project stopped, when it did: the message is often about it. */
   blocked: z.string().max(4000).nullable().default(null),
+  /** What Auto Pilot itself knows right now (project state, tasks in progress, steps and why they wait): the folder cannot show it. */
+  status: z.string().max(8000).nullable().default(null),
 });
 export const PilotChatOutput = z.object({ answer_markdown: z.string() });
 

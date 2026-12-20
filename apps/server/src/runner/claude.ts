@@ -196,7 +196,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       if (autoResume) await waitForPlan(ctx, credential?.limitedUntil?.() ?? 0);
       if (oauth && tokenFile) await waitForLogin(ctx, oauth, tokenFile.refresh);
       // The provider refused the person's requests (a budget ran out): wait for them instead of trying again.
-      if (credential?.pause) await waitForResume(ctx, credential.pause);
+      if (credential?.pause) await waitForResume(ctx, credential.pause, credential.userId);
       const roundAbort = new AbortController();
       if (abortController.signal.aborted) roundAbort.abort();
       abortController.signal.addEventListener("abort", () => roundAbort.abort(), { once: true });
@@ -414,7 +414,7 @@ const CONTINUE_LOGIN_PROMPT =
 export const PROVIDER_REFUSED = "O provedor de modelos recusou o pedido (por exemplo, o orçamento acabou). Confira em Provedor de modelos e tente de novo.";
 /** What a paused step says while it waits for its payer. */
 export const PROVIDER_PAUSED =
-  "Pausado: o provedor de modelos recusou o pedido (por exemplo, o orçamento acabou). Continue em Provedor de modelos (menu da conta) quando o limite for liberado, ou entre de novo; o passo segue de onde parou.";
+  "Pausado: o provedor de modelos recusou o pedido (por exemplo, o orçamento acabou). O passo confere sozinho a cada 10 minutos e segue de onde parou quando o provedor voltar a responder; também dá para continuar em Provedor de modelos (menu da conta).";
 /** How many times one run pauses for a refusing provider before failing. */
 const MAX_REFUSALS = 5;
 /** How often a paused run checks whether its payer continued. */
@@ -447,12 +447,13 @@ export async function waitForPlan(ctx: StepContext, until: number | null) {
   // A minute past the reset, so the first request after it is not refused again.
   const ms = Math.max(30_000, at - Date.now() + 60_000);
   const when = new Date(Date.now() + ms).toLocaleString("pt-BR", { timeZone: process.env.TZ, dateStyle: "short", timeStyle: "short" });
+  ctx.hold?.({ kind: "plan", until: Date.now() + ms });
   ctx.emit("status", `Limite do plano Claude atingido: o passo espera a renovação e continua por volta de ${when}`);
-  if (ctx.idle) return ctx.idle(ms);
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    ctx.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("step cancelled"))), { once: true });
-  });
+  try {
+    await pause(ctx, ms);
+  } finally {
+    ctx.hold?.(null);
+  }
 }
 
 /**
@@ -462,21 +463,35 @@ export async function waitForPlan(ctx: StepContext, until: number | null) {
  */
 export async function waitForLogin(ctx: StepContext, oauth: ProviderSession, refresh: () => Promise<void>) {
   if (!(await oauth.expired())) return;
+  ctx.hold?.({ kind: "login" });
   ctx.emit("status", OAUTH_EXPIRED);
-  while (await oauth.expired()) await pause(ctx, LOGIN_POLL_MS);
+  try {
+    while (await oauth.expired()) await pause(ctx, LOGIN_POLL_MS);
+  } finally {
+    ctx.hold?.(null);
+  }
   await refresh();
   ctx.emit("status", "Login do Databricks renovado: continuando");
 }
 
 /**
  * Waits while the payer's provider is paused (it refused for a reason a retry
- * does not fix, like a budget): no request goes to it until the person
- * continues, signs in again or saves the provider. The step's clock stops.
+ * does not fix, like a budget): no step request goes to it until the person
+ * continues, signs in again or saves the provider, or until a small check now
+ * and then finds it answering again (a daily budget renewed). The step's clock stops.
  */
-export async function waitForResume(ctx: StepContext, hold: ProviderPause) {
+export async function waitForResume(ctx: StepContext, hold: ProviderPause, payer?: string | null) {
   if (!(await hold.paused())) return;
+  ctx.hold?.({ kind: "provider", payer: payer ?? null, note: (await hold.note?.()) ?? null });
   ctx.emit("status", PROVIDER_PAUSED);
-  while (await hold.paused()) await pause(ctx, RESUME_POLL_MS);
+  try {
+    while (await hold.paused()) {
+      await pause(ctx, RESUME_POLL_MS);
+      if (hold.recheck) await hold.recheck();
+    }
+  } finally {
+    ctx.hold?.(null);
+  }
   ctx.emit("status", "Provedor liberado: continuando de onde parou");
 }
 
