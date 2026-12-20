@@ -21,6 +21,7 @@ import { MAX_COMMAND, MAX_DIFF } from "@auto-pilot/protocol";
 import { checkoutChanges, detectBase, diff, ensureRepo, folderChanges, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
+import { gitCommit, gitLog, gitOverview, LOG_REF } from "../runner/git-view.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 import { NO_FOLDER } from "../project-folder.js";
 import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
@@ -835,6 +836,52 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     const ctx = await repoContext(req.params.projectId, reply, 30_000);
     if (!ctx) return;
     return listBranches(ctx.remote, ctx.remote.cwd);
+  });
+
+  // ---- the Git page: the checkout, branches, tags and stashes; the history with its graph; one commit ----
+  /** Where the checkout stands and every branch. `{ repo: false }` when the folder is not a repository yet. */
+  app.get<Params>(`${P}/git`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const ctx = await repoContext(req.params.projectId, reply, 60_000);
+    if (!ctx) return;
+    try {
+      const o = await gitOverview(ctx.remote, ctx.remote.cwd, ctx.base);
+      return o ? { repo: true, ...o } : { repo: false };
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** The history, newest first, with each commit's parents (`ref`: one branch or tag; none: all). */
+  app.get<Params & { Querystring: { ref?: string; skip?: string; limit?: string } }>(`${P}/git/log`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const q = z
+      .object({ ref: z.string().regex(LOG_REF).optional(), skip: z.coerce.number().int().min(0).max(1_000_000).default(0), limit: z.coerce.number().int().min(1).max(2000).default(150) })
+      .safeParse(req.query);
+    if (!q.success) return reply.code(400).send({ error: "Filtro inválido." });
+    const ctx = await repoContext(req.params.projectId, reply, 60_000);
+    if (!ctx) return;
+    try {
+      return await gitLog(ctx.remote, ctx.remote.cwd, q.data);
+    } catch (e) {
+      if (e instanceof GitError && /unknown revision|bad revision|ambiguous argument/i.test(e.message)) return reply.code(404).send({ error: "Esta branch não existe mais." });
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** One commit: its whole message and what it changed. */
+  app.get<Params & { Params: { hash: string } }>(`${P}/git/commits/:hash`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const hash = (req.params as { hash: string }).hash;
+    if (!/^[0-9a-f]{7,64}$/.test(hash)) return reply.code(400).send({ error: "Commit inválido." });
+    const ctx = await repoContext(req.params.projectId, reply, 60_000);
+    if (!ctx) return;
+    try {
+      return await gitCommit(ctx.remote, ctx.remote.cwd, hash, MAX_DIFF);
+    } catch (e) {
+      if (e instanceof GitError && /unknown revision|bad object|bad revision|ambiguous argument/i.test(e.message)) return reply.code(404).send({ error: "Este commit não está no repositório." });
+      return repoFailed(reply, e);
+    }
   });
 
   /** Brings the remote's commits into the base, by fast-forward only. */

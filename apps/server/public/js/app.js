@@ -16,7 +16,7 @@ const SEVERITY = { critical: _t("crítica"), high: _t("alta"), medium: _t("médi
 const STEP_STATE = { queued: _t("na fila"), dispatched: _t("executando"), succeeded: _t("concluído"), timed_out: _t("tempo esgotado"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), failed: _t("falhou"), cancelled: _t("cancelado") };
 const TABS = [
   ["overview", _t("Visão geral"), "layers"], ["backlog", "Backlog", "list"], ["quality", _t("Qualidade"), "gauge"],
-  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["costs", _t("Custos"), "coin"], ["settings", _t("Configurações"), "settings"],
+  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["settings", _t("Configurações"), "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -2795,7 +2795,7 @@ function renderProject(keepScroll) {
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
     const attention = tab === "overview" ? renderAttention(l) : null;
-    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), costs: tabCosts, settings: tabSettings }[tab];
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
     setView(head, attention, panel);
   }
@@ -2814,11 +2814,13 @@ function renderProject(keepScroll) {
 /** The project's sections in the side menu, with its name on top. */
 function projectNav(p, l, tab) {
   const listed = state.projects && state.projects.find((x) => x.id === p.id);
+  // Git joins them only when the project's folder is a repository.
+  const git = typeof gitEnabled === "function" && gitEnabled(p.id);
   setLocalNav({
-    sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}`,
+    sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}:${git}`,
     head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name }))),
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
-    items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key !== "issues"))
+    items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key === "git" ? git : key !== "issues"))
       .map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab || (key === "backlog" && tab === "issues"),
       count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : 0 }))
       // Configurações opens into its sections while it is the page on screen.
