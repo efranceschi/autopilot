@@ -463,20 +463,34 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
     expect(lines.at(-1).result).toMatchObject({ ok: true, message: "O Claude Code respondeu por este provedor: 4 de 4 modelos disponíveis." });
   });
 
-  it("a model that fails does not stop the others: it is marked unavailable, and its level moves to one that answered", async () => {
+  it("a model that fails does not stop the others: it is marked unavailable, and a better pick waits for the person", async () => {
     forbid.add(O);
     const lines = await testLines();
     expect(states(lines)).toEqual({ access: "ok", [H]: "ok", [O4]: "ok", [O]: "fail", [S]: "ok" });
     // A 403 while other models answered: the account may not use that model (not a sign-in to redo).
     expect(lines.findLast((l) => l.step?.id === O && l.step.state === "fail").step.note).toBe(MODEL_DENIED);
-    expect(lines.at(-1).result).toMatchObject({
-      ok: true,
-      notes: ["1 modelo ficou marcado como indisponível.", `Modelo forte trocado por um que respondeu: ${O} → ${O4}.`],
-    });
-    const c = (await me.get("/api/me/claude-credential")).body;
-    expect(c.models.strong).toBe(O4);
+    const suggest = { models: { strong: O4, medium: S, fast: H }, changed: ["strong"] };
+    expect(lines.at(-1).result).toMatchObject({ ok: false, reason: "model", message: `${O}: ${MODEL_DENIED}`, suggest });
+    // Nothing changes until the person confirms; the page shows the same pick after a reload.
+    let c = (await me.get("/api/me/claude-credential")).body;
+    expect(c.models.strong).toBe(O);
+    expect(c.suggest).toEqual(suggest);
     expect(c.modelChecks[O]).toEqual({ ok: false, note: MODEL_DENIED });
     expect(c.modelChecks[H]).toEqual({ ok: true, note: null });
+    // Confirming keeps what the test saw: the chosen models answered, so the test holds without running again.
+    expect((await me.put("/api/me/claude-credential", { kind: "databricks", models: suggest.models })).status).toBe(200);
+    c = (await me.get("/api/me/claude-credential")).body;
+    expect(c).toMatchObject({ models: suggest.models, suggest: null, check: { ok: true } });
+    expect(c.modelChecks[O].ok).toBe(false);
+  });
+
+  it("every level on a model that answered: nothing to confirm", async () => {
+    const lines = await testLines();
+    expect(lines.at(-1).result.ok).toBe(true);
+    expect(lines.at(-1).result.suggest).toBeUndefined();
+    expect((await me.get("/api/me/claude-credential")).body.suggest).toBeNull();
+    forbid.clear();
+    await me.put("/api/me/claude-credential", { kind: "databricks", models: { strong: O, medium: S, fast: H } });
   });
 
   it("a level with nothing to move to fails the test with that model's reason", async () => {

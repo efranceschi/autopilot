@@ -2335,6 +2335,20 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     h("span", { class: "small", text: t.message }), ...(t.notes || []).map((n) => h("span", { class: "small", text: n })), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
     // Only a refused token or sign-in is fixed by signing in again; a 403 (budget, a model not allowed) is not.
     !t.ok && t.reason === "auth" ? h("div", {}, signInAgain()) : null);
+  // A level on a model that failed the last Testar: the best models that answered, for the person to confirm.
+  const suggestOut = h("div", { "aria-live": "polite" });
+  const showSuggest = (sug) => {
+    if (!sug || who) return suggestOut.replaceChildren();
+    const names = Object.fromEntries(LEVEL_NAMES);
+    const use = btn(_t("Usar estes modelos"), async () => {
+      if (await act(use, () => api("PUT", base, { kind: c.kind, models: sug.models }), _t("Modelos salvos."))) rerender();
+    }, { variant: "primary", size: "sm", ic: "check" });
+    const other = btn(_t("Escolher outros"), () => { const el = $(`model-${sug.changed[0]}`); if (el) { el.scrollIntoView({ block: "center" }); el.focus(); } }, { variant: "secondary", size: "sm" });
+    suggestOut.replaceChildren(alertBox("warning", "alert", _t("Usar estes modelos?"),
+      h("dl", { class: "kv" }, ...sug.changed.map((l) => [h("dt", { text: names[l] }),
+        h("dd", {}, h("span", { class: "mono", text: sug.models[l] }), " ", h("span", { class: "xs muted", text: _t("no lugar de {0}", c.models[l]) }))])),
+      h("div", { class: "btn-group" }, use, other)));
+  };
   const showTest = (t) => testOut.replaceChildren(...(t ? [resultBox(t)] : []));
   const testBtn = btn(_t("Testar"), () => runTest(), { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code por este provedor (usa alguns tokens)") });
 
@@ -2381,6 +2395,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     finally { if (testBtn.isConnected) { testBtn.removeAttribute("aria-busy"); testBtn.disabled = false; } }
     result = result || { ok: false, message: _t("O teste parou sem resposta.") };
     testOut.replaceChildren(...(steps.size ? [list] : []), resultBox(result));
+    showSuggest(result.suggest);
   }
 
   const removeBtn = c.configured ? btn(_t("Remover"), async () => {
@@ -2410,8 +2425,9 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
         k.gateway ? [h("dt", { text: _t("Endereço") }), h("dd", { class: "mono", text: c.baseUrl })] : null,
         oauth ? [h("dt", { text: _t("Acesso") }), h("dd", { text: _t("Login OAuth") })] : [h("dt", { text: "Token" }), h("dd", { class: "mono", text: c.tokenHint })],
         c.check && !lastTest ? [h("dt", { text: _t("Último teste") }), h("dd", {}, badge(c.check.ok ? "done" : "rejected", c.check.ok ? _t("Funcionou") : _t("Falhou"), { title: c.check.note || "" }), " ", fmtDate(c.check.at))] : null),
-    testOut);
+    testOut, suggestOut);
   showTest(lastTest);
+  showSuggest(c.suggest);
   if (runNow && c.configured) setTimeout(runTest, 0);
 
   // The model per level, picked from what the gateway offers.
