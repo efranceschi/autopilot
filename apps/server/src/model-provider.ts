@@ -318,6 +318,10 @@ export interface ProviderPause {
   paused(): Promise<boolean>;
   /** Pauses the person's steps, with what the provider said. */
   pause(note: string): Promise<void>;
+  /** What the provider said when it refused. */
+  note?(): Promise<string | null>;
+  /** Checks the provider again now and then (throttled); clears the pause when it answers. */
+  recheck?(): Promise<void>;
 }
 
 export interface CredentialTestResult {
@@ -466,6 +470,8 @@ export class ModelProviders {
       env?: NodeJS.ProcessEnv;
       /** How Testar checks the provider (default: one turn of Claude Code). */
       probe?: CredentialProbe;
+      /** While a person's provider is paused, how often their waiting steps check it again by themselves (default 10 min). */
+      recheckMs?: number;
       /** Where the plan's usage is kept (default: a new one asking the real API). */
       usage?: PlanUsage;
       /** For the Databricks sign-in and the model lists (tests point it at a fake). */
@@ -793,10 +799,30 @@ export class ModelProviders {
     await this.db.pool.query("UPDATE model_provider SET paused_at = NULL, paused_note = NULL WHERE user_id = $1", [userId]);
   }
 
+  /** When each person's paused provider was last checked by their waiting steps (one check for all of them). */
+  private readonly rechecked = new Map<string, number>();
+
+  /**
+   * A paused provider checked again by itself, at most once every recheckMs per person:
+   * a budget that renews (a daily guardrail) lets the steps go on without anyone clicking.
+   */
+  async recheck(userId: string) {
+    const every = this.opts.recheckMs ?? 10 * 60_000;
+    const r = await this.row(userId);
+    if (!r?.paused_at) return;
+    const last = this.rechecked.get(userId) ?? r.paused_at.getTime();
+    if (Date.now() - last < every) return;
+    this.rechecked.set(userId, Date.now());
+    // A test that works clears the pause (see test()).
+    await this.test(userId).catch(() => {});
+  }
+
   private pauseOf(userId: string): ProviderPause {
     return {
       paused: async () => !!(await this.row(userId))?.paused_at,
+      note: async () => (await this.row(userId))?.paused_note ?? null,
       pause: (note) => this.pause(userId, note),
+      recheck: () => this.recheck(userId),
     };
   }
 

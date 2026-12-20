@@ -1306,10 +1306,10 @@ function projectState(p) {
   if (p.paused) return badge("paused", _t("Pausado"));
   if (p.decision || p.questions) return badge("waiting", p.decision && !p.decision.mine ? _t("Esperando decisão") : _t("Esperando você"));
   if (p.engine === "blocked") return badge("blocked", _t("Parado"));
-  if (p.engine === "done" || p.phase === "stable") return badge("done", _t("Pronto"));
+  if (p.engine === "done") return badge("done", _t("Pronto"));
   return badge("running", `${PHASE_VERB[p.phase] || _t("Construindo")}`);
 }
-const PHASE_VERB = { conception: _t("Concebendo"), planning: _t("Planejando"), construction: _t("Construindo"), stable: _t("Pronto"), operate: _t("Mantendo") };
+const PHASE_VERB = { conception: _t("Concebendo"), planning: _t("Planejando"), construction: _t("Construindo"), stable: _t("Construindo"), operate: _t("Mantendo") };
 
 // ── Projects ──
 // The projects page can show a list, small cards or medium cards; the choice is kept in this browser.
@@ -2782,7 +2782,11 @@ function projectStateBadge(l) {
   if (pr.settings && pr.settings.paused) return badge("paused", _t("Pausado"));
   if (pr.engine === "blocked") return badge("blocked", _t("Parado"));
   if (pendingCount(l)) return badge("waiting", _t("Esperando você"));
-  if (pr.engine === "done" || pr.phase === "stable") return badge("done", _t("Pronto"));
+  // A step waiting for the provider or the plan: nothing moves, whatever the phase says.
+  const hs = heldStep();
+  if (hs) { const b = badge("paused", _t("Pausado")); b.title = holdText(held(hs)); return b; }
+  // "Pronto" only when nothing is left to do: a task in progress means the project is working.
+  if (pr.engine === "done" && !l.plan.some((t) => t.key && t.status === "doing")) return badge("done", _t("Pronto"));
   return badge("running", PHASE_VERB[pr.phase] || _t("Construindo"));
 }
 /** Spending close to the project's limit (80% or more): a chip by the name, with the costs on a click. */
@@ -3772,7 +3776,7 @@ function taskStep(key) {
 function boardCard(t, l) {
   const blocked = t.status === "blocked";
   const s = t.status === "doing" ? taskStep(t.key) : null;
-  const live = s ? (s.state === "waiting" ? _t("Esperando você") : inQueue(s) ? _t("Na fila") : lastAction(s)) : null;
+  const live = s ? (held(s) ? _t("Pausado") : s.state === "waiting" ? _t("Esperando você") : inQueue(s) ? _t("Na fila") : lastAction(s)) : null;
   const cost = s && Number(s.costUsd) ? money(s.costUsd) : null;
   const time = runTime(t, s);
   return h("li", { class: "bcard-wrap" }, h("button", { type: "button", class: `bcard${blocked ? " bcard-blocked" : ""}${t.status === "doing" ? " bcard-doing" : ""}`, onclick: () => openTask(t.key),
@@ -3861,7 +3865,7 @@ function runDetail(run, full) {
 /** How long a task has run: it keeps counting while its step runs, and the tooltip says the models and tokens. */
 function runTime(t, s) {
   const prior = Number(t.run && t.run.ms) || 0;
-  const ticking = s && isActive(s) && s.state !== "waiting";
+  const ticking = s && isActive(s) && s.state !== "waiting" && !held(s);
   if (!prior && !ticking) return null;
   const since = ticking ? new Date(s.createdAt).getTime() - prior : null;
   const tip = runDetail(t.run) || _t("Tempo de execução");
@@ -4189,6 +4193,8 @@ function nowCard(l, board) {
   const counts = [active.length > 1 ? _t("+{0} em andamento", active.length - 1) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
   const countLine = counts ? h("p", { class: "xs muted", text: counts }) : null;
   // A step running is what happens now: it takes the card, with its stop and the live view one click away.
+  const hs = active.find((x) => held(x));
+  if (hs) return heldCard(hs);
   const s = active[0];
   if (s) return h("section", { class: "now-card now-info now-running" },
     h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), liveToggle()),
@@ -4198,11 +4204,26 @@ function nowCard(l, board) {
     s.state === "waiting" ? h("p", { class: "small muted", text: _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") }) : null,
     idleWarning(s), countLine, h("div", {}, stopButton(s)));
   if (pr.engine === "done" && !waiting) return stableCard(l);
-  const text = m ? m.text : pr.engine === "done" || pr.phase === "stable" ? _t("Pronto. Nada depende de você.") : `${PHASE_VERB[pr.phase] || _t("Trabalhando")}.`;
+  const text = m ? m.text : pr.engine === "done" ? _t("Pronto. Nada depende de você.") : `${PHASE_VERB[pr.phase] || _t("Trabalhando")}.`;
   return h("section", { class: `now-card${m ? ` now-${m.tone}` : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
     h("p", { class: "now-text" }, icon(m ? m.ic : "clock"), h("span", { text: text })),
     countLine);
+}
+/** A step waiting for its payer's provider or plan: what it waits for, and the way on when it is the reader's. */
+function heldCard(s) {
+  const hold = held(s);
+  const mine = !hold.payer || (state.me && hold.payer === state.me.user.id);
+  const go = hold.kind === "provider" && mine
+    ? btn(_t("Continuar agora"), (e) => act(e.currentTarget, () => api("POST", "/api/me/claude-credential/resume", {}), _t("Os passos continuam.")), { variant: "primary", ic: "play" })
+    : hold.kind === "login" && mine ? h("a", { class: "btn btn-primary", href: "#/claude" }, _t("Entrar de novo")) : null;
+  return h("section", { class: "now-card now-attention" },
+    h("span", { class: "eyebrow", text: _t("Agora") }),
+    h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado: {0}", stepLabel(s)) })),
+    h("p", { class: "small", text: holdText(hold) }),
+    hold.kind === "provider" && hold.note ? disclosure(_t("O que o provedor disse"), codeBlock(hold.note, { copy: true })) : null,
+    !mine ? h("p", { class: "small muted", text: _t("Quem pediu este passo é quem pode continuar.") }) : null,
+    h("div", { class: "now-actions" }, go, stopButton(s)));
 }
 /**
  * A finished project: what comes next starts here. New requests (bugs, improvements, scope changes)
@@ -5125,7 +5146,17 @@ function tabIssues(l) {
 const ACTIVE = new Set(["dispatched", "running", "waiting"]);
 const isActive = (s) => ACTIVE.has(s.state);
 /** Waiting to start: its machine is away, or this server has no free place yet. */
-const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line));
+const inQueue = (s) => s.state === "queued" || (s.state === "dispatched" && !!(s.live && s.live.line) && !held(s));
+/** Why a step waits without working (the provider refused, the plan's limit, a new sign-in), or null. */
+const held = (s) => (s && isActive(s) && s.live && s.live.hold) || null;
+/** The project's step that waits without working, if any: it pauses the whole picture. */
+const heldStep = () => [...state.steps.values()].find((s) => held(s)) || null;
+/** In plain words, why a held step waits and when it goes on. */
+function holdText(hold) {
+  if (hold.kind === "plan") return hold.until ? _t("O limite do plano Claude foi atingido. Continua sozinho por volta de {0}.", fmtDate(hold.until)) : _t("O limite do plano Claude foi atingido. Continua sozinho quando o plano renovar.");
+  if (hold.kind === "login") return _t("O login do Databricks expirou. Entre de novo para continuar.");
+  return _t("O provedor de modelos recusou os pedidos (por exemplo, o limite acabou). Ele é conferido sozinho a cada 10 minutos e o passo segue de onde parou.");
+}
 const STUCK_MS = 5 * 60 * 1000;
 const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), pilot_chat: _t("Conversa com o Cap. Tom") };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */

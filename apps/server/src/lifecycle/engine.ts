@@ -111,6 +111,9 @@ export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
 export const CHAT_START =
   "COALESCE((SELECT max(at) FROM audit_log WHERE project_id = $1 AND actor_user_id = $2 AND action = 'pilot.cleared'), '-infinity'::timestamptz)";
 
+/** How long after its step ended a task still "in progress" counts as stuck (the result is normally stored within seconds). */
+export const ORPHAN_GRACE_MS = 2 * 60_000;
+
 export class EngineError extends Error {
   constructor(
     message: string,
@@ -478,6 +481,49 @@ export class Engine {
   }
 
   /**
+   * What Auto Pilot knows about the project right now, in plain lines for Pilot: the
+   * state, the tasks in progress or stopped, the steps not finished (and why they wait),
+   * and a provider that refused. The folder alone cannot tell it ("what is running now?").
+   */
+  private async statusForPilot(c: Client, p: { id: string; phase: string; engine: string; engine_note: string | null }) {
+    const lines = [`Project: phase ${p.phase}, engine ${p.engine}${p.engine_note ? ` (${p.engine_note.replace(/\s+/g, " ").slice(0, 300)})` : ""}.`];
+    const tasks = (
+      await c.query(
+        `SELECT key, title, status, blocked_reason FROM tasks WHERE project_id = $1 AND status IN ('doing', 'blocked') ORDER BY seq LIMIT 20`,
+        [p.id],
+      )
+    ).rows as { key: string; title: string; status: string; blocked_reason: string | null }[];
+    for (const t of tasks)
+      lines.push(`Task ${t.key} "${t.title}": ${t.status === "doing" ? "in progress" : `stopped (${(t.blocked_reason ?? "").replace(/\s+/g, " ").slice(0, 200)})`}.`);
+    const steps = (
+      await c.query(
+        `SELECT type, state, created_at, machine_id, created_by, stage_meta->>'key' AS key FROM steps
+          WHERE project_id = $1 AND state IN ('queued', 'dispatched', 'waiting') ORDER BY created_at LIMIT 20`,
+        [p.id],
+      )
+    ).rows as { type: string; state: string; created_at: Date; machine_id: string; created_by: string | null; key: string | null }[];
+    if (!steps.length) lines.push("Steps: none running or waiting.");
+    const payers = new Set<string>();
+    for (const s of steps) {
+      if (s.created_by) payers.add(s.created_by);
+      const where = s.state === "queued" ? "waiting for its agent" : s.state === "waiting" ? "waiting for a person's answer" : "running";
+      lines.push(
+        `Step ${s.type}${s.key ? ` for ${s.key}` : ""}: ${where} since ${s.created_at.toISOString()}; agent ${this.deps.isOnline(s.machine_id) ? "online" : "OFFLINE"}.`,
+      );
+    }
+    if (payers.size) {
+      const paused = (
+        await this.deps.db.pool.query("SELECT paused_at, paused_note FROM model_provider WHERE user_id = ANY($1::uuid[]) AND paused_at IS NOT NULL", [[...payers]])
+      ).rows as { paused_at: Date; paused_note: string | null }[];
+      for (const r of paused)
+        lines.push(
+          `Model provider PAUSED since ${r.paused_at.toISOString()}: it refused the requests (${(r.paused_note ?? "").slice(0, 300)}). Steps wait and check it again by themselves every 10 minutes; the person can also continue in Model provider (account menu).`,
+        );
+    }
+    return lines.join("\n");
+  }
+
+  /**
    * A message in the Pilot box: a one-off step in the project's folder, outside the plan
    * (no task, no release). It runs even when the project is stopped, which is often what it is about.
    */
@@ -493,7 +539,14 @@ export class Engine {
           [projectId, userId],
         )
       ).rows.reverse().map((m) => ({ text: String(m.text).slice(0, 4000), answer: String(m.answer).slice(0, 4000) }));
-      const input = { language: language ?? p.language, autoAnswer: true, text, history, blocked: p.engine === "blocked" ? (p.engine_note ?? "").slice(0, 4000) || null : null };
+      const input = {
+        language: language ?? p.language,
+        autoAnswer: true,
+        text,
+        history,
+        blocked: p.engine === "blocked" ? (p.engine_note ?? "").slice(0, 4000) || null : null,
+        status: (await this.statusForPilot(c, p)).slice(0, 8000),
+      };
       const step = await this.createStep(c, projectId, "pilot_chat", "pilot_chat", input, {}, userId);
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
@@ -542,7 +595,8 @@ export class Engine {
     const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
     if (queued && p.engine === "done") {
       // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
-      if (autonomyPolicy(p.autonomy).maintenance) await c.query("UPDATE projects SET engine = 'running' WHERE id = $1", [p.id]);
+      if (autonomyPolicy(p.autonomy).maintenance)
+        await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
       else {
         const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
         await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
@@ -653,6 +707,35 @@ export class Engine {
   /** Called by the relay when a step reaches a final state. What starts next is paid by whoever paid for this step. */
   async onStepFinal(projectId: string, stepId: string) {
     return withPayer(await this.payerOfStep(projectId, stepId), () => this.stepFinal(projectId, stepId));
+  }
+
+  /**
+   * Guardrail: a task "in progress" always has a step working on it. One whose step
+   * ended without moving it (the engine failed while storing the result, a notice was
+   * lost) gets its step's result stored again; if it still does not move, it stops with
+   * the reason, so the board, the project's state and the "Agora" card agree.
+   * Returns how many tasks it settled.
+   */
+  async reconcileTasks(graceMs = ORPHAN_GRACE_MS) {
+    const rows = (await this.deps.db.pool.query("SELECT project_id, task_id, step_id, step_state FROM orphan_doing_tasks(make_interval(secs => $1))", [graceMs / 1000]))
+      .rows as { project_id: string; task_id: string; step_id: string | null; step_state: string | null }[];
+    let settled = 0;
+    for (const r of rows) {
+      if (r.step_id) await this.onStepFinal(r.project_id, r.step_id).catch(() => {});
+      const blocked = await this.deps.db.tx(r.project_id, async (c) => {
+        const still = (await c.query("SELECT 1 FROM orphan_doing_tasks(make_interval(secs => $1)) WHERE task_id = $2", [graceMs / 1000, r.task_id])).rowCount;
+        if (!still) return false;
+        const why = r.step_id
+          ? `A tarefa ficou em andamento sem nenhum passo trabalhando nela (o último passo terminou como ${r.step_state}). Tente de novo.`
+          : "A tarefa ficou em andamento sem nenhum passo trabalhando nela. Tente de novo.";
+        await c.query("UPDATE tasks SET status = 'blocked', blocked_reason = $2 WHERE id = $1 AND status = 'doing'", [r.task_id, why]);
+        await audit(c, r.project_id, "task.orphan_blocked", { target: r.task_id, detail: { step: r.step_id, state: r.step_state } });
+        return true;
+      });
+      if (blocked) await this.advance(r.project_id).catch(() => {});
+      settled++;
+    }
+    return settled;
   }
 
   /** A step waits for a person: the work that does not depend on it goes on, paid by whoever paid for that step. */

@@ -17,7 +17,7 @@ import {
 import { STEP_LIMITS } from "./lifecycle/flow.js";
 import type { Client, Db } from "./db/db.js";
 import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from "./steps-repo.js";
-import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type PermissionRisk, type StepContext } from "./runner/executor.js";
+import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type PermissionRisk, type StepContext, type StepHold } from "./runner/executor.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 import type { RunCredentialOrMissing } from "./model-provider.js";
@@ -139,6 +139,8 @@ interface RunningStep {
   jobs: Set<string>;
   /** Waiting for a place on this server (more steps than it runs at once). */
   inLine?: boolean;
+  /** Waiting without working, and why (the provider refused, the plan's limit, a new sign-in): the pages show it as paused. */
+  hold?: StepHold | null;
   asks: Map<string, (a: AskAnswer) => void>;
   /** Bytes and time of this step's calls to its machine. */
   traffic: TrafficMeter;
@@ -821,6 +823,10 @@ export class Relay {
             theClock.resume();
           }
         },
+        // The event that says why goes right after, and carries the hold to the pages.
+        hold: (h) => {
+          r.hold = h;
+        },
         claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
         claudeEffort: () => effortForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
       };
@@ -988,6 +994,8 @@ export class Relay {
       /** Since when this server has not heard from the machine (null: online, or not seen since it started). */
       machineOfflineSince: this.live.has(machineId) ? null : (this.offlineSince.get(machineId) ?? null),
       line: position === null ? null : { position, running: this.slots.busy, capacity: this.slots.capacity },
+      /** The step waits without working (the provider refused, the plan's limit, a new sign-in): why. */
+      hold: this.running.get(stepId)?.hold ?? null,
       /** The tunnel traffic of a running step so far (a finished step has it in `traffic`). */
       traffic: this.running.get(stepId)?.traffic.summary() ?? null,
     };

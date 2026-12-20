@@ -85,6 +85,8 @@ export class Construction {
       return { dispatch: [], stop: true };
     }
     const branch = releaseBranch(release.seq);
+    // A release being built means the project is building, not "stable": its state and phases say so everywhere.
+    await c.query("UPDATE projects SET phase = 'construction' WHERE id = $1 AND phase = 'stable'", [p.id]);
 
     switch (release.status) {
       case "planned": {

@@ -90,6 +90,8 @@ describe.skipIf(!pgUp || !agentBuilt())("the Pilot box", () => {
     }, 15_000);
     expect(step).toMatchObject({ type: "pilot_chat", stage: "pilot_chat", output: { answer_markdown: expect.stringContaining("index.lock") } });
     expect(chats[0]).toMatchObject({ text: "Remova o lock do git", blocked: note, history: [] });
+    // Pilot gets Auto Pilot's own state of the project: the folder and the agent's logs cannot show it.
+    expect(chats[0].status).toMatch(/^Project: phase \w+, engine blocked/);
     // Not a task of the project, and the project is no longer stopped.
     const after = await until(async () => {
       const v = await projectView(owner, base);
@@ -113,6 +115,42 @@ describe.skipIf(!pgUp || !agentBuilt())("the Pilot box", () => {
     await until(async () => (await owner.get(`${base}/steps/${r3.body.stepId}`)).body.state === "succeeded", 15_000);
     expect(chats[2].history).toEqual([]);
     expect((await owner.get(`${base}/chat`)).body.items.map((s: any) => s.stepId)).toEqual([r3.body.stepId]);
+  });
+
+  it("guardrail: a task left in progress without a step stops with the reason", { timeout: 60_000 }, async () => {
+    const id = (await owner.post(`/api/projects`, { key: "orfa", name: "Órfã" })).body.id as string;
+    const base = `/api/projects/${id}`;
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
+    expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "unattended" })).status).toBe(201);
+    await until(async () => (await projectView(owner, base)).openCheckpoint?.kind === "release", 20_000);
+    await new Promise((r) => setTimeout(r, 800));
+    const task = (await env.db.tx(id, (c) => c.query("SELECT id, key FROM tasks WHERE project_id = $1 LIMIT 1", [id]))).rows[0];
+    // Its step ended long ago and the task never moved (a result the engine failed to store).
+    await env.db.tx(id, async (c) => {
+      await c.query("UPDATE tasks SET status = 'doing' WHERE id = $1", [task.id]);
+      await c.query(
+        `UPDATE steps SET state = 'failed', error = 'o servidor reiniciou durante o passo', finished_at = now() - interval '10 minutes', created_at = now()
+          WHERE id = (SELECT id FROM steps WHERE project_id = $1 AND stage = 'implement' AND stage_meta->>'taskId' = $2 ORDER BY created_at DESC LIMIT 1)`,
+        [id, String(task.id)],
+      );
+    });
+    // Still within the grace period: nothing happens.
+    expect(await srv.engine.reconcileTasks(60 * 60_000)).toBe(0);
+    expect(await srv.engine.reconcileTasks()).toBe(1);
+    const t = (await projectView(owner, base)).plan.find((x: any) => x.key === task.key);
+    expect(t.status).toBe("blocked");
+    expect(t.blockedReason).toMatch(/reiniciou/);
+
+    // No step at all for a task in progress: it stops too, with the guardrail's own words.
+    await env.db.tx(id, async (c) => {
+      await c.query("UPDATE tasks SET status = 'doing', started_at = now() - interval '10 minutes' WHERE id = $1", [task.id]);
+      await c.query("DELETE FROM steps WHERE project_id = $1 AND stage = 'implement' AND stage_meta->>'taskId' = $2", [id, String(task.id)]);
+    });
+    expect(await srv.engine.reconcileTasks()).toBe(1);
+    const t2 = (await projectView(owner, base)).plan.find((x: any) => x.key === task.key);
+    expect(t2.status).toBe("blocked");
+    expect(t2.blockedReason).toMatch(/sem nenhum passo/);
+    expect(await srv.engine.reconcileTasks()).toBe(0);
   });
 
   async function shoot(id: string) {
