@@ -2332,7 +2332,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   // Databricks with OAuth: the person signs in again themselves (never an administrator for them).
   const signInAgain = (size = "sm") => oauth && !who ? btn(_t("Entrar de novo"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "secondary", size, ic: "key" }) : null;
   const resultBox = (t) => alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
-    h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
+    h("span", { class: "small", text: t.message }), ...(t.notes || []).map((n) => h("span", { class: "small", text: n })), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
     // Only a refused token or sign-in is fixed by signing in again; a 403 (budget, a model not allowed) is not.
     !t.ok && t.reason === "auth" ? h("div", {}, signInAgain()) : null);
   const showTest = (t) => testOut.replaceChildren(...(t ? [resultBox(t)] : []));
@@ -2340,11 +2340,16 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
 
   // Testar shows each check as it runs, like a task's steps.
   const STEP_NAMES = { access: oauth ? _t("Login no Databricks") : _t("Acesso ao provedor"), reply: _t("Resposta do Claude Code"), ...Object.fromEntries(LEVEL_NAMES) };
+  // A gateway's step per model: the model's name, and which levels use it.
+  const levelsOf = (m) => LEVEL_NAMES.filter(([l]) => c.models && c.models[l] === m).map(([, n]) => n).join(", ");
   const stepItem = (s) => {
     const st = s.state === "running" ? "running" : s.state === "ok" ? "ok" : "fail";
+    const perModel = !STEP_NAMES[s.id] && s.model === s.id;
     return h("li", { class: `tl-item tl-${st}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, st === "running" ? h("span", { class: "spinner" }) : icon(st === "ok" ? "check" : "x", "icon-sm")),
-      h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: STEP_NAMES[s.id] || s.id }),
-        s.state === "fail" && s.note ? h("p", { class: "tl-meta", text: s.note }) : s.model ? h("p", { class: "tl-meta mono", text: s.model }) : null));
+      h("div", { class: "tl-body" }, h("p", { class: `tl-title${perModel ? " mono" : ""}`, text: STEP_NAMES[s.id] || s.id }),
+        s.state === "fail" && s.note ? h("p", { class: "tl-meta", text: s.note })
+          : perModel ? (levelsOf(s.id) ? h("p", { class: "tl-meta", text: levelsOf(s.id) }) : null)
+          : s.model ? h("p", { class: "tl-meta mono", text: s.model }) : null));
   };
   async function runTest() {
     if (testBtn.disabled) return;
@@ -2416,9 +2421,10 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     modelsCard.append(body);
     api("GET", `${base}/models`).then(({ models, error }) => {
       const listed = models.length > 0;
+      const unavailable = new Set(Object.entries(c.modelChecks || {}).filter(([, v]) => !v.ok).map(([m]) => m));
       const pick = Object.fromEntries(LEVEL_NAMES.map(([l]) => {
         const now = c.models[l];
-        return [l, modelCombo(now, models, `model-${l}`)];
+        return [l, modelCombo(now, models, `model-${l}`, { unavailable })];
       }));
       const saveModels = btn(_t("Salvar e testar"), null, { variant: "primary", type: "submit", ic: "check" });
       body.replaceChildren(h("form", { class: "stack", onsubmit: async (e) => {
@@ -2552,7 +2558,9 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
  * arrows to move, Enter to pick, Escape to close). A name the list lacks can
  * still be typed, for a provider that lists nothing.
  */
-function modelCombo(value, options, id) {
+function modelCombo(value, options, id, { unavailable = new Set() } = {}) {
+  // Models that failed the last Testar go last, marked.
+  options = [...options.filter((m) => !unavailable.has(m)), ...options.filter((m) => unavailable.has(m))];
   const listId = `${id}-list`;
   const input = h("input", { class: "input mono", id, type: "text", role: "combobox", "aria-expanded": "false", "aria-controls": listId, "aria-autocomplete": "list",
     autocomplete: "off", spellcheck: false, required: true, maxLength: 200, value });
@@ -2571,7 +2579,8 @@ function modelCombo(value, options, id) {
     const q = input.value.trim().toLowerCase();
     matches = all ? options : options.filter((m) => m.toLowerCase().includes(q));
     list.replaceChildren(...matches.map((m, i) => h("li", { id: `${id}-opt${i}`, role: "option", class: "combo-opt", "aria-selected": "false",
-      onmousedown: (e) => { e.preventDefault(); pick(m); } }, h("span", { class: "mono", text: m }))));
+      onmousedown: (e) => { e.preventDefault(); pick(m); } }, h("span", { class: "mono grow", text: m }),
+      unavailable.has(m) ? h("span", { class: "xs muted", text: _t("Indisponível") }) : null)));
     open(matches.length > 0 && document.activeElement === input);
     highlight(Math.max(0, matches.indexOf(input.value)));
   };

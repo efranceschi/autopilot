@@ -190,7 +190,7 @@ describe.skipIf(!pgUp)("each person's model provider", () => {
     const put = (token: string, path = "/gw") => me.put("/api/me/claude-credential", { kind: "litellm", token, baseUrl: `${gw.url}${path}`, models: { strong: "big", medium: "mid", fast: "small" } });
     expect((await put("dapi-good-token")).status).toBe(200);
     const ok = await me.post("/api/me/claude-credential/test");
-    expect(ok.body).toMatchObject({ ok: true, message: expect.stringContaining("small, mid, big") });
+    expect(ok.body).toMatchObject({ ok: true, message: "O Claude Code respondeu por este provedor: 3 de 3 modelos disponíveis." });
     const asked = gw.seen.filter((s) => s.url.startsWith("/gw/v1/messages"));
     expect(asked.every((s) => s.auth === "Bearer dapi-good-token" && !s.apiKey)).toBe(true);
     expect(new Set(asked.map((s) => s.model))).toEqual(new Set(["small", "mid", "big"]));
