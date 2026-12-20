@@ -11,7 +11,17 @@ import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 import { findUrl, plainLog } from "../src/app-runner.js";
 import { runFromAnswer, runFromFiles } from "../src/app-detect.js";
+import { commandLines } from "@auto-pilot/protocol";
 import { writeFileSync } from "node:fs";
+
+describe("commands of several lines", () => {
+  it("go to the prompts as one script in a code block", () => {
+    expect(commandLines({ build: "npm run build", test: "export PATH=/opt/homebrew/bin:$PATH\nnpm test" })).toEqual([
+      "- build: `npm run build`",
+      "- test (a script: run all of its lines together, in one shell):\n\n```sh\nexport PATH=/opt/homebrew/bin:$PATH\nnpm test\n```",
+    ]);
+  });
+});
 
 describe("finding how the app starts", () => {
   const detect = (files: Record<string, string>) => runFromFiles(new Set(Object.keys(files)), async (n) => files[n] ?? null);
@@ -94,6 +104,14 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
     expect(s.commands).toEqual({ test: "make test", run: "echo ok" });
   });
 
+  it("keeps a script of several lines and runs it in one shell", async () => {
+    const script = "  MSG=de-varias-linhas\necho \"$MSG\"\nexit 0  ";
+    const saved = (await owner.patch(`/api/projects/${id}/settings`, { commands: { run: script } })).body;
+    expect(saved.commands.run).toBe(script.trim());
+    await owner.post(`${base}/start`, {});
+    await until(async () => (await owner.get(base)).body.log.includes("de-varias-linhas"));
+  });
+
   it("starts, shows its output and address, and stops", async () => {
     await owner.patch(`/api/projects/${id}/settings`, {
       commands: { run: "printf '\\033[32mpronto\\033[0m em http://localhost:4321/\\n'; pwd; trap 'echo tchau; exit 0' TERM; while true; do sleep 0.1; done" },
@@ -142,6 +160,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
     await owner.patch(`/api/projects/${id}/settings`, {
       commands: { run: "printf '\\n> app@1.0.0 dev\\n> vite\\n\\n  \\033[32mVITE v6.0.3\\033[0m  ready in 312 ms\\n\\n  ➜  Local:   http://localhost:5173/\\n  ➜  Network: use --host to expose\\n'; i=0; while true; do i=$((i+1)); [ $i -le 6 ] && echo \"$(date +%H:%M:%S) [vite] page reload src/App.tsx\"; sleep 0.2; done" },
     });
+    await owner.patch(`/api/projects/${id}/settings`, { commands: { test: "export PATH=/opt/homebrew/bin:$PATH\nnpm ci\nnpm test" } });
     await owner.post(`${base}/start`, {});
     await until(async () => (await owner.get(base)).body.url);
     await new Promise((r) => setTimeout(r, 1500));
@@ -153,7 +172,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
       { name: "02-console-escuro-en", theme: "dark", lang: "en", open: "1", viewport: { width: 1440, height: 900 } },
       { name: "03-barra-fechada", theme: "light", lang: "pt-BR", open: "0", viewport: { width: 1440, height: 900 } },
       { name: "04-celular", theme: "light", lang: "pt-BR", open: "1", viewport: { width: 390, height: 844 } },
-      { name: "05-campo-detectar", theme: "light", lang: "pt-BR", open: "0", viewport: { width: 1440, height: 1100 }, section: "execution" },
+      { name: "05-campo-detectar", theme: "light", lang: "pt-BR", open: "0", viewport: { width: 1440, height: 1300 }, section: "execution" },
     ];
     for (const v of views) {
       const ctx = await browser.newContext({ viewport: v.viewport, deviceScaleFactor: 2, colorScheme: v.theme as never });

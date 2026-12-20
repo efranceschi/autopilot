@@ -6,7 +6,7 @@
  * milestone's exit condition. The others run when the gate asks for one of their
  * dimensions. Their answers become one GateOutput.
  */
-import { Finding, GateInput, GateOutput, HardFloor } from "@auto-pilot/protocol";
+import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./executor.js";
 import { tuning } from "../tuning.js";
@@ -232,7 +232,7 @@ export const AuditOutput = z.object({
   summary: z.string().max(1000).default(""),
   hard_floor: HardFloor.optional(),
   exit_check: z.object({ passed: z.boolean(), evidence: z.string().max(4000).default("") }).optional(),
-  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional(), run: z.string().max(500).optional() }).optional(),
+  commands: Commands.optional(),
 });
 const FloorOutput = AuditOutput.required({ hard_floor: true, exit_check: true });
 
@@ -280,7 +280,7 @@ export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base
 }
 
 function commandsBlock(c: { build?: string; test?: string }) {
-  const lines = [c.build ? `- build: \`${c.build}\`` : "", c.test ? `- test: \`${c.test}\`` : ""].filter(Boolean);
+  const lines = commandLines(c);
   return lines.length ? `Commands the project uses (run these):\n${lines.join("\n")}` : "";
 }
 
