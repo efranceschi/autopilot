@@ -152,36 +152,17 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	if err := o.checkCommand(a.commandOrArgv(), a.Approved); err != nil {
 		return nil, err
 	}
-	var argv []string
 	command := a.Command != nil && *a.Command != ""
 	track := command && a.TrackCwd && o.shell != "cmd"
+	argv := a.Argv
 	if command {
 		script := *a.Command
 		if track {
 			script += "\n__ap_rc=$?\nprintf '%s' \"$(pwd)\" >&3 2>/dev/null\nexit $__ap_rc"
 		}
-		if o.shell == "cmd" {
-			argv = []string{"cmd", "/d", "/s", "/c", script}
-		} else {
-			argv = []string{o.shell, "-c", script}
-		}
-	} else {
-		argv = a.Argv
+		argv = o.shellArgv(script)
 	}
-	if o.sandboxMode() == "bwrap" {
-		w := []string{"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
-		for _, r := range o.roots() {
-			w = append(w, "--bind", r, r)
-		}
-		// The ssh-agent's socket often lives under /tmp, which the sandbox replaces: bring it back.
-		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" && filepath.IsAbs(sock) {
-			if _, err := os.Stat(sock); err == nil {
-				w = append(w, "--bind", sock, sock)
-			}
-		}
-		w = append(w, "--die-with-parent", "--chdir", cwd, "--")
-		argv = append(w, argv...)
-	}
+	argv = o.sandboxed(argv, cwd)
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
@@ -363,14 +344,42 @@ func (o *Ops) RunningJobs() []jobInfo {
 	return out
 }
 
-// KillJobs stops every background command (the agent is stopping).
+// KillJobs stops every background command and app (the agent is stopping).
 func (o *Ops) KillJobs() {
+	o.killApps()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for id, j := range o.jobs {
 		killTree(j.cmd)
 		delete(o.jobs, id)
 	}
+}
+
+// shellArgv runs a command line with this machine's shell.
+func (o *Ops) shellArgv(script string) []string {
+	if o.shell == "cmd" {
+		return []string{"cmd", "/d", "/s", "/c", script}
+	}
+	return []string{o.shell, "-c", script}
+}
+
+// sandboxed wraps a command in the sandbox set on this machine, if any.
+func (o *Ops) sandboxed(argv []string, cwd string) []string {
+	if o.sandboxMode() != "bwrap" {
+		return argv
+	}
+	w := []string{"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
+	for _, r := range o.roots() {
+		w = append(w, "--bind", r, r)
+	}
+	// The ssh-agent's socket often lives under /tmp, which the sandbox replaces: bring it back.
+	if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" && filepath.IsAbs(sock) {
+		if _, err := os.Stat(sock); err == nil {
+			w = append(w, "--bind", sock, sock)
+		}
+	}
+	w = append(w, "--die-with-parent", "--chdir", cwd, "--")
+	return append(w, argv...)
 }
 
 // pruneOld removes the files of a folder of saved outputs older than age.

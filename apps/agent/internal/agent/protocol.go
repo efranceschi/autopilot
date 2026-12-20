@@ -372,6 +372,46 @@ func (a *DeployArgs) validate() error {
 	return nil
 }
 
+// AppStartArgs starts the project's app (one per key) with its command, in its folder.
+type AppStartArgs struct {
+	Key      string `json:"key"`
+	Cwd      string `json:"cwd"`
+	Command  string `json:"command"`
+	Approved bool   `json:"approved"`
+}
+
+func (a *AppStartArgs) defaults() {}
+func (a *AppStartArgs) validate() error {
+	if !projectKeyRe.MatchString(a.Key) {
+		return argError("invalid key")
+	}
+	if err := checkPathArg("cwd", a.Cwd); err != nil {
+		return err
+	}
+	if strings.TrimSpace(a.Command) == "" || len(a.Command) > 10_000 {
+		return argError("command must have 1 to 10000 characters")
+	}
+	return nil
+}
+
+// AppKeyArgs names one app (app_stop, app_attach).
+type AppKeyArgs struct {
+	Key string `json:"key"`
+}
+
+func (a *AppKeyArgs) defaults() {}
+func (a *AppKeyArgs) validate() error {
+	if !projectKeyRe.MatchString(a.Key) {
+		return argError("invalid key")
+	}
+	return nil
+}
+
+type noArgs struct{}
+
+func (a *noArgs) defaults()       {}
+func (a *noArgs) validate() error { return nil }
+
 type opArgs interface {
 	defaults()
 	validate() error
@@ -389,6 +429,32 @@ func parseArgs(raw json.RawMessage, a opArgs) error {
 }
 
 // ---- results ------------------------------------------------------------------
+
+// AppInfo is how an app is now. Times are Unix ms.
+type AppInfo struct {
+	Key       string  `json:"key"`
+	Command   string  `json:"command"`
+	Running   bool    `json:"running"`
+	Stopped   bool    `json:"stopped"`
+	StartedAt int64   `json:"startedAt"`
+	EndedAt   *int64  `json:"endedAt"`
+	Code      *int    `json:"code"`
+	Signal    *string `json:"signal"`
+}
+
+type AppStartResult struct {
+	Already bool    `json:"already"`
+	App     AppInfo `json:"app"`
+}
+
+type AppStopResult struct {
+	Stopped bool     `json:"stopped"`
+	App     *AppInfo `json:"app"`
+}
+
+type AppStatusResult struct {
+	Apps []AppInfo `json:"apps"`
+}
 
 type ExecResult struct {
 	Code       *int    `json:"code"`

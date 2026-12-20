@@ -49,11 +49,12 @@ type Ops struct {
 
 	mu   sync.Mutex
 	jobs map[string]*job
+	apps map[string]*app
 }
 
 // NewOps prepares the operations for a configuration. auditFile "" turns the audit log off.
 func NewOps(cfg *Config, auditFile string) *Ops {
-	o := &Ops{cfg: cfg, auditFile: auditFile, jobs: map[string]*job{}}
+	o := &Ops{cfg: cfg, auditFile: auditFile, jobs: map[string]*job{}, apps: map[string]*app{}}
 	patterns := cfg.DenyRead
 	if patterns == nil {
 		patterns = DefaultDenyRead
@@ -243,6 +244,33 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 		}
 		what = a.ProjectKey
 		return o.deploy(ctx, &a)
+	case "app_start":
+		var a AppStartArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Key + " " + a.Command
+		return o.appStart(&a)
+	case "app_stop":
+		var a AppKeyArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Key
+		return o.appStop(&a), nil
+	case "app_status":
+		var a noArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		return o.appStatus(), nil
+	case "app_attach":
+		var a AppKeyArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Key
+		return o.appAttach(ctx, &a, onOutput)
 	}
 	return nil, fmt.Errorf("unknown operation %q", op)
 }

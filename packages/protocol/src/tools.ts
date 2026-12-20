@@ -244,6 +244,27 @@ export const AgentUpdateArgs = z.object({
 });
 export const AgentUpdateResult = z.object({ updated: z.boolean(), from: z.string(), to: z.string() });
 
+/**
+ * The project's own app (a dev server), started and stopped by a person like
+ * the Run button of an IDE. It does not end with a step; the machine keeps the
+ * tail of its output, and app_attach sends it and then follows it live.
+ */
+const AppKey = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+export const AppInfo = z.object({
+  key: z.string(),
+  command: z.string(),
+  running: z.boolean(),
+  /** Ended by a person (or the agent stopping), not by itself. */
+  stopped: z.boolean(),
+  startedAt: z.number(),
+  endedAt: z.number().nullable(),
+  code: z.number().int().nullable(),
+  signal: z.string().nullable(),
+});
+export type AppInfo = z.infer<typeof AppInfo>;
+export const AppStartArgs = z.object({ key: AppKey, cwd: Path, command: z.string().min(1).max(10_000), approved: z.boolean().default(false) });
+export const AppKeyArgs = z.object({ key: AppKey });
+
 export const TOOL_OPS = {
   exec: { args: ExecArgs, result: ExecResult },
   job_output: { args: JobOutputArgs, result: JobOutputResult },
@@ -263,6 +284,11 @@ export const TOOL_OPS = {
   grep_ref: { args: GrepRefArgs, result: GrepResult },
   deploy: { args: DeployArgs, result: DeployResult },
   agent_update: { args: AgentUpdateArgs, result: AgentUpdateResult },
+  app_start: { args: AppStartArgs, result: z.object({ already: z.boolean(), app: AppInfo }) },
+  app_stop: { args: AppKeyArgs, result: z.object({ stopped: z.boolean(), app: AppInfo.nullable() }) },
+  app_status: { args: z.object({}), result: z.object({ apps: z.array(AppInfo) }) },
+  /** Ends when the app ends (how it ended) or when cancelled. */
+  app_attach: { args: AppKeyArgs, result: AppInfo },
 } as const;
 export type ToolOp = keyof typeof TOOL_OPS;
 export const ToolOpName = z.enum(Object.keys(TOOL_OPS) as [ToolOp, ...ToolOp[]]);

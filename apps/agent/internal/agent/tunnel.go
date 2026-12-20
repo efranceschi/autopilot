@@ -53,7 +53,9 @@ type Tunnel struct {
 	clockOffset float64
 	outbox      []resultMsg
 	running     map[string]context.CancelFunc
-	seen        map[string]float64
+	// Calls that only follow an app's output: they do not make the agent busy.
+	following map[string]bool
+	seen      map[string]float64
 	// Stops Run (after an update); restarting says why.
 	stop       context.CancelFunc
 	updating   bool
@@ -70,7 +72,7 @@ func NewTunnel(cfg *Config, opts TunnelOptions) *Tunnel {
 	if opts.MaxBackoff == 0 {
 		opts.MaxBackoff = time.Minute
 	}
-	return &Tunnel{cfg: cfg, opts: opts, Ops: NewOps(cfg, opts.AuditFile), running: map[string]context.CancelFunc{}, seen: map[string]float64{}}
+	return &Tunnel{cfg: cfg, opts: opts, Ops: NewOps(cfg, opts.AuditFile), running: map[string]context.CancelFunc{}, following: map[string]bool{}, seen: map[string]float64{}}
 }
 
 // Connected reports whether the tunnel is authenticated now.
@@ -398,11 +400,15 @@ func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
 	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	t.mu.Lock()
 	t.running[call.CallID] = cancel
+	if call.Op == "app_attach" {
+		t.following[call.CallID] = true
+	}
 	t.mu.Unlock()
 	defer func() {
 		cancel()
 		t.mu.Lock()
 		delete(t.running, call.CallID)
+		delete(t.following, call.CallID)
 		t.mu.Unlock()
 	}()
 	if call.Op == "agent_update" {
@@ -449,7 +455,7 @@ type UpdateResult struct {
 // busyWith reports what still runs here besides the call callID.
 func (t *Tunnel) busyWith(callID string) int {
 	t.mu.Lock()
-	n := len(t.running)
+	n := len(t.running) - len(t.following)
 	if _, ok := t.running[callID]; ok {
 		n--
 	}

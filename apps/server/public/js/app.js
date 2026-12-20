@@ -1061,6 +1061,7 @@ async function route() {
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   closeMenu(); closeUserMenu(false);
+  appDockSync();
   const sameProject = prev && prev.page === "project" && r.page === "project" && prev.id === r.id && state.project;
   if (r.page !== "dashboard") stopDashboard();
   if (r.page === "dashboard") return renderDashboard(prev && prev.page === "dashboard");
@@ -2789,6 +2790,7 @@ function renderProject(keepScroll) {
   }
   if (keepScroll) window.scrollTo(0, y);
   refreshStepsDialog();
+  appDockSync();
   // Phones: the sticky "decision" button would cover the decision card's own buttons; it hides while the card is on screen.
   const target = $("decisao"), sticky = primary && primary.classList.contains("sticky-mobile") && primary.tagName === "A" ? primary : null;
   if (state.decisionObserver) state.decisionObserver.disconnect();
@@ -6574,9 +6576,11 @@ function settingsExecution(l) {
   const pr = l.project, st = pr.settings || {}, patch = settingsPatch;
   const parMax = l.maxParallel || 6;
   const par = onChange(h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) }), (v) => patch({ parallel: Math.min(parMax, Math.max(1, Number(v) || 1)) }));
-  const cmds = () => ({ commands: { build: build.value, test: test.value } });
+  const cmds = () => ({ commands: { build: build.value, test: test.value, run: run.value } });
   const build = onChange(h("input", { class: "input mono", placeholder: _t("Descobre sozinho"), value: (st.commands && st.commands.build) || "" }), () => patch(cmds()));
   const test = onChange(h("input", { class: "input mono", placeholder: _t("Descobre sozinho"), value: (st.commands && st.commands.test) || "" }), () => patch(cmds()));
+  // Iniciar / Parar at the bottom of the project's pages show once there is a command.
+  const run = onChange(h("input", { class: "input mono", placeholder: "npm run dev", value: (st.commands && st.commands.run) || "" }), () => patch(cmds(), refreshLifecycle));
   const deployCmd = h("div", { class: "stack-sm", hidden: !(st.deploy && st.deploy.enabled) },
     h("p", { class: "small muted", text: _t("O comando de deploy fica só no agente. Rode lá:") }),
     codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`));
@@ -6593,7 +6597,7 @@ function settingsExecution(l) {
   return card({ class: "stack" },
     autonomy.el,
     h("div", { class: "form-grid" }, field(_t("Exigência nas revisões"), quality), field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par),
-      field(_t("Comando de build"), build), field(_t("Comando de testes"), test)),
+      field(_t("Comando de build"), build), field(_t("Comando de testes"), test), field(_t("Comando para iniciar o app"), run)),
     h("label", { class: "check" }, oncall, _t("Outros desenvolvedores também podem autorizar comandos e continuar o projeto")),
     h("label", { class: "check" }, deploy, _t("Fazer deploy depois de cada release aprovada")),
     deployCmd);
@@ -6760,6 +6764,7 @@ function connectWs() {
     bellPoke(m);
     planPoke(m);
     usagePoke(m);
+    appRunPoke(m);
     if (m.type === "restart") showRestart(m.data);
     // Pages that show the project get the step's header; the others only learn that it moved.
     if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {

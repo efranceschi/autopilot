@@ -10,7 +10,7 @@ import type { WebSocket } from "ws";
 import { SESSION_COOKIE, hashToken } from "./auth.js";
 import type { Db } from "./db/db.js";
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
-import { canProject, type ProjectRole } from "./permissions.js";
+import { canProject, policyOf, type ProjectAction, type ProjectRole } from "./permissions.js";
 import type { OidcOptions } from "./oidc.js";
 import { Relay } from "./relay.js";
 import { defaultExecutors, type Executors } from "./runner/index.js";
@@ -35,6 +35,8 @@ import { registerPasskeyRoutes } from "./routes/passkeys.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
+import { registerAppRunRoutes } from "./routes/app-run.js";
+import { AppRunner } from "./app-runner.js";
 import { ModelProviders, SecretBox, type CredentialProbe } from "./model-provider.js";
 import type { PlanUsage } from "./plan-usage.js";
 import { Updater, type UpdaterOptions } from "./update/updater.js";
@@ -164,15 +166,16 @@ export async function buildServer(opts: ServerOptions) {
    * Sends a message to every open page whose user may view the project. `watchers` goes instead to the
    * pages showing that project; the others get `others`, if given.
    */
-  const broadcast = async (projectId: string, message: unknown, opts: { watchers?: boolean; others?: unknown } = {}) => {
+  const broadcast = async (projectId: string, message: unknown, opts: { watchers?: boolean; others?: unknown; can?: ProjectAction } = {}) => {
     if (!opts.watchers || opts.others) forgetNotifications();
     const targets = opts.watchers && !opts.others ? [...ui].filter((t) => t.watching === projectId) : [...ui];
     if (!targets.length) return;
     const { roles, owners } = await projectRolesOf(db, projectId, targets.map((t) => t.user.id));
+    const policy = opts.can ? policyOf((await db.tx(projectId, async (c) => (await c.query("SELECT settings FROM projects WHERE id = $1", [projectId])).rows[0]))?.settings) : undefined;
     const text = JSON.stringify(message);
     const other = opts.others ? JSON.stringify(opts.others) : null;
     for (const t of targets) {
-      if (!canProject(t.user.isAdmin || owners.has(t.user.id), roles.get(t.user.id) ?? [], "view")) continue;
+      if (!canProject(t.user.isAdmin || owners.has(t.user.id), roles.get(t.user.id) ?? [], opts.can ?? "view", opts.can ? policy : undefined)) continue;
       if (!opts.watchers || t.watching === projectId) t.ws.send(text);
       else if (other) t.ws.send(other);
     }
@@ -250,7 +253,10 @@ export async function buildServer(opts: ServerOptions) {
         await credential.dispose();
       }
     },
-    onMachineStatus: (machineId, online) => void notifyAgent(machineId, online).catch(() => {}),
+    onMachineStatus: (machineId, online) => {
+      void notifyAgent(machineId, online).catch(() => {});
+      if (online) appRunner.machineOnline(machineId);
+    },
   });
   const engine: Engine = new Engine({
     db,
@@ -414,7 +420,9 @@ export async function buildServer(opts: ServerOptions) {
     log: (e) => app.log.warn({ err: e }, "push notice failed"),
   });
   await push.start();
-  const ctx = { app, db, relay, engine, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
+  // The project's own app, started from the page; its output goes to those who manage the project.
+  const appRunner: AppRunner = new AppRunner(db, relay, (projectId, message) => void broadcast(projectId, message, { watchers: true, can: "manage_project" }).catch(() => {}));
+  const ctx = { app, db, relay, engine, appRunner, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
   registerAuthRoutes(ctx);
   registerPasskeyRoutes(ctx);
   registerPushRoutes(ctx);
@@ -432,6 +440,7 @@ export async function buildServer(opts: ServerOptions) {
   registerProjectCostRoutes(ctx);
   registerFileRoutes(ctx);
   registerProjectDataRoutes(ctx);
+  registerAppRunRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 
@@ -501,6 +510,7 @@ export async function buildServer(opts: ServerOptions) {
     clearTimeout(restartPush);
     clearInterval(reconcileTimer);
     agentUpdates.stop();
+    appRunner.close();
     credentials.close();
     await relay.close();
   });
@@ -512,6 +522,8 @@ export type AppContext = {
   db: Db;
   relay: Relay;
   engine: Engine;
+  /** The project's own app (Iniciar / Parar). */
+  appRunner: AppRunner;
   opts: ServerOptions;
   publicOrigin: string;
   updater?: Updater;

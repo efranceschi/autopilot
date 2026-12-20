@@ -25,6 +25,16 @@ func killTree(cmd *exec.Cmd) {
 	}
 }
 
+// termTree asks the command and its children to stop (SIGTERM to the group).
+func termTree(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}
+}
+
 func signalName(ps *os.ProcessState) string {
 	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		return signalNames[ws.Signal()]
