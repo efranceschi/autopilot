@@ -219,7 +219,9 @@ export async function buildServer(opts: ServerOptions) {
   };
   const signingKey = opts.signingKeyPem ? createPrivateKey(opts.signingKeyPem) : generateKeyPairSync("ed25519").privateKey;
   const haiku: Haiku | null = opts.haiku === false ? null : (opts.haiku ?? askHaiku);
-  const relay = new Relay(db, (step) => void notify(step).catch(() => {}), {
+  // Set once the updater exists: each step that moves may change how many steps a restart still waits for.
+  let restartPoke: (() => void) | undefined;
+  const relay = new Relay(db, (step) => { void notify(step).catch(() => {}); restartPoke?.(); }, {
     heartbeatSec: opts.heartbeatSec,
     onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }, { watchers: true }).catch(() => {}),
     onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
@@ -350,6 +352,7 @@ export async function buildServer(opts: ServerOptions) {
   const updater = opts.updates
     ? new Updater({
         ...opts.updates,
+        onPhase: () => restartPoke?.(),
         drain: {
           running: () => relay.runningCount,
           hold: () => relay.hold(),
@@ -363,6 +366,27 @@ export async function buildServer(opts: ServerOptions) {
         },
       })
     : undefined;
+
+  /** A restart on its way, as every open page shows it: its phase and how many steps it still waits for. */
+  const restartNotice = () => {
+    const phase = updater?.restarting;
+    return JSON.stringify({ type: "restart", data: phase ? { phase, running: relay.runningCount } : null });
+  };
+  let lastRestartNotice = restartNotice();
+  let restartPush: NodeJS.Timeout | undefined;
+  // A moment later, so a step that just ended no longer counts (and a burst of changes makes one message).
+  const pushRestart = () => {
+    if (restartPush) return;
+    restartPush = setTimeout(() => {
+      restartPush = undefined;
+      const text = restartNotice();
+      if (text === lastRestartNotice) return;
+      lastRestartNotice = text;
+      for (const t of ui) t.ws.send(text);
+    }, 100);
+    restartPush.unref();
+  };
+  if (updater) restartPoke = pushRestart;
 
   const agentBins = opts.agentBinaries ?? agentBinariesFromEnv();
   // The Agentes page of administrators reloads when an update moves.
@@ -414,6 +438,8 @@ export async function buildServer(opts: ServerOptions) {
     }
     const client: UiClient = { ws: socket, user: req.user, watching: null };
     ui.add(client);
+    // A page that opens (or reconnects) while a restart is on its way shows it at once.
+    if (updater?.restarting) socket.send(restartNotice());
     // {"type":"watch","projectId":"<id>"|null}: the project the page shows now.
     socket.on("message", (raw: Buffer) => {
       try {
@@ -468,6 +494,7 @@ export async function buildServer(opts: ServerOptions) {
     push.stop();
     clearTimeout(compactTimer);
     clearTimeout(checkTimer);
+    clearTimeout(restartPush);
     clearInterval(reconcileTimer);
     agentUpdates.stop();
     credentials.close();

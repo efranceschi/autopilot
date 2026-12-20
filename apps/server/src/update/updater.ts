@@ -47,6 +47,8 @@ export interface UpdaterOptions {
   enabled?: boolean;
   /** The steps running here: a graceful update waits for them before it changes anything. */
   drain?: Drain;
+  /** Called after each change of phase (the pages show a restart on its way). */
+  onPhase?: (phase: Phase) => void;
 }
 
 /** What the updater needs from the steps running on this server. */
@@ -111,6 +113,15 @@ export class Updater {
   /** How the last update ended (kept across restarts), or null. */
   latestResult() {
     return readResult(this.o.stateDir) as UpdateResult | null;
+  }
+  /** A restart on its way: waiting for the running steps, or already updating and restarting. */
+  get restarting(): Phase | null {
+    return this.phase === "waiting" || this.phase === "updating" || this.phase === "restarting" ? this.phase : null;
+  }
+  private setPhase(phase: Phase) {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.o.onPhase?.(phase);
   }
   get busy() {
     return this.phase === "checking" || this.phase === "waiting" || this.phase === "updating" || this.phase === "restarting";
@@ -207,13 +218,13 @@ export class Updater {
   /** Fetches the remote branch and says how far behind the server is. */
   async check() {
     if (this.busy) throw new UpdateError("já há uma atualização em andamento", "busy");
-    this.phase = "checking";
+    this.setPhase("checking");
     try {
       const c = await this.fetchTarget();
-      this.phase = "idle";
+      this.setPhase("idle");
       return c;
     } catch (e) {
-      this.phase = "idle";
+      this.setPhase("idle");
       throw e instanceof UpdateError ? e : new UpdateError(`não foi possível buscar a versão nova: ${gitMessage(e)}`, "git");
     }
   }
@@ -227,7 +238,7 @@ export class Updater {
   async start(by?: string, opts: { force?: boolean } = {}): Promise<{ from: string; to: string; commits: number; waiting: number }> {
     if (!this.enabled) throw new UpdateError("as atualizações pela interface estão desligadas neste servidor (AUTOPILOT_UPDATES=off)", "disabled");
     if (this.busy) throw new UpdateError("já há uma atualização em andamento", "busy");
-    this.phase = "checking";
+    this.setPhase("checking");
     this.log = [];
     this.error = null;
     this.startedAt = new Date().toISOString();
@@ -241,7 +252,7 @@ export class Updater {
       if (check.ahead > 0) throw new UpdateError(`o servidor tem ${check.ahead} commit(s) que não estão no remoto; a atualização só avança, não mistura`, "diverged");
       if (check.behind === 0) throw new UpdateError("o servidor já está na versão mais recente", "up_to_date");
     } catch (e) {
-      this.phase = "idle";
+      this.setPhase("idle");
       throw e instanceof UpdateError ? e : new UpdateError(`não foi possível buscar a versão nova: ${gitMessage(e)}`, "git");
     }
     const drain = this.o.drain;
@@ -249,12 +260,12 @@ export class Updater {
     drain?.hold();
     const waiting = opts.force ? 0 : drain?.running() ?? 0;
     if (waiting > 0) {
-      this.phase = "waiting";
+      this.setPhase("waiting");
       this.say(`esperando ${waiting} passo(s) em andamento terminarem; nenhum passo novo começa`);
       void this.waitThenApply(from, check.target, by);
     } else {
       if (opts.force && drain?.running()) this.say(`forçado: ${drain.running()} passo(s) em andamento serão interrompidos`);
-      this.phase = "updating";
+      this.setPhase("updating");
       void this.apply(from, check.target, by);
     }
     return { from, to: check.target, commits: check.behind, waiting };
@@ -271,7 +282,7 @@ export class Updater {
     } finally {
       this.wait = null;
     }
-    this.phase = "updating";
+    this.setPhase("updating");
     await this.apply(from, to, by);
   }
 
@@ -286,7 +297,7 @@ export class Updater {
     if (this.phase !== "waiting" || !this.wait) throw new UpdateError("nenhuma atualização está esperando", "busy");
     this.wait.abort("cancel");
     this.say("cancelada");
-    this.phase = "idle";
+    this.setPhase("idle");
     await this.o.drain?.release();
   }
 
@@ -312,7 +323,7 @@ export class Updater {
       } else {
         this.say("dependências sem mudança");
       }
-      this.phase = "restarting";
+      this.setPhase("restarting");
       this.say("reiniciando; as migrações do banco rodam quando o servidor sobe");
       // Lets the page read the "restarting" state before the server goes away.
       await new Promise((r) => setTimeout(r, 500));
@@ -339,7 +350,7 @@ export class Updater {
         error: msg.slice(0, 4000),
       } satisfies UpdateResult);
       this.error = msg;
-      this.phase = "failed";
+      this.setPhase("failed");
       // The server keeps running this version: the steps held back start.
       await this.o.drain?.release();
     }
