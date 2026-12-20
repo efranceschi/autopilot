@@ -110,8 +110,6 @@ export interface ModelCheck {
   note: string | null;
 }
 
-/** The levels' names, as the page shows them (each sentence with one is translated whole). */
-const TIER_NAMES: Record<Tier, string> = { strong: "Modelo forte", medium: "Modelo médio", fast: "Modelo rápido" };
 
 export interface TestStep {
   /** "access", "reply" (one model), or the model's name (a gateway: every model it lists). */
@@ -171,6 +169,42 @@ export function pickModels(names: string[], current: ProviderModels): ProviderMo
     medium: newest(/sonnet/i) ?? current.medium,
     fast: newest(/haiku/i) ?? current.fast,
   };
+}
+
+/** Models to use instead of the ones that failed, and which levels change. */
+export interface ModelSuggestion {
+  models: ProviderModels;
+  changed: Tier[];
+}
+
+/** Per level, the families to try in order: the closest to what the level does first. */
+const FAMILIES: Record<Tier, RegExp[]> = {
+  strong: [/fable/i, /opus/i, /sonnet/i],
+  medium: [/sonnet/i, /opus/i, /haiku/i],
+  fast: [/haiku/i, /sonnet/i],
+};
+
+/**
+ * After a Testar: for each level whose model did not answer, the newest model
+ * that answered from the closest family. Null when every level's model
+ * answered (nothing to confirm), or when there is nothing better to offer.
+ */
+export function suggestModels(levels: ProviderModels, checks: Record<string, ModelCheck> | null | undefined): ModelSuggestion | null {
+  if (!checks) return null;
+  const available = Object.keys(checks).filter((n) => checks[n].ok);
+  const models = { ...levels };
+  const changed: Tier[] = [];
+  for (const tier of TIERS) {
+    if (checks[levels[tier]]?.ok) continue;
+    for (const family of FAMILIES[tier]) {
+      const best = available.filter((n) => family.test(n)).sort(byVersion).at(-1);
+      if (!best) continue;
+      models[tier] = best;
+      changed.push(tier);
+      break;
+    }
+  }
+  return changed.length ? { models, changed } : null;
 }
 
 function byVersion(a: string, b: string) {
@@ -299,6 +333,8 @@ export interface CredentialStatus {
   check?: { ok: boolean; note: string | null; at: string } | null;
   /** A gateway: what each model did in the last Testar (absent: not tested since the provider was saved). */
   modelChecks?: Record<string, ModelCheck>;
+  /** A level on a model that failed the last Testar: what to use instead, for the person to confirm. */
+  suggest?: ModelSuggestion | null;
 }
 
 /** What one Claude run gets: the environment for its process and the names of its models. */
@@ -362,6 +398,8 @@ export interface CredentialTestResult {
   reason?: "auth" | "model" | "refused";
   /** More sentences to show under the message, one per line. */
   notes?: string[];
+  /** A gateway with a level on a model that failed: the models to use instead, for the person to confirm. */
+  suggest?: ModelSuggestion;
   /** What was checked, or why it failed, in Portuguese. */
   message: string;
   detail?: string;
@@ -563,6 +601,7 @@ export class ModelProviders {
       updatedAt: r.updated_at.toISOString(),
       check: r.checked_at ? { ok: !!r.check_ok, note: r.check_note, at: r.checked_at.toISOString() } : null,
       ...(r.model_checks ? { modelChecks: r.model_checks } : {}),
+      suggest: suggestModels({ strong: r.model_strong, medium: r.model_medium, fast: r.model_fast }, r.model_checks),
     };
   }
 
@@ -591,6 +630,8 @@ export class ModelProviders {
       baseUrl = normalizeBaseUrl(kind, input.baseUrl ?? (before?.kind === kind ? (before.base_url ?? "") : ""));
       if (!baseUrl) throw new ProviderInputError(BAD_URL);
     }
+    // Same provider, same token: what the last Testar saw of each model still holds.
+    const samePlace = !!before && before.kind === kind && before.base_url === baseUrl && before.auth === "token" && this.box.open(before.secret_enc) === token;
     let models = input.models ?? (before?.kind === kind ? { strong: before.model_strong, medium: before.model_medium, fast: before.model_fast } : spec.models);
     if (!input.models && before?.kind !== kind && spec.gateway && baseUrl) {
       const listed = await listModelsAt(kind, baseUrl, token, this.opts.fetch ?? fetch).catch(() => null);
@@ -600,10 +641,22 @@ export class ModelProviders {
       `INSERT INTO model_provider (user_id, kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast, updated_by, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        ON CONFLICT (user_id) DO UPDATE SET kind = $2, base_url = $3, secret_enc = $4, secret_hint = $5, model_strong = $6, model_medium = $7,
-              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL, model_checks = NULL,
+              model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
+              model_checks = CASE WHEN $10 THEN model_provider.model_checks ELSE NULL END,
               auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL, oauth_signed_out_at = NULL, paused_at = NULL, paused_note = NULL`,
-      [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by],
+      [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by, samePlace],
     );
+    if (samePlace) await this.checkedModels(userId);
+  }
+
+  /**
+   * New models on the same provider: when the last Testar already saw all
+   * three answer, that test still holds (no need to spend tokens again).
+   */
+  private async checkedModels(userId: string) {
+    const r = await this.row(userId);
+    if (!r?.model_checks || ![r.model_strong, r.model_medium, r.model_fast].every((m) => r.model_checks![m]?.ok)) return;
+    await this.keepCheck(userId, { ok: true, message: "Os modelos escolhidos responderam no último teste." }, {}, true);
   }
 
   /** A Databricks provider signed in with OAuth: new models or address keep the sign-in, unless the workspace changed. */
@@ -618,6 +671,7 @@ export class ModelProviders {
         WHERE user_id = $1`,
       [userId, baseUrl, m.strong, m.medium, m.fast, by],
     );
+    await this.checkedModels(userId);
   }
 
   /**
@@ -1025,18 +1079,6 @@ export class ModelProviders {
       onStep({ id: model, state: "fail", model, note: MODEL_DENIED });
     }
     const available = names.filter((n) => tried.get(n)?.ok);
-    // A level on a model that failed takes the newest one of its family that answered.
-    const moved: string[] = [];
-    if (available.length) {
-      const picked = pickModels(available, levels);
-      for (const tier of TIERS) {
-        if (tried.get(levels[tier])?.ok || !tried.get(picked[tier])?.ok) continue;
-        moved.push(`${TIER_NAMES[tier]} trocado por um que respondeu: ${levels[tier]} → ${picked[tier]}.`);
-        levels = { ...levels, [tier]: picked[tier] };
-      }
-      if (moved.length)
-        await this.db.pool.query("UPDATE model_provider SET model_strong = $2, model_medium = $3, model_fast = $4 WHERE user_id = $1", [userId, levels.strong, levels.medium, levels.fast]);
-    }
     const broken = TIERS.filter((tier) => !tried.get(levels[tier])?.ok);
     let result: CredentialTestResult;
     if (!broken.length) {
@@ -1049,8 +1091,10 @@ export class ModelProviders {
     } else {
       const first = tried.get(levels[broken[0]])!;
       result = { ...first, message: `${levels[broken[0]]}: ${first.message}` };
+      // A level on a model that failed: the best one that answered, for the person to confirm.
+      const suggest = suggestModels(levels, Object.fromEntries([...tried].map(([n, t]) => [n, { ok: t.ok, note: null }])));
+      if (suggest) result.suggest = suggest;
     }
-    if (moved.length) result.notes = [...(result.notes ?? []), ...moved];
     await this.keepCheck(userId, result, Object.fromEntries([...tried].map(([n, t]) => [n, { ok: t.ok, note: t.ok ? null : t.message }])), only === "levels");
     return result;
   }
