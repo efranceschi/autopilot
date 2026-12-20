@@ -699,7 +699,7 @@ export class Construction {
     );
     // The gate learns the build and test commands once; later tasks and rounds use them.
     if (!p.settings.commands?.test && (o.commands.test || o.commands.build)) {
-      await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(o.commands)]);
+      await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(o.commands)]);
     }
     await audit(c, p.id, passed ? "gate.passed" : "gate.failed", { target: msId, detail: { round, overall: result.overall, reasons } });
     if (passed) {

@@ -583,7 +583,8 @@ export class Relay {
     const frame = JSON.stringify({ type: "tool.call", payload, sig } satisfies ServerMessage);
     const meter = meterOf(Buffer.byteLength(frame));
     const a = args as { timeoutMs?: number };
-    const limit = (op === "exec" ? (a.timeoutMs ?? 120_000) : op === "deploy" ? 2 * 3600_000 : 300_000) + this.graceMs;
+    // Following an app's output lasts as long as the app (the caller cancels it).
+    const limit = (op === "exec" ? (a.timeoutMs ?? 120_000) : op === "deploy" ? 2 * 3600_000 : op === "app_attach" ? 7 * 24 * 3600_000 : 300_000) + this.graceMs;
     const result = await new Promise<OpResult<O>>((resolve, reject) => {
       const done = () => {
         this.pending.delete(callId);

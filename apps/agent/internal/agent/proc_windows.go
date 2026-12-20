@@ -20,4 +20,7 @@ func killTree(cmd *exec.Cmd) {
 	}
 }
 
+// termTree has no gentle form on Windows: it ends the tree.
+func termTree(cmd *exec.Cmd) { killTree(cmd) }
+
 func signalName(ps *os.ProcessState) string { return "" }

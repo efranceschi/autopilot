@@ -378,7 +378,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         // The project's name as people see it (the key in addresses does not change).
         name: z.string().trim().min(1).max(120).optional(),
         parallel: z.number().int().min(1).max(MAX_PARALLEL_LIMIT).optional(),
-        commands: z.object({ build: Cmd, test: Cmd }).optional(),
+        // run: starts the project's own app (Iniciar on the page).
+        commands: z.object({ build: Cmd, test: Cmd, run: Cmd }).optional(),
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
         // The branch releases come from and merge into (learned from the repository when not set).
@@ -412,10 +413,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
       if (preset) await c.query("UPDATE projects SET quality_preset = $2 WHERE id = $1", [req.params.projectId, preset]);
       if (name) await c.query("UPDATE projects SET name = $2 WHERE id = $1", [req.params.projectId, name]);
-      const r = await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1 RETURNING settings", [
-        req.params.projectId,
-        JSON.stringify(rest),
-      ]);
+      // The commands merge with those saved (the gate learns some of them by itself).
+      const r = await c.query(
+        `UPDATE projects SET settings = settings || $2::jsonb
+                || CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $3::jsonb) END
+          WHERE id = $1 RETURNING settings`,
+        [req.params.projectId, JSON.stringify({ ...rest, commands: undefined }), rest.commands ? JSON.stringify(rest.commands) : null],
+      );
       await audit(c, req.params.projectId, "project.settings", { userId: req.user!.id, target: req.params.projectId, detail: body.data });
       return r.rows[0].settings;
     });
