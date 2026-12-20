@@ -1691,6 +1691,17 @@ async function renderMachines() {
       await act(updateBtn, () => api("POST", `/api/machines/${m.id}/update`, {}), m.online ? _t("O agente se atualiza assim que estiver livre.") : _t("O agente se atualiza quando conectar."));
       renderMachines();
     }, { variant: "ghost", size: "sm", ic: "download", title: up ? _t("Tentar de novo") : _t("Atualizar agente"), ariaLabel: up ? _t("Tentar atualizar de novo") : _t("Atualizar agente") }) : null;
+    // Reiniciar: asks first only when steps run there (they would be cut).
+    const restartBtn = isAdmin() && !m.revoked_at && m.online ? btn("", async () => {
+      const go = (force) => api("POST", `/api/machines/${m.id}/restart`, { force });
+      try { await go(false); }
+      catch (e) {
+        if (!(e && e.body && e.body.busy)) return fail(e);
+        if (!(await confirmDialog({ title: _t("Reiniciar {0}?", m.hostname), text: _t("O agente está rodando passos agora. Eles serão interrompidos."), ok: _t("Reiniciar mesmo assim") }))) return;
+        try { await go(true); } catch (e2) { return fail(e2); }
+      }
+      toast(_t("O agente está reiniciando."));
+    }, { variant: "ghost", size: "sm", ic: "refresh", title: _t("Reiniciar agente"), ariaLabel: _t("Reiniciar o agente {0}", m.hostname) }) : null;
     // Current version always shown (short: "0.3.0+abc1234"); amber when it is not the one this server hands out.
     const version = m.agentVersion && !m.revoked_at ? h("span", {
       class: `badge ${m.outdated ? "badge-warning" : "badge-muted"} mono`,
@@ -1701,7 +1712,7 @@ async function renderMachines() {
     const why = up && up.state === "failed" ? h("div", { class: "xs muted", text: up.error }) : null;
     const use = h("span", { style: "display:contents" }, machineActivity(m));
     machineActivitySlots.set(m.id, use);
-    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, use, version, updateBtn, updating, st));
+    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, use, version, updateBtn, restartBtn, updating, st));
     const removeBtn = isAdmin() ? btn(_t("Remover"), async () => {
       if (!(await confirmDialog({ title: _t("Remover {0}?", m.hostname), text: _t("O agente sai da lista, é desconectado e deixa os projetos que o usavam. O histórico dos passos que ele rodou continua. Para usá-lo de novo, será preciso instalar o agente com um novo código."), ok: _t("Remover agente") }))) return;
       if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), _t("Agente removido."))) renderMachines();

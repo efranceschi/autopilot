@@ -95,6 +95,21 @@ describe.skipIf(!pgUp || !agentBuilt())("agent updates from the server", () => {
     expect((await machine(a.agentId)).update).toBeNull();
   }, 60_000);
 
+  it("restarts an agent from the page: it reconnects on the same binary", async () => {
+    const a = await agent(["--updates", "manual"]);
+    const conn = () => (srv.relay as any).live.get(a.agentId)?.ws;
+    const first = conn();
+    const r = await admin.post(`/api/machines/${a.agentId}/restart`, {});
+    expect(r.status).toBe(200);
+    await until(() => srv.relay.isOnline(a.agentId) && conn() && conn() !== first, 30_000);
+    expect((await machine(a.agentId)).agentVersion).toBe("0.3.0");
+    const audit = await env.db.pool.query("SELECT action FROM audit_log WHERE target = $1 ORDER BY id", [a.agentId]);
+    expect(audit.rows.map((x) => x.action)).toContain("machine.restart");
+    const other = srv.client();
+    await other.signup("outra@example.com");
+    expect((await other.post(`/api/machines/${a.agentId}/restart`, {})).status).toBe(403);
+  }, 60_000);
+
   it("only administrators ask for updates", async () => {
     const other = srv.client();
     await other.signup("pessoa@example.com");

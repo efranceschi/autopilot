@@ -415,6 +415,10 @@ func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
 		t.runUpdate(cctx, call)
 		return
 	}
+	if call.Op == "agent_restart" {
+		t.runRestart(call)
+		return
+	}
 	out := &outputBatch{t: t, callID: call.CallID}
 	result, err := t.Ops.Run(cctx, call.Op, call.Args, call.StepID, out.add)
 	out.flush() // all output goes before the result
@@ -526,6 +530,50 @@ func (t *Tunnel) runUpdate(ctx context.Context, call *callPayload) {
 		t.restarting = true
 		stop := t.stop
 		t.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+	}()
+}
+
+// RestartResult answers the server's "agent_restart" call.
+type RestartResult struct {
+	Restarting bool `json:"restarting"`
+}
+
+// runRestart restarts the agent (same binary, same arguments), asked from the
+// Agentes page. It refuses while steps run here unless forced; the project's
+// apps stop with it.
+func (t *Tunnel) runRestart(call *callPayload) {
+	var a struct {
+		Force bool `json:"force"`
+	}
+	_ = json.Unmarshal(call.Args, &a)
+	ok := false
+	defer func() { t.Ops.audit(call.StepID, "agent_restart", fmt.Sprintf("force=%v", a.Force), ok) }()
+	if t.opts.Update == nil {
+		t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: false, Error: `unknown operation "agent_restart"`})
+		return
+	}
+	if n := t.busyWith(call.CallID); n > 0 && !a.Force {
+		t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: false, Error: fmt.Sprintf("busy: %d operation(s) still running here", n)})
+		return
+	}
+	t.mu.Lock()
+	if t.updating || t.restarting {
+		t.mu.Unlock()
+		t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: false, Error: "busy: an update is already running"})
+		return
+	}
+	t.restarting = true
+	stop := t.stop
+	t.mu.Unlock()
+	ok = true
+	t.opts.Log("restarting (asked by the server)")
+	t.deliver(resultMsg{Type: "tool.result", CallID: call.CallID, OK: true, Result: RestartResult{Restarting: true}})
+	// The answer goes out before the connection closes.
+	go func() {
+		time.Sleep(300 * time.Millisecond)
 		if stop != nil {
 			stop()
 		}
