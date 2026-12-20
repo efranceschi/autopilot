@@ -72,6 +72,7 @@ func NewOps(cfg *Config, auditFile string) *Ops {
 	}
 	o.rg = has("rg")
 	o.bwrap = runtime.GOOS == "linux" && has("bwrap")
+	go commandPATH() // asks the login shell now, not on the first command
 	return o
 }
 
@@ -369,7 +370,13 @@ func commandEnv(extra map[string]string) []string {
 		if _, over := extra[k]; over {
 			continue
 		}
+		if k == "PATH" && runtime.GOOS != "windows" {
+			continue // the full PATH comes below
+		}
 		env = append(env, kv)
+	}
+	if _, over := extra["PATH"]; !over && runtime.GOOS != "windows" {
+		env = append(env, "PATH="+commandPATH())
 	}
 	env = append(env, "GIT_TERMINAL_PROMPT=0")
 	for k, v := range extra {
