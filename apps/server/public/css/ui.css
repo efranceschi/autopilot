@@ -1067,8 +1067,10 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 .now-card .ask-explain { margin: 0; }
 .now-running .btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .now-actions { display: flex; flex-direction: column; gap: var(--space-2); }
-.now-actions > .btn, .btn-row > .btn { width: 100%; justify-content: center; }
-.btn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.now-actions > .btn { width: 100%; justify-content: center; }
+/* Side by side when both labels fit, one per line when not (a longer translation never spills out). */
+.btn-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.btn-row > .btn { flex: 1 1 max-content; max-width: 100%; white-space: normal; text-align: center; line-height: 1.2; padding-block: var(--space-1); }
 .rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rail-step { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-2) 0; position: relative; }
 /* One line runs from each phase to the next, past its stages; green once the phase is behind. */
