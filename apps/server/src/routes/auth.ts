@@ -5,10 +5,27 @@ import { LoginThrottle, PASSWORD_MAX, PASSWORD_MIN, SESSION_COOKIE, SESSION_TTL_
 import { authModeOf, requireUser, type AppContext } from "../app.js";
 import { OidcProvider, type OidcIdentity } from "../oidc.js";
 import { audit } from "../steps-repo.js";
+import type { Db } from "../db/db.js";
 
 const OIDC_COOKIE = "ap_oidc";
 
 class InviteRefused extends Error {}
+
+/** Signs the person in on this browser: a new session and its cookie. */
+export async function startSessionFor(db: Db, secure: boolean, req: FastifyRequest, reply: FastifyReply, userId: string) {
+  const token = newToken();
+  await db.one(
+    "INSERT INTO sessions(user_id, token_hash, expires_at, ip, user_agent) VALUES ($1, $2, now() + $3::interval, $4, $5)",
+    [userId, hashToken(token), `${SESSION_TTL_MS / 1000} seconds`, req.ip, (req.headers["user-agent"] ?? "").slice(0, 300)],
+  );
+  reply.setCookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure,
+    path: "/",
+    maxAge: SESSION_TTL_MS / 1000,
+  });
+}
 
 
 export function registerAuthRoutes({ app, db, opts }: AppContext) {
@@ -20,20 +37,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
   // Read at request time: tests learn the port only after listen().
   const redirectUri = () => new URL("/api/auth/oidc/callback", opts.publicUrl).href;
 
-  async function startSession(req: FastifyRequest, reply: FastifyReply, userId: string) {
-    const token = newToken();
-    await db.one(
-      "INSERT INTO sessions(user_id, token_hash, expires_at, ip, user_agent) VALUES ($1, $2, now() + $3::interval, $4, $5)",
-      [userId, hashToken(token), `${SESSION_TTL_MS / 1000} seconds`, req.ip, (req.headers["user-agent"] ?? "").slice(0, 300)],
-    );
-    reply.setCookie(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure,
-      path: "/",
-      maxAge: SESSION_TTL_MS / 1000,
-    });
-  }
+  const startSession = (req: FastifyRequest, reply: FastifyReply, userId: string) => startSessionFor(db, secure, req, reply, userId);
 
   // No open sign-up: OIDC (by policy), the first account, invites and administrators make accounts.
   for (const path of ["/api/auth/signup", "/api/auth/login"]) {
@@ -47,6 +51,8 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     oidc: oidc ? { label: oidc.label } : null,
     // With passwords, an empty server asks for its first (administrator) account.
     setup: mode === "password" && (await noAccounts()),
+    // Sign-in with a fingerprint or face (passkeys), for those who registered one.
+    passkeys: mode !== "none",
   }));
 
   // ---- guests: e-mail and a password they chose through their link ----
@@ -342,11 +348,12 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     // The cut-offs in force name the quality levels on the new-project form.
     // tips: the first-time tips this person has already seen; provider: whether their model provider is saved
     // (the pre-flight checklist on an empty Painel).
-    const me = await db.one<{ tips: Record<string, string>; provider: boolean }>(
-      "SELECT tips, EXISTS (SELECT 1 FROM model_provider WHERE user_id = $1) AS provider FROM users WHERE id = $1",
+    const me = await db.one<{ tips: Record<string, string>; provider: boolean; passkeys: number }>(
+      `SELECT tips, EXISTS (SELECT 1 FROM model_provider WHERE user_id = $1) AS provider,
+              (SELECT count(*)::int FROM passkeys WHERE user_id = $1) AS passkeys FROM users WHERE id = $1`,
       [req.user.id],
     );
-    return { user: req.user, auth: mode, cutoffs: tuning().cutoffs, tips: me?.tips ?? {}, provider: me?.provider ?? false };
+    return { user: req.user, auth: mode, cutoffs: tuning().cutoffs, tips: me?.tips ?? {}, provider: me?.provider ?? false, passkeys: me?.passkeys ?? 0 };
   });
 
   /** Marks first-time tips as seen ({ seen: [...] }) or shows them all again ({ reset: true }). */

@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1E2638">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Auto Pilot">
 <title>Auto Pilot</title>
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/brand/favicon.png" type="image/png" sizes="64x64" id="favIcon">
@@ -75,6 +78,8 @@
         <div class="field"><label for="passwordAgain">Repita a senha</label><input class="input" id="passwordAgain" type="password" autocomplete="new-password" required></div>
         <button class="btn btn-primary" id="passwordButton">Salvar e entrar</button>
       </form>
+      <!-- A fingerprint, face or device PIN registered by the person (passkey). -->
+      <button type="button" class="btn btn-secondary" id="passkeyLogin" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-fingerprint"/></svg>Entrar com digital</button>
     </div>
   </main>
 </div>
@@ -133,6 +138,8 @@
         </div>
         <div class="menu-group" role="group" aria-label="Conta">
           <button role="menuitem" id="passwordBtn" data-password hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-lock"/></svg>Trocar senha</button>
+          <button role="menuitem" id="passkeyBtn" hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-fingerprint"/></svg>Login com digital</button>
+          <button role="menuitemcheckbox" id="pushBtn" aria-checked="false" hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-bell-off"/></svg>Avisos neste aparelho</button>
           <a href="#/settings" role="menuitem" data-nav="settings" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg>Administração</a>
           <button role="menuitem" id="tipsBtn" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sparkle"/></svg>Rever as dicas</button>
         </div>
@@ -180,6 +187,7 @@
 <script src="/js/app.js"></script>
 <script src="/js/onboarding.js"></script>
 <script src="/js/notifications.js"></script>
+<script src="/js/pwa.js"></script>
 <script src="/js/plan-usage.js"></script>
 <script src="/js/palette.js"></script>
 </body>
