@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { ImplementOutput, MAX_TASK_FILES } from "../src/lifecycle.js";
 import { AgentMessage, Question, ServerMessage, StepEnvelope, TOOL_OPS, ToolCallPayload, isRiskyCommand, commandRisk, parseFrame } from "../src/index.js";
 import cases from "./risk-cases.json" with { type: "json" };
 
 describe("protocol", () => {
+  it("keeps a task result with more changed files than it records", () => {
+    const files = Array.from({ length: 1200 }, (_, i) => `node_modules/pkg${i}/index.js`);
+    const r = ImplementOutput.safeParse({ summary: "ok", files: [...files, "x".repeat(600)] });
+    expect(r.success).toBe(true);
+    expect(r.success && r.data.files?.length).toBe(MAX_TASK_FILES);
+  });
+
   it("fills step defaults", () => {
     const s = StepEnvelope.parse({ stepId: "s1", attempt: 1, projectId: "p1", type: "echo" });
     expect(s.limits.maxTurns).toBe(30);

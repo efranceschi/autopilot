@@ -268,12 +268,18 @@ export const ImplementInput = z.object({
   sources: z.array(SourceDoc).max(10),
   commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).default({}),
 });
+/** How many changed files a task keeps in its record. */
+export const MAX_TASK_FILES = 500;
 export const ImplementOutput = z.object({
   summary: z.string().min(1).max(4000),
   tests: z.string().max(4000).default(""),
   /** Filled by the agent, not by Claude. */
   commit: z.string().max(64).optional(),
-  files: z.array(z.string().max(500)).max(500).optional(),
+  /** The files the task changed, cut at MAX_TASK_FILES (a task that adds a whole dependency folder must not stop the project). */
+  files: z.preprocess(
+    (v) => (Array.isArray(v) ? v.filter((f) => typeof f === "string" && f.length <= 500).slice(0, MAX_TASK_FILES) : v),
+    z.array(z.string().max(500)).max(MAX_TASK_FILES),
+  ).optional(),
   /** The task's own changes (unified diff against where it started), for review. */
   diff: z.string().max(MAX_DIFF + 200).optional(),
   /** The branch releases come from, as the agent found it. */

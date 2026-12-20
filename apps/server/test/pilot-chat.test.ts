@@ -151,6 +151,20 @@ describe.skipIf(!pgUp || !agentBuilt())("the Pilot box", () => {
     expect(t2.status).toBe("blocked");
     expect(t2.blockedReason).toMatch(/sem nenhum passo/);
     expect(await srv.engine.reconcileTasks()).toBe(0);
+
+    // A task that changed more files than its record keeps (a whole dependency folder) is done, not stuck.
+    const files = Array.from({ length: 1200 }, (_, i) => `node_modules/pkg${i}/index.js`);
+    await env.db.tx(id, async (c) => {
+      await c.query("UPDATE tasks SET status = 'doing', blocked_reason = NULL, started_at = now() - interval '10 minutes' WHERE id = $1", [task.id]);
+      await c.query(
+        `INSERT INTO steps (project_id, machine_id, type, stage, stage_meta, state, output, finished_at, created_at)
+           VALUES ($1, $2, 'implement', 'implement', $3, 'succeeded', $4, now() - interval '10 minutes', now() - interval '11 minutes')`,
+        [id, machineId, { taskId: task.id, key: task.key }, { summary: "feito", commit: "abc123", files }],
+      );
+    });
+    expect(await srv.engine.reconcileTasks()).toBe(1);
+    const t3 = (await projectView(owner, base)).plan.find((x: any) => x.key === task.key);
+    expect(t3.status).toBe("done");
   });
 
   async function shoot(id: string) {

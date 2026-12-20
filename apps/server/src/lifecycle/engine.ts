@@ -773,6 +773,10 @@ export class Engine {
           if (!(await this.construction.absorb(c, p, s as StepRow))) return null;
         } catch (e) {
           if (!(e instanceof ConstructionOutputError)) throw e;
+          // The task whose result could not be stored stops with the reason, not "in progress" with nothing working on it.
+          if (s.stage === "implement" && s.stage_meta?.taskId) {
+            await c.query("UPDATE tasks SET status = 'blocked', blocked_reason = $2 WHERE id = $1 AND status = 'doing'", [s.stage_meta.taskId, e.message.slice(0, 500)]);
+          }
           await c.query("UPDATE projects SET engine = 'blocked', engine_note = $2 WHERE id = $1", [s.project_id, e.message]);
         }
         return s.project_id as string;
