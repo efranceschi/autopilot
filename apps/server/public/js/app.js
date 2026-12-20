@@ -304,7 +304,8 @@ function humanError(e) {
   if (status === 401) return [_t("Sua sessão expirou. Entre de novo para continuar."), null];
   if (status === 403 && (!raw || raw === "forbidden")) return [_t("Você não tem permissão para fazer isso neste projeto."), null];
   if (status === 404 && (!raw || raw === "not found")) return [_t("Não encontramos o que você procurava. Talvez tenha sido removido."), null];
-  if (status >= 500) return [_t("O servidor teve um problema. Tente de novo em instantes."), raw || String(status)];
+  // The server's own message says what failed ("Internal Server Error" alone says nothing).
+  if (status >= 500) return [_t("O servidor teve um problema. Tente de novo em instantes."), (e.body && typeof e.body.message === "string" && e.body.message) || raw || String(status)];
   if (raw && /[áéíóúãõçê]| não | de |sem /i.test(raw)) { const m = _tx(raw); return [m.charAt(0).toUpperCase() + m.slice(1) + (/[.!?:]$/.test(m) ? "" : "."), null]; }
   return [_t("Algo deu errado."), raw || (status ? `HTTP ${status}` : null)];
 }

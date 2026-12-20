@@ -2138,6 +2138,8 @@ window.I18N_EN = {
   "{0} de voo": "{0} of flight",
   "Copiar resumo": "Copy summary",
   "Resumo copiado.": "Summary copied.",
+  "Copiar erro": "Copy error",
+  "Erro copiado.": "Error copied.",
   "Não deu para copiar.": "Could not copy.",
   "Pouso: {0} entregue": "Landing: {0} delivered",
   "1 tarefa": "1 task",
