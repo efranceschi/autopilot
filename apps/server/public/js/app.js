@@ -6539,12 +6539,31 @@ function settingsGeneral(l) {
   const branchBox = h("div");
   const branches = () => { const b = baseBranchPicker(pid, (l.project.settings || {}).baseBranch || "", (v) => patch({ baseBranch: v }, refreshLifecycle)); b.id = "baseBranch"; branchBox.replaceChildren(b); };
   branches();
-  const out = [agentCard(pid, branches)];
+  const out = [nameCard(pid), agentCard(pid, branches)];
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
     h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox)),
     h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)"))));
   return out;
+}
+/** The project's name, saved with the button. */
+function nameCard(pid) {
+  const input = h("input", { class: "input", id: "projectName", maxlength: 120, value: state.project.name });
+  const save = btn(_t("Salvar"), null, { variant: "primary", ic: "check", type: "submit" });
+  const sync = () => { const v = input.value.trim(); save.disabled = !v || v === state.project.name; };
+  input.addEventListener("input", sync);
+  sync();
+  return card({ class: "stack" }, cardHead(_t("Nome")), h("form", { class: "row", onsubmit: async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name || name === state.project.name) return;
+    if (!(await act(save, () => api("PATCH", `/api/projects/${pid}/settings`, { name }), _t("Salvo.")))) return;
+    state.project.name = name;
+    const p = (state.projects || []).find((x) => x.id === pid);
+    if (p) p.name = name;
+    sync();
+    scheduleRender();
+  } }, input, save));
 }
 /** A test step for the agent, and deleting the project. */
 function settingsAdvanced() {
