@@ -114,6 +114,7 @@ function drawPlanPanel() {
 }
 
 function openPlan() {
+  if (typeof closeUsage === "function") closeUsage(false);
   closeUserMenu(false);
   if (typeof closeNotif === "function") closeNotif(false);
   $("planPanel").hidden = false; $("planBtn").setAttribute("aria-expanded", "true");

@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="/css/ui.css">
 <link rel="stylesheet" href="/css/notifications.css">
 <link rel="stylesheet" href="/css/plan-usage.css">
+<link rel="stylesheet" href="/css/usage.css">
 <script src="/js/theme.js"></script>
 </head>
 <body>
@@ -95,6 +96,17 @@
       <a href="#/projects" data-nav="projects"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
     </nav>
     <span class="grow"></span>
+    <div class="usage" id="usage" hidden>
+      <button class="btn btn-ghost usage-btn" id="usageBtn" aria-expanded="false" aria-controls="usagePanel" aria-label="Uso" data-tone="none">
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-gauge"/></svg>
+        <span class="usage-text num" id="usageText" aria-hidden="true"></span>
+        <span class="usage-pct num" id="usagePct" aria-hidden="true" hidden></span>
+      </button>
+      <section class="usage-panel" id="usagePanel" role="dialog" aria-modal="false" aria-labelledby="usageTitle" tabindex="-1" hidden>
+        <div class="usage-head" id="usageHead"></div>
+        <div class="usage-body" id="usageBody"></div>
+      </section>
+    </div>
     <div class="plan" id="plan" hidden>
       <button class="btn btn-ghost plan-btn" id="planBtn" aria-expanded="false" aria-controls="planPanel" aria-label="Uso do plano Claude">
         <svg class="plan-ring" viewBox="0 0 24 24" aria-hidden="true"><circle class="plan-ring-track" cx="12" cy="12" r="10"/><circle class="plan-ring-fill" id="planRing" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray="0 100"/><circle class="plan-ring-track" cx="12" cy="12" r="5.5"/><circle class="plan-ring-fill" id="planRingWeek" cx="12" cy="12" r="5.5" pathLength="100" stroke-dasharray="0 100"/></svg>
@@ -192,6 +204,7 @@
 <script src="/js/notifications.js"></script>
 <script src="/js/pwa.js"></script>
 <script src="/js/plan-usage.js"></script>
+<script src="/js/usage.js"></script>
 <script src="/js/palette.js"></script>
 </body>
 </html>

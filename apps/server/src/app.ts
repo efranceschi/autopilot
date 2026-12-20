@@ -27,6 +27,7 @@ import { loadTuning, tuning } from "./tuning.js";
 import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
+import { registerUsageRoutes } from "./routes/usage.js";
 import { forgetNotifications } from "./notifications.js";
 import { PushNotifier, type PushSender } from "./push.js";
 import { registerPasskeyRoutes } from "./routes/passkeys.js";
@@ -426,6 +427,7 @@ export async function buildServer(opts: ServerOptions) {
   registerClaudeSubscriptionRoutes(ctx);
   registerNotificationRoutes(ctx);
   registerPlanUsageRoutes(ctx);
+  registerUsageRoutes(ctx);
   registerFileRoutes(ctx);
   registerProjectDataRoutes(ctx);
 

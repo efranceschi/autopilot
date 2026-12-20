@@ -1,4 +1,5 @@
 import { posix, win32 } from "node:path";
+import { addSpend, type ModelSpend } from "../usage-cost.js";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
 import type { RunCredentialOrMissing } from "../model-provider.js";
@@ -70,8 +71,9 @@ export interface StepContext {
 }
 
 /**
- * What a step spent. `costUsd` is money only for the Claude subscription's
- * steps; a gateway or an API key reports `tokens` and no cost.
+ * What a step spent. `costUsd` is money for every provider: on the subscription
+ * what the API would charge, on a gateway an estimate (list price times its
+ * adjustment), on an API key the list price.
  */
 export interface StepUsage {
   costUsd?: number;
@@ -81,6 +83,12 @@ export interface StepUsage {
   tokens?: number;
   /** The models that ran (Claude Code's own name for each). */
   models?: string[];
+  /** Tokens and money per model (Claude Code's name for each). */
+  byModel?: Record<string, ModelSpend>;
+  /** The kind of provider that paid (subscription, databricks…). */
+  provider?: string;
+  /** The person whose provider paid. */
+  payer?: string;
 }
 
 export interface StepOutcome {
@@ -97,7 +105,16 @@ export function addUsage(a: StepUsage | undefined, b: StepUsage | undefined): St
     turns: (a.turns ?? 0) + (b.turns ?? 0),
     tokens: (a.tokens ?? 0) + (b.tokens ?? 0),
     ...modelsOf(a, b),
+    ...spendOfBoth(a, b),
   };
+}
+/** Per-model spend, provider and payer of several runs (the first one that says wins for the last two). */
+export function spendOfBoth(...us: (StepUsage | undefined)[]): Pick<StepUsage, "byModel" | "provider" | "payer"> {
+  let byModel: Record<string, ModelSpend> | undefined;
+  for (const u of us) byModel = addSpend(byModel, u?.byModel);
+  const provider = us.find((u) => u?.provider)?.provider;
+  const payer = us.find((u) => u?.payer)?.payer;
+  return { ...(byModel ? { byModel } : {}), ...(provider ? { provider } : {}), ...(payer ? { payer } : {}) };
 }
 /** The models of several runs, each once; nothing when none says. */
 export function modelsOf(...us: (StepUsage | undefined)[]): { models?: string[] } {

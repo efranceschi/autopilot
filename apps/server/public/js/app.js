@@ -391,6 +391,7 @@ async function boot() {
   connectWs();
   bellStart();
   planStart();
+  usageStart();
   pwaStart();
   route();
   maybeWelcome();
@@ -2430,6 +2431,17 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     }, (err) => body.replaceChildren(errorCard(err, () => rerender())));
   }
 
+  // A gateway's price against the list price: the usage button's estimates follow it.
+  const priceCard = c.configured && k.gateway && !who ? (() => {
+    const pct = h("input", { class: "input input-num", type: "number", step: 1, min: -100, max: 1000, value: String(c.priceAdjustPct || 0) });
+    const save = btn(_t("Salvar"), null, { variant: "secondary", type: "submit" });
+    return card({}, cardHead(_t("Preço estimado")), h("form", { class: "row", style: "gap:var(--space-3);align-items:flex-end", onsubmit: async (e) => {
+      e.preventDefault();
+      const n = Math.round(Number(pct.value) || 0);
+      if (await act(save, () => api("PUT", `${base}/price-adjust`, { pct: n }), _t("Ajuste salvo."))) { if (typeof usagePoke === "function") usagePoke(); }
+    } }, field(_t("Ajuste sobre o preço de lista (%)"), pct, _t("-20 para 20% mais barato que a Anthropic")), h("div", {}, save)));
+  })() : null;
+
   /** Starts the Databricks sign-in and opens the dialog that walks the person through it. */
   async function beginSignIn(button, baseUrl) {
     let s;
@@ -2531,7 +2543,7 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
     field(_t("Tipo"), kindSelect),
     fields,
     h("div", {}, save));
-  return [current, modelsCard, form].filter(Boolean);
+  return [current, modelsCard, priceCard, form].filter(Boolean);
 }
 
 /**
@@ -2818,7 +2830,7 @@ function costsDialog(l) {
   const total = l.costs.reduce((n, c) => n + Number(c.costUsd), 0);
   const tokens = l.costs.reduce((n, c) => n + Number(c.tokens || 0), 0);
   const { head } = dialogHead(d, { title: _t("Custos: {0}", [total || !tokens ? money(total) : null, tokens ? tokensText(tokens) : null].filter(Boolean).join(" · ")), id: "costsTitle" });
-  // Money is only what the Claude subscription paid; gateways and API keys count tokens.
+  // Money for every provider: the subscription as what the API would charge, a gateway as an estimate.
   const rows = l.costs.map((c) => h("tr", {}, td(_t("Etapa"), stageName(l, c.stage)),
     td(_t("Passos"), String(c.steps), "num"), td(_t("Custo"), money(c.costUsd), "num"), tokens ? td("Tokens", tokensText(c.tokens).replace(/ tokens$/, ""), "num") : null,
     td(_t("Tempo"), `${Math.round(Number(c.durationMs) / 60000)} min`, "num")));
@@ -6722,6 +6734,7 @@ function connectWs() {
     if (m.type === "step") machineActivityPoke();
     bellPoke(m);
     planPoke(m);
+    usagePoke(m);
     if (m.type === "restart") showRestart(m.data);
     // Pages that show the project get the step's header; the others only learn that it moved.
     if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {

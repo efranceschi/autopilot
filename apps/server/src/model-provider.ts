@@ -216,6 +216,11 @@ export function normalizeBaseUrl(kind: ProviderKind, raw: string): string | null
   return `${u.protocol}//${u.host}${path}`;
 }
 
+/** A gateway's price against the list price; the subscription and API keys are priced as they are. */
+export function priceFactorOf(kind: ProviderKind, pct: number | null | undefined): number {
+  return KINDS[kind].gateway ? Math.max(0, 1 + (pct ?? 0) / 100) : 1;
+}
+
 /** The body that saves a provider. */
 export const ProviderInput = z
   .object({
@@ -271,6 +276,8 @@ export interface CredentialStatus {
   baseUrl?: string | null;
   models?: ProviderModels;
   tokenHint?: string;
+  /** A gateway's price against the list price, in % (-30: 30% less). */
+  priceAdjustPct?: number;
   updatedAt?: string;
   updatedBy?: string | null;
   /** The last Testar, when there was one. */
@@ -298,6 +305,8 @@ export interface RunCredential {
   oauth?: ProviderSession;
   /** The person's pause: set when the provider refuses for good (a gateway's budget), cleared when they continue. */
   pause?: ProviderPause;
+  /** What the price is multiplied by: a gateway's adjustment against the list price (absent = 1). */
+  priceFactor?: number;
   dispose(): Promise<void>;
 }
 
@@ -356,6 +365,7 @@ type Row = {
   oauth_signed_out_at: Date | null;
   paused_at: Date | null;
   paused_note: string | null;
+  price_adjust_pct: number;
 };
 
 /** A sign-in in progress: what it saves when the person pastes the address back. */
@@ -504,7 +514,7 @@ export class ModelProviders {
     return this.db.one<Row>(
       `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast,
               checked_at, check_ok, check_note, updated_at, updated_by,
-              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, oauth_signed_out_at, paused_at, paused_note
+              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, oauth_signed_out_at, paused_at, paused_note, price_adjust_pct
          FROM model_provider WHERE user_id = $1`,
       [userId],
     );
@@ -523,6 +533,7 @@ export class ModelProviders {
       baseUrl: r.base_url,
       models: { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast },
       tokenHint: r.secret_hint,
+      priceAdjustPct: r.price_adjust_pct,
       updatedAt: r.updated_at.toISOString(),
       check: r.checked_at ? { ok: !!r.check_ok, note: r.check_note, at: r.checked_at.toISOString() } : null,
     };
@@ -816,6 +827,11 @@ export class ModelProviders {
     ]);
   }
 
+  /** How much the person's gateway charges against the list price, in % (-30: 30% less). Kept across saves. */
+  async setPriceAdjust(userId: string, pct: number) {
+    await this.db.pool.query("UPDATE model_provider SET price_adjust_pct = $2 WHERE user_id = $1", [userId, pct]);
+  }
+
   /** The person continues: their paused steps try the provider again. */
   async resume(userId: string) {
     await this.db.pool.query("UPDATE model_provider SET paused_at = NULL, paused_note = NULL WHERE user_id = $1", [userId]);
@@ -889,7 +905,7 @@ export class ModelProviders {
     const env = this.runEnv(r, r.auth === "oauth" ? await this.accessToken(userId) : undefined);
     const models = { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast };
     const base = { kind: r.kind, userId, env, model: (picked: string | undefined) => modelFor(r.kind, models, picked), pause: this.pauseOf(userId), dispose: async () => {} };
-    if (r.kind !== "subscription") return { ...base, source: r.kind, ...(r.auth === "oauth" ? { oauth: this.session(userId) } : {}) };
+    if (r.kind !== "subscription") return { ...base, source: r.kind, priceFactor: priceFactorOf(r.kind, r.price_adjust_pct), ...(r.auth === "oauth" ? { oauth: this.session(userId) } : {}) };
     const autoResume = (await this.db.one<{ on: boolean }>("SELECT plan_auto_resume AS on FROM users WHERE id = $1", [userId]))?.on ?? true;
     return { ...base, source: "oauth_token", observe: (m) => this.usage.observe(userId, m), limitedUntil: () => this.usage.limitedUntil(userId), autoResume };
   }

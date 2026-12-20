@@ -9,11 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import type { StepContext } from "./executor.js";
+import type { StepContext, StepUsage } from "./executor.js";
 import { makeCanUseTool } from "./permissions.js";
 import { OAUTH_EXPIRED } from "../databricks-oauth.js";
 import { KINDS, MissingCredentialError, modelFor, providerRefused, refusalNote, REJECTED_CREDENTIAL, type ProviderPause, type ProviderSession } from "../model-provider.js";
 import { CHANGE_TOOLS, changeEvent } from "./change-event.js";
+import { addSpend, roundSpend, spendOf, spendTotals, type ModelSpend, type RunModelUsage } from "../usage-cost.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
 export interface ClaudeRunOptions {
@@ -181,7 +182,15 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
-    const spent: { costUsd: number; durationMs: number; turns: number; tokens: number; models?: string[] } = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
+    const spent: StepUsage & { costUsd: number; durationMs: number; turns: number; tokens: number } = {
+      costUsd: 0, durationMs: 0, turns: 0, tokens: 0,
+      provider: credential?.kind ?? "subscription",
+      ...(credential?.userId ? { payer: credential.userId } : {}),
+    };
+    /** What the session had spent by the end of the last round: a resumed session counts from its start. */
+    let sessionSpend: Record<string, ModelSpend> | undefined;
+    /** A gateway's price adjustment (their contract is not the list price). */
+    const priceFactor = credential?.priceFactor ?? 1;
     /** Why the next round continues the conversation: the plan's limit or the turns ran out. */
     let resumeWhy: "plan" | "turns" | "login" = "plan";
     let planWaits = 0;
@@ -208,6 +217,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       let reauth = false;
       /** The provider refused for a reason a retry does not fix (a 403, a budget): what it said. */
       let refused: string | null = null;
+      /** This round continues the session, whose result counts the earlier rounds too. */
+      const resumed = !!sessionId;
       const run = query({
         prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : resumeWhy === "login" ? CONTINUE_LOGIN_PROMPT : CONTINUE_PROMPT) : prompt,
         options: {
@@ -307,15 +318,25 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               }
             }
           } else if (msg.type === "result") {
-            const u = msg.usage;
-            const tokens = (u?.input_tokens ?? 0) + (u?.output_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
-            // Money only for the subscription: Claude Code prices other providers at Anthropic's list prices, which are not what they charge.
-            const usage = {
-              costUsd: spent.costUsd + (hasPlan ? msg.total_cost_usd : 0),
+            // Per model, subagents included (msg.usage is the main loop's only). Every provider is priced:
+            // the subscription as what the API would charge, a gateway as an estimate at list price times its adjustment.
+            const cumulative = spendOf(msg.modelUsage as Record<string, RunModelUsage> | undefined, priceFactor);
+            const round = roundSpend(cumulative, resumed ? sessionSpend : undefined);
+            sessionSpend = cumulative;
+            let { tokens, costUsd } = spendTotals(round);
+            if (!Object.keys(round).length) {
+              const u = msg.usage;
+              tokens = (u?.input_tokens ?? 0) + (u?.output_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+              costUsd = (msg.total_cost_usd ?? 0) * priceFactor;
+            }
+            const byModel = addSpend(spent.byModel, Object.keys(round).length ? round : undefined);
+            const usage: typeof spent = {
+              ...spent,
+              costUsd: spent.costUsd + costUsd,
               durationMs: spent.durationMs + msg.duration_ms,
               turns: spent.turns + msg.num_turns,
               tokens: spent.tokens + tokens,
-              ...(spent.models ? { models: spent.models } : {}),
+              ...(byModel ? { byModel } : {}),
             };
             const said = msg.subtype === "success" ? msg.result : (msg.errors ?? []).join("; ");
             if (msg.is_error && providerRefused(said)) {
@@ -328,7 +349,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               Object.assign(spent, usage);
               break;
             }
-            ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, ${tokens} tokens${hasPlan ? `, US$ ${msg.total_cost_usd.toFixed(4)}` : ""}`);
+            ctx.emit("status", `Claude finished: ${msg.subtype} after ${msg.num_turns} turn(s), ${Math.round(msg.duration_ms / 1000)} s, ${tokens} tokens, ${hasPlan ? "" : "~"}US$ ${costUsd.toFixed(4)}`);
             // Out of turns while still working: a big task, not a stuck one. The step's clock still bounds it.
             if (msg.subtype === "error_max_turns" && sessionId && extensions < MAX_TURN_EXTENSIONS) {
               outOfTurns = true;
