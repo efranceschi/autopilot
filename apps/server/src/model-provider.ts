@@ -269,6 +269,8 @@ export interface CredentialStatus {
   auth?: "token" | "oauth";
   /** OAuth only: the session ended and only a new sign-in brings it back. */
   expired?: boolean;
+  /** OAuth only: the person left the sign-in on purpose (Sair). */
+  signedOut?: boolean;
   /** The provider refused a request in a way a retry does not fix (a gateway's budget, a 403): the person's steps pause. */
   paused?: { at: string; note: string | null } | null;
   baseUrl?: string | null;
@@ -360,6 +362,7 @@ type Row = {
   oauth_refresh_enc: string | null;
   oauth_expires_at: Date | null;
   oauth_expired_at: Date | null;
+  oauth_signed_out_at: Date | null;
   paused_at: Date | null;
   paused_note: string | null;
   price_adjust_pct: number;
@@ -511,7 +514,7 @@ export class ModelProviders {
     return this.db.one<Row>(
       `SELECT kind, base_url, secret_enc, secret_hint, model_strong, model_medium, model_fast,
               checked_at, check_ok, check_note, updated_at, updated_by,
-              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, paused_at, paused_note, price_adjust_pct
+              auth, oauth_refresh_enc, oauth_expires_at, oauth_expired_at, oauth_signed_out_at, paused_at, paused_note, price_adjust_pct
          FROM model_provider WHERE user_id = $1`,
       [userId],
     );
@@ -525,7 +528,7 @@ export class ModelProviders {
       source: r.kind === "subscription" ? "oauth_token" : r.kind,
       kind: r.kind,
       auth: r.auth,
-      ...(r.auth === "oauth" ? { expired: !!r.oauth_expired_at } : {}),
+      ...(r.auth === "oauth" ? { expired: !!r.oauth_expired_at, signedOut: !!r.oauth_signed_out_at } : {}),
       paused: r.paused_at ? { at: r.paused_at.toISOString(), note: r.paused_note } : null,
       baseUrl: r.base_url,
       models: { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast },
@@ -571,7 +574,7 @@ export class ModelProviders {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        ON CONFLICT (user_id) DO UPDATE SET kind = $2, base_url = $3, secret_enc = $4, secret_hint = $5, model_strong = $6, model_medium = $7,
               model_fast = $8, updated_by = $9, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
-              auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL, paused_at = NULL, paused_note = NULL`,
+              auth = 'token', oauth_refresh_enc = NULL, oauth_expires_at = NULL, oauth_expired_at = NULL, oauth_signed_out_at = NULL, paused_at = NULL, paused_note = NULL`,
       [userId, kind, baseUrl, this.box.seal(token), tokenHint(token), models.strong, models.medium, models.fast, by],
     );
   }
@@ -711,9 +714,28 @@ export class ModelProviders {
        VALUES ($1, 'databricks', $2, $3, 'OAuth', $4, $5, $6, $7, now(), 'oauth', $8, $9, NULL)
        ON CONFLICT (user_id) DO UPDATE SET kind = 'databricks', base_url = $2, secret_enc = $3, secret_hint = 'OAuth', model_strong = $4,
               model_medium = $5, model_fast = $6, updated_by = $7, updated_at = now(), checked_at = NULL, check_ok = NULL, check_note = NULL,
-              auth = 'oauth', oauth_refresh_enc = $8, oauth_expires_at = $9, oauth_expired_at = NULL, paused_at = NULL, paused_note = NULL`,
+              auth = 'oauth', oauth_refresh_enc = $8, oauth_expires_at = $9, oauth_expired_at = NULL, oauth_signed_out_at = NULL, paused_at = NULL, paused_note = NULL`,
       [userId, p.baseUrl, this.box.seal(t.accessToken), p.models.strong, p.models.medium, p.models.fast, p.by, this.box.seal(t.refreshToken), t.expiresAt],
     );
+  }
+
+  /**
+   * Leaves the person's Databricks sign-in (Sair): any sign-in still open is
+   * dropped and the saved tokens are wiped, so nothing renews it. The address
+   * and the models stay for the next Entrar com Databricks. False: the
+   * provider is not signed in with OAuth.
+   */
+  async signOut(userId: string) {
+    this.pending.delete(userId);
+    this.signInResult.delete(userId);
+    const gone = this.box.seal("");
+    const r = await this.db.pool.query(
+      `UPDATE model_provider SET secret_enc = $2, oauth_refresh_enc = $2, oauth_expires_at = NULL,
+              oauth_expired_at = coalesce(oauth_expired_at, now()), oauth_signed_out_at = now()
+        WHERE user_id = $1 AND auth = 'oauth'`,
+      [userId, gone],
+    );
+    return (r.rowCount ?? 0) > 0;
   }
 
   /**

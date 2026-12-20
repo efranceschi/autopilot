@@ -273,6 +273,15 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     return credentials.status(id);
   });
 
+  app.post<{ Params: { userId: string } }>(`${C}/oauth/sign-out`, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = await person(req, reply);
+    if (!id) return;
+    if (!(await credentials.signOut(id))) return reply.code(409).send({ error: "O provedor não está conectado com login do Databricks." });
+    await db.tx(null, (c) => audit(c, null, "anthropic_credential.signed_out", { userId: req.user.id, target: id }));
+    return credentials.status(id);
+  });
+
   app.post<{ Params: { userId: string } }>(`${C}/test`, async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const id = await person(req, reply);

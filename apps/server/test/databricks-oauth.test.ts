@@ -354,10 +354,28 @@ describe.skipIf(!pgUp)("Databricks with OAuth", () => {
     expect((await me.get("/api/me/claude-credential")).body.paused).toBeNull();
   }, 180_000);
 
+  it("Sair leaves the sign-in: tokens wiped, models kept, and a new sign-in starts from nothing", async () => {
+    const before = await me.get("/api/me/claude-credential");
+    // A sign-in left open is dropped too.
+    await me.post("/api/me/claude-credential/oauth/start", { baseUrl: ws.url, models });
+    const out = await me.post("/api/me/claude-credential/oauth/sign-out", {});
+    expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ auth: "oauth", expired: true, signedOut: true, models: before.body.models, baseUrl: before.body.baseUrl });
+    expect((await me.get("/api/me/claude-credential/oauth/status")).body.error).toMatch(/não foi iniciado/);
+    expect(await srv.credentials.accessToken(meId)).toBeNull();
+    const refreshes = ws.refreshes;
+    expect(await srv.credentials.accessToken(meId, true)).toBeNull();
+    expect(ws.refreshes).toBe(refreshes);
+    const r = await signIn();
+    expect(r.body).toMatchObject({ expired: false, signedOut: false });
+    expect(await srv.credentials.accessToken(meId)).toBe(ws.access);
+  });
+
   it("a personal token replaces the sign-in", async () => {
     const v = await me.put("/api/me/claude-credential", { kind: "databricks", token: "dapi-abc", baseUrl: ws.url });
     expect(v.body).toMatchObject({ auth: "token", tokenHint: "…-abc" });
     expect(v.body).not.toHaveProperty("expired");
+    expect((await me.post("/api/me/claude-credential/oauth/sign-out", {})).status).toBe(409);
     expect(((await srv.credentials.forUser(meId)) as RunCredential).oauth).toBeUndefined();
   });
 });
