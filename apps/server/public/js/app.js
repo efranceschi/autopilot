@@ -2333,7 +2333,8 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   const signInAgain = (size = "sm") => oauth && !who ? btn(_t("Entrar de novo"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "secondary", size, ic: "key" }) : null;
   const resultBox = (t) => alertBox(t.ok ? "success" : "danger", t.ok ? "check-circle" : "x-circle", t.ok ? _t("Provedor funcionando") : _t("O provedor não funcionou"),
     h("span", { class: "small", text: t.message }), t.detail ? disclosure(_t("Detalhes"), [codeBlock(t.detail, { copy: true, log: true })]) : null,
-    t.ok ? null : h("div", {}, signInAgain()));
+    // Only a refused token or sign-in is fixed by signing in again; a 403 (budget, a model not allowed) is not.
+    !t.ok && t.reason === "auth" ? h("div", {}, signInAgain()) : null);
   const showTest = (t) => testOut.replaceChildren(...(t ? [resultBox(t)] : []));
   const testBtn = btn(_t("Testar"), () => runTest(), { variant: "secondary", ic: "refresh", disabled: !c.configured, title: _t("Roda o Claude Code por este provedor (usa alguns tokens)") });
 
@@ -2390,11 +2391,11 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
   const resumeBtn = c.paused ? btn(_t("Continuar"), async () => {
     if (await act(resumeBtn, () => api("POST", `${base}/resume`, {}), _t("Os passos continuam."))) rerender();
   }, { variant: "primary", size: "sm", ic: "play" }) : null;
-  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), oauth && !c.expired && !c.paused ? signInAgain(undefined) : null, signOutBtn, testBtn, removeBtn),
+  const current = card({}, cardHead(who ? _t("Provedor de modelos") : _t("Seu provedor"), oauth && !c.expired ? signInAgain(undefined) : null, signOutBtn, testBtn, removeBtn),
     c.paused ? alertBox("warning", "pause", who ? _t("Os passos de {0} estão pausados", who) : _t("Seus passos estão pausados"),
-      h("span", { class: "small", text: _t("Nada mais vai ao provedor. Continue quando o limite for liberado, ou entre de novo; os passos seguem de onde pararam.") }),
+      h("span", { class: "small", text: _t("Nada mais vai ao provedor. Continue quando o limite for liberado ou a permissão for dada; os passos seguem de onde pararam.") }),
       c.paused.note ? h("span", { class: "small muted", text: c.paused.note }) : null,
-      h("div", { class: "btn-group" }, resumeBtn, c.expired ? null : signInAgain())) : null,
+      h("div", { class: "btn-group" }, resumeBtn)) : null,
     oauth && c.expired ? alertBox(c.signedOut ? "warning" : "danger", "key", c.signedOut ? (who ? _t("{0} saiu do Databricks", who) : _t("Você saiu do Databricks")) : _t("O login do Databricks expirou"),
       h("span", { class: "small", text: who ? _t("Os passos de {0} esperam até {1} entrar de novo.", who, who) : _t("Os seus passos esperam e continuam sozinhos depois que você entrar de novo.") }),
       who ? null : h("div", {}, btn(_t("Entrar com Databricks"), (e) => beginSignIn(e.currentTarget, c.baseUrl), { variant: "primary", size: "sm", ic: "key" }))) : null,

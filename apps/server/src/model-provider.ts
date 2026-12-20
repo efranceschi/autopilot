@@ -75,6 +75,11 @@ export function providerRefused(message: string | null | undefined) {
   return /API Error:\s*403|\bHTTP 403\b|gateway refused the request|\bbudget\b[^\n]*\b(reached its limit|exceeded)/i.test(message ?? "");
 }
 
+/** What Testar says of a 403 when nothing tells whether it is the budget or a permission. */
+export const REFUSED_403 = "O provedor recusou o pedido (403): veja o limite de gasto ou a permissão no provedor.";
+/** What Testar says when the account works with other models but this one is refused. */
+export const MODEL_DENIED = "Sua conta não tem permissão para usar este modelo no provedor. Peça acesso a ele ou escolha outro modelo para este nível.";
+
 /** One line of what the provider said when it refused: the part that says why. */
 export function refusalNote(message: string) {
   const text = message.replace(/\s+/g, " ").trim();
@@ -337,6 +342,12 @@ export interface ProviderPause {
 
 export interface CredentialTestResult {
   ok: boolean;
+  /**
+   * Why it failed, when known: "auth" (the token or sign-in was refused: a new
+   * sign-in helps), "model" (the account works but may not use this model),
+   * "refused" (a 403 for another reason, such as a budget).
+   */
+  reason?: "auth" | "model" | "refused";
   /** What was checked, or why it failed, in Portuguese. */
   message: string;
   detail?: string;
@@ -441,18 +452,18 @@ export const claudeCodeProbe: CredentialProbe = async (env, observe, model) => {
       observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {
         abortController.abort();
-        return { ok: false, message: "O provedor recusou o token (401).", detail: m.error ?? undefined };
+        return { ok: false, reason: "auth", message: "O provedor recusou o token (401).", detail: m.error ?? undefined };
       }
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 403) {
         abortController.abort();
-        return { ok: false, message: "O provedor recusou o pedido (403): veja o limite de gasto ou a permissão no provedor.", detail: m.error ?? undefined };
+        return { ok: false, reason: "refused", message: REFUSED_403, detail: m.error ?? undefined };
       }
       if (m.type === "result") {
         const used = Object.keys(m.modelUsage ?? {})[0] ?? model;
         if (m.subtype === "success" && (m.structured_output as { ok?: unknown } | undefined)?.ok === true)
           return { ok: true, message: `O provedor respondeu${used ? ` (modelo ${used})` : ""}.` };
         if (m.is_error && providerRefused(m.subtype === "success" ? m.result : (m.errors ?? []).join("; ")))
-          return { ok: false, message: "O provedor recusou o pedido (403): veja o limite de gasto ou a permissão no provedor.", detail: refusalNote(m.subtype === "success" ? m.result : (m.errors ?? []).join("; ")) };
+          return { ok: false, reason: "refused", message: REFUSED_403, detail: refusalNote(m.subtype === "success" ? m.result : (m.errors ?? []).join("; ")) };
         if (m.subtype === "success")
           return { ok: false, message: `O modelo${used ? ` ${used}` : ""} respondeu, mas não devolveu a resposta estruturada que os passos usam.`, detail: m.result.slice(0, 500) };
         return { ok: false, message: "O provedor não conseguiu responder.", detail: [m.subtype, ...(m.errors ?? [])].join(": ") };
@@ -958,7 +969,7 @@ export class ModelProviders {
       const message = "O login do Databricks expirou. Clique em Entrar com Databricks.";
       onStep({ id: "access", state: "fail", note: message });
       await this.db.pool.query("UPDATE model_provider SET checked_at = now(), check_ok = false, check_note = $2 WHERE user_id = $1", [userId, message]);
-      return { ok: false, message };
+      return { ok: false, reason: "auth", message };
     }
     onStep({ id: "access", state: "ok" });
     const probe = this.opts.probe ?? claudeCodeProbe;
@@ -970,6 +981,8 @@ export class ModelProviders {
       const id = tiers.length > 1 ? tier : "reply";
       onStep({ id, state: "running", model });
       result = tried.get(model) ?? (await probe(run.env, run.observe, model));
+      // A 403 after another model answered with the same sign-in: the account works, only this model is not allowed.
+      if (result.reason === "refused" && [...tried.values()].some((t) => t.ok)) result = { ...result, reason: "model", message: MODEL_DENIED };
       tried.set(model, result);
       onStep({ id, state: result.ok ? "ok" : "fail", model, ...(result.ok ? {} : { note: result.message }) });
       if (!result.ok) {

@@ -15,7 +15,7 @@ import { join, posix } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CLIENT_ID, readPasted, REDIRECT_URI, startSignIn } from "../src/databricks-oauth.js";
-import { pickModels, type RunCredential } from "../src/model-provider.js";
+import { MODEL_DENIED, pickModels, type RunCredential } from "../src/model-provider.js";
 import { runClaude } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { Client, freshDatabase, postgresAvailable, startServer } from "./helpers.js";
@@ -388,6 +388,7 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
   let port: number;
   /** Models Testar refuses, to see it stop at that level. */
   const refuse = new Set<string>();
+  const forbid = new Set<string>();
 
   beforeAll(async () => {
     env = await freshDatabase();
@@ -398,7 +399,10 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
     await new Promise<void>((r) => probe.close(() => r()));
     srv = await startServer(env.db, {
       signInPort: port,
-      credentialProbe: async (_env, _observe, model) => (refuse.has(model ?? "") ? { ok: false, message: "modelo recusado" } : { ok: true, message: "ok" }),
+      credentialProbe: async (_env, _observe, model) =>
+        forbid.has(model ?? "")
+          ? { ok: false, reason: "refused", message: "O provedor recusou o pedido (403)." }
+          : refuse.has(model ?? "") ? { ok: false, message: "modelo recusado" } : { ok: true, message: "ok" },
     });
     me = srv.client();
     await me.signup("eu@example.com");
@@ -462,6 +466,18 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
     expect(failed.at(-1).result).toMatchObject({ ok: false, message: "system.ai.claude-sonnet-5-5: modelo recusado" });
     // Without asking for the lines, the answer is the result alone.
     expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: false });
+  });
+
+  it("a 403 on one model after others answered is a model the account may not use, not a sign-in to redo", async () => {
+    refuse.clear();
+    forbid.add("system.ai.claude-opus-5-5");
+    const lines = await testLines();
+    expect(lines.at(-2).step).toMatchObject({ id: "strong", state: "fail", note: MODEL_DENIED });
+    expect(lines.at(-1).result).toMatchObject({ ok: false, reason: "model", message: `system.ai.claude-opus-5-5: ${MODEL_DENIED}` });
+    // The first model refused: nothing says it is only that model.
+    forbid.add("system.ai.claude-haiku-5-5");
+    expect((await me.post("/api/me/claude-credential/test")).body).toMatchObject({ ok: false, reason: "refused" });
+    forbid.clear();
   });
 
   it("a new personal token gets its models from that gateway's list too", async () => {

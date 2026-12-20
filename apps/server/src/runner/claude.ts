@@ -276,7 +276,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
             if (msg.error_status === 403) {
               roundAbort.abort();
               // Claude Code would retry it for minutes, and the gateway's reason (a budget) does not come with the retry.
-              refused = "HTTP 403: o provedor recusou o acesso (por exemplo, o orçamento acabou ou falta permissão).";
+              refused = `HTTP 403${model ? ` (modelo ${model})` : ""}: o provedor recusou o acesso (por exemplo, o orçamento acabou ou falta permissão para o modelo). ${msg.error ?? ""}`.trim();
               break;
             }
           } else if (msg.type === "assistant") {
