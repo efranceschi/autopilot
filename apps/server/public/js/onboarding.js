@@ -133,7 +133,7 @@ async function pairInline(button, slot) {
   await act(button, async () => {
     known = new Set((await api("GET", "/api/machines")).map((m) => m.id));
     const c = await api("POST", "/api/pairing-codes", {});
-    const status = h("p", { class: "small preflight-wait", role: "status", "aria-live": "polite" }, h("span", { class: "pulse", "aria-hidden": "true" }), _t("Esperando a máquina conectar…"));
+    const status = h("div", { class: "small preflight-wait", role: "status", "aria-live": "polite" }, tomWait(h("p", { text: _t("Esperando a máquina conectar…") }), { mood: "tom-thinking", live: false }));
     slot.replaceChildren(...pairingSteps(c).slice(1), status);
     button.hidden = true;
     const until = (Date.parse(c.expiresAt) || Date.now() + 600_000) + 60_000;
