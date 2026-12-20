@@ -1,6 +1,6 @@
 /** "Novo pedido": the interview before a request enters the backlog (the model is faked). */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseReply } from "../src/intake.js";
+import { intakePrompt, parseReply } from "../src/intake.js";
 import { freshDatabase, postgresAvailable, startServer, type Client } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
@@ -19,6 +19,14 @@ describe("parseReply", () => {
     expect(parseReply(JSON.stringify(DRAFT))).toMatchObject({ draft: { title: "Filtro por preço" } });
     expect(parseReply("não sei")).toBeNull();
     expect(parseReply('{"questions": []}')).toBeNull();
+  });
+});
+
+describe("intakePrompt", () => {
+  it("keeps the type the person picked", () => {
+    const base = { text: "quero filtrar a busca", answers: [], round: 0 };
+    expect(intakePrompt(base, "Project: Loja", false)).not.toContain('"kind" is');
+    expect(intakePrompt({ ...base, kind: "improvement" }, "Project: Loja", false)).toContain('"kind" is "improvement"');
   });
 });
 
@@ -73,6 +81,9 @@ describe.skipIf(!pgUp)("issue interview", () => {
     expect(r2.status).toBe(200);
     expect(r2.body.draft).toMatchObject({ title: "Filtro por preço", kind: "improvement", severity: null });
     expect(prompts.at(-1)).toContain("Q: Onde fica o filtro?\nA: Na lista");
+    // The type the person picked wins over the model's.
+    const r3 = await owner.post(url, { text, answers, round: 1, kind: "change" });
+    expect(r3.body.draft).toMatchObject({ kind: "change", severity: null });
 
     // On the last round only a card is accepted.
     answer = () => JSON.stringify(QUESTIONS);

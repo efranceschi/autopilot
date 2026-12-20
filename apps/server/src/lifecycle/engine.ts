@@ -311,9 +311,11 @@ export class Engine {
         return;
       }
       if (!change.class) return;
-      await c.query("UPDATE issues SET class = $2 WHERE id = $1", [issueId, change.class]);
+      // A scope change sent to the backlog is an improvement; an improvement sent to planning is a scope change.
+      const kind: IssueRow["kind"] = change.class === "change" ? "change" : issue.kind === "change" ? "improvement" : issue.kind;
+      await c.query("UPDATE issues SET class = $2, kind = $3 WHERE id = $1", [issueId, change.class, kind]);
       await audit(c, projectId, "issue.reclassified", { userId, target: issueId, detail: { from: issue.class, to: change.class } });
-      const updated = { ...issue, class: change.class };
+      const updated = { ...issue, class: change.class, kind };
       await this.construction.route(c, projectId, updated);
       await this.afterRouting(c, p, updated);
     });

@@ -52,6 +52,7 @@ const IssueQuery = z.object({
   offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   sort: z.enum(["recent", "severity"]).optional(),
+  class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(),
 });
 
 /** Tasks per page in a backlog search. */
@@ -380,10 +381,11 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
     if (!(await guard(req as Req, reply))) return;
     const q = IssueQuery.safeParse(req.query ?? {});
     if (!q.success) return reply.code(400).send({ error: "consulta inválida" });
-    const { status = "open", q: text, offset = 0, limit = ISSUE_PAGE, sort = "recent" } = q.data;
+    const { status = "open", q: text, offset = 0, limit = ISSUE_PAGE, sort = "recent", class: cls } = q.data;
     const projectId = req.params.projectId;
     const where = ["i.project_id = $1", "i.status = $2"];
     const args: unknown[] = [projectId, status];
+    if (cls) where.push(`i.class = $${args.push(cls)}`);
     if (text) {
       const n = text.replace(/^#/, "");
       args.push(likeAny(text));
