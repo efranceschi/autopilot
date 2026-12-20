@@ -107,7 +107,7 @@ function greenfieldInterview(input: any) {
     input.preset === "prototype"
       ? "This is a PROTOTYPE (a proof of concept): ask only what changes what gets built first (scope, platform, data). Skip compliance, metrics and the long term. When the idea is clear enough, ask nothing."
       : "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
-    "Then write the brief: the idea restated, the answers, the decisions taken, and open points. Leave codebase_markdown empty.",
+    "Then write the brief: the idea restated, the answers, the decisions taken, and open points. Leave codebase_markdown and run_command empty.",
     `brief_markdown: ${MARKDOWN_DOC}`,
     "Do not create or edit files.",
     LANGUAGE(input.language),
@@ -146,6 +146,8 @@ function brownfieldInterview(input: any) {
     "## Step 3: write the results",
     "codebase_markdown: the survey of the existing project (what it does, stack, structure, data model, integrations, how to build/run/test/deploy,",
     "conventions, debt and risks), citing file paths. It is the reference for the next documents, so be concrete.",
+    "run_command: the one shell command that starts the app for local development from the project's folder (e.g. `npm run dev`, `python manage.py runserver`),",
+    "as the README, the manifests or the scripts say; empty when there is no app to run (a library, a CLI tool) or you are not sure.",
     "brief_markdown: the request restated as a change to the existing product, a short summary of the current state, the answers, the decisions taken,",
     "what must be preserved, and open points. has_ui: whether the product (as it is or as it will be) has a user interface.",
     `Both documents: ${MARKDOWN_DOC}`,

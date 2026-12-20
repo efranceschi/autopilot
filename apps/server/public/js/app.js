@@ -6580,7 +6580,21 @@ function settingsExecution(l) {
   const build = onChange(h("input", { class: "input mono", placeholder: _t("Descobre sozinho"), value: (st.commands && st.commands.build) || "" }), () => patch(cmds()));
   const test = onChange(h("input", { class: "input mono", placeholder: _t("Descobre sozinho"), value: (st.commands && st.commands.test) || "" }), () => patch(cmds()));
   // Iniciar / Parar at the bottom of the project's pages show once there is a command.
-  const run = onChange(h("input", { class: "input mono", placeholder: "npm run dev", value: (st.commands && st.commands.run) || "" }), () => patch(cmds(), refreshLifecycle));
+  const run = onChange(h("input", { id: "appRunCmd", class: "input mono", placeholder: "npm run dev", value: (st.commands && st.commands.run) || "" }), () => patch(cmds(), refreshLifecycle));
+  // Detectar: reads the project's files on its agent (and asks Pilot when they say nothing); the pick saves like a typed one.
+  const detect = btn("", async () => {
+    detect.setAttribute("aria-busy", "true");
+    try {
+      const { candidates } = await api("POST", `/api/projects/${state.project.id}/app/detect`, {});
+      if (!candidates.length) return toast(_t("Não encontrei como iniciar o app. Escreva o comando no campo."), "error");
+      const pick = candidates.length === 1 ? candidates[0].command : await choiceDialog({ title: _t("Qual comando inicia o app?"),
+        options: candidates.map((c) => ({ id: c.command, ic: "play", label: c.command })) });
+      if (!pick || pick === run.value) return;
+      run.value = pick;
+      patch(cmds(), refreshLifecycle);
+    } catch (e) { fail(e); }
+    finally { detect.removeAttribute("aria-busy"); }
+  }, { variant: "ghost", ic: "sparkle", title: _t("Detectar o comando"), ariaLabel: _t("Detectar o comando") });
   const deployCmd = h("div", { class: "stack-sm", hidden: !(st.deploy && st.deploy.enabled) },
     h("p", { class: "small muted", text: _t("O comando de deploy fica só no agente. Rode lá:") }),
     codeBlock(`autopilot-agent deploy ${state.project.key} --command "..." --health <url> --rollback "..."`));
@@ -6597,7 +6611,7 @@ function settingsExecution(l) {
   return card({ class: "stack" },
     autonomy.el,
     h("div", { class: "form-grid" }, field(_t("Exigência nas revisões"), quality), field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par),
-      field(_t("Comando de build"), build), field(_t("Comando de testes"), test), field(_t("Comando para iniciar o app"), run)),
+      field(_t("Comando de build"), build), field(_t("Comando de testes"), test), h("div", { class: "field" }, h("label", { for: "appRunCmd", text: _t("Comando para iniciar o app") }), h("div", { class: "input-with-btn" }, run, detect))),
     h("label", { class: "check" }, oncall, _t("Outros desenvolvedores também podem autorizar comandos e continuar o projeto")),
     h("label", { class: "check" }, deploy, _t("Fazer deploy depois de cada release aprovada")),
     deployCmd);

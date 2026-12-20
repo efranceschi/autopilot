@@ -10,6 +10,31 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 import { findUrl, plainLog } from "../src/app-runner.js";
+import { runFromAnswer, runFromFiles } from "../src/app-detect.js";
+import { writeFileSync } from "node:fs";
+
+describe("finding how the app starts", () => {
+  const detect = (files: Record<string, string>) => runFromFiles(new Set(Object.keys(files)), async (n) => files[n] ?? null);
+  it("reads the usual files of each stack, most likely first", async () => {
+    expect(await detect({ "package.json": JSON.stringify({ scripts: { start: "node x", dev: "vite", build: "vite build" } }), "pnpm-lock.yaml": "" })).toEqual(["pnpm run dev", "pnpm start"]);
+    expect(await detect({ "package.json": JSON.stringify({ scripts: { start: "node x" } }) })).toEqual(["npm start"]);
+    expect(await detect({ "package.json": JSON.stringify({ scripts: { dev: "next" } }), "yarn.lock": "" })).toEqual(["yarn dev"]);
+    expect(await detect({ "package.json": "{ broken", Procfile: "release: x\nweb: gunicorn app:app\n" })).toEqual(["gunicorn app:app"]);
+    expect(await detect({ "manage.py": "" })).toEqual(["python manage.py runserver"]);
+    expect(await detect({ "requirements.txt": "FastAPI==0.115\nuvicorn", "main.py": "" })).toEqual(["uvicorn main:app --reload"]);
+    expect(await detect({ "pyproject.toml": "dependencies = ['flask']", "app.py": "" })).toEqual(["flask --app app run --debug"]);
+    expect(await detect({ "go.mod": "", "main.go": "" })).toEqual(["go run ."]);
+    expect(await detect({ Makefile: "build:\n\tgo build\nrun:\n\t./x\n", "compose.yaml": "" })).toEqual(["make run", "docker compose up"]);
+    expect(await detect({ Gemfile: "gem 'rails'", bin: "", "Procfile.dev": "" })).toEqual(["bin/dev", "bin/rails server"]);
+    expect(await detect({ "README.md": "# lib" })).toEqual([]);
+  });
+  it("takes one command from the model's answer", () => {
+    expect(runFromAnswer("npm run dev")).toBe("npm run dev");
+    expect(runFromAnswer("```\n`make serve`\n```")).toBe("make serve");
+    expect(runFromAnswer("NONE")).toBeNull();
+    expect(runFromAnswer("")).toBeNull();
+  });
+});
 
 const pgUp = await postgresAvailable();
 
@@ -27,7 +52,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client, viewer: Client, outsider: Client;
-  let id: string, base: string;
+  let id: string, base: string, folder: string;
   const tunnels: AgentHandle[] = [];
 
   beforeAll(async () => {
@@ -44,6 +69,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
     const agent = await pairAgent(srv.base, code, root);
     root = join(root, "app");
     mkdirSync(root);
+    folder = root;
     tunnels.push(agent);
     agent.start();
     await until(() => srv.relay.isOnline(agent.agentId));
@@ -127,6 +153,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
       { name: "02-console-escuro-en", theme: "dark", lang: "en", open: "1", viewport: { width: 1440, height: 900 } },
       { name: "03-barra-fechada", theme: "light", lang: "pt-BR", open: "0", viewport: { width: 1440, height: 900 } },
       { name: "04-celular", theme: "light", lang: "pt-BR", open: "1", viewport: { width: 390, height: 844 } },
+      { name: "05-campo-detectar", theme: "light", lang: "pt-BR", open: "0", viewport: { width: 1440, height: 1100 }, section: "execution" },
     ];
     for (const v of views) {
       const ctx = await browser.newContext({ viewport: v.viewport, deviceScaleFactor: 2, colorScheme: v.theme as never });
@@ -134,7 +161,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
       await ctx.addInitScript(([lang, open]: string[]) => { localStorage.setItem("autopilot.lang", lang!); localStorage.setItem("autopilot.appConsole", open!); }, [v.lang, v.open]);
       const page = await ctx.newPage();
       page.on("pageerror", (e: Error) => console.log("PAGEERROR", e.message));
-      await page.goto(`${srv.base}/#/p/${id}/settings`);
+      await page.goto(`${srv.base}/#/p/${id}/settings${(v as { section?: string }).section ? `/${(v as { section?: string }).section}` : ""}`);
       await page.locator("#appDock:not([hidden]) .app-dock-url a").waitFor();
       await page.waitForTimeout(600);
       await page.screenshot({ path: `${shots}/${v.name}.png` });
@@ -143,6 +170,14 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
     await browser.close();
     await owner.post(`${base}/stop`, {});
   }, 120_000);
+
+  it("detects the command from the project's files on the agent", async () => {
+    expect((await viewer.post(`${base}/detect`, {})).status).toBe(403);
+    writeFileSync(join(folder, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+    writeFileSync(join(folder, "pnpm-lock.yaml"), "");
+    const r = await owner.post(`${base}/detect`, {});
+    expect(r.body).toEqual({ candidates: [{ command: "pnpm run dev", source: "files" }] });
+  });
 
   it("refuses a risky command on the machine", async () => {
     await owner.patch(`/api/projects/${id}/settings`, { commands: { run: "sudo npm start" } });

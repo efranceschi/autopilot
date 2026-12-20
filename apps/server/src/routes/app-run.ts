@@ -6,12 +6,16 @@
 import type { FastifyReply } from "fastify";
 import { requireUser, type AppContext } from "../app.js";
 import { AppError } from "../app-runner.js";
+import { runFromAnswer, runFromMachine, runPrompt, type RunCandidate } from "../app-detect.js";
+import { MachineError } from "../runner/machine.js";
+import { offlineMessage, projectRemote } from "../runner/workspace.js";
+import { tuning } from "../tuning.js";
 import { audit } from "../steps-repo.js";
 import { projectAccess, type Req } from "./projects.js";
 
 type Params = { Params: { projectId: string } };
 
-export function registerAppRunRoutes({ app, db, appRunner }: AppContext) {
+export function registerAppRunRoutes({ app, db, relay, appRunner, credentials, haiku }: AppContext) {
   const P = "/api/projects/:projectId/app";
 
   const guard = async (req: Req, reply: FastifyReply) => {
@@ -61,5 +65,41 @@ export function registerAppRunRoutes({ app, db, appRunner }: AppContext) {
     } catch (e) {
       return fail(reply, e);
     }
+  });
+
+  /**
+   * Detectar: the commands that may start the app, from the project's files; when they say
+   * nothing, a small model reads the listing and the README (paid by who asked).
+   */
+  app.post<Params>(`${P}/detect`, async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const projectId = req.params.projectId;
+    const signal = AbortSignal.timeout(60_000);
+    const remote = await projectRemote(db, relay, projectId, signal).catch((e) => e as Error);
+    if (remote instanceof Error) return reply.code(409).send({ error: remote instanceof MachineError ? `O agente não conseguiu ler a pasta: ${remote.message.slice(0, 200)}` : "O agente não respondeu." });
+    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
+    let found;
+    try {
+      found = await runFromMachine(remote.machine, remote.cwd, (...p) => remote.path.join(...p), signal);
+    } catch (e) {
+      return reply.code(409).send({ error: `O agente não conseguiu ler a pasta: ${(e as Error).message.slice(0, 200)}` });
+    }
+    const candidates: RunCandidate[] = found.commands.map((command) => ({ command, source: "files" }));
+    if (!candidates.length && haiku && found.names.size) {
+      const credential = await credentials.forUser((req as Req).user.id);
+      if (credential) {
+        const readme = [...found.names].find((n) => /^readme(\.md|\.txt|\.rst)?$/i.test(n));
+        try {
+          const text = await haiku(credential.env, runPrompt(found.names, readme ? await found.read(readme) : null), credential.observe, credential.model?.(tuning().models.summary || undefined));
+          const command = runFromAnswer(text);
+          if (command) candidates.push({ command, source: "pilot" });
+        } catch {
+          /* no suggestion */
+        } finally {
+          await credential.dispose();
+        }
+      }
+    }
+    return { candidates };
   });
 }

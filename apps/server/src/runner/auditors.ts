@@ -49,7 +49,8 @@ export const AUDITORS: readonly Auditor[] = [
       "3. Verify the exit check of the milestone by running or reading, and report exit_check with evidence.",
       "4. Dimension tests: are the acceptance criteria covered by tests that would fail without the code; are there tests for errors and edges, not only the happy path;",
       "are tests deterministic (no sleeps, order or clock dependence); do they test behaviour rather than implementation details; flaky or skipped tests.",
-      "Return the build and test commands you used in commands.",
+      "Return the build and test commands you used in commands, and in commands.run the command that starts the app for development from the project's folder",
+      "(as the README or the manifests say, e.g. `npm run dev`), when the project has an app to run.",
     ].join(" "),
   },
   {
@@ -231,7 +232,7 @@ export const AuditOutput = z.object({
   summary: z.string().max(1000).default(""),
   hard_floor: HardFloor.optional(),
   exit_check: z.object({ passed: z.boolean(), evidence: z.string().max(4000).default("") }).optional(),
-  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional() }).optional(),
+  commands: z.object({ build: z.string().max(500).optional(), test: z.string().max(500).optional(), run: z.string().max(500).optional() }).optional(),
 });
 const FloorOutput = AuditOutput.required({ hard_floor: true, exit_check: true });
 

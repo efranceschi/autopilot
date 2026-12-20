@@ -22,7 +22,7 @@ let failLogin = true;
 const fakes: Record<string, Executor> = {
   interview: async (c) => {
     interviews.push(c.step.input);
-    return { output: { title: "Legado", brief_markdown: "# Brief", has_ui: false, codebase_markdown: "Node + Postgres" }, usage: { costUsd: 1, durationMs: 10, turns: 1 } };
+    return { output: { title: "Legado", brief_markdown: "# Brief", has_ui: false, codebase_markdown: "Node + Postgres", run_command: "npm run dev" }, usage: { costUsd: 1, durationMs: 10, turns: 1 } };
   },
   write_artifact: async (c) => ok({ title: "PRD", content_markdown: "# PRD v1", summary: "s", ...((c.step.input as any).kind === "prd" ? { has_ui: false } : {}) }),
   review_artifact: async () => ok({ findings: [], summary: "" }),
@@ -98,6 +98,7 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     }, 15000);
     expect(interviews.at(-1)).toMatchObject({ mode: "existing", autoAnswer: true });
     expect(l.project).toMatchObject({ phase: "stable", start_mode: "operate", engine_note: "Pronto para issues e hotfixes." });
+    expect(l.project.settings.commands).toEqual({ run: "npm run dev" }); // the survey found how the app starts
     expect(l.stages.filter((s: any) => s.key !== "interview").every((s: any) => s.status === "skipped")).toBe(true);
     expect(l.artifacts.map((a: any) => a.kind)).toEqual(["brief"]);
 

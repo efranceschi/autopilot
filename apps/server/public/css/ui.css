@@ -1426,3 +1426,7 @@ body.has-dock .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-4)); }
   body.has-dock .page-head .btn-primary.sticky-mobile { bottom: calc(var(--dock-h, 48px) + var(--space-3)); }
   body.has-dock:has(.page-head .btn-primary.sticky-mobile:not(.sticky-hidden)) .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-3) + var(--touch-min) + var(--space-3)); }
 }
+/* An input with an icon button beside it (Detectar, next to the app's command). */
+.input-with-btn { display: flex; gap: var(--space-2); align-items: center; min-width: 0; }
+.input-with-btn > .input { flex: 1; min-width: 0; }
+.input-with-btn > .btn { flex: none; }

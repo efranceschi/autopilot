@@ -422,7 +422,7 @@ export async function buildServer(opts: ServerOptions) {
   await push.start();
   // The project's own app, started from the page; its output goes to those who manage the project.
   const appRunner: AppRunner = new AppRunner(db, relay, (projectId, message) => void broadcast(projectId, message, { watchers: true, can: "manage_project" }).catch(() => {}));
-  const ctx = { app, db, relay, engine, appRunner, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
+  const ctx = { app, db, relay, engine, appRunner, haiku, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
   registerAuthRoutes(ctx);
   registerPasskeyRoutes(ctx);
   registerPushRoutes(ctx);
@@ -524,6 +524,8 @@ export type AppContext = {
   engine: Engine;
   /** The project's own app (Iniciar / Parar). */
   appRunner: AppRunner;
+  /** A small model for short answers; null when it is off. */
+  haiku: Haiku | null;
   opts: ServerOptions;
   publicOrigin: string;
   updater?: Updater;
