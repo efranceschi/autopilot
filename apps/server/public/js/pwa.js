@@ -7,6 +7,56 @@ const pwaStandalone = () => matchMedia("(display-mode: standalone)").matches || 
 const pwaIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const passkeySupported = () => !!window.PublicKeyCredential && !!navigator.credentials;
+const pwaMobile = () => pwaIOS() || /Android|Mobi/i.test(navigator.userAgent);
+
+// ── installing the app ──
+// Android (Chrome, Edge, Samsung) hands over an install prompt; the iPhone has none, so there
+// the card shows the two taps of Safari's Share menu.
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  syncInstallItem();
+  if (state.me) setTimeout(pwaOffer, 1200);
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  syncInstallItem();
+  toast(_t("App instalado. Abra pelo ícone na tela de início."));
+});
+const canInstall = () => !pwaStandalone() && (!!installPrompt || pwaIOS());
+function syncInstallItem() {
+  const b = $("installBtn");
+  if (b) b.hidden = !canInstall();
+}
+/** Installs the app (Android) or shows how (iPhone). */
+async function installApp() {
+  if (installPrompt) {
+    const p = installPrompt;
+    installPrompt = null;
+    syncInstallItem();
+    await p.prompt();
+    return;
+  }
+  if (pwaIOS()) await iosInstallDialog();
+}
+function iosInstallDialog() {
+  const d = h("dialog", { class: "dialog", "aria-labelledby": "installTitle" });
+  const ipad = /iPad/.test(navigator.userAgent) || navigator.platform === "MacIntel";
+  const step = (ic, text) => h("li", { class: "install-step" }, icon(ic), h("span", { text }));
+  const ok = btn(_t("Entendi"), () => d.close(), { variant: "primary" });
+  d.append(dialogHead(d, { title: ipad ? _t("Instalar o app no iPad") : _t("Instalar o app no iPhone"), id: "installTitle" }).head,
+    h("div", { class: "dialog-body" }, h("ol", { class: "install-steps" },
+      step("share", _t("Toque em Compartilhar.")),
+      step("plus-square", _t("Na lista, toque em Adicionar à Tela de Início.")),
+      step("smartphone", _t("Abra o Auto Pilot pelo ícone na tela de início.")))),
+    h("div", { class: "dialog-actions" }, ok));
+  document.body.append(d);
+  return new Promise((resolve) => {
+    d.addEventListener("close", () => { d.remove(); resolve(); }, { once: true });
+    d.showModal(); ok.focus();
+  });
+}
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -167,13 +217,26 @@ function offerDialog({ ic, title, text, ok }) {
 }
 
 /**
- * The installed app asks once for what makes it useful on the phone: notices, then the fingerprint.
+ * On the phone's browser, the app offers once to be installed. The installed app asks once for
+ * what makes it useful on the phone: notices, then the fingerprint.
  * Never on top of another card (welcome, a decision): it waits for the next opening.
  */
+let offering = false;
 async function pwaOffer() {
-  if (!state.me || !pwaStandalone() || document.querySelector("dialog[open]")) return;
-  const asked = (k) => localStorage.getItem(`autopilot.asked.${k}`);
-  const mark = (k) => { try { localStorage.setItem(`autopilot.asked.${k}`, new Date().toISOString()); } catch {} };
+  if (offering || !state.me || document.querySelector("dialog[open]")) return;
+  offering = true;
+  try { await (pwaStandalone() ? installedOffers() : installOffer()); } finally { offering = false; }
+}
+const asked = (k) => localStorage.getItem(`autopilot.asked.${k}`);
+const mark = (k) => { try { localStorage.setItem(`autopilot.asked.${k}`, new Date().toISOString()); } catch {} };
+async function installOffer() {
+  if (!pwaMobile() || !canInstall() || asked("install")) return;
+  mark("install");
+  if (installPrompt) {
+    if (await offerDialog({ ic: "smartphone", title: _t("Instalar o app neste celular?"), text: _t("Abre direto da tela de início e avisa quando algo precisar de você."), ok: _t("Instalar") })) await installApp();
+  } else await iosInstallDialog();
+}
+async function installedOffers() {
   if (pushSupported() && Notification.permission === "default" && !asked("push")) {
     mark("push");
     if (await offerDialog({ ic: "bell", title: _t("Receber avisos neste celular?"), text: _t("Avisamos quando uma decisão, pergunta ou autorização precisar de você."), ok: _t("Ativar avisos") })) {
@@ -193,6 +256,7 @@ function pwaStart() {
   const pk = $("passkeyBtn");
   if (pk) pk.hidden = !passkeySupported() || state.me.auth === "none";
   syncPushItem();
+  syncInstallItem();
   setTimeout(pwaOffer, 1200);
 }
 
@@ -201,4 +265,5 @@ $("pushBtn").addEventListener("click", async () => {
   if (await pushOn()) await disablePush(); else await enablePush();
   syncPushItem();
 });
+$("installBtn").addEventListener("click", () => { closeUserMenu(false); installApp(); });
 $("passkeyBtn").addEventListener("click", () => { closeUserMenu(false); passkeysDialog(); });
