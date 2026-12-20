@@ -171,6 +171,60 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
   });
 
+  /** Claude stand-in that, while building a task, makes release/R1 move on with `files` (as another task would). */
+  const racingWith = (ws: string, files: Record<string, string>, onConflict: (p: string, cwd: string) => void, prompts: string[]) =>
+    (async (c: StepContext, p: string, s: unknown, o: { cwd?: string }) => {
+      prompts.push(p);
+      if (p.includes("merge conflicts")) {
+        onConflict(p, o.cwd!);
+        return { output: { summary: "juntei", tests: "ok" } };
+      }
+      const r = await fakeClaude(c, p, s, o);
+      const tmp = mkdtempSync(join(tmpdir(), "ap-wt-"));
+      sh(ws, "worktree", "add", "-q", "--detach", tmp, "release/R1");
+      for (const [f, text] of Object.entries(files)) writeFileSync(join(tmp, f), text);
+      sh(tmp, "add", "-A");
+      sh(tmp, "commit", "-qm", "concorrente");
+      sh(ws, "update-ref", "refs/heads/release/R1", sh(tmp, "rev-parse", "HEAD"));
+      sh(ws, "worktree", "remove", "--force", tmp);
+      return r;
+    }) as any;
+
+  it("keeps the changelog lines of tasks built side by side without stopping on a conflict", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    await constructionExecutors(fakeClaude).implement_task(ctx(ws, "implement_task", implInput("T-001", "CHANGELOG.md")));
+    const prompts: string[] = [];
+    const racing = racingWith(ws, { "CHANGELOG.md": "T-003\nT-001\n" }, () => {}, prompts);
+    await constructionExecutors(racing).implement_task(ctx(ws, "implement_task", implInput("T-002", "CHANGELOG.md")));
+    expect(prompts).toHaveLength(1); // no conflict to resolve
+    const log = sh(ws, "show", "release/R1:CHANGELOG.md").split("\n");
+    expect(log).toEqual(expect.arrayContaining(["T-002", "T-003"]));
+    expect(sh(ws, "check-attr", "merge", "--", "docs/CHANGELOG.md")).toBe("docs/CHANGELOG.md: merge: union");
+    expect(sh(ws, "status", "--porcelain")).toBe(""); // nothing committed for it
+  });
+
+  it("leaves a changelog merge driver the project already set", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    sh(ws, "init", "-q", "-b", "main");
+    writeFileSync(join(ws, ".gitattributes"), "CHANGELOG.md merge=binary\n");
+    await constructionExecutors(fakeClaude).implement_task(ctx(ws, "implement_task", implInput("T-001", "a.txt")));
+    expect(sh(ws, "check-attr", "merge", "--", "CHANGELOG.md")).toBe("CHANGELOG.md: merge: binary");
+  });
+
+  it("goes on when Claude commits the conflict resolution itself", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    await constructionExecutors(fakeClaude).implement_task(ctx(ws, "implement_task", implInput("T-001", "x.txt")));
+    const prompts: string[] = [];
+    const racing = racingWith(ws, { "x.txt": "outra coisa\n" }, (_p, cwd) => {
+      writeFileSync(join(cwd, "x.txt"), "outra coisa\nT-002\n");
+      sh(cwd, "add", "-A");
+      sh(cwd, "commit", "-qm", "resolvi");
+    }, prompts);
+    await constructionExecutors(racing).implement_task(ctx(ws, "implement_task", implInput("T-002", "x.txt")));
+    expect(prompts).toHaveLength(2);
+    expect(sh(ws, "show", "release/R1:x.txt")).toBe("outra coisa\nT-002");
+  });
+
   it("parses conflict markers, and resolves a deleted file by taking one side", async () => {
     expect(parseConflictMarkers("a\n<<<<<<< x\nb\n=======\nc\n>>>>>>> y\nd")).toEqual([{ same: ["a"] }, { ours: ["b"], base: null, theirs: ["c"] }, { same: ["d"] }]);
     expect(parseConflictMarkers("a\n<<<<<<< x\nb")).toBeNull();

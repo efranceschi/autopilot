@@ -135,6 +135,29 @@ async function prepareRepo(r: Remote, ws: string, base?: string) {
     await git(r, ws, "commit", "-q", "--allow-empty", "-m", "Início do projeto (Auto Pilot)");
   }
   await ignoreOwnFolder(r, ws);
+  await unionChangelog(r, ws);
+}
+
+/** Changelog files every task appends to: git keeps the lines of both sides instead of stopping on a conflict. */
+export const UNION_FILES = ["CHANGELOG*", "CHANGES*"];
+
+/**
+ * Tasks run side by side and each adds its line under the changelog's "Unreleased"
+ * heading, at the same spot: a plain merge always conflicts there, though keeping
+ * both lines is the whole answer. A line in .git/info/attributes (never committed,
+ * shared by the worktrees) gives those files git's built-in union merge. A merge
+ * driver the project's own .gitattributes already sets for them is kept.
+ */
+async function unionChangelog(r: Remote, ws: string) {
+  const set = await tryGit(r, ws, "check-attr", "merge", "--", "CHANGELOG.md");
+  if (set === null || !/: merge: unspecified$/.test(set)) return;
+  const rel = await tryGit(r, ws, "rev-parse", "--git-path", "info/attributes");
+  if (!rel) return;
+  const file = r.path.isAbsolute(rel) ? rel : r.path.join(ws, rel);
+  await r.machine.call("mkdir", { path: r.path.dirname(file) });
+  const cur = (await exists(r, file)) ? (await r.machine.call("read_file", { path: file })).content : "";
+  const lines = UNION_FILES.map((f) => `${f} merge=union`).join("\n");
+  await r.machine.call("write_file", { path: file, content: `${cur}${cur && !cur.endsWith("\n") ? "\n" : ""}${lines}\n` });
 }
 
 /** .autopilot/ (worktrees) never shows in `git status`: a line in .git/info/exclude. */
@@ -306,10 +329,18 @@ export async function filesWithMarkers(r: Remote, dir: string, files: string[]) 
   return res.stdout.split("\n").filter(Boolean);
 }
 
-/** Commits a merge whose conflicts were resolved in the worktree. */
-export async function finishWorktreeMerge(r: Remote, dir: string) {
+/**
+ * Commits a merge whose conflicts were resolved in the worktree. When whoever
+ * resolved it already committed (no merge in progress anymore), only what is
+ * still uncommitted gets a commit of its own, and a clean worktree needs nothing.
+ */
+export async function finishWorktreeMerge(r: Remote, dir: string, message = "Resolve o conflito") {
   await git(r, dir, "add", "-A");
-  await git(r, dir, "commit", "-q", "--no-verify", "--no-edit");
+  if ((await tryGit(r, dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")) !== null) {
+    await git(r, dir, "commit", "-q", "--no-verify", "--no-edit");
+    return;
+  }
+  if (await git(r, dir, "diff", "--cached", "--name-only")) await git(r, dir, "commit", "-q", "--no-verify", "-m", message);
 }
 
 /** Gives up a merge in progress: the worktree goes back to the task's own commit. */
