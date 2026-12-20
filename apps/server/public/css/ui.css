@@ -17,7 +17,7 @@ a { color: var(--accent); text-underline-offset: 2px; }
 code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-control); }
-::selection { background: var(--accent-soft); }
+::selection { background: var(--selection); color: var(--on-selection); }
 
 .icon { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .icon-sm { width: 16px; height: 16px; }

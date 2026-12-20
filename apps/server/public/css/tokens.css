@@ -80,6 +80,9 @@
   --accent-active: light-dark(#3D2DAE, #8676F5);
   --accent-soft: light-dark(#EEEBFD, #241F45);
   --on-accent: light-dark(#FFFFFF, #12151C);
+  /* Selected text: strong enough to see on any surface, text forced to a readable color (links included). */
+  --selection: light-dark(#C9C0FA, #4C40B0);
+  --on-selection: light-dark(#1A1F2B, #FFFFFF);  /* 9.7:1 light, 7.9:1 dark */
   --focus-ring: light-dark(#5B47E0, #A497FF);
 
   /* ── Semantic (always paired with icon + text) ── */
