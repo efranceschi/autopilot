@@ -98,6 +98,11 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
   .localnav { position: sticky; top: var(--topbar-h); height: calc(100vh - var(--topbar-h)); height: calc(100dvh - var(--topbar-h)); overflow-y: auto; overscroll-behavior: contain; align-self: start; }
 }
 .main { grid-area: main; min-width: 0; padding: var(--space-5) var(--space-5) var(--space-6); }
+/* A restart of the server on its way: stays in view under the top bar on every page. */
+.restart-bar { position: sticky; top: calc(var(--topbar-h) + var(--space-2)); z-index: 9; display: flex; align-items: center; gap: var(--space-2); max-width: var(--content-max); margin: 0 auto var(--space-4); padding: var(--space-2) var(--space-3); border: 1px solid var(--warning); border-radius: var(--radius-control); background: var(--warning-soft); color: var(--text); font-size: var(--text-sm); }
+.restart-bar[hidden] { display: none; }
+.shell[data-local="true"] .restart-bar { max-width: var(--content-max-wide); margin-left: 0; }
+.restart-bar > .icon { color: var(--warning); flex: none; }
 .main-inner { max-width: var(--content-max); margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-4); }
 /* Next to a side menu the page uses the width beside it (no centered column leaving a gap on the left). */
 .shell[data-local="true"] .main-inner { max-width: var(--content-max-wide); margin: 0; }

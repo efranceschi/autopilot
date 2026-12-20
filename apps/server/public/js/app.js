@@ -6695,16 +6695,29 @@ function sendWatch() {
   const projectId = r && r.page === "project" ? r.id : null;
   if (ws && ws.readyState === 1 && ws.watching !== projectId) { ws.send(JSON.stringify({ type: "watch", projectId })); ws.watching = projectId; }
 }
+/** A restart of the server on its way: a bar on top of every page until the new version answers. */
+function showRestart(r) {
+  const bar = $("restartBar");
+  if (!r) { bar.hidden = true; return; }
+  const text = r.phase !== "waiting" ? _t("O Auto Pilot está reiniciando agora.")
+    : r.running === 1 ? _t("O Auto Pilot vai reiniciar quando o passo em andamento terminar. Passos novos esperam até lá.")
+    : r.running > 1 ? _t("O Auto Pilot vai reiniciar quando os {0} passos em andamento terminarem. Passos novos esperam até lá.", r.running)
+    : _t("O Auto Pilot vai reiniciar em instantes.");
+  bar.replaceChildren(icon("refresh"), h("span", { text }));
+  bar.hidden = false;
+}
 function connectWs() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); }
   const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui`);
-  ws.onopen = () => { setLive(true); sendWatch(); };
+  // The server says right away if a restart is still on its way; otherwise the one that ended is gone.
+  ws.onopen = () => { setLive(true); sendWatch(); showRestart(null); };
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
     if (m.type === "step") machineActivityPoke();
     bellPoke(m);
     planPoke(m);
+    if (m.type === "restart") showRestart(m.data);
     // Pages that show the project get the step's header; the others only learn that it moved.
     if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);

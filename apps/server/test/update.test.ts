@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { bootWithRollback, pendingFile, readResult, writeJson } from "../src/update/restart.js";
 import { Updater, UpdateError } from "../src/update/updater.js";
+import { WebSocket } from "ws";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -115,6 +116,23 @@ describe("updater", () => {
     d.finishAll();
     await until(() => restarts === 1, 5000);
     expect(git(r.server, "rev-parse", "HEAD")).toBe(tip);
+  });
+
+  it("says when a restart is on its way, for the pages to show it, and when it is not anymore", async () => {
+    const d = fakeDrain(1);
+    const phases: string[] = [];
+    const u = updater({ drain: d.api, onPhase: (p) => phases.push(p) });
+    expect(u.restarting).toBeNull();
+    r.push("a.txt", "2\n", "segunda");
+    await u.start();
+    expect(u.restarting).toBe("waiting");
+    await u.cancel();
+    expect(u.restarting).toBeNull();
+    await u.start();
+    d.finishAll();
+    await until(() => restarts === 1, 5000);
+    expect(u.restarting).toBe("restarting");
+    expect(phases).toEqual(["checking", "waiting", "idle", "checking", "waiting", "updating", "restarting"]);
   });
 
   it("restarts at once when forced, before or while waiting", async () => {
@@ -250,9 +268,20 @@ describe.skipIf(!pgUp)("update page API", () => {
     const tip = r.push("a.txt", "2\n", "nova versão");
     const c = await admin.post("/api/admin/update/check");
     expect(c.body).toMatchObject({ behind: 1, target: tip });
+    // Every open page, not only the administrators', learns that the server is about to restart.
+    const page = new WebSocket(`${srv.base.replace(/^http/, "ws")}/v1/ui`, { headers: { cookie: other.cookie } });
+    const notices: unknown[] = [];
+    page.on("message", (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === "restart") notices.push(m.data);
+    });
+    await new Promise((res) => page.once("open", res));
     const a = await admin.post("/api/admin/update/apply", {});
     expect(a.status).toBe(202);
     await until(() => restarted, 5000);
+    expect(notices.length).toBeGreaterThan(0);
+    expect(notices.at(-1)).toMatchObject({ phase: expect.stringMatching(/^(updating|restarting)$/), running: 0 });
+    page.close();
     expect(git(r.server, "rev-parse", "HEAD")).toBe(tip);
     const log = await env.db.pool.query("SELECT action, detail FROM audit_log WHERE action = 'server.update_started'");
     expect(log.rows[0].detail).toMatchObject({ to: tip, commits: 1 });
