@@ -2506,4 +2506,10 @@ window.I18N_EN = {
   "Esta branch não existe mais.": "This branch no longer exists.",
   "Commit inválido.": "Invalid commit.",
   "Este commit não está no repositório.": "This commit is not in the repository.",
+  "Cap. Tom decide": "Capt. Tom decides",
+  "Refaz os requisitos e o plano antes de construir.": "Redoes the requirements and the plan before building.",
+  "Ver a mudança": "See the change",
+  "Ver as mudanças": "See the changes",
+  "Tratar como melhoria": "Treat as improvement",
+  "{0} virou melhoria e está no Backlog.": "{0} is now an improvement, in the Backlog.",
 };

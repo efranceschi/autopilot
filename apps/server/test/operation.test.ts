@@ -167,6 +167,8 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     const queued = await life();
     expect(queued.project.engine).toBe("done");
     expect(queued.counts.queuedChanges).toBe(2);
+    const listed = await owner.get(`${base}/issues?status=open&class=change`);
+    expect(listed.body.items.map((i: any) => i.title).sort()).toEqual(["Comentários nos posts", "Curtidas nos comentários"]);
     expect(queued.stages.every((s: any) => s.status === "done" || s.status === "skipped")).toBe(true);
     expect(prds()).toBe(prdsBefore);
     expect((await viewer.post(`${base}/changes/start`)).status).toBe(403);

@@ -4320,7 +4320,24 @@ function stableCard(l) {
     h("span", { class: "eyebrow", text: _t("Agora") }),
     attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
     h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
+    changes && !planned ? queuedChanges(changes) : null,
     start || add || promote ? h("div", { class: "now-actions" }, start, promote, add) : null);
+}
+/** The scope changes waiting for planning; who manages the project can send one to the Backlog as an improvement instead. */
+function queuedChanges(n) {
+  const pid = state.project.id;
+  return disclosure(n === 1 ? _t("Ver a mudança") : _t("Ver as mudanças"), h("div"), { onopen: async (box) => {
+    if (box.dataset.loaded) return; box.replaceChildren(skeleton(2));
+    try {
+      const d = await api("GET", `/api/projects/${pid}/issues?status=open&class=change&limit=50`); box.dataset.loaded = "1";
+      box.replaceChildren(h("div", { class: "stack-sm" }, ...d.items.map((i) => h("div", { class: "row-between" },
+        h("div", { class: "row" }, h("span", { class: "mono small muted", text: i.key }), h("span", { class: "small", text: i.title })),
+        canManage() ? btn(_t("Tratar como melhoria"), (e) => act(e.currentTarget, async () => {
+          await api("PATCH", `/api/projects/${pid}/issues/${i.id}`, { class: "standard" });
+          await refreshLifecycle(); invalidateTabData(); scheduleRender();
+        }, _t("{0} virou melhoria e está no Backlog.", i.key)), { variant: "secondary", size: "sm" }) : null))));
+    } catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
+  } });
 }
 /** A prototype that proved its point becomes a standard project: the specs are written from the code, then the rest of the standard work. */
 async function promoteDialog(button) {
@@ -4821,6 +4838,8 @@ function renameRelease(r) {
   d.showModal(); input.select();
 }
 
+const ISSUE_KINDS = [["improvement", _t("Melhoria")], ["bug", "Bug"], ["change", _t("Mudança de escopo")]];
+const CHANGE_HINT = _t("Refaz os requisitos e o plano antes de construir.");
 /**
  * "Novo pedido": a bug, an improvement or a scope change, from anywhere in the project.
  * Never filed as typed: the Pilot interviews the person first (questions with options from the
@@ -4830,7 +4849,7 @@ function newItemDialog() {
   let d = $("newItemDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
   const pid = state.project.id;
-  const s = { text: "", answers: [], round: 0, questions: null, draft: null };
+  const s = { text: "", kind: "", answers: [], round: 0, questions: null, draft: null };
   const frame = (title, body, actions, eyebrow) => {
     const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
     return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];
@@ -4841,7 +4860,7 @@ function newItemDialog() {
     d.replaceChildren(...frame(_t("Novo pedido"), tomWait(h("p", { text: writing ? _t("O Cap. Tom está analisando suas respostas…") : _t("O Cap. Tom está preparando as perguntas…") }),
       { mood: writing ? "tom-working" : "tom-thinking", size: "lg" }), []));
     try {
-      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG });
+      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG, ...(s.kind ? { kind: s.kind } : {}) });
       if (!d.open) return;
       if (r.questions) { s.round++; s.questions = r.questions; showQuestions(); }
       else { s.draft = r.draft; showDraft(); }
@@ -4853,9 +4872,20 @@ function newItemDialog() {
   const describe = () => {
     const text = h("textarea", { class: "textarea", rows: 6, required: true, minlength: 10, maxlength: 5000, placeholder: _t("Ex.: quero filtrar a busca por faixa de preço") });
     text.value = s.text;
+    // The type: the person may pick it now; left on "Cap. Tom decide", the interview proposes one.
+    let kind = s.kind;
+    const kindHint = h("span", { class: "hint" });
+    const kinds = [["", _t("Cap. Tom decide")], ...ISSUE_KINDS];
+    const seg = h("div", { class: "segmented", role: "group", "aria-label": _t("Tipo") },
+      ...kinds.map(([v, t]) => h("button", { type: "button", class: "seg-btn seg-text", "data-kind": v, onclick: () => { kind = v; syncKind(); } }, t)));
+    const syncKind = () => {
+      for (const b of seg.children) b.setAttribute("aria-pressed", String(b.dataset.kind === kind));
+      kindHint.textContent = kind === "change" ? CHANGE_HINT : "";
+    };
+    syncKind();
     const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
-    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.answers = []; s.round = 0; next(); },
-      frame(_t("Novo pedido"), field(_t("O que você quer?"), text), ok)));
+    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.kind = kind; s.answers = []; s.round = 0; next(); },
+      frame(_t("Novo pedido"), [h("div", { class: "field" }, h("span", { class: "label", text: _t("Tipo") }), seg, kindHint), field(_t("O que você quer?"), text)], ok)));
     text.focus();
   };
   const showQuestions = () => {
@@ -4887,10 +4917,11 @@ function newItemDialog() {
   const showDraft = () => {
     const x = s.draft;
     const title = h("input", { class: "input", required: true, minlength: 3, maxlength: 300, value: x.title });
-    const kind = h("select", { class: "select" }, ...[["improvement", _t("Melhoria")], ["bug", "Bug"], ["change", _t("Mudança de escopo")]].map(([v, t]) => h("option", { value: v, text: t, selected: x.kind === v })));
+    const kind = h("select", { class: "select" }, ...ISSUE_KINDS.map(([v, t]) => h("option", { value: v, text: t, selected: x.kind === v })));
     const sev = h("select", { class: "select" }, h("option", { value: "", text: _t("Não sei") }), ...Object.entries(SEVERITY).map(([v, t]) => h("option", { value: v, text: t[0].toUpperCase() + t.slice(1), selected: x.severity === v })));
     const sevField = field(_t("Gravidade"), sev, _t("Crítica ou alta vira hotfix."));
-    const showSev = () => { sevField.style.display = kind.value === "bug" ? "" : "none"; };
+    const kindField = field(_t("Tipo"), kind, " ");
+    const showSev = () => { sevField.style.display = kind.value === "bug" ? "" : "none"; kindField.querySelector(".hint").textContent = kind.value === "change" ? CHANGE_HINT : ""; };
     kind.addEventListener("change", showSev); showSev();
     const desc = h("textarea", { class: "textarea mono", rows: 16, required: true });
     desc.value = x.description;
@@ -4914,7 +4945,7 @@ function newItemDialog() {
       d.close();
       toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} espera o planejamento.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
       await refreshLifecycle(); invalidateTabData(); scheduleRender();
-    }, frame(_t("Confira o pedido"), [field(_t("Título"), title), h("div", { class: "form-grid" }, field(_t("Tipo"), kind), sevField),
+    }, frame(_t("Confira o pedido"), [field(_t("Título"), title), h("div", { class: "form-grid" }, kindField, sevField),
       h("div", { class: "stack-sm" }, h("div", { class: "row-between" }, h("span", { class: "label", text: _t("Descrição") }), edit), view, editor)], ok)));
   };
   describe();

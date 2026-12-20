@@ -26,6 +26,8 @@ export const IntakeInput = z.object({
   /** Rounds of questions already asked. */
   round: z.number().int().min(0).max(INTAKE_ROUNDS).default(0),
   language: z.string().max(10).optional(),
+  /** The type the person picked; without it the model proposes one. */
+  kind: z.enum(["bug", "improvement", "change"]).optional(),
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
 
@@ -84,7 +86,10 @@ export class Intake {
     }
     if (!reply) throw new IntakeError("O Cap. Tom não conseguiu preparar o pedido. Tente de novo.");
     if ("questions" in reply) reply.questions = reply.questions.map((q) => ({ ...q, recommended: Math.min(q.recommended, q.options.length - 1) }));
-    else if (reply.draft.kind !== "bug") reply.draft.severity = null;
+    else {
+      if (input.kind) reply.draft.kind = input.kind; // the person's choice wins
+      if (reply.draft.kind !== "bug") reply.draft.severity = null;
+    }
     return reply;
   }
 
@@ -113,6 +118,8 @@ export class Intake {
   }
 }
 
+const KIND_WORDS = { bug: "a bug", improvement: "an improvement (not a scope change)", change: "a scope change" } as const;
+
 export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean) {
   const lang = i.language || "pt-BR";
   const qa = i.answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n");
@@ -129,6 +136,7 @@ export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean
     `- Use "multi": true only when several options can hold at once.`,
     `- The card leaves nothing open: anything the person did not settle becomes a decision, the option you suggested, stated as such.`,
     `- If it duplicates a request already in the backlog, say so in a question with options (join it, keep both, …).`,
+    i.kind ? `- The person says this request is ${KIND_WORDS[i.kind]}: the card's "kind" is "${i.kind}". Do not ask about its type.${i.kind === "bug" ? " Ask how serious it is if that is not clear." : ""}` : "",
     `- Write everything (questions, options, title, description) in ${lang}. Short, plain words.`,
     `- The card: "title" (at most 80 characters, says the outcome), "kind" (bug | improvement | change; change only when it alters the product's scope), "severity" (bug only: critical | high | medium | low, else null), "description" in Markdown with these sections, headings in ${lang}: context and goal; what to do; acceptance criteria as a checklist (- [ ]); out of scope; decisions taken in the interview.`,
     `- Reply with JSON only, no prose and no code fence: {"questions":[{"question":"…","options":[{"label":"…","description":"…"}],"recommended":0,"multi":false}]} or {"draft":{"title":"…","kind":"improvement","severity":null,"description":"…"}}.`,
