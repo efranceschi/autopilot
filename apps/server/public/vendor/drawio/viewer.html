@@ -19,6 +19,68 @@
     window.mxImageBasePath = here + "/images";
     window.mxBasePath = here + "/";
     window.mxLoadStylesheets = false;
+
+    // The viewer turns its own panning off. Here dragging with the mouse or one finger moves the
+    // diagram, two fingers pinch to zoom, the wheel (or two fingers on a trackpad) moves it and
+    // Ctrl/⌘ + wheel (or a trackpad pinch) zooms around the pointer.
+    function enablePanZoom(g, c) {
+      var MIN = 0.05, MAX = 8, pts = {}, last = null;
+      c.style.touchAction = "none";
+      c.style.cursor = "grab";
+      var onBar = function (t) {
+        for (; t && t !== c; t = t.parentNode) if (t.style && t.style.zIndex === "999") return true;
+        return false;
+      };
+      var local = function (e) { var r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+      var move = function (dx, dy) {
+        var v = g.view, s = v.scale, t = v.translate;
+        v.setTranslate(t.x + dx / s, t.y + dy / s);
+      };
+      var zoomAt = function (p, factor) {
+        var v = g.view, s = v.scale, t = v.translate;
+        var s2 = Math.min(MAX, Math.max(MIN, s * factor));
+        if (s2 === s) return;
+        v.scaleAndTranslate(s2, p.x / s2 - (p.x / s - t.x), p.y / s2 - (p.y / s - t.y));
+      };
+      // Where the fingers or the mouse are now: their middle, and how far apart two fingers are.
+      var state = function () {
+        var ids = Object.keys(pts), a = pts[ids[0]], b = pts[ids[1]];
+        if (!b) return { x: a.x, y: a.y, d: 0 };
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+      };
+      c.addEventListener("pointerdown", function (e) {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        if (onBar(e.target)) return;
+        e.preventDefault();
+        try { c.setPointerCapture(e.pointerId); } catch (err) {}
+        pts[e.pointerId] = local(e);
+        last = state();
+        c.style.cursor = "grabbing";
+      });
+      c.addEventListener("pointermove", function (e) {
+        if (!pts[e.pointerId]) return;
+        pts[e.pointerId] = local(e);
+        var now = state();
+        if (last.d && now.d) zoomAt(now, now.d / last.d);
+        move(now.x - last.x, now.y - last.y);
+        last = now;
+      });
+      var up = function (e) {
+        if (!pts[e.pointerId]) return;
+        delete pts[e.pointerId];
+        last = Object.keys(pts).length ? state() : null;
+        if (!last) c.style.cursor = "grab";
+      };
+      c.addEventListener("pointerup", up);
+      c.addEventListener("pointercancel", up);
+      c.addEventListener("wheel", function (e) {
+        if (onBar(e.target)) return;
+        e.preventDefault();
+        var k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? c.clientHeight : 1;
+        if (e.ctrlKey || e.metaKey) zoomAt(local(e), Math.exp(-e.deltaY * k * 0.0025));
+        else move(-e.deltaX * k, -e.deltaY * k);
+      }, { passive: false });
+    }
     window.onDrawioViewerLoad = function () {
       // The diagram's address comes after "#": only a diagram of a project of this server.
       var src = decodeURIComponent(location.hash.slice(1));
@@ -45,6 +107,7 @@
             // The viewer finishes its own sizing after this callback: fit once it is done.
             setTimeout(fit, 0);
             window.addEventListener("resize", fit);
+            enablePanZoom(g, c);
           });
         })
         .catch(fail);
