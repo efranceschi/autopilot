@@ -438,6 +438,7 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
     expect((await me.get("/api/me/claude-credential/models")).body).toEqual({
       models: ["system.ai.claude-haiku-5-5", "system.ai.claude-opus-4-5", "system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"],
       error: null,
+      auto: { strong: "system.ai.claude-opus-5-5", medium: "system.ai.claude-sonnet-5-5", fast: "system.ai.claude-haiku-5-5" },
     });
   });
 
@@ -491,6 +492,15 @@ describe.skipIf(!pgUp)("Databricks sign-in caught on this machine, model lists a
     expect((await me.get("/api/me/claude-credential")).body.suggest).toBeNull();
     forbid.clear();
     await me.put("/api/me/claude-credential", { kind: "databricks", models: { strong: O, medium: S, fast: H } });
+  });
+
+  it("the automatic pick takes the best model per level, leaving out the ones the last test saw fail", async () => {
+    forbid.add(O);
+    await testLines();
+    expect((await me.get("/api/me/claude-credential/models")).body.auto).toEqual({ strong: O4, medium: S, fast: H });
+    forbid.clear();
+    await testLines();
+    expect((await me.get("/api/me/claude-credential/models")).body.auto).toEqual({ strong: O, medium: S, fast: H });
   });
 
   it("a level with nothing to move to fails the test with that model's reason", async () => {

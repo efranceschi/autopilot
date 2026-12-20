@@ -196,15 +196,31 @@ export function suggestModels(levels: ProviderModels, checks: Record<string, Mod
   const changed: Tier[] = [];
   for (const tier of TIERS) {
     if (checks[levels[tier]]?.ok) continue;
-    for (const family of FAMILIES[tier]) {
-      const best = available.filter((n) => family.test(n)).sort(byVersion).at(-1);
-      if (!best) continue;
-      models[tier] = best;
-      changed.push(tier);
-      break;
-    }
+    const best = bestFor(tier, available);
+    if (!best) continue;
+    models[tier] = best;
+    changed.push(tier);
   }
   return changed.length ? { models, changed } : null;
+}
+
+/** The newest model of the closest family for a level, among names. */
+function bestFor(tier: Tier, names: string[]) {
+  for (const family of FAMILIES[tier]) {
+    const best = names.filter((n) => family.test(n)).sort(byVersion).at(-1);
+    if (best) return best;
+  }
+  return undefined;
+}
+
+/**
+ * The page's automatic pick: for each level, the best of the provider's
+ * models, leaving out the ones the last Testar saw fail. A level with
+ * nothing to pick keeps its model.
+ */
+export function autoModels(names: string[], checks: Record<string, ModelCheck> | null | undefined, current: ProviderModels): ProviderModels {
+  const usable = names.filter((n) => checks?.[n]?.ok !== false);
+  return Object.fromEntries(TIERS.map((t) => [t, bestFor(t, usable) ?? current[t]])) as ProviderModels;
 }
 
 function byVersion(a: string, b: string) {
@@ -1013,13 +1029,15 @@ export class ModelProviders {
    * The models the person's gateway offers, for the page's lists. Empty for
    * subscriptions and API keys (the level names are enough there).
    */
-  async listModels(userId: string): Promise<{ models: string[]; error: string | null }> {
+  async listModels(userId: string): Promise<{ models: string[]; error: string | null; auto?: ProviderModels }> {
     const r = await this.row(userId);
     if (!r || !KINDS[r.kind].gateway || !r.base_url) return { models: [], error: null };
     try {
       const token = r.auth === "oauth" ? await this.accessToken(userId) : this.box.open(r.secret_enc);
       if (!token) return { models: [], error: "O login do Databricks expirou. Clique em Entrar com Databricks." };
-      return { models: await listModelsAt(r.kind, r.base_url, token, this.opts.fetch ?? fetch), error: null };
+      const models = await listModelsAt(r.kind, r.base_url, token, this.opts.fetch ?? fetch);
+      const auto = autoModels(models, r.model_checks, { strong: r.model_strong, medium: r.model_medium, fast: r.model_fast });
+      return { models, error: null, ...(models.length ? { auto } : {}) };
     } catch (e) {
       return { models: [], error: (e as Error).message };
     }
