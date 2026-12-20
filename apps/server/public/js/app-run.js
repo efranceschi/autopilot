@@ -45,7 +45,7 @@ function appDockBuild() {
   const status = h("span", { class: "app-dock-status" });
   const url = h("span", { class: "app-dock-url" });
   const actions = h("div", { class: "row btn-group" });
-  const toggle = btn("", () => appDockOpen(!appRun.open), { size: "sm", variant: "ghost", ic: "terminal" });
+  const toggle = btn("", () => appDockOpen(!appRun.open), { size: "sm", variant: "ghost", ic: "chevron-up" });
   const el = h("section", { class: "app-dock", id: "appDock", "aria-label": _t("App do projeto"), hidden: true },
     h("div", { class: "app-dock-bar" }, dot, h("strong", { text: _t("App") }), status, url, h("span", { class: "grow" }), actions, toggle),
     body);
@@ -95,6 +95,7 @@ function appDockDraw() {
   e.toggle.title = appRun.open ? _t("Fechar o console") : _t("Abrir o console");
   e.toggle.setAttribute("aria-label", e.toggle.title);
   e.toggle.setAttribute("aria-expanded", String(appRun.open));
+  e.toggle.replaceChildren(icon(appRun.open ? "chevron-down" : "chevron-up"));
   document.documentElement.style.setProperty("--dock-h", `${e.offsetHeight || 48}px`);
 }
 
