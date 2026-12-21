@@ -181,7 +181,7 @@ function td(label, content, cls) { return h("td", { "data-label": label || undef
 // so nothing in a document can inject markup or script; links only open http(s) and mailto addresses.
 function mdInline(text) {
   const frag = document.createDocumentFragment();
-  const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|~~([^~]+)~~|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\b([A-Z]{1,5}-\d{2,6})\b/g;
+  const re = /(`+)([^`]+?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|~~([^~]+)~~|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\b([A-Z]{1,5}-\d{1,7}|R\d{1,4}|M\d{1,4}\.\d{1,4})\b/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) frag.append(text.slice(last, m.index));
@@ -191,7 +191,7 @@ function mdInline(text) {
     else if (m[7] !== undefined) frag.append(h("del", {}, mdInline(m[7])));
     else if (m[8] !== undefined) frag.append(safeLink(m[9], mdInline(m[8])));
     else if (m[10] !== undefined) frag.append(safeLink(m[10], m[10]));
-    else if (m[11] !== undefined) frag.append(isRef(m[11]) ? refLink(m[11]) : m[11]);
+    else if (m[11] !== undefined) frag.append(isRef(m[11], text.slice(0, m.index)) ? refLink(m[11]) : m[11]);
     last = re.lastIndex;
   }
   if (last < text.length) frag.append(text.slice(last));
@@ -952,42 +952,41 @@ async function fileDialog({ source, prefer, path, line, change }) {
   } catch (e) { viewer.el.replaceChildren(errorCard(e, () => fileDialog({ source, prefer, path, line, change }))); return; }
   viewer.open(source, path, line, change ? { change, mode: "changes" } : {});
 }
-// Ids written in documents and notes (BL-02, T-012) open their source: a task, or the line of a file that defines it.
+// Ids written in documents and notes (ADR-001, T-012, R3) open the item they name; one the server does not
+// know (BL-02 of a backlog kept in the repository) opens the line of the file that defines it.
 const REF_STOP = new Set(["ISO", "SHA", "UTF", "RFC", "CVE", "HTTP", "TLS", "SSL", "AES", "RSA", "MD", "ES", "PEP", "GPT", "WCAG", "IEC", "IEEE", "NBR", "COVID", "PT", "EN", "UTC", "GMT", "X", "Y", "AWS", "GCP"]);
-const isRef = (s) => state.project && !REF_STOP.has(s.split("-")[0]);
+/** Codes that also are common words (R2, H-1) count only when the project has that item; `before` is the text that comes first. */
+function isRef(s, before = "") {
+  if (!state.project || REF_STOP.has(s.split("-")[0])) return false;
+  if (/^[A-Z]+-\d{2,}$/.test(s)) return true;
+  if (/^R\d/.test(s) && /cloudflare\s*$/i.test(before)) return false;
+  return itemExists(s);
+}
 function refLink(ref) {
   return h("button", { type: "button", class: "ref-link", title: _t("Abrir {0}", ref), onclick: (e) => openRef(ref, e.currentTarget) }, ref);
 }
 async function openRef(ref, button) {
-  const l = state.lifecycle, pid = state.project.id;
-  const isTask = /^T-\d{3,7}$/.test(ref);
-  const task = isTask && l && (l.plan || []).find((t) => t.key === ref);
-  if (task) return taskDialog(task, l);
-  // A task of another release (the page keeps only the current one).
-  if (isTask) {
-    try {
-      const r = await api("GET", `/api/projects/${pid}/backlog/tasks?${new URLSearchParams({ q: ref, limit: "5" })}`);
-      const hit = r.items.find((t) => t.key === ref);
-      if (hit) return taskDialog(hit, l);
-    } catch { /* look in the files below */ }
-  }
+  if (button) button.setAttribute("aria-busy", "true");
+  try { if (!(await openItem(ref))) await openFileRef(ref); }
+  catch (e) { fail(e); }
+  finally { if (button) button.removeAttribute("aria-busy"); }
+}
+/** The line of the project's files that defines an id. */
+async function openFileRef(ref) {
+  const pid = state.project.id;
   // Where the text came from says where to look first: the task of the open dialog, or the source on screen.
   const v = state.stepsDialog, td = $("taskDialog");
   const ctxTask = td && td.open ? td.dataset.task : v && v.query && v.query.task;
   const prefer = ctxTask ? `task:${ctxTask}` : state.route && state.route.tab === "files" && state.files ? state.files.source : null;
-  if (button) { button.setAttribute("aria-busy", "true"); }
-  try {
-    const s = await api("GET", `/api/projects/${pid}/files/sources?${new URLSearchParams(prefer ? { prefer } : {})}`);
-    const order = [s.selected, ...s.sources.map((x) => x.id).filter((x) => x !== s.selected)];
-    let hit = null, last = null;
-    for (const source of order) {
-      try { hit = await api("GET", `/api/projects/${pid}/files/find?${new URLSearchParams({ ref, source })}`); break; }
-      catch (e) { last = e; if (e.status !== 404) break; }
-    }
-    if (!hit) throw last;
-    fileDialog({ source: hit.source, path: hit.path, line: hit.line });
-  } catch (e) { fail(e); }
-  finally { if (button) button.removeAttribute("aria-busy"); }
+  const s = await api("GET", `/api/projects/${pid}/files/sources?${new URLSearchParams(prefer ? { prefer } : {})}`);
+  const order = [s.selected, ...s.sources.map((x) => x.id).filter((x) => x !== s.selected)];
+  let hit = null, last = null;
+  for (const source of order) {
+    try { hit = await api("GET", `/api/projects/${pid}/files/find?${new URLSearchParams({ ref, source })}`); break; }
+    catch (e) { last = e; if (e.status !== 404) break; }
+  }
+  if (!hit) throw last;
+  fileDialog({ source: hit.source, path: hit.path, line: hit.line });
 }
 // ── Router ──
 window.addEventListener("hashchange", () => route());
@@ -3135,8 +3134,8 @@ function roundReview(cp) {
     h("div", { class: "row" }, h("span", { class: `badge badge-${SEV_BADGE[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
       h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), h("strong", { class: "small", text: f.title })),
     f.detail ? h("div", { class: "small prose md" }, mdBlocks(f.detail)) : null,
-    f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), f.suggestion) : null,
-    (f.file || f.section) ? h("span", { class: "xs muted mono", text: [f.file, f.section].filter(Boolean).join(" · ") }) : null);
+    f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), mdInline(f.suggestion)) : null,
+    (f.file || f.section) ? h("span", { class: "xs muted mono" }, f.file || null, f.file && f.section ? " · " : null, f.section ? mdInline(f.section) : null) : null);
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
@@ -3296,7 +3295,8 @@ function taskDialog(t, l) {
     [_t("Estado"), badge(t.status, TASK[t.status] || t.status)],
     [_t("Marco"), h("span", { text: t.milestone ? `${t.label || ""} ${t.milestone}`.trim() : _t("Sem release") })],
     t.instruction || !t.estimate ? null : [_t("Tamanho"), h("span", { text: t.estimate })],
-    (t.dependsOn || []).length ? [_t("Depende de"), h("span", { class: "mono", text: t.dependsOn.join(", ") })] : null,
+    (t.dependsOn || []).length ? [_t("Depende de"), h("span", { class: "row" }, ...t.dependsOn.map((k) => refLink(k)))] : null,
+    t.issueKey ? [_t("Pedido"), refLink(t.issueKey)] : null,
     runTime(t, taskStep(t.key)) ? [_t("Tempo de execução"), h("span", {}, runTime(t, taskStep(t.key)), runDetail(t.run, true) ? ` · ${runDetail(t.run, true)}` : "")] : null,
     taskCost(t.key) ? [_t("Custo"), h("span", { class: "num", text: money(taskCost(t.key)) })] : null,
     modelChip(t, taskStep(t.key)) ? [_t("Modelo"), h("div", { class: "stack-sm" }, h("div", {}, modelChip(t, taskStep(t.key))), modelWhyLine(taskStep(t.key)))] : null,
@@ -3307,7 +3307,8 @@ function taskDialog(t, l) {
   ].filter(Boolean);
   const acc = Array.isArray(t.acceptance) && t.acceptance.length ? h("div", { class: "stack-sm" }, h("h3", { text: _t("Critérios de aceite") }),
     h("ul", { class: "md" }, ...t.acceptance.map((a) => h("li", {}, mdInline(typeof a === "string" ? a : a.text || a.criterion || JSON.stringify(a)))))) : null;
-  const asked = t.instruction && instructionText(t.description) !== t.title ? h("div", { class: "stack-sm" }, h("h3", { text: _t("Pedido") }), h("p", { class: "prose", text: instructionText(t.description) })) : null;
+  const asked = t.instruction && instructionText(t.description) !== t.title ? h("div", { class: "stack-sm" }, h("h3", { text: _t("Pedido") }), h("p", { class: "prose", text: instructionText(t.description) }))
+    : !t.instruction && t.description && t.description.trim() !== t.title ? h("div", { class: "stack-sm" }, h("h3", { text: _t("Descrição") }), h("div", { class: "md" }, mdBlocks(t.description))) : null;
   const result = t.summary ? h("div", { class: "stack-sm" }, h("h3", { text: t.instruction ? _t("Resposta") : _t("Resultado") }), h("div", { class: "md-box" }, mdView(t.summary))) : null;
   const { x, head } = dialogHead(d, { eyebrow: t.key, title: t.title, id: "taskDialogTitle" });
   d.replaceChildren(head, h("div", { class: "dialog-body" },
@@ -4766,7 +4767,8 @@ function pickDiagramKinds() {
 }
 /** One document, rendered; kept between live re-renders while it is the same version (an edit in progress survives). */
 function docView(pid, a) {
-  const key = `${pid}:${a.kind}:${a.version}`;
+  // Drawn again once the project's items are known: only then short codes (AC-1, R3) become links.
+  const key = `${pid}:${a.kind}:${a.version}:${projectItems() ? 1 : 0}`;
   if (state.docBox && state.docBox.dataset.key === key) return state.docBox;
   const body = h("div", { class: "file-body" }, h("div", { class: "file-md" }, skeleton(6)));
   const actions = h("div", { class: "row" });
@@ -4913,13 +4915,13 @@ function plannedColumn(r, p, manage) {
   if (manage) dropZone(col, { release: r.seq });
   return col;
 }
-/** An item: title, what it is, its key and size. Tasks open their details; items that move have "Mover para…". */
+/** An item: title, what it is, its key and size. It opens its details; items that move have "Mover para…". */
 function planCard(x, p, { drag, from }) {
   const [ic, label] = ITEM_TYPE[x.type] || ITEM_TYPE.task;
-  const open = x.task ? () => openRef(x.task) : null;
+  const open = () => openRef(x.task || x.key);
   const el = h("div", { class: `pcard${x.status === "done" || x.status === "skipped" ? " pcard-done" : ""}${drag ? " pcard-drag" : ""}`, draggable: drag ? "true" : null,
-      tabindex: open ? "0" : null, role: open ? "button" : null, "aria-label": `${x.key}: ${x.title}`,
-      onclick: open, onkeydown: open ? (e) => { if (e.target === el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } } : null },
+      tabindex: "0", role: "button", "aria-label": `${x.key}: ${x.title}`,
+      onclick: open, onkeydown: (e) => { if (e.target === el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } } },
     h("span", { class: "pcard-title", text: x.title }),
     h("span", { class: "pcard-meta" }, h("span", { class: `pcard-type pcard-${x.type}`, title: label }, icon(ic)), h("span", { class: "visually-hidden", text: label }),
       h("span", { class: "mono", text: x.key }), x.estimate ? h("span", { text: `· ${x.estimate}` }) : null));
@@ -5249,7 +5251,7 @@ function milestoneBlock(l, r, m, ui) {
   const progress = m.tasks ? h("div", { style: "padding:var(--space-2) var(--space-4)" }, h("div", { class: "row-between xs muted" }, h("span", { text: _t("{0} de {1} tarefas feitas", m.done, m.tasks) }), h("span", { class: "num", text: `${pct}%` })),
     h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Progresso do marco") }, h("span", { style: `width:${pct}%` }))) : null;
   const head = h("div", { class: "card-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h3", { text: title }),
-    open && m.exitCheck ? h("span", { class: "xs muted", text: _t("Critério de saída: {0}", m.exitCheck) }) : null), right);
+    open && m.exitCheck ? h("span", { class: "xs muted" }, mdInline(_t("Critério de saída: {0}", m.exitCheck))) : null), right);
   if (!open) return card({ class: "card-flush" }, head, m.done ? progress : null);
   let items = m.items, body;
   if (!items) {
@@ -5302,7 +5304,7 @@ function tabQuality() {
   const out = [];
   if (reviews.length) {
     const row = (r, old) => h("tr", { class: old ? "row-muted" : null }, td(_t("Revisão"), h("strong", { text: _t("{0} · rodada {1}", r.target, r.round) })), td(_t("Nota"), scoreCell(r.overall, r.cutoff, r.passed)),
-      td(_t("Motivos"), h("span", { class: "small muted", text: (r.reasons || []).join("; ") || "–" })), td("", reviewFindings(pid, r)),
+      td(_t("Motivos"), h("span", { class: "small muted" }, mdInline((r.reasons || []).join("; ") || "–"))), td("", reviewFindings(pid, r)),
       td("", r.stepId ? execButton({ title: _t("Revisão {0} · rodada {1}", r.target, r.round), stepId: r.stepId }) : null),
       td("", old ? null : roundsToggle(`T${r.target}`, r.rounds)));
     const rows = reviews.slice().reverse().flatMap((r) => [row(r, false), ...earlier(`T${r.target}`, { target: r.target }, row)]);
@@ -5317,7 +5319,7 @@ function tabQuality() {
       td("Release", h("a", { class: "mono xs", href: `#/p/${pid}/backlog/${g.releaseSeq}`, title: g.release, text: `R${g.releaseSeq}` })),
       td(_t("Marco"), h("strong", { text: _t("{0} · rodada {1}", g.label, g.round) })), td(_t("Nota"), scoreCell(g.overall, g.cutoff, g.passed)),
       td(_t("Piso"), g.hardFloor ? (g.hardFloor.ok === false ? badge("failed", _t("não cumprido")) : badge("done", _t("cumprido"))) : "–"),
-      td(_t("Motivos"), h("span", { class: "small muted", text: (g.reasons || []).join("; ") || "–" })),
+      td(_t("Motivos"), h("span", { class: "small muted" }, mdInline((g.reasons || []).join("; ") || "–"))),
       td("", h("div", { class: "row" }, g.stepId ? execButton({ title: _t("Testes de {0} · tentativa {1}", g.milestone || g.label, g.round), stepId: g.stepId }) : null, old ? null : roundsToggle(`M${g.milestoneId}`, g.rounds))));
     const rows = gates.items.flatMap((g) => [row(g, false), ...earlier(`M${g.milestoneId}`, { milestone: g.milestoneId }, row)]);
     out.push(card({ class: "card-flush" }, cardHead(_t("Testes de cada etapa"), filter),
@@ -5338,8 +5340,8 @@ function reviewFindings(pid, r) {
       box.replaceChildren(...(fs.length ? fs.map((f) => h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
         h("div", { class: "row" }, h("span", { class: `badge badge-${{ critical: "danger", high: "danger", medium: "warning", low: "muted" }[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
           h("span", { class: "badge badge-muted", text: f.dimension }), h("strong", { class: "small", text: f.title })),
-        h("div", { class: "small prose md" }, mdBlocks(f.detail || "")), f.suggestion ? h("p", { class: "small muted prose", text: _t("Sugestão: {0}", f.suggestion) }) : null,
-        h("span", { class: "xs muted mono", text: `${f.id} · ${f.artifact} ${f.section || ""}` }))) : [h("p", { class: "small muted", text: _t("Nenhum achado.") })]));
+        h("div", { class: "small prose md" }, mdBlocks(f.detail || "")), f.suggestion ? h("p", { class: "small muted prose" }, mdInline(_t("Sugestão: {0}", f.suggestion))) : null,
+        h("span", { class: "xs muted mono" }, `${f.id} · ${f.artifact} `, mdInline(f.section || "")))) : [h("p", { class: "small muted", text: _t("Nenhum achado.") })]));
     } catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
   } });
 }
@@ -5385,12 +5387,14 @@ function tabIssues(l) {
     return out;
   }
   const rows = data.items.map((i) => {
-    return h("tr", {}, td("Issue", h("div", { class: "stack-sm", style: "gap:0" }, h("span", { class: "mono", text: i.key }),
+    return h("tr", { class: "row-link", tabindex: "0", "aria-label": _t("{0}: ver detalhes", i.title),
+        onclick: (e) => { if (!e.target.closest("a, button")) openRef(i.key); },
+        onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) openRef(i.key); } }, td("Issue", h("div", { class: "stack-sm", style: "gap:0" }, h("span", { class: "mono", text: i.key }),
         i.external && i.external.url ? safeLink(i.external.url, `#${i.external.number}`) : null)),
       td(_t("Título"), h("div", {}, h("div", { text: i.title }), i.description ? h("div", { class: "xs muted", text: i.description.slice(0, 140) + (i.description.length > 140 ? "…" : "") }) : null)),
       td(_t("Tipo"), h("span", { class: "small muted", text: `${{ bug: "bug", improvement: _t("melhoria"), change: _t("mudança") }[i.kind] || i.kind}${i.severity ? " · " + SEVERITY[i.severity] : ""}` })),
       td(_t("Classe"), h("span", { class: `badge ${i.class === "expedite" ? "badge-danger" : "badge-muted"}`, text: i.class })),
-      td(_t("Estado"), h("div", { class: "row" }, badge(i.status, ISSUE[i.status] || i.status), i.taskKey ? h("span", { class: "mono xs muted", text: i.taskKey }) : null, i.releaseSeq ? h("span", { class: "mono xs muted", text: "R" + i.releaseSeq }) : null)),
+      td(_t("Estado"), h("div", { class: "row" }, badge(i.status, ISSUE[i.status] || i.status), i.taskKey ? h("span", { class: "mono xs" }, refLink(i.taskKey)) : null, i.releaseSeq ? h("span", { class: "mono xs" }, refLink("R" + i.releaseSeq)) : null)),
       td("", h("div", { class: "row" }, i.taskKey ? execButton({ title: `${i.key}: ${i.title}`, query: { task: i.taskKey } }) : null)));
   });
   out.push(card({ class: "card-flush" }, table(["Issue", _t("Título"), _t("Tipo"), _t("Classe"), _t("Estado"), ""], rows),
