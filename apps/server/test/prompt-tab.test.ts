@@ -1,0 +1,129 @@
+/**
+ * The Prompt tab of the project's panel, in a real browser: the message shows as soon as it is
+ * sent, the answer follows it there, and the conversation is back after a reload and after
+ * leaving the project. Needs Playwright (PW_PATH=<its index.mjs>); SHOTS=<dir> takes screenshots.
+ */
+import { createServer } from "node:net";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Executor } from "../src/runner/executor.js";
+import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
+import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
+
+const pgUp = await postgresAvailable();
+
+const answers = new Map<string, () => void>();
+const pilotChat: Executor = async (c) => {
+  c.emit("tool_use", "bash[Roda os testes]: npm test");
+  await new Promise<void>((resolve) => { answers.set((c.step.input as any).text, resolve); });
+  c.emit("tool_result", "ok");
+  return { output: { answer_markdown: (c.step.input as any).text === "Rode os testes" ? "Os **42 testes** passaram." : "Falta só a tela de **login**." } };
+};
+
+describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab", () => {
+  let env: Awaited<ReturnType<typeof freshDatabase>>;
+  let srv: Awaited<ReturnType<typeof startServer>>;
+  let owner: Client;
+  let agent: AgentHandle;
+  let id: string;
+  let browser: any;
+
+  beforeAll(async () => {
+    env = await freshDatabase();
+    // A browser sends its Origin: the server has to know its own address before it starts.
+    const port = await new Promise<number>((resolve) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as any; s.close(() => resolve(port)); }); });
+    srv = await startServer(env.db, { publicUrl: `http://127.0.0.1:${port}`, executors: { pilot_chat: pilotChat } });
+    owner = srv.client();
+    await owner.signup("dono@example.com");
+    await owner.post("/api/me/tips", { seen: ["welcome", "preflight", "tour", "first.pilot"] });
+    id = (await owner.post(`/api/projects`, { key: "prompt", name: "Prompt" })).body.id;
+    const code = (await owner.post(`/api/pairing-codes`)).body.code;
+    agent = await pairAgent(srv.base, code, realpathSync(mkdtempSync(join(tmpdir(), "ap-prompt-"))));
+    await owner.put(`/api/machines/${agent.agentId}/projects`, { projectIds: [id] });
+    await env.db.tx(id, (c) => c.query("UPDATE projects SET engine = 'running', idea = 'x', lifecycle_started_at = now() WHERE id = $1", [id]));
+    agent.start();
+    await until(() => srv.relay.isOnline(agent.agentId));
+    const { chromium } = await import(process.env.PW_PATH!);
+    browser = await chromium.launch();
+  });
+  afterAll(async () => {
+    await browser?.close();
+    agent?.stop();
+    await srv?.app.close();
+    await env?.drop();
+  });
+
+  it("shows the message, the answer, and the conversation again later", { timeout: 90_000 }, async () => {
+    const u = new URL(srv.base);
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    await ctx.addCookies([...owner.cookies].map(([name, value]) => ({ name, value, domain: u.hostname, path: "/" })));
+    await ctx.addInitScript(() => localStorage.setItem("autopilot.lang", "pt-BR"));
+    const page = await ctx.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (e: Error) => errors.push(e.message));
+    const shot = async (name: string) => {
+      if (!process.env.SHOTS) return;
+      mkdirSync(process.env.SHOTS, { recursive: true });
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+    };
+    const log = page.locator("#appDock .prompt-log");
+    const mine = log.locator(".pilot-me", { hasText: "Rode os testes" });
+    const reply = log.locator(".pilot-it .md-box", { hasText: "42 testes" });
+
+    await page.goto(`${srv.base}/#/p/${id}`);
+    await page.locator("#appDock .dock-tab", { hasText: "Prompt" }).click();
+    const box = page.locator("#appDock .prompt-form textarea");
+    // An example from the introduction goes to this tab's own field.
+    await log.locator(".chip-example").first().click();
+    expect(await box.inputValue()).toBe("O que mudou hoje?");
+    await box.fill("Rode os testes");
+    await box.press("Enter");
+    await mine.waitFor({ timeout: 10_000 });
+    await log.locator(".pilot-status").waitFor({ timeout: 10_000 });
+    expect(await box.inputValue()).toBe("");
+    await until(async () => answers.has("Rode os testes"));
+    // Taken: a thumbs-up on the message.
+    await mine.locator(".pilot-react", { hasText: "👍" }).waitFor({ timeout: 10_000 });
+    expect(await mine.locator(".avatar").innerText()).not.toBe("");
+    await shot("01-enviada");
+    // With the chat's places taken, the next message is seen (eyes) and taken when one frees up.
+    const say = async (t: string) => { await box.fill(t); await box.press("Enter"); await log.locator(".pilot-me", { hasText: t }).waitFor({ timeout: 10_000 }); };
+    await say("O que mudou hoje?");
+    await until(async () => answers.has("O que mudou hoje?"));
+    await say("E o que falta?");
+    const third = log.locator(".pilot-me", { hasText: "E o que falta?" });
+    await third.locator(".pilot-react", { hasText: "👀" }).waitFor({ timeout: 10_000 });
+    await shot("03-fila");
+    answers.get("O que mudou hoje?")!();
+    await third.locator(".pilot-react", { hasText: "👍" }).waitFor({ timeout: 10_000 });
+    await until(async () => answers.has("E o que falta?"));
+    answers.get("E o que falta?")!();
+    answers.get("Rode os testes")!();
+    // The person still has the cursor in the box when the answer comes.
+    await reply.waitFor({ timeout: 10_000 });
+    await shot("02-resposta");
+
+    // The tab was left open: a reload brings the conversation without a click.
+    await page.reload();
+    await mine.waitFor({ timeout: 10_000 });
+    await reply.waitFor({ timeout: 10_000 });
+
+    // Closed and opened again, and after a visit to another page.
+    await page.locator('#appDock button[aria-label="Fechar o painel"]').click();
+    await page.locator('#appDock button[aria-label="Abrir o painel"]').click();
+    await reply.waitFor({ timeout: 10_000 });
+    await page.evaluate(() => { location.hash = "#/projects"; });
+    await page.locator("#appDock").waitFor({ state: "hidden" });
+    await page.evaluate((p: string) => { location.hash = `#/p/${p}`; }, id);
+    await reply.waitFor({ timeout: 10_000 });
+    expect(await mine.count()).toBe(1);
+
+    await page.locator('#appDock button[aria-label="Nova conversa"]').click();
+    await mine.waitFor({ state: "detached", timeout: 10_000 });
+    expect(errors).toEqual([]);
+    await ctx.close();
+  });
+});

@@ -23,7 +23,7 @@ function appDockSync() {
   }
   appDockBuild();
   if (appRun.pid !== state.project.id) {
-    appRun.pid = state.project.id; appRun.view = null; appRun.busy = null; appRun.termBusy = false; appRun.termHist = []; appRun.termHi = 0;
+    appRun.pid = state.project.id; appRun.view = null; appRun.busy = null; appRun.termBusy = false; appRun.promptBusy = false; appRun.termHist = []; appRun.termHi = 0;
     appRun.el.log.textContent = "";
     appRun.el.termOut.replaceChildren();
     if (appRunCommand()) appRunLoad();
@@ -31,6 +31,8 @@ function appDockSync() {
   appRun.el.hidden = false;
   document.body.classList.add("has-dock");
   appDockDraw();
+  // The Prompt tab left open shows its conversation by itself (a failed load waits for the person to open the tab again).
+  if (appRun.open && appRunTab() === "prompt") { if (pilot.failed !== state.project.id) loadPilotChat(); fillPilotLog(); }
 }
 
 function appDockBuild() {
@@ -97,6 +99,7 @@ function appDockOpen(open) {
   appRun.el.body.hidden = !open;
   appDockDraw();
   if (open) appRun.el.log.scrollTop = appRun.el.log.scrollHeight;
+  if (open && appRunTab() === "prompt") { loadPilotChat(); fillPilotLog(true); }
 }
 
 /** The state in words, and the color of its dot. */

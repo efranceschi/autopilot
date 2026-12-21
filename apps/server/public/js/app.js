@@ -1211,7 +1211,7 @@ async function loadInboxItem(n) {
     const [p, l, step] = await Promise.all([api("GET", `/api/projects/${pid}`), api("GET", `/api/projects/${pid}/lifecycle`),
       n.stepId ? api("GET", `/api/projects/${pid}/steps/${n.stepId}`) : null]);
     if (inbox.key !== key) return null;
-    if (!state.project || state.project.id !== pid) { tabCache.clear(); state.steps = new Map(); }
+    if (!state.project || state.project.id !== pid) { tabCache.clear(); state.steps = new Map(); pilot.loaded = null; }
     state.project = p; state.lifecycle = l;
     if (step) keepStep(step);
     return inboxCard(n);
@@ -2789,6 +2789,7 @@ async function openProject(id) {
     if (!sameProject) { tabCache.clear(); state.backlogUi = null; state.issuesUi = null; state.qualityUi = null; } else invalidateTabData();
     state.project = p; state.lifecycle = l;
     state.steps = new Map();
+    pilot.loaded = null; // the conversation's steps went with the others: it loads again when shown
     for (const s of [...page.items, ...page.active]) keepStep(s);
   } catch (e) { fail(e); return setView(errorCard(e, () => openProject(id))); }
   renderProject(false);
@@ -4200,7 +4201,7 @@ function startFormFor(pid, ws, ask = false) {
 // what Pilot did, in the same simplified view as a task's execution, show in the box itself.
 const pilotAvailable = (l) => !!(l && canRunSteps() && l.project.engine !== "idle");
 const PILOT_IMG = "/brand/pilot.webp";
-const pilot = { loaded: null, ids: [] };
+const pilot = { loaded: null, failed: null, ids: [] };
 const isPilotStep = (s) => s && s.type === "pilot_chat";
 function pilotPanelOpen(open) {
   const fab = $("pilotFab"), panel = $("pilotPanel");
@@ -4213,14 +4214,15 @@ function pilotPanelOpen(open) {
 async function loadPilotChat() {
   const pid = state.project && state.project.id;
   if (!pid || pilot.loaded === pid) return;
-  pilot.loaded = pid; pilot.ids = [];
+  pilot.loaded = pid; pilot.failed = null; pilot.ids = [];
   try {
     const r = await api("GET", `/api/projects/${pid}/chat`);
     if (!state.project || state.project.id !== pid) return;
     for (const s of r.items) keepStep(s);
-    pilot.ids = r.items.map((s) => s.stepId);
+    // A message sent meanwhile stays.
+    pilot.ids = [...new Set([...r.items.map((s) => s.stepId), ...pilot.ids])];
     fillPilotLog(true);
-  } catch (e) { pilot.loaded = null; fail(e); }
+  } catch (e) { if (pilot.loaded === pid) { pilot.loaded = null; pilot.failed = pid; } fail(e); }
 }
 /** What a message without an answer yet is doing or waiting for. */
 function pilotStatus(s) {
@@ -4233,8 +4235,18 @@ function pilotStatus(s) {
   if (s.state === "queued" && !(s.live && s.live.machineOnline)) return _t("O agente está offline. O Cap. Tom responde quando ele voltar.");
   return _t("Começando…");
 }
+/** Capt. Tom's reaction to a message: eyes while it waits behind something else, a thumbs-up once it is taken; none while the agent is away. */
+function pilotReaction(s) {
+  if (s.state === "queued" && !(s.live && s.live.machineOnline)) return null;
+  if (s.state === "cancelled" && !s.eventCount) return null;
+  const [emoji, label] = inQueue(s) ? ["👀", _t("O Cap. Tom viu e responde em seguida")] : ["👍", _t("O Cap. Tom recebeu")];
+  return h("span", { class: "pilot-react", role: "img", title: label, "aria-label": label, text: emoji });
+}
+/** One message and its answer, as in a messenger: the person on the right, Capt. Tom on the left. */
 function pilotBubble(s) {
-  const out = [h("div", { class: "pilot-msg pilot-me" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }))];
+  const out = [h("div", { class: "pilot-msg pilot-me" },
+    h("div", { class: "pilot-me-body" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }), pilotReaction(s)),
+    h("span", { class: "avatar pilot-me-face", "aria-hidden": "true", text: initials(_tx(state.me.user.name)) }))];
   const live = isActive(s) || s.state === "queued";
   const kids = [];
   for (const a of s.asks || []) if (!a.answered) kids.push(renderAsk(s, a));
@@ -4254,8 +4266,8 @@ function fillPilotLog(toEnd = false) {
   const panel = $("pilotPanel");
   if (panel && !panel.hidden) fillLog($("pilotLog"), toEnd);
   // The Prompt tab of the project's panel shows the same conversation.
-  const dock = window.appRun && appRun.el;
-  if (dock && !dock.hidden && appRunTab() === "prompt") fillLog(dock.promptLog, toEnd);
+  const dock = appRun.el;
+  if (dock && !dock.hidden && appRun.open && appRunTab() === "prompt") fillLog(dock.promptLog, toEnd, dock.promptText);
 }
 /** Sends a manual prompt to the Cap. Tom: the box and the Prompt tab share one conversation. */
 async function pilotSend(text) {
@@ -4266,7 +4278,7 @@ async function pilotSend(text) {
   if (!pilot.ids.includes(s.stepId)) pilot.ids.push(s.stepId);
   fillPilotLog(true);
 }
-function fillLog(log, toEnd = false) {
+function fillLog(log, toEnd = false, box) {
   if (!log) return;
   const end = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   const steps = pilot.ids.map((id) => state.steps.get(id)).filter(Boolean).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -4278,7 +4290,7 @@ function fillLog(log, toEnd = false) {
   // An open "what Pilot did" stays open across redraws.
   const open = new Set([...log.querySelectorAll("details[open] [data-visual]")].map((x) => x.dataset.visual));
   log.replaceChildren(...(steps.length ? steps.flatMap(pilotBubble)
-    : [pilotIntro()]));
+    : [pilotIntro(box)]));
   for (const d of log.querySelectorAll("details")) if (open.has((d.querySelector("[data-visual]") || {}).dataset?.visual)) d.open = true;
   if (end) log.scrollTop = log.scrollHeight;
 }
@@ -7079,6 +7091,8 @@ function connectWs() {
     if (m.type === "step" && m.data.asks && state.project && m.data.projectId === state.project.id) {
       const before = state.steps.get(m.data.stepId);
       keepStep(m.data);
+      // The conversation follows its answer even while a field on the page holds the redraw.
+      if (isPilotStep(m.data)) fillPilotLog();
       if (m.data.asks.some((a) => !a.answered) && !(before && before.asks.some((a) => !a.answered))) announce(_t("Nova pergunta aguardando você."));
       scheduleRender();
     }

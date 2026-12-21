@@ -1206,9 +1206,14 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .pilot-log { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); background: var(--surface-sunken); }
 .pilot-empty { margin: auto 0; text-align: center; }
 .pilot-msg { max-width: 100%; }
-.pilot-me { align-self: flex-end; max-width: 85%; background: var(--accent); color: var(--on-accent, #fff); padding: var(--space-2) var(--space-3); border-radius: var(--radius-card) var(--radius-card) 4px var(--radius-card); }
+.pilot-me { align-self: flex-end; max-width: min(85%, 760px); display: flex; gap: var(--space-2); align-items: flex-end; }
+.pilot-me-face { width: 28px; height: 28px; flex: none; }
+.pilot-me-body { position: relative; min-width: 0; background: var(--accent); color: var(--on-accent, #fff); padding: var(--space-2) var(--space-3); border-radius: var(--radius-card) var(--radius-card) 4px var(--radius-card); }
+/* The reaction sits on the bubble's lower edge, as in a messenger. */
+.pilot-me-body:has(.pilot-react) { margin-bottom: 12px; }
+.pilot-react { position: absolute; left: -6px; bottom: -14px; padding: 2px 6px; font-size: 13px; line-height: 1.3; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-pill); }
 .pilot-me p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.pilot-it { display: flex; gap: var(--space-2); align-items: flex-start; }
+.pilot-it { align-self: flex-start; max-width: min(92%, 860px); display: flex; gap: var(--space-2); align-items: flex-start; }
 .pilot-it-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); background: var(--surface); border: 1px solid var(--border); padding: var(--space-3); border-radius: 4px var(--radius-card) var(--radius-card) var(--radius-card); }
 .pilot-it-body .md-box { border: 0; padding: 0; background: none; }
 .pilot-it-body .card { margin: 0; box-shadow: none; }
