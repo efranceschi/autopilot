@@ -2606,4 +2606,5 @@ window.I18N_EN = {
   "Digite um comando (até 4000 caracteres).": "Type a command (up to 4000 characters).",
   "O agente não conseguiu abrir a pasta: {0}": "The agent could not open the folder: {0}",
   "O agente não conseguiu rodar o comando: {0}": "The agent could not run the command: {0}",
+  "Prompt": "Prompt",
 };

@@ -48,26 +48,38 @@ function appDockBuild() {
     h("span", { class: "term-prompt", "aria-hidden": "true", text: "$" }), termIn,
     h("button", { type: "submit", class: "btn btn-ghost btn-sm btn-icon", title: _t("Rodar"), "aria-label": _t("Rodar o comando") }, icon("play")));
   const termBox = h("div", { class: "term-box app-dock-part" }, termOut, termForm);
-  const body = h("div", { class: "app-dock-body", hidden: !appRun.open }, logWrap, termBox);
+  // Prompt: a manual message to the Cap. Tom, outside the development flow (the same conversation as the box).
+  const promptLog = h("div", { class: "pilot-log prompt-log", role: "log", "aria-live": "polite", "aria-label": _t("Conversa com o Cap. Tom") });
+  const promptText = h("textarea", { class: "input", rows: "2", placeholder: _t("Escreva para o Cap. Tom"), "aria-label": _t("Mensagem para o Cap. Tom") });
+  const promptSend = h("button", { type: "submit", class: "btn btn-primary", title: _t("Enviar (Enter)"), "aria-label": _t("Enviar ao Cap. Tom") }, icon("send"));
+  const promptFresh = btn("", () => promptClear(), { variant: "ghost", size: "sm", ic: "chat-plus", title: _t("Nova conversa"), ariaLabel: _t("Nova conversa") });
+  promptText.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); promptSubmit(); } });
+  const promptBox = h("div", { class: "prompt-box app-dock-part" },
+    promptLog,
+    h("form", { class: "pilot-form prompt-form", onsubmit: (e) => { e.preventDefault(); promptSubmit(); } }, promptFresh, promptText, promptSend));
+  const body = h("div", { class: "app-dock-body", hidden: !appRun.open }, logWrap, termBox, promptBox);
   const dot = h("span", { class: "dot dot-off" });
   const status = h("span", { class: "app-dock-status" });
   const url = h("span", { class: "app-dock-url" });
   const actions = h("div", { class: "row btn-group" });
   const tabApp = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("app"), text: _t("App") });
   const tabTerm = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("terminal"), text: _t("Terminal") });
+  const tabPrompt = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("prompt"), text: _t("Prompt") });
   const toggle = btn("", () => appDockOpen(!appRun.open), { size: "sm", variant: "ghost", ic: "chevron-up" });
   const el = h("section", { class: "app-dock", id: "appDock", "aria-label": _t("Painel do projeto"), hidden: true },
-    h("div", { class: "app-dock-bar", role: "tablist" }, tabApp, tabTerm, dot, status, url, h("span", { class: "grow" }), actions, toggle),
+    h("div", { class: "app-dock-bar" }, dot, status, h("div", { class: "dock-tabs", role: "tablist" }, tabApp, tabTerm, tabPrompt), url, h("span", { class: "grow" }), actions, toggle),
     body);
   document.body.append(el);
-  appRun.el = Object.assign(el, { log, logWrap, body, dot, status, url, actions, toggle, tabApp, tabTerm, termOut, termIn, termBox, termForm });
+  appRun.el = Object.assign(el, { log, logWrap, body, dot, status, url, actions, toggle, tabApp, tabTerm, tabPrompt, termOut, termIn, termBox, termForm, promptBox, promptLog, promptText, promptSend, promptFresh });
 }
 
-/** The tab shown: the app's only when the project has a command to start it. */
+/** The tab shown: App (only when the project has a command to start it), Terminal or Prompt. */
 function appRunTab() {
   const hasApp = !!appRunCommand();
   if (appRun.tab === "app" && hasApp) return "app";
-  return hasApp && !appRun.tab ? "app" : "terminal";
+  if (appRun.tab === "prompt") return "prompt";
+  if (appRun.tab === "terminal") return "terminal";
+  return hasApp ? "app" : "terminal";
 }
 
 function appRunSetTab(t) {
@@ -76,6 +88,7 @@ function appRunSetTab(t) {
   if (!appRun.open) appDockOpen(true);
   appDockDraw();
   if (t === "terminal") appRun.el.termIn.focus();
+  if (t === "prompt") { loadPilotChat(); fillPilotLog(true); appRun.el.promptText.focus(); }
 }
 
 function appDockOpen(open) {
@@ -105,10 +118,12 @@ function appDockDraw() {
   const tab = appRunTab();
   const isApp = tab === "app";
   e.tabApp.setAttribute("aria-selected", String(isApp));
-  e.tabTerm.setAttribute("aria-selected", String(!isApp));
+  e.tabTerm.setAttribute("aria-selected", String(tab === "terminal"));
+  e.tabPrompt.setAttribute("aria-selected", String(tab === "prompt"));
   e.tabApp.hidden = !appRunCommand();
   e.logWrap.hidden = !isApp;
-  e.termBox.hidden = isApp;
+  e.termBox.hidden = tab !== "terminal";
+  e.promptBox.hidden = tab !== "prompt";
   e.dot.hidden = !isApp;
   e.status.hidden = !isApp;
   e.toggle.hidden = false;
@@ -121,6 +136,7 @@ function appDockDraw() {
     e.toggle.replaceChildren(icon(appRun.open ? "chevron-down" : "chevron-up"));
     document.documentElement.style.setProperty("--dock-h", `${e.offsetHeight || 48}px`);
     e.termIn.disabled = appRun.termBusy;
+    e.promptSend.disabled = appRun.promptBusy;
     return;
   }
   const [text, tone] = appRunState(v, busy);
@@ -257,5 +273,40 @@ async function termExec(block, text, approved) {
       out.scrollTop = out.scrollHeight;
       if (appRunTab() === "terminal") appRun.el.termIn.focus();
     }
+  }
+}
+
+// ── Prompt: a manual message to the Cap. Tom, outside the development flow ──
+// Each message is a one-off step in the project's folder (the same as the box),
+// answered here, with what the Cap. Tom did. "Nova conversa" starts over.
+
+async function promptSubmit() {
+  const e = appRun.el;
+  const text = e.promptText.value.trim();
+  if (text.length < 2 || appRun.promptBusy) return;
+  const pid = appRun.pid;
+  appRun.promptBusy = true;
+  appDockDraw();
+  try {
+    await pilotSend(text);
+    if (appRun.pid === pid) e.promptText.value = "";
+  } catch (err) {
+    fail(err);
+  } finally {
+    if (appRun.pid === pid) {
+      appRun.promptBusy = false;
+      appDockDraw();
+    }
+  }
+}
+
+async function promptClear() {
+  try {
+    await api("POST", `/api/projects/${appRun.pid}/chat/clear`);
+    pilot.ids = [];
+    fillPilotLog(true);
+    appRun.el.promptText.focus();
+  } catch (err) {
+    fail(err);
   }
 }
