@@ -162,6 +162,9 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	if err := o.checkRisk(a.risk(), a.Approved); err != nil {
 		return nil, err
 	}
+	if a.Terminal && o.sandboxMode() != "bwrap" {
+		return nil, deny("the terminal needs the folder sandbox (bwrap) on this agent")
+	}
 	command := a.Command != nil && *a.Command != ""
 	track := command && a.TrackCwd && o.shell != "cmd"
 	argv := a.Argv
@@ -172,7 +175,11 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 		}
 		argv = o.shellArgv(script)
 	}
-	argv = o.sandboxed(argv, cwd)
+	if a.Terminal {
+		argv = o.terminalSandboxed(argv, cwd)
+	} else {
+		argv = o.sandboxed(argv, cwd)
+	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd

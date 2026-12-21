@@ -246,6 +246,13 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 		}
 		what = a.ProjectKey
 		return o.deploy(ctx, &a)
+	case "terminal_run":
+		var a TerminalArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.Command
+		return o.terminalRun(ctx, &a, onOutput)
 	case "app_start":
 		var a AppStartArgs
 		if err = parse(&a); err != nil {

@@ -265,6 +265,14 @@ export type AppInfo = z.infer<typeof AppInfo>;
 export const AppStartArgs = z.object({ key: AppKey, cwd: Path, command: z.string().min(1).max(10_000), approved: z.boolean().default(false) });
 export const AppKeyArgs = z.object({ key: AppKey });
 
+/** One command typed in the project's terminal (Terminal tab); the agent sandboxes it to its allowed folders. */
+export const TerminalArgs = z.object({
+  command: z.string().min(1).max(4000),
+  cwd: Path,
+  approved: z.boolean().default(false),
+  timeoutMs: z.number().int().min(1000).max(600_000).default(600_000),
+});
+
 export const TOOL_OPS = {
   exec: { args: ExecArgs, result: ExecResult },
   job_output: { args: JobOutputArgs, result: JobOutputResult },
@@ -286,6 +294,7 @@ export const TOOL_OPS = {
   agent_update: { args: AgentUpdateArgs, result: AgentUpdateResult },
   /** Restarts the agent (Reiniciar on the Agentes page); refused while steps run there unless forced. */
   agent_restart: { args: z.object({ force: z.boolean().default(false) }), result: z.object({ restarting: z.boolean() }) },
+  terminal_run: { args: TerminalArgs, result: ExecResult },
   app_start: { args: AppStartArgs, result: z.object({ already: z.boolean(), app: AppInfo }) },
   app_stop: { args: AppKeyArgs, result: z.object({ stopped: z.boolean(), app: AppInfo.nullable() }) },
   app_status: { args: z.object({}), result: z.object({ apps: z.array(AppInfo) }) },
