@@ -594,6 +594,9 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .card-attention .dash-row > .icon:first-child { color: var(--attention); }
 .dash-row-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .dash-row-main > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-row-top { display: flex; align-items: baseline; gap: var(--space-2); }
+.dash-row-top > .xs { margin-left: auto; flex: none; white-space: nowrap; }
+.dash-row-proj { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--text); font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-bold); }
 .dash-err { font-family: var(--font-mono, ui-monospace, monospace); }
 .dash-empty { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-4); color: var(--text-muted); }
 .dash-proj { display: grid; color: inherit; text-decoration: none; }

@@ -1244,6 +1244,13 @@ document.addEventListener("keydown", (e) => {
   location.hash = needHref(next);
 });
 
+/** The text of a Painel row: the project first (there can be dozens), then what it is about. */
+function dashRowMain(project, when, what) {
+  return h("span", { class: "dash-row-main" },
+    h("span", { class: "dash-row-top" }, h("strong", { class: "dash-row-proj", title: project, text: project }), h("span", { class: "xs muted num", text: when })),
+    h("span", { class: "small", text: what }));
+}
+
 function drawDashboard() {
   const d = dash.data;
   if (!d) return setView(h("div", { class: "page-head" }, h("h1", { text: _t("Painel") })), errorCard(dash.error, () => loadDashboard()));
@@ -1275,7 +1282,7 @@ function drawDashboard() {
     const list = h("ul", { class: "dash-list inbox-list", "aria-label": _t("Precisa de você") }, ...d.needsYou.map((n) => {
       const x = NEED[n.kind](n), on = needKey(n) === dash.sel;
       return h("li", {}, h("a", { class: "dash-row", href: needHref(n), "aria-current": on ? "true" : null },
-        icon(x.ic), h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: x.title }), h("span", { class: "xs muted", text: `${n.projectName} · ${ago(n.createdAt)}` }))));
+        icon(x.ic), dashRowMain(n.projectName, ago(n.createdAt), x.title)));
     }));
     const pane = h("div", { class: "inbox-pane", "aria-live": "polite" });
     const fresh = inbox.key === needKey(current) && inbox.node;
@@ -1296,7 +1303,7 @@ function drawDashboard() {
   const flight = d.inFlight.length ? card({ class: "card-flush" }, cardHead(_t("Em andamento")),
     h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/step/${s.stepId}` },
       s.state === "queued" ? icon("clock") : h("span", { class: "spinner", "aria-hidden": "true" }),
-      h("span", { class: "dash-row-main" }, h("strong", { class: "small", text: s.taskKey ? (s.taskTitle || s.taskKey) : STEP_TYPE[s.type] || s.type }), h("span", { class: "xs muted", text: `${s.projectName} · ${s.state === "queued" ? _t("na fila") : _t("executando")} · ${ago(s.createdAt)}` })),
+      dashRowMain(s.projectName, `${s.state === "queued" ? _t("na fila") : _t("executando")} · ${ago(s.createdAt)}`, s.taskKey ? (s.taskTitle || s.taskKey) : STEP_TYPE[s.type] || s.type),
       icon("chevron-right", "icon-sm")))))) : null;
 
   const rows = d.projects.map((p) => h("tr", { class: "row-link", onclick: (e) => { if (!e.target.closest("a")) location.hash = `#/p/${p.id}/overview`; } },
