@@ -35,7 +35,7 @@ const shortHash = (x) => (x || "").slice(0, 7);
 
 function tabGit() {
   const pid = state.project.id;
-  if (!state.gitUi || state.gitUi.pid !== pid) state.gitUi = { pid, ref: "", limit: 150, branchView: "local", allBranches: false, prev: null };
+  if (!state.gitUi || state.gitUi.pid !== pid) state.gitUi = { pid, ref: null, limit: 150, branchView: "local", allBranches: false, prev: null };
   const ui = state.gitUi;
   const ov = tabData("git", `/api/projects/${pid}/git`);
   const wait = tabDataState(ov, 5);
@@ -43,6 +43,8 @@ function tabGit() {
   const o = ov.data;
   if (!o.repo) return card({}, empty("branch", _t("A pasta do projeto ainda não é um repositório git"), _t("O repositório é criado quando o projeto começa.")));
   // A branch picked earlier may be gone (deleted, or only the remote had it).
+  // First visit: the history starts on the branch the folder is on.
+  if (ui.ref === null) ui.ref = o.branch ? `refs/heads/${o.branch}` : "";
   if (ui.ref && !o.branches.some((b) => b.ref === ui.ref) && !o.tags.some((t) => t.ref === ui.ref)) ui.ref = "";
   const q = new URLSearchParams({ limit: String(ui.limit) });
   if (ui.ref) q.set("ref", ui.ref);
@@ -67,12 +69,8 @@ function gitHere(o) {
   const onBase = o.branch === o.base;
   const rows = [];
   // The branch, big: the first thing to check before working.
-  // A click shows only its history (again: all of them).
-  const ui = state.gitUi, ref = o.branch ? `refs/heads/${o.branch}` : "";
-  rows.push(h("div", { class: "git-here-branch" },
-    o.branch ? h("button", { type: "button", class: `git-here-btn${ui.ref === ref ? " is-picked" : ""}`, title: _t("Ver o histórico desta branch"), "aria-pressed": String(ui.ref === ref),
-      onclick: () => { ui.ref = ui.ref === ref ? "" : ref; ui.limit = 150; scheduleRender(); } }, icon("branch"), h("span", { class: "mono", text: o.branch }))
-      : h("span", {}, icon("branch"), _t("Nenhuma branch"), " ", h("span", { class: "mono muted", text: `(${shortHash(o.head)})` })),
+  rows.push(h("div", { class: "git-here-branch" }, icon("branch"),
+    o.branch ? h("span", { class: "mono", text: o.branch }) : h("span", {}, _t("Nenhuma branch"), " ", h("span", { class: "mono muted", text: `(${shortHash(o.head)})` })),
     o.branch ? copyButton(o.branch) : null));
   rows.push(onBase ? h("span", { class: "xs muted", text: _t("É a branch base do projeto.") })
     : h("span", { class: "small git-warn" }, icon("alert", "icon-sm"), o.branch ? _t("A branch base do projeto é {0}.", o.base) : _t("A pasta não está em uma branch (HEAD solto). A base é {0}.", o.base)));
@@ -124,14 +122,19 @@ function gitRemoteLink(url) {
 // ── History with its graph ──
 function gitHistory(o, lg, ui) {
   const pid = state.project.id;
-  // The filter is picked in the side column (the branch the folder is on, a branch, a tag); here it only shows, with a way back to all.
-  const picked = ui.ref ? (o.branches.find((b) => b.ref === ui.ref) || o.tags.find((t) => t.ref === ui.ref)) : null;
-  const filter = picked
-    ? h("button", { type: "button", class: "git-ref git-filter", title: _t("Mostrar todas as branches"), "aria-label": _t("Mostrar todas as branches"),
-      onclick: () => { ui.ref = ""; ui.limit = 150; scheduleRender(); } },
-      icon(ui.ref.startsWith("refs/tags/") ? "tag" : "branch", "icon-sm"), h("span", { class: "mono", text: picked.name }), icon("x", "icon-sm"))
-    : h("span", { class: "small muted", text: _t("Todas as branches") });
-  const head = cardHead(_t("Histórico"), filter);
+  // One combo: it starts on the branch the folder is on (first, marked), with all branches and the rest to pick.
+  const local = o.branches.filter((b) => !b.remote), remote = o.branches.filter((b) => b.remote);
+  const cur = local.find((b) => b.current);
+  const opt = (b) => h("option", { value: b.ref, text: b.name });
+  const select = h("select", { class: "select select-sm", "aria-label": _t("Mostrar o histórico de") },
+    cur ? h("option", { value: cur.ref, text: _t("{0} · atual", cur.name) }) : null,
+    h("option", { value: "", text: _t("Todas as branches") }),
+    local.length > (cur ? 1 : 0) ? h("optgroup", { label: _t("Locais") }, ...local.filter((b) => b !== cur).map(opt)) : null,
+    remote.length ? h("optgroup", { label: _t("Remotas") }, ...remote.map(opt)) : null,
+    o.tags.length ? h("optgroup", { label: _t("Tags") }, ...o.tags.map((t) => h("option", { value: t.ref, text: t.name }))) : null);
+  select.value = ui.ref;
+  select.addEventListener("change", () => { ui.ref = select.value; ui.limit = 150; scheduleRender(); });
+  const head = cardHead(_t("Histórico"), select);
   const data = lg.data || (ui.prev && ui.prev.ref === ui.ref ? ui.prev.data : null);
   if (!data) return card({ class: "git-history" }, head, lg.error ? errorCard(lg.error, () => { lg.stale = true; lg.error = null; scheduleRender(); }) : skeleton(8));
   if (!data.commits.length) return card({ class: "git-history" }, head, empty("branch", _t("Nenhum commit")));

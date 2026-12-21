@@ -12,12 +12,7 @@
 
 .git-here-branch { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); min-width: 0; }
 .git-here-branch .mono { overflow-wrap: anywhere; }
-.git-here-branch .icon { color: var(--accent); flex: none; }
-.git-here-btn { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-1) var(--space-2); margin-left: calc(-1 * var(--space-2)); border: 0; border-radius: var(--radius-control); background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
-.git-here-btn:hover { background: var(--bg-hover); }
-.git-here-btn.is-picked { background: var(--accent-soft); }
-.git-filter { cursor: pointer; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.git-filter:hover { filter: brightness(1.1); }
+.git-here-branch > .icon { color: var(--accent); flex: none; }
 .git-facts { display: grid; gap: var(--space-1); padding-top: var(--space-2); border-top: 1px solid var(--border); }
 .git-facts > * { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .git-warn { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--warning); }

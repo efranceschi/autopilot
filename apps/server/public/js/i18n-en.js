@@ -2578,5 +2578,5 @@ window.I18N_EN = {
   "Já existe uma branch com esse nome.": "A branch with this name already exists.",
   "A branch de origem não existe mais.": "The source branch no longer exists.",
   "A branch não foi criada: há alterações não salvas na pasta que seriam perdidas. Salve-as num commit ou guarde-as antes.": "The branch was not created: the folder has unsaved changes that would be lost. Commit or stash them first.",
-  "Mostrar todas as branches": "Show all branches",
+  "{0} · atual": "{0} · current",
 };
