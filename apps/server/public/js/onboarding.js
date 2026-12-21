@@ -272,8 +272,8 @@ function firstTimes(l) {
 
 // ── V5: Capt. Tom introduces himself in an empty chat ──
 /** Suggestions taken from the project's state; a click writes them in the box, the person sends. */
-/** `box`: the field the examples write in (the box's own, or the Prompt tab's). */
-function pilotIntro(box = $("pilotText")) {
+/** `box`: the field the examples write in. */
+function pilotIntro(box) {
   const l = state.lifecycle;
   const blocked = l ? (l.plan || []).find((t) => t.key && t.status === "blocked") : null;
   const ideas = [
@@ -281,7 +281,7 @@ function pilotIntro(box = $("pilotText")) {
     blocked ? _t("Por que a tarefa {0} parou?", blocked.key) : _t("Resuma o andamento do projeto."),
     _t("Rode os testes e me diga o resultado."),
   ];
-  const write = (text) => { if (!box) return; box.value = text; box.focus(); };
+  const write = (text) => { box.value = text; box.focus(); };
   return h("div", { class: "pilot-msg pilot-it pilot-intro" }, h("img", { class: "pilot-face-sm", src: PILOT_FACE, alt: "", width: "28", height: "28" }),
     h("div", { class: "pilot-it-body stack-sm" },
       h("p", { class: "small", text: _t("Oi! Sou o Cap. Tom. Posso responder sobre o projeto ou fazer algo pontual na pasta dele, sem mexer no plano.") }),

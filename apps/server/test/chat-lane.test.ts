@@ -128,8 +128,8 @@ describe.skipIf(!pgUp || !agentBuilt())("the chat's own places", () => {
     const welcome = page.locator("dialog.welcome-dialog");
     await welcome.waitFor({ timeout: 5_000 }).catch(() => {});
     await page.evaluate(() => (document.querySelector("dialog.welcome-dialog") as any)?.close());
-    await page.click("#pilotFab", { timeout: 20_000 });
-    const text = page.locator("#pilotLog");
+    await page.locator("#appDock .dock-tab", { hasText: "Prompt" }).click({ timeout: 20_000 });
+    const text = page.locator("#appDock .prompt-log");
     return {
       waitForText: (t: string) => text.getByText(t).first().waitFor({ timeout: 10_000 }),
       waitForNoText: (t: string) => text.getByText(t).first().waitFor({ state: "detached", timeout: 10_000 }),

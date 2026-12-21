@@ -37,7 +37,7 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab"
     srv = await startServer(env.db, { publicUrl: `http://127.0.0.1:${port}`, executors: { pilot_chat: pilotChat } });
     owner = srv.client();
     await owner.signup("dono@example.com");
-    await owner.post("/api/me/tips", { seen: ["welcome", "preflight", "tour", "first.pilot"] });
+    await owner.post("/api/me/tips", { seen: ["welcome", "preflight", "tour"] });
     id = (await owner.post(`/api/projects`, { key: "prompt", name: "Prompt" })).body.id;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     agent = await pairAgent(srv.base, code, realpathSync(mkdtempSync(join(tmpdir(), "ap-prompt-"))));
@@ -124,6 +124,29 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab"
     await page.locator('#appDock button[aria-label="Nova conversa"]').click();
     await mine.waitFor({ state: "detached", timeout: 10_000 });
     expect(errors).toEqual([]);
+    await ctx.close();
+  });
+
+  it("is the only tab for who runs steps without managing the project", { timeout: 60_000 }, async () => {
+    const dev = srv.client();
+    const { userId } = await dev.signup("dev@example.com");
+    await dev.post("/api/me/tips", { seen: ["welcome", "preflight", "tour"] });
+    expect((await owner.put(`/api/projects/${id}/members/${userId}`, { roles: ["developer"] })).status).toBeLessThan(300);
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addCookies([...dev.cookies].map(([name, value]) => ({ name, value, domain: new URL(srv.base).hostname, path: "/" })));
+    await ctx.addInitScript(() => localStorage.setItem("autopilot.lang", "pt-BR"));
+    const page = await ctx.newPage();
+    await page.goto(`${srv.base}/#/p/${id}`);
+    const tabs = page.locator("#appDock .dock-tab:visible");
+    await tabs.first().waitFor({ timeout: 10_000 });
+    expect(await tabs.allInnerTexts()).toEqual(["Prompt"]);
+    await tabs.first().click();
+    await page.locator("#appDock .prompt-form textarea").fill("Quem sou eu?");
+    await page.locator("#appDock .prompt-form textarea").press("Enter");
+    await page.locator("#appDock .pilot-me", { hasText: "Quem sou eu?" }).waitFor({ timeout: 10_000 });
+    await until(async () => answers.has("Quem sou eu?"));
+    answers.get("Quem sou eu?")!();
+    await page.locator("#appDock .pilot-it .md-box").waitFor({ timeout: 10_000 });
     await ctx.close();
   });
 });

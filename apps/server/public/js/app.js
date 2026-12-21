@@ -1101,7 +1101,6 @@ function setView(...nodes) {
     clearTimeout(setView.enter);
     setView.enter = setTimeout(() => view.classList.remove("view-enter"), 400);
   }
-  syncPilot();
 }
 /**
  * The side menu holds the sections of the open page (project, settings); pages without sections have none.
@@ -4195,21 +4194,12 @@ function startFormFor(pid, ws, ask = false) {
 }
 
 // ── Tab: overview ──
-// ── Pilot: the conversation box ──
-// A round button in the bottom right corner of every project page (Pilot's face) opens a chat.
+// ── Pilot: the conversation in the Prompt tab (app-run.js) ──
 // Each message is a one-off task in the project's folder (not a task of the plan): the answer and
-// what Pilot did, in the same simplified view as a task's execution, show in the box itself.
-const pilotAvailable = (l) => !!(l && canRunSteps() && l.project.engine !== "idle");
+// what Pilot did, in the same simplified view as a task's execution, show in the tab itself.
 const PILOT_IMG = "/brand/pilot.webp";
 const pilot = { loaded: null, failed: null, ids: [] };
 const isPilotStep = (s) => s && s.type === "pilot_chat";
-function pilotPanelOpen(open) {
-  const fab = $("pilotFab"), panel = $("pilotPanel");
-  if (!fab || !panel) return;
-  panel.hidden = !open;
-  fab.setAttribute("aria-expanded", String(open));
-  if (open) { loadPilotChat(); fillPilotLog(true); $("pilotText").focus(); }
-}
 /** This person's latest messages in this project (the conversation is theirs). */
 async function loadPilotChat() {
   const pid = state.project && state.project.id;
@@ -4263,13 +4253,10 @@ function pilotBubble(s) {
 }
 /** Redraws the conversation; keeps the reader at the end when they were there. */
 function fillPilotLog(toEnd = false) {
-  const panel = $("pilotPanel");
-  if (panel && !panel.hidden) fillLog($("pilotLog"), toEnd);
-  // The Prompt tab of the project's panel shows the same conversation.
   const dock = appRun.el;
   if (dock && !dock.hidden && appRun.open && appRunTab() === "prompt") fillLog(dock.promptLog, toEnd, dock.promptText);
 }
-/** Sends a manual prompt to the Cap. Tom: the box and the Prompt tab share one conversation. */
+/** Sends a message to the Cap. Tom. */
 async function pilotSend(text) {
   const pid = state.project.id;
   const r = await api("POST", `/api/projects/${pid}/chat`, { text, language: LANG });
@@ -4278,8 +4265,7 @@ async function pilotSend(text) {
   if (!pilot.ids.includes(s.stepId)) pilot.ids.push(s.stepId);
   fillPilotLog(true);
 }
-function fillLog(log, toEnd = false, box) {
-  if (!log) return;
+function fillLog(log, toEnd, box) {
   const end = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   const steps = pilot.ids.map((id) => state.steps.get(id)).filter(Boolean).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
   // A page redraw that changed nothing here leaves the conversation as it is (focus, open parts, selection).
@@ -4293,50 +4279,6 @@ function fillLog(log, toEnd = false, box) {
     : [pilotIntro(box)]));
   for (const d of log.querySelectorAll("details")) if (open.has((d.querySelector("[data-visual]") || {}).dataset?.visual)) d.open = true;
   if (end) log.scrollTop = log.scrollHeight;
-}
-function buildPilot() {
-  const text = h("textarea", { class: "input", id: "pilotText", rows: "2", placeholder: _t("Escreva para o Cap. Tom"), "aria-label": _t("Mensagem para o Cap. Tom") });
-  const send = btn("", () => act(send, async () => {
-    if (text.value.trim().length < 2) throw new Error(_t("Escreva a mensagem para o Cap. Tom."));
-    const pid = state.project.id;
-    const r = await api("POST", `/api/projects/${pid}/chat`, { text: text.value, language: LANG });
-    text.value = "";
-    const s = await api("GET", `/api/projects/${pid}/steps/${r.stepId}`);
-    keepStep(s);
-    if (!pilot.ids.includes(s.stepId)) pilot.ids.push(s.stepId);
-    fillPilotLog(true);
-  }), { variant: "primary", ic: "send", title: _t("Enviar (Enter)"), ariaLabel: _t("Enviar ao Cap. Tom") });
-  // Enter sends; Shift+Enter breaks the line.
-  text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); } });
-  const close = btn("", () => { pilotPanelOpen(false); $("pilotFab").focus(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar") });
-  // A new conversation: the earlier messages leave the box and the next answer's context.
-  const fresh = btn("", () => act(fresh, async () => {
-    await api("POST", `/api/projects/${state.project.id}/chat/clear`);
-    pilot.ids = [];
-    fillPilotLog(true);
-    text.focus();
-  }), { variant: "ghost", size: "sm", ic: "chat-plus", title: _t("Nova conversa"), ariaLabel: _t("Nova conversa") });
-  const panel = h("div", { class: "pilot-panel", id: "pilotPanel", role: "dialog", "aria-labelledby": "pilotTitle", hidden: true },
-    h("div", { class: "pilot-head" }, h("img", { class: "pilot-face", src: PILOT_IMG, alt: "", width: "40", height: "40" }),
-      h("h2", { id: "pilotTitle", class: "grow", text: _t("Cap. Tom") }), fresh, close),
-    h("div", { class: "pilot-log", id: "pilotLog", role: "log", "aria-live": "polite", "aria-label": _t("Conversa com o Cap. Tom") }),
-    h("form", { class: "pilot-form", onsubmit: (e) => { e.preventDefault(); send.click(); } }, text, send));
-  panel.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.target.closest("dialog")) { e.stopPropagation(); pilotPanelOpen(false); $("pilotFab").focus(); } });
-  const fab = h("button", { type: "button", class: "pilot-fab", id: "pilotFab", title: _t("Falar com o Cap. Tom"), "aria-label": _t("Falar com o Cap. Tom"), "aria-expanded": "false", "aria-controls": "pilotPanel",
-    onclick: () => pilotPanelOpen($("pilotPanel").hidden) }, h("img", { src: PILOT_IMG, alt: "", width: "56", height: "56" }));
-  document.body.append(h("div", { class: "pilot", id: "pilot" }, panel, fab));
-}
-/** Shows Pilot on project pages where a message can be sent; hides it elsewhere (what was typed stays). */
-function syncPilot() {
-  const r = state.route;
-  const on = !!(r && r.page === "project" && state.project && state.project.id === r.id && pilotAvailable(state.lifecycle));
-  if (on && !$("pilot")) buildPilot();
-  const root = $("pilot");
-  if (!root) return;
-  if (on && pilot.loaded && pilot.loaded !== state.project.id) { pilot.loaded = null; pilot.ids = []; if (!$("pilotPanel").hidden) loadPilotChat(); }
-  root.hidden = !on;
-  if (!on) pilotPanelOpen(false);
-  else { fillPilotLog(); firstTime("first.pilot", _t("Pode me pedir coisas pontuais por aqui, como rodar os testes ou explicar uma mudança.")); }
 }
 /** The overview before the lifecycle starts (afterwards it is overviewLayout). */
 function tabOverview() {

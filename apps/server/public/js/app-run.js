@@ -1,9 +1,10 @@
 // ── Project: the app's Iniciar / Parar, its console, and the Terminal ──
 // A bar docked at the bottom of the project's pages, like the Run panel of an
-// IDE. Two tabs: App (the app's state, its address, start and stop, and its
+// IDE. Three tabs: App (the app's state, its address, start and stop, and its
 // console; only when the project has a command to start it, in Configurações ›
 // Execução) and Terminal (one command at a time, in the project's folder, under
-// the agent's sandbox). Only for who manages the project. Uses app.js helpers.
+// the agent's sandbox), both only for who manages the project, and Prompt (the
+// conversation with the Cap. Tom), for who runs steps. Uses app.js helpers.
 const APP_LOG_MAX = 256 * 1024;
 const appRun = { pid: null, view: null, busy: null, seq: 0, el: null, open: localStorage.getItem("autopilot.appConsole") === "1", tab: localStorage.getItem("autopilot.dockTab"), termBusy: false, termHist: [], termHi: 0 };
 
@@ -15,7 +16,7 @@ function appRunCommand() {
 /** Shows, hides or redraws the bar for the page on screen. */
 function appDockSync() {
   const r = state.route;
-  const show = r && r.page === "project" && state.project && state.project.id === r.id && state.lifecycle && can("manage_project");
+  const show = r && r.page === "project" && state.project && state.project.id === r.id && state.lifecycle && (canManage() || (canRunSteps() && state.lifecycle.project.engine !== "idle"));
   if (!show) {
     if (appRun.el) appRun.el.hidden = true;
     document.body.classList.remove("has-dock");
@@ -26,7 +27,7 @@ function appDockSync() {
     appRun.pid = state.project.id; appRun.view = null; appRun.busy = null; appRun.termBusy = false; appRun.promptBusy = false; appRun.termHist = []; appRun.termHi = 0;
     appRun.el.log.textContent = "";
     appRun.el.termOut.replaceChildren();
-    if (appRunCommand()) appRunLoad();
+    if (canManage() && appRunCommand()) appRunLoad();
   }
   appRun.el.hidden = false;
   document.body.classList.add("has-dock");
@@ -50,7 +51,7 @@ function appDockBuild() {
     h("span", { class: "term-prompt", "aria-hidden": "true", text: "$" }), termIn,
     h("button", { type: "submit", class: "btn btn-ghost btn-sm btn-icon", title: _t("Rodar"), "aria-label": _t("Rodar o comando") }, icon("play")));
   const termBox = h("div", { class: "term-box app-dock-part" }, termOut, termForm);
-  // Prompt: a manual message to the Cap. Tom, outside the development flow (the same conversation as the box).
+  // Prompt: a manual message to the Cap. Tom, outside the development flow, and its answers.
   const promptLog = h("div", { class: "pilot-log prompt-log", role: "log", "aria-live": "polite", "aria-label": _t("Conversa com o Cap. Tom") });
   const promptText = h("textarea", { class: "input", rows: "2", placeholder: _t("Escreva para o Cap. Tom"), "aria-label": _t("Mensagem para o Cap. Tom") });
   const promptSend = h("button", { type: "submit", class: "btn btn-primary", title: _t("Enviar (Enter)"), "aria-label": _t("Enviar ao Cap. Tom") }, icon("send"));
@@ -75,8 +76,9 @@ function appDockBuild() {
   appRun.el = Object.assign(el, { log, logWrap, body, dot, status, url, actions, toggle, tabApp, tabTerm, tabPrompt, termOut, termIn, termBox, termForm, promptBox, promptLog, promptText, promptSend, promptFresh });
 }
 
-/** The tab shown: App (only when the project has a command to start it), Terminal or Prompt. */
+/** The tab shown: App (only when the project has a command to start it), Terminal or Prompt. Who runs steps without managing the project has only the Prompt. */
 function appRunTab() {
+  if (!canManage()) return "prompt";
   const hasApp = !!appRunCommand();
   if (appRun.tab === "app" && hasApp) return "app";
   if (appRun.tab === "prompt") return "prompt";
@@ -124,7 +126,8 @@ function appDockDraw() {
   e.tabApp.setAttribute("aria-selected", String(isApp));
   e.tabTerm.setAttribute("aria-selected", String(tab === "terminal"));
   e.tabPrompt.setAttribute("aria-selected", String(tab === "prompt"));
-  e.tabApp.hidden = !appRunCommand();
+  e.tabApp.hidden = !canManage() || !appRunCommand();
+  e.tabTerm.hidden = !canManage();
   e.logWrap.hidden = !isApp;
   e.termBox.hidden = tab !== "terminal";
   e.promptBox.hidden = tab !== "prompt";
@@ -216,7 +219,7 @@ function appRunPoke(m) {
     appRunAppend(m.chunk || "");
   }
   // The agent came back: what runs there may have changed.
-  if (m.type === "agent" && m.online && !appRun.el.hidden) appRunLoad();
+  if (m.type === "agent" && m.online && !appRun.el.hidden && canManage()) appRunLoad();
 }
 
 // ── Terminal: one command at a time, in the project's folder ──
@@ -283,8 +286,8 @@ async function termExec(block, text, approved) {
 }
 
 // ── Prompt: a manual message to the Cap. Tom, outside the development flow ──
-// Each message is a one-off step in the project's folder (the same as the box),
-// answered here, with what the Cap. Tom did. "Nova conversa" starts over.
+// Each message is a one-off step in the project's folder, answered
+// here, with what the Cap. Tom did. "Nova conversa" starts over.
 
 async function promptSubmit() {
   const e = appRun.el;

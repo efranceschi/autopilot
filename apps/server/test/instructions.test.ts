@@ -108,7 +108,7 @@ describe.skipIf(!pgUp || !agentBuilt())("requests to Claude", () => {
     await shoot(id);
   });
 
-  /** With SHOTS=<dir>: Pilot's button on the overview, closed and open, light, dark and on a phone. */
+  /** With SHOTS=<dir>: the Prompt tab on the overview, closed and open, light, dark and on a phone. */
   async function shoot(id: string) {
     const shots = process.env.SHOTS;
     if (!shots) return;
@@ -126,11 +126,11 @@ describe.skipIf(!pgUp || !agentBuilt())("requests to Claude", () => {
       const page = await ctx.newPage();
       page.on("pageerror", (e: Error) => console.log("PAGEERROR", e.message));
       await page.goto(`${srv.base}/#/p/${id}`);
-      await page.waitForSelector("#pilotFab", { timeout: 20_000 });
+      await page.waitForSelector("#appDock:not([hidden])", { timeout: 20_000 });
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, `${v.name}-fechado.png`) });
-      await page.click("#pilotFab");
-      await page.fill("#pilotText", "Remova o lock do git e continue");
+      await page.locator("#appDock .dock-tab", { hasText: "Prompt" }).click();
+      await page.fill("#appDock .prompt-form textarea", "Remova o lock do git e continue");
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, `${v.name}-aberto.png`) });
       await ctx.close();

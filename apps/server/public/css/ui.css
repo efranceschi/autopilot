@@ -1188,19 +1188,7 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .cmd-explain > .md { font-size: var(--text-sm); line-height: var(--lh-sm); min-width: 0; }
 .cmd-explain > .md > * + * { margin-top: var(--space-1); }
 
-/* ── Pilot: the round button in the bottom right corner and its panel ── */
-.pilot { position: fixed; right: var(--space-4); bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px)); z-index: 16; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-3); pointer-events: none; }
-.pilot[hidden] { display: none; }
-.pilot > * { pointer-events: auto; }
-.pilot-fab { width: 64px; height: 64px; padding: 0; border-radius: 50%; border: 3px solid var(--accent); background: var(--accent-soft, var(--surface)); box-shadow: var(--shadow-3); cursor: pointer; overflow: hidden; transition: transform var(--dur-fast, 120ms) var(--ease); }
-.pilot-fab img { width: 100%; height: 100%; display: block; object-fit: cover; }
-.pilot-fab:hover { transform: scale(1.06); }
-.pilot-fab:focus-visible { outline: 3px solid var(--focus-ring, var(--accent)); outline-offset: 3px; }
-.pilot-fab[aria-expanded="true"] { transform: scale(0.92); }
-.pilot-panel { width: min(480px, calc(100vw - 2 * var(--space-3))); max-height: min(640px, calc(100dvh - var(--topbar-h, 56px) - 120px)); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-3); display: flex; flex-direction: column; overflow: hidden; animation: toast-in var(--dur-base) var(--ease); }
-.pilot-panel[hidden] { display: none; }
-.pilot-head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
-.pilot-head h2 { margin: 0; font-size: var(--text-md, 1rem); }
+/* ── Pilot: the conversation in the Prompt tab ── */
 .pilot-face { width: 40px; height: 40px; border-radius: 50%; flex: none; }
 .pilot-face-sm { width: 28px; height: 28px; border-radius: 50%; flex: none; }
 .pilot-log { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); background: var(--surface-sunken); }
@@ -1226,17 +1214,9 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .pilot-form { display: flex; gap: var(--space-2); align-items: flex-end; padding: var(--space-3); border-top: 1px solid var(--border); }
 .pilot-form textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; }
 .pilot-form .btn { flex: none; width: 44px; height: 44px; padding: 0; justify-content: center; }
-/* The toasts rise above Pilot while it shows; their empty area never blocks a click under it. */
+/* The toasts' empty area never blocks a click under it. */
 .toasts { pointer-events: none; }
 .toasts > * { pointer-events: auto; }
-body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
-@media (max-width: 767px) {
-  .pilot { right: var(--space-3); bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); }
-  .pilot-fab { width: 56px; height: 56px; }
-  /* Above the phone's sticky decision button. */
-  body:has(.page-head .btn-primary.sticky-mobile:not(.sticky-hidden)) .pilot { bottom: calc(var(--space-3) + var(--touch-min) + var(--space-3)); }
-}
-@media (prefers-reduced-motion: reduce) { .pilot-fab, .pilot-panel { transition: none; animation: none; } }
 
 @media (min-width: 768px) and (max-width: 1199px) { html:not([data-nav="expanded"]) .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html:not([data-nav="expanded"]) .nav-group:first-child { display: none; } }
 @media (min-width: 768px) { html[data-nav="collapsed"] .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html[data-nav="collapsed"] .nav-group:first-child { display: none; } }
@@ -1489,15 +1469,12 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 .app-log:empty::before { content: attr(data-empty); color: var(--text-muted); }
 .app-log-tools { position: absolute; top: var(--space-2); right: var(--space-4); display: flex; gap: var(--space-1); z-index: 1; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-control); }
 body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6)); }
-body.has-dock .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-4)); }
 @media (min-width: 768px) { body.has-dock .toasts { bottom: calc(var(--dock-h, 48px) + var(--space-4)); } }
 @media (max-width: 767px) {
   .app-dock-bar { padding: var(--space-1) var(--space-3); }
   .app-dock-url .mono { display: none; }
   .app-log { height: 35vh; }
-  body.has-dock .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-3)); }
   body.has-dock .page-head .btn-primary.sticky-mobile { bottom: calc(var(--dock-h, 48px) + var(--space-3)); }
-  body.has-dock:has(.page-head .btn-primary.sticky-mobile:not(.sticky-hidden)) .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-3) + var(--touch-min) + var(--space-3)); }
 }
 /* An input with an icon button beside it (Detectar, next to the app's command). */
 .input-with-btn { display: flex; gap: var(--space-2); align-items: center; min-width: 0; }
