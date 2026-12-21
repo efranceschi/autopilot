@@ -231,7 +231,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project git page", () => {
       await page.waitForFunction(() => document.querySelectorAll(".git-log .git-row").length < 8);
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, "04-uma-branch.png") });
-      await page.selectOption(".git-history select", "");
+      await page.selectOption(".git-here-select", "");
       await page.waitForFunction(() => document.querySelectorAll(".git-log .git-row").length > 8);
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, "09-todas.png") });
