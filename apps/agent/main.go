@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"github.com/efranceschi/autopilot/apps/agent/internal/agent"
@@ -59,6 +60,30 @@ func hasFlag(args []string, name string) bool {
 	return false
 }
 
+// terminalPATH is this process's PATH when a person runs it in a terminal
+// ("" otherwise: a service, the server's self-update, another user via sudo).
+func terminalPATH() string {
+	if runtime.GOOS == "windows" || !isTerminal(os.Stdin) {
+		return ""
+	}
+	return os.Getenv("PATH")
+}
+
+// rememberTerminalPATH keeps the terminal's PATH in the configuration, so the
+// agent's service finds the same tools without starting the person's shell.
+func rememberTerminalPATH() {
+	p := terminalPATH()
+	if p == "" {
+		return
+	}
+	cfg, err := agent.LoadConfig()
+	if err != nil || cfg == nil || cfg.TerminalPath == p {
+		return
+	}
+	cfg.TerminalPath = p
+	_ = agent.SaveConfig(cfg)
+}
+
 func mustConfig() (*agent.Config, error) {
 	cfg, err := agent.LoadConfig()
 	if err != nil {
@@ -79,6 +104,10 @@ func run(args []string) error {
 	// A server whose certificate this machine does not trust: the install command brings its key.
 	agent.TrustPins(flag(args, "--tls-pin"))
 	switch cmd {
+	case "pair", "allow", "deploy", "policy", "status", "run":
+		rememberTerminalPATH()
+	}
+	switch cmd {
 	case "pair":
 		if len(args) < 2 {
 			return errors.New(usage)
@@ -89,6 +118,10 @@ func run(args []string) error {
 		}
 		if old, _ := agent.LoadConfig(); old != nil {
 			cfg.AllowedRoots, cfg.Deploy, cfg.DenyRead, cfg.RiskyCommands, cfg.Sandbox, cfg.Updates = old.AllowedRoots, old.Deploy, old.DenyRead, old.RiskyCommands, old.Sandbox, old.Updates
+			cfg.TerminalPath = old.TerminalPath
+		}
+		if p := terminalPATH(); p != "" {
+			cfg.TerminalPath = p
 		}
 		if err := agent.SaveConfig(cfg); err != nil {
 			return err

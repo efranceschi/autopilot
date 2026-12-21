@@ -72,7 +72,8 @@ func NewOps(cfg *Config, auditFile string) *Ops {
 	}
 	o.rg = has("rg")
 	o.bwrap = runtime.GOOS == "linux" && has("bwrap")
-	go commandPATH() // asks the login shell now, not on the first command
+	usePathConfig(cfg)
+	go commandPATH() // works the PATH out now, not on the first command
 	return o
 }
 
