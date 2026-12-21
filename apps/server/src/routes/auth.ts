@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { STRATEGIES } from "../tuning.js";
+import { KINDS } from "../model-provider.js";
 import { z } from "zod";
 import { LoginThrottle, PASSWORD_MAX, PASSWORD_MIN, SESSION_COOKIE, SESSION_TTL_MS, hashPassword, hashToken, newToken, verifyPassword } from "../auth.js";
 import { authModeOf, requireUser, type AppContext } from "../app.js";
@@ -348,12 +349,15 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
     // The cut-offs in force name the quality levels on the new-project form.
     // tips: the first-time tips this person has already seen; provider: whether their model provider is saved
     // (the pre-flight checklist on an empty Painel).
-    const me = await db.one<{ tips: Record<string, string>; provider: boolean; passkeys: number }>(
+    // models: the real model behind each level for this person's provider, so the pages name what runs.
+    const me = await db.one<{ tips: Record<string, string>; provider: boolean; passkeys: number; models: Record<string, string> | null }>(
       `SELECT tips, EXISTS (SELECT 1 FROM model_provider WHERE user_id = $1) AS provider,
+              (SELECT json_build_object('strong', model_strong, 'medium', model_medium, 'fast', model_fast)
+                 FROM model_provider WHERE user_id = $1 LIMIT 1) AS models,
               (SELECT count(*)::int FROM passkeys WHERE user_id = $1) AS passkeys FROM users WHERE id = $1`,
       [req.user.id],
     );
-    return { user: req.user, auth: mode, strategies: STRATEGIES, tips: me?.tips ?? {}, provider: me?.provider ?? false, passkeys: me?.passkeys ?? 0 };
+    return { user: req.user, auth: mode, strategies: STRATEGIES, tips: me?.tips ?? {}, provider: me?.provider ?? false, passkeys: me?.passkeys ?? 0, models: me?.models ?? KINDS.subscription.models };
   });
 
   /** Marks first-time tips as seen ({ seen: [...] }) or shows them all again ({ reset: true }). */
