@@ -15,6 +15,7 @@ const EVENT_TEXT = {
   "release.released": (d) => ({ ic: "tag", title: d.detail.tag ? _t("Release {0} publicada", d.detail.tag) : _t("Release publicada"), tab: "backlog" }),
   "task.blocked": (d) => ({ ic: "alert", title: d.detail.key ? _t("Tarefa {0} bloqueada", d.detail.key) : _t("Tarefa bloqueada"), body: d.detail.error, tab: "backlog" }),
   "issue.reported": (d) => ({ ic: "bug", title: d.detail.key ? _t("Nova issue {0}", d.detail.key) : _t("Nova issue"), tab: "issues" }),
+  "strategy.advice": (d) => ({ ic: "sparkle", title: adviceTitle(d.detail), tab: "settings/strategy" }),
   "checkpoint.decided_by_policy": (d) => ({ ic: "sparkle", title: _t("Decisão automática{0}", d.detail.stage ? ` em ${d.detail.stage}` : ""), body: d.detail.decision }),
 };
 /** Conditions that hold now, with no moment they started. */

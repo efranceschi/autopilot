@@ -48,6 +48,7 @@ export const EVENT_SEVERITY: Record<string, Severity> = {
   "task.blocked": "warning",
   "issue.reported": "info",
   "checkpoint.decided_by_policy": "info",
+  "strategy.advice": "info",
 };
 
 export interface Sources {

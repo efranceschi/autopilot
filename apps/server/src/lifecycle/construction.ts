@@ -19,6 +19,7 @@ import { autonomyPolicy } from "./autonomy.js";
 import { applyOrganize, organizeInput } from "./planning.js";
 import { dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
+import { announceAdvice } from "../strategy-advice.js";
 
 export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 
@@ -713,6 +714,8 @@ export class Construction {
       );
     }
     await audit(c, p.id, passed ? "gate.passed" : "gate.failed", { target: msId, detail: { round, overall: result.overall, reasons } });
+    // Failures that keep coming back become a proposal to raise the model or effort (once, as news).
+    await announceAdvice(c, p.id, (action, detail) => audit(c, p.id, action, { target: p.id, detail }));
     if (passed) {
       await c.query("UPDATE milestones SET status = 'closed', closed_at = now() WHERE id = $1", [msId]);
       await audit(c, p.id, "milestone.closed", { target: msId, detail: { round } });

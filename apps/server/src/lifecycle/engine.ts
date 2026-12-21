@@ -24,6 +24,7 @@ import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
+import { announceAdvice } from "../strategy-advice.js";
 import { storeDiagrams } from "./diagrams.js";
 import {
   CONSTRUCTION_STAGES,
@@ -1075,6 +1076,7 @@ export class Engine {
           ],
         );
         await audit(c, projectId, result.passed ? "review.passed" : "review.failed", { target: projectId, detail: { target: stage.target, round, overall: result.overall } });
+        await announceAdvice(c, projectId, (action, detail) => audit(c, projectId, action, { target: projectId, detail }));
         if (result.passed) {
           await setStage(c, projectId, stage.key, { status: "done", round, data: {} });
           return;
