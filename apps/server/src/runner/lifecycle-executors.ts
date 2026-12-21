@@ -59,8 +59,11 @@ const WRITE_GUIDE: Record<string, string> = {
   ].join(" "),
   architecture: [
     "Write the architecture document for the PRD: context and constraints; components and their responsibilities;",
-    "data model; interfaces/APIs; technology choices with the reason for each (as short ADRs); security model;",
+    "data model; interfaces/APIs; security model;",
     "deployment and environments; observability; testing strategy; how each must-have story is supported.",
+    "Every relevant decision (technology, data, integration, security) is a short ADR under one section of its own: a heading with a unique id and the decision as its title",
+    "(`### ADR-001: ...`, numbered in sequence), then **Context**, **Decision** and **Consequences** (these three labels in the document's language). Elsewhere, cite a decision by its id;",
+    "when changing an existing document, keep the ids it already has.",
   ].join(" "),
   ux: [
     "Write the UX specification: information architecture, the main user flows step by step (one per must-have story),",

@@ -954,6 +954,12 @@ a.ft-row { text-decoration: none; }
 .item-list li:last-child { border-bottom: 0; }
 .item-list .ref-link { flex: none; }
 .item-list .grow { min-width: 0; }
+.item-list-open li { padding: 0; }
+.item-row { display: flex; align-items: baseline; gap: var(--space-3); width: 100%; min-height: 44px; padding: var(--space-3) var(--space-4); border: 0; background: none; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.item-row:hover { background: var(--surface-sunken); }
+.item-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.item-row[aria-busy="true"] { cursor: progress; opacity: .7; }
+.item-key { flex: none; min-width: 5rem; color: var(--accent); }
 .ref-link[aria-busy="true"] { cursor: progress; opacity: .7; }
 
 /* ── Backlog of large projects: a release or milestone closed to one line ── */

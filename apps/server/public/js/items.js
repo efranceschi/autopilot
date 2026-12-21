@@ -6,6 +6,16 @@
 
 const ITEM_KIND = { adr: _t("Decisão de arquitetura"), story: _t("História de usuário"), criterion: _t("Critério de aceite"), other: null, issue: _t("Pedido"), release: "Release", milestone: _t("Marco") };
 
+/** The lists beside the documents (#/p/<id>/docs/adrs…). */
+const ITEM_LISTS = [{ key: "adrs", type: "adr", label: _t("Decisões (ADR)") }, { key: "stories", type: "story", label: _t("Histórias") }, { key: "criteria", type: "criterion", label: _t("Critérios de aceite") }];
+/** One of these lists: the whole line opens the item. */
+function itemsView({ label, items }) {
+  return h("section", { class: "file-view", "aria-label": label },
+    h("div", { class: "file-head" }, h("strong", { class: "grow", text: label }), h("span", { class: "xs muted num", style: "padding-right:var(--space-3)", text: String(items.length) })),
+    h("ul", { class: "item-list item-list-open" }, ...items.map((i) => h("li", {}, h("button", { type: "button", class: "item-row", onclick: (e) => openRef(i.key, e.currentTarget) },
+      h("span", { class: "mono small item-key" }, i.key), h("span", { class: "grow" }, i.title || i.key))))));
+}
+
 /** What the project's documents define and its milestones' codes; null while loading. */
 function projectItems() {
   if (!state.project) return null;

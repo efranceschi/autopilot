@@ -2615,4 +2615,6 @@ window.I18N_EN = {
   "Quem pediu": "Requested by",
   "Critério de saída": "Exit criterion",
   "Abrir o documento {0}": "Open the {0} document",
+  "Decisões (ADR)": "Decisions (ADR)",
+  "Histórias": "Stories",
 };

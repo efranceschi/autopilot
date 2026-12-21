@@ -252,6 +252,24 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     return r ?? reply.code(404).send({ error: "revisão não encontrada" });
   });
 
+  /** What one round of a milestone's tests found. */
+  app.get<{ Params: { projectId: string; milestoneId: string; round: string } }>(`${P}/gates/:milestoneId/:round`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const milestone = z.string().uuid().safeParse(req.params.milestoneId);
+    const round = z.coerce.number().int().min(1).max(1_000_000).safeParse(req.params.round);
+    if (!milestone.success || !round.success) return reply.code(404).send({ error: "revisão não encontrada" });
+    const g = await db.tx(req.params.projectId, async (c) =>
+      (
+        await c.query("SELECT round, overall, cutoff, passed, findings FROM gates WHERE project_id = $1 AND milestone_id = $2 AND round = $3", [
+          req.params.projectId,
+          milestone.data,
+          round.data,
+        ])
+      ).rows[0],
+    );
+    return g ?? reply.code(404).send({ error: "revisão não encontrada" });
+  });
+
   /**
    * Makes the project's folder a git repository (with a first commit) before
    * anything runs there, so a folder git cannot use stops the start with a

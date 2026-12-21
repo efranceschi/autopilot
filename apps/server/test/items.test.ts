@@ -8,7 +8,7 @@ describe.skipIf(!pgUp)("items by code", () => {
   let env: Awaited<ReturnType<typeof freshDatabase>>;
   let srv: Awaited<ReturnType<typeof startServer>>;
   let owner: Client, outsider: Client;
-  let id: string, base: string;
+  let id: string, base: string, gate: string;
   const doc = (kind: string, version: number, content: string) =>
     env.db.tx(id, (c) => c.query("INSERT INTO artifacts(project_id, kind, version, title, content) VALUES ($1, $2, $3, $2, $4)", [id, kind, version, content]));
 
@@ -30,6 +30,9 @@ describe.skipIf(!pgUp)("items by code", () => {
       const m1 = await ms(1, "Carrinho", "normal", "M1.1");
       await ms(2, "Qualidade", "quality", null);
       await ms(3, "Pagamento", "normal", null);
+      gate = m1;
+      await c.query(`INSERT INTO gates(project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed)
+        VALUES ($1, $2, 1, '{}', '{}', '[{"id":"t1","title":"Sem teste"}]', '[]', 60, 80, false)`, [id, m1]);
       const issue = (await c.query("INSERT INTO issues(project_id, key, seq, title, description, kind, class, reported_by) VALUES ($1, 'I-001', 1, 'Total errado', 'Ver **ADR-001**', 'bug', 'standard', $2) RETURNING id", [id, userId])).rows[0].id;
       const t = (await c.query("INSERT INTO tasks(project_id, milestone_id, key, seq, title, description, issue_id) VALUES ($1, $2, 'T-001', 1, 'Somar itens', 'detalhe', $3) RETURNING id", [id, m1, issue])).rows[0].id;
       await c.query("UPDATE issues SET task_id = $2, release_id = $3 WHERE id = $1", [issue, t, r]);
@@ -66,6 +69,13 @@ describe.skipIf(!pgUp)("items by code", () => {
   it("follows a new version of the document", async () => {
     await doc("architecture", 2, "### ADR-001 Usar SQLite\n\nNovo.");
     expect((await owner.get(`${base}/ADR-001`)).body).toMatchObject({ title: "Usar SQLite", content: "Novo." });
+  });
+
+  it("shows what a round of a milestone's tests found", async () => {
+    const url = `/api/projects/${id}/gates/${gate}`;
+    expect((await owner.get(`${url}/1`)).body).toMatchObject({ round: 1, passed: false, findings: [{ title: "Sem teste" }] });
+    for (const x of [`${url}/2`, `${url}/x`, `/api/projects/${id}/gates/nada/1`]) expect((await owner.get(x)).status).toBe(404);
+    expect((await outsider.get(`${url}/1`)).status).toBe(404);
   });
 
   it("says when there is no such item, and hides the project from others", async () => {
