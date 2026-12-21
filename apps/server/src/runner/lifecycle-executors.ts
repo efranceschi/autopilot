@@ -376,6 +376,7 @@ export const pilotChatExecutor: Executor = async (ctx) => {
     [
       "If it is a question, look at the project (Read, Glob, Grep, read-only commands) and answer it. Change nothing.",
       "If it asks for something to be done, do it here and check that it worked: for example clear a lock file left by a git that died, run a command, or make a small change.",
+      "Other steps of the project may be running right now, in this folder or in `.autopilot/worktrees`: do not touch their worktrees or stop their processes, and only remove a lock file after checking that no git process is using it.",
       "Never push, force, reset or rewrite git history, delete branches, or discard someone's uncommitted work. Do not commit unless the person asked for it.",
       "When the request is a larger piece of work (a feature, a refactor), do not build it: say that it fits better as an issue of the project (the Issues page), which the plan will take in.",
       "Answer in a few short sentences or bullet points of Markdown (`inline code` for files and commands): what you found or did, and what the person may want to do next.",

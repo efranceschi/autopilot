@@ -4214,6 +4214,17 @@ async function loadPilotChat() {
     fillPilotLog(true);
   } catch (e) { pilot.loaded = null; fail(e); }
 }
+/** What a message without an answer yet is doing or waiting for. */
+function pilotStatus(s) {
+  if (!inQueue(s)) return _t("O Cap. Tom está trabalhando…");
+  const line = s.live && s.live.line;
+  if (line && line.chat) {
+    const sec = line.waitSec;
+    return sec ? _t("Aguardando outra resposta do Cap. Tom terminar: cerca de {0}.", sec < 60 ? `${Math.ceil(sec / 5) * 5} s` : `${Math.ceil(sec / 60)} min`) : _t("Aguardando outra resposta do Cap. Tom terminar.");
+  }
+  if (s.state === "queued" && !(s.live && s.live.machineOnline)) return _t("O agente está offline. O Cap. Tom responde quando ele voltar.");
+  return _t("Começando…");
+}
 function pilotBubble(s) {
   const out = [h("div", { class: "pilot-msg pilot-me" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }))];
   const live = isActive(s) || s.state === "queued";
@@ -4223,7 +4234,7 @@ function pilotBubble(s) {
   else if (["failed", "cancelled", "timed_out"].includes(s.state)) kids.push(h("p", { class: "pilot-error small" }, icon("alert", "icon-sm"), h("span", { text: s.state === "cancelled" ? _t("Cancelado.") : humanFailure(s.error) })));
   // What Pilot is doing, as a task's execution shows it: open while it works, one click away after.
   const steps = visualTimeline(s, { tail: live ? 6 : 0 });
-  if (live) kids.push(h("p", { class: "small muted row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: inQueue(s) ? _t("Na fila…") : _t("O Cap. Tom está trabalhando…") })), steps);
+  if (live) kids.push(h("p", { class: "small muted row pilot-status", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { text: pilotStatus(s) })), ...(inQueue(s) ? [] : [steps]));
   else kids.push(h("details", { class: "pilot-steps" }, h("summary", { class: "xs muted", text: _t("O que o Cap. Tom fez") }), steps));
   // Capt. Tom's face follows the message: working on it, worried when it failed.
   const mood = live ? "tom-working" : ["failed", "timed_out"].includes(s.state) ? "tom-concerned" : null;
@@ -4253,7 +4264,7 @@ function fillLog(log, toEnd = false) {
   const steps = pilot.ids.map((id) => state.steps.get(id)).filter(Boolean).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
   // A page redraw that changed nothing here leaves the conversation as it is (focus, open parts, selection).
   // The steps' own log lines arrive by themselves (onStepEvent fills the timelines).
-  const sig = `${LANG}|${steps.map((x) => `${x.stepId}:${x.state}:${(x.asks || []).filter((a) => !a.answered).length}:${x.asks && x.asks.map((a) => a.explain === null ? 0 : 1).join("")}`).join(",")}`;
+  const sig = `${LANG}|${steps.map((x) => `${x.stepId}:${x.state}:${isActive(x) || x.state === "queued" ? pilotStatus(x) : ""}:${(x.asks || []).filter((a) => !a.answered).length}:${x.asks && x.asks.map((a) => a.explain === null ? 0 : 1).join("")}`).join(",")}`;
   if (!toEnd && log.dataset.sig === sig) return;
   log.dataset.sig = sig;
   // An open "what Pilot did" stays open across redraws.
@@ -4381,8 +4392,8 @@ function nowCard(l, board) {
     h("a", { class: "btn btn-primary", href: "#decisao", onclick: (e) => { e.preventDefault(); const d = $("decisao") || document.querySelector(".ov-main .card-attention, .ov-main .ask"); if (d) { d.scrollIntoView({ behavior: "smooth", block: "start" }); d.focus({ preventScroll: true }); } } }, _t("Ver agora")));
   if (pr.settings && pr.settings.paused) return h("section", { class: "now-card" },
     h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado") })), h("p", { class: "small muted", text: _t("Nada novo começa até alguém retomar.") }));
-  const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  const waiting = [...state.steps.values()].filter(inQueue).length;
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s) && !isPilotStep(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const waiting = [...state.steps.values()].filter((s) => inQueue(s) && !isPilotStep(s)).length;
   const m = board && board.moment;
   const counts = [active.length > 1 ? _t("+{0} em andamento", active.length - 1) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
   const countLine = counts ? h("p", { class: "xs muted", text: counts }) : null;
@@ -6218,7 +6229,8 @@ function queueActions(s) {
 }
 // The overview card: steps that have not started yet, why, for how long, and what can be done from here.
 function queueCard() {
-  const waiting = [...state.steps.values()].filter(inQueue).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  // A message to the Cap. Tom says in its own box what it waits for.
+  const waiting = [...state.steps.values()].filter((s) => inQueue(s) && !isPilotStep(s)).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
   if (!waiting.length) return null;
   const stuck = waiting.some((s) => Date.now() - new Date(s.createdAt) > STUCK_MS);
   const c = card({ class: `queue${stuck ? " queue-stuck" : ""}` }, cardHead(h("h2", { class: "row" }, icon("clock"), _t("Na fila ({0})", waiting.length)),

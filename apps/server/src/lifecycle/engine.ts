@@ -555,7 +555,7 @@ export class Engine {
       const step = await this.createStep(c, projectId, "pilot_chat", "pilot_chat", input, {}, userId);
       // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
       if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
-      // A conversation does not wait behind the project's tasks.
+      // It has places of its own on the agent (relay.ts); this puts it first among the steps an absent agent finds when it returns.
       await c.query("UPDATE steps SET priority = 1000 WHERE id = $1", [step]);
       await audit(c, projectId, "pilot.chat", { userId, target: step });
       return step;

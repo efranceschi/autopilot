@@ -1199,6 +1199,8 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .pilot-it-body .md-box { border: 0; padding: 0; background: none; }
 .pilot-it-body .card { margin: 0; box-shadow: none; }
 .pilot-it-body p { margin: 0; }
+.pilot-status { flex-wrap: nowrap; }
+.pilot-status .spinner { flex: none; }
 .pilot-error { display: flex; gap: var(--space-2); align-items: flex-start; color: var(--danger); }
 .pilot-steps summary { cursor: pointer; }
 .pilot-steps[open] summary { margin-bottom: var(--space-2); }
