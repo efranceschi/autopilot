@@ -15,16 +15,20 @@ import type { StepEnvelope } from "@auto-pilot/protocol";
 import type { Db } from "./db/db.js";
 
 /**
- * Model levels; "" is the model Claude Code picks by itself. Each person's
- * model provider names its model for each level (model-provider.ts), so the
- * same choice works on a subscription and on a gateway whose names differ.
+ * Model levels. Each person's model provider names its model for each level
+ * (model-provider.ts), so the same choice works on a subscription and on a
+ * gateway whose names differ. Every kind of work names its level: nothing is
+ * left to Claude Code's own default, so the person always sees what runs.
+ * "" only where it means "the same as another choice": the auditors (same as
+ * the reviews) and the corrections (no change).
  */
 export const MODELS = ["", "strong", "medium", "fast"] as const;
-const Model = z.enum(MODELS);
+const Model = z.enum(["strong", "medium", "fast"]);
+const ModelOrSame = z.enum(MODELS);
 const Score = z.number().int().min(0).max(100);
 const Rounds = z.number().int().min(1).max(10);
-/** How hard Claude thinks before it answers; "" is the model's own default. Lower answers sooner and spends less of the plan. */
-export const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"] as const;
+/** How hard Claude thinks before it answers, always named. Lower answers sooner and spends less of the plan. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const Effort = z.enum(EFFORTS);
 /** The strategies, by the quality preset they set: economy (prototype), balanced (standard), maximum (premium). */
 export const PRESETS = ["prototype", "standard", "premium"] as const;
@@ -35,9 +39,9 @@ export const DIMENSIONS = ["security", "spec", "tests", "testability", "a11y"] a
 /** One project's strategy: models per kind of work, effort, corrections and cut-offs. */
 export const ModelStrategy = z
   .object({
-    models: z.object({ docs: Model, build: Model, review: Model, summary: Model, auditDeep: Model, auditLight: Model }).strict(),
+    models: z.object({ docs: Model, build: Model, review: Model, summary: Model, auditDeep: ModelOrSame, auditLight: ModelOrSame }).strict(),
     effort: Effort,
-    escalation: z.object({ model: Model, reviewRounds: Rounds, conflictRounds: Rounds }).strict(),
+    escalation: z.object({ model: ModelOrSame, reviewRounds: Rounds, conflictRounds: Rounds }).strict(),
     cutoffs: z.object({ gate: Score, review: Score }).strict(),
   })
   .strict();
@@ -48,16 +52,21 @@ export type ModelStrategy = z.infer<typeof ModelStrategy>;
  * little, one round). Balanced: everyday work. Maximum: mature, mission-critical software (strong models thinking
  * hard, more rounds, higher cut-offs).
  */
+// Each strategy uses two neighbouring levels only, never the fast and the strong one together: Economy fast + mid,
+// Balanced and Maximum mid + strong. A correction climbs one level at most.
 export const STRATEGIES: Record<Preset, ModelStrategy> = Object.freeze({
   prototype: {
     models: { docs: "medium", build: "medium", review: "fast", summary: "fast", auditDeep: "medium", auditLight: "fast" },
     effort: "low",
-    escalation: { model: "strong", reviewRounds: 1, conflictRounds: 2 },
+    escalation: { model: "medium", reviewRounds: 1, conflictRounds: 2 },
     cutoffs: { gate: 70, review: 70 },
   },
+  // One step below what Claude Code picks by itself (the strong model thinking hard): the mid model thinking at
+  // medium. Corrections still escalate to the strong model, and strategy-advice.ts proposes more when first tries
+  // keep failing.
   standard: {
-    models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" },
-    effort: "",
+    models: { docs: "medium", build: "medium", review: "medium", summary: "medium", auditDeep: "strong", auditLight: "medium" },
+    effort: "medium",
     escalation: { model: "strong", reviewRounds: 3, conflictRounds: 3 },
     cutoffs: { gate: 85, review: 80 },
   },
@@ -76,9 +85,12 @@ const presetOr = (p: unknown): Preset => ((PRESETS as readonly string[]).include
 export function strategyFrom(saved: unknown, preset?: unknown): ModelStrategy {
   const base = STRATEGIES[presetOr(preset)];
   const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, any>;
+  // Saved before every choice was named: "" (Claude Code's own default) of a kind of work or of the effort
+  // gives way to the strategy's own level.
+  const named = (o: unknown) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {}).filter(([k, v]) => v !== "" || k === "auditDeep" || k === "auditLight"));
   const out = {
-    models: { ...base.models, ...(s.models ?? {}) },
-    effort: s.effort ?? base.effort,
+    models: { ...base.models, ...named(s.models) },
+    effort: s.effort || base.effort,
     escalation: { ...base.escalation, ...(s.escalation ?? {}) },
     cutoffs: { ...base.cutoffs, ...(s.cutoffs ?? {}) },
   };
@@ -165,7 +177,7 @@ type StepLike = Pick<StepEnvelope, "type" | "attempt" | "input">;
 
 /**
  * Why a step runs with the model it does, for the pages (task card, execution): the kind of work, the level
- * chosen for it ("" = the provider's default) and, for a correction with a stronger model, the level it came from.
+ * chosen for it and, for a correction with a stronger model, the level it came from.
  * Read from the project's strategy in force.
  */
 export function modelChoice(step: StepLike, strategy: ModelStrategy = BALANCED_STRATEGY) {
@@ -182,7 +194,7 @@ export function modelForStep(step: StepLike, strategy?: ModelStrategy): string |
   return modelChoice(step, strategy).level || undefined;
 }
 
-/** The effort a step's Claude runs with, from its project's strategy; undefined is the model's default. */
-export function effortForStep(strategy: ModelStrategy = BALANCED_STRATEGY): Exclude<(typeof EFFORTS)[number], ""> | undefined {
-  return strategy.effort || undefined;
+/** The effort a step's Claude runs with, from its project's strategy. */
+export function effortForStep(strategy: ModelStrategy = BALANCED_STRATEGY): (typeof EFFORTS)[number] {
+  return strategy.effort;
 }

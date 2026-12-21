@@ -24,11 +24,11 @@ describe("finding a pattern", () => {
 
   it("proposes the stronger model of the corrections when it has been fixing the work", () => {
     const a = adviseWork("build", tries([true, false, false, false, false]), STRATEGIES.standard)!;
-    expect(a).toMatchObject({ work: "build", samples: 5, fails: 4, fixed: 4, cause: "tests", change: { what: "model", from: "", to: "strong" } });
+    expect(a).toMatchObject({ work: "build", samples: 5, fails: 4, fixed: 4, cause: "tests", change: { what: "model", from: "medium", to: "strong" } });
     expect(a.strategy.models.build).toBe("strong");
     expect(a.strategy.models.docs).toBe(STRATEGIES.standard.models.docs);
     expect(a.id).toBe("build:model:strong");
-    expect([a.now, a.next]).toEqual([{ model: "", effort: "" }, { model: "strong", effort: "" }]);
+    expect([a.now, a.next]).toEqual([{ model: "medium", effort: "medium" }, { model: "strong", effort: "medium" }]);
   });
 
   it("looks only at the latest first tries: an old bad streak that has passed says nothing", () => {
@@ -39,8 +39,8 @@ describe("finding a pattern", () => {
   it("asks for more effort when the model is already the stronger one, or the corrections do not fix it", () => {
     const failing = [false, false, false, false, true];
     expect(adviseWork("build", tries(failing), STRATEGIES.premium)!.change).toEqual({ what: "effort", from: "high", to: "xhigh" });
-    expect(adviseWork("build", tries(failing, false), STRATEGIES.standard)!.change).toEqual({ what: "effort", from: "", to: "xhigh" });
-    expect(adviseWork("docs", tries(failing, true, undefined), STRATEGIES.prototype)!.change).toEqual({ what: "model", from: "medium", to: "strong" });
+    expect(adviseWork("build", tries(failing, false), STRATEGIES.standard)!.change).toEqual({ what: "effort", from: "medium", to: "high" });
+    expect(adviseWork("docs", tries(failing, true, undefined), STRATEGIES.prototype)!.change).toEqual({ what: "effort", from: "low", to: "medium" });
     // At the top, nothing more to offer.
     expect(adviseWork("build", tries(failing), { ...STRATEGIES.premium, effort: "max" })).toBeNull();
     expect([nextEffort("low"), nextEffort(""), nextEffort("max")]).toEqual(["medium", "xhigh", null]);

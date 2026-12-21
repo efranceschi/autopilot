@@ -24,12 +24,26 @@ describe("ready-made strategies", () => {
     expect(bal.cutoffs.gate).toBeLessThan(max.cutoffs.gate);
     expect(eco.escalation.reviewRounds).toBeLessThan(bal.escalation.reviewRounds);
     expect(bal.escalation.reviewRounds).toBeLessThan(max.escalation.reviewRounds);
-    expect([eco.effort, bal.effort, max.effort]).toEqual(["low", "", "high"]);
+    expect([eco.effort, bal.effort, max.effort]).toEqual(["low", "medium", "high"]);
     expect(modelForStep(step("implement_task"), eco)).toBe("medium");
-    expect(modelForStep(step("implement_task"), bal)).toBeUndefined();
+    expect(modelForStep(step("implement_task"), bal)).toBe("medium");
     expect(modelForStep(step("implement_task"), max)).toBe("strong");
     expect(effortForStep(eco)).toBe("low");
-    expect(effortForStep(bal)).toBeUndefined();
+    expect(effortForStep(bal)).toBe("medium");
+    // Every kind of work names its model and effort: nothing is left to the provider's default.
+    for (const st of Object.values(STRATEGIES)) {
+      for (const k of ["docs", "build", "review", "summary"] as const) expect(st.models[k]).not.toBe("");
+      expect(st.effort).not.toBe("");
+      // Two neighbouring levels at most: never the fast and the strong model in the same strategy.
+      const used = new Set([...Object.values(st.models), st.escalation.model].filter(Boolean));
+      expect(used.has("fast") && used.has("strong")).toBe(false);
+    }
+  });
+
+  it("a strategy saved with the provider's default reads as the strategy's own level", () => {
+    const old = strategyFrom({ models: { docs: "", build: "", review: "strong", auditLight: "" }, effort: "" }, "standard");
+    expect(old.models).toMatchObject({ docs: "medium", build: "medium", review: "strong", auditLight: "" });
+    expect(old.effort).toBe("medium");
   });
 
   it("a project without its own runs the one of its preset; adjustments apply over it", () => {

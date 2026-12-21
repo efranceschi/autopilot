@@ -62,9 +62,9 @@ export interface Advice {
   strategy: ModelStrategy;
 }
 
-/** Model levels from the lightest; "" (the provider's default) sits between medium and strong. */
-const MODEL_RANK: Record<string, number> = { fast: 0, medium: 1, "": 2, strong: 3 };
-/** Effort from the lightest; "" (the model's default) counts as high. */
+/** Model levels from the lightest. */
+const MODEL_RANK: Record<string, number> = { fast: 0, medium: 1, strong: 2 };
+/** Effort from the lightest (a strategy saved before every choice was named reads "" as high). */
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
 const effortRank = (e: string) => EFFORT_ORDER.indexOf((e || "high") as (typeof EFFORT_ORDER)[number]);
 

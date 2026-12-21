@@ -1905,9 +1905,22 @@ function commitList(commits, more) {
 }
 let updatePoll = null;
 // ── Estratégia: models, effort, corrections and cut-offs of each project (server: tuning.ts) ──
-// Levels, not names: each person's model provider says which model is each level.
-const MODEL_NAMES = { "": _t("Padrão do provedor"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
-const EFFORT_NAMES = { "": _t("Padrão do modelo"), low: _t("Baixo"), medium: _t("Médio"), high: _t("Alto"), xhigh: _t("Muito alto"), max: _t("Máximo") };
+// Levels, each shown with the real model behind it for this person's provider (state.me.models), so the page
+// always says what runs. Nothing is left to "the provider's default".
+const MODEL_LEVEL_NAMES = { strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
+/** "claude-sonnet-5-5" (or a gateway's "system.ai.claude-sonnet-5-5") → "Sonnet 5.5"; other names as they are. */
+function modelLabel(id) {
+  const m = /(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?/i.exec(id || "");
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id || "";
+}
+/** A model level and its real model: "Médio · Sonnet 5.5". */
+function levelLabel(k) {
+  if (!MODEL_LEVEL_NAMES[k]) return k || "";
+  const real = modelLabel(state.me && state.me.models && state.me.models[k]);
+  return real ? `${MODEL_LEVEL_NAMES[k]} · ${real}` : MODEL_LEVEL_NAMES[k];
+}
+const modelNames = () => Object.fromEntries(Object.keys(MODEL_LEVEL_NAMES).map((k) => [k, levelLabel(k)]));
+const EFFORT_NAMES = { low: _t("Baixo"), medium: _t("Médio"), high: _t("Alto"), xhigh: _t("Muito alto"), max: _t("Máximo") };
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
 /** The three strategies, by the quality preset each one sets: from a proof of concept to mission-critical software. */
 const STRATEGIES = [
@@ -1929,7 +1942,7 @@ function strategyFlow(v) {
     for (const c of kids) if (c) e.append(c);
     return e;
   };
-  const lvl = (k) => (k ? MODEL_NAMES[k] || k : MODEL_NAMES[""]);
+  const lvl = levelLabel;
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const DUR = "10s", FLY = 0.86; // the plane flies for 86% of the loop, then rests at Aprovada
   const C = {
@@ -2009,7 +2022,7 @@ function strategyFlow(v) {
   return h("div", { class: "flow-wrap" }, svg);
 }
 /** How much Claude thinks under a strategy, as 1 to 3 fuel pumps. */
-const EFFORT_WEIGHT = { low: 1, "": 2, medium: 2, high: 3, xhigh: 3, max: 3 };
+const EFFORT_WEIGHT = { low: 1, medium: 2, high: 3, xhigh: 3, max: 3 };
 /** A strategy's minimum score and effort, at a glance. */
 function strategyMarks(st) {
   const w = EFFORT_WEIGHT[st.effort] || 2;
@@ -2020,12 +2033,12 @@ function strategyMarks(st) {
       ...[1, 2, 3].map((n) => icon("fuel", n <= w ? "on" : "off"))));
 }
 /** Model levels and effort on a scale, for the proposal's before and after. */
-const ADVICE_MODEL_LEVEL = { fast: 1, medium: 2, "": 3, strong: 4 };
-const ADVICE_EFFORT_LEVEL = { low: 1, medium: 2, "": 3, high: 3, xhigh: 4, max: 5 };
+const ADVICE_MODEL_LEVEL = { fast: 1, medium: 2, strong: 3 };
+const ADVICE_EFFORT_LEVEL = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
 /** What a proposal of strategy-advice.ts changes, in a few words. */
 function adviceTitle(a) {
   if (a.what === "effort" || (a.change && a.change.what === "effort")) return _t("Subir o esforço para {0}?", EFFORT_NAMES[a.to ?? a.change.to]);
-  const to = MODEL_NAMES[a.to ?? a.change.to];
+  const to = levelLabel(a.to ?? a.change.to);
   return a.work === "docs" ? _t("Usar o modelo {0} nos documentos?", to) : _t("Usar o modelo {0} no código?", to);
 }
 /**
@@ -2037,7 +2050,7 @@ function adviceCard(a) {
     : a.cause === "tests" ? _t("Os testes falharam na primeira tentativa em {0} dos últimos {1} marcos.", a.fails, a.samples)
     : a.cause === "build" ? _t("O build falhou na primeira tentativa em {0} dos últimos {1} marcos.", a.fails, a.samples)
     : _t("O código não alcançou a nota na primeira tentativa em {0} dos últimos {1} marcos.", a.fails, a.samples);
-  const how = a.change.what === "model" ? _t("A correção com o modelo {0} resolveu {1}.", MODEL_NAMES[a.change.to], a.fixed) : "";
+  const how = a.change.what === "model" ? _t("A correção com o modelo {0} resolveu {1}.", levelLabel(a.change.to), a.fixed) : "";
   const answer = (accept, b) => act(b, async () => {
     await api("POST", `/api/projects/${state.project.id}/advice`, { id: a.id, accept });
     await refreshLifecycle();
@@ -2054,7 +2067,7 @@ function adviceCard(a) {
       h("span", { class: "advice-key", text: name }), h("strong", { text: value }), gauge);
     return h("div", { class: `advice-side advice-${row}` },
       h("div", { class: "advice-head" }, h("span", { class: "advice-when", text: label })),
-      line("model", _t("Modelo"), MODEL_NAMES[m] || m, meter(ADVICE_MODEL_LEVEL[m] ?? 3, 4, null, MODEL_NAMES[m] || m)),
+      line("model", _t("Modelo"), levelLabel(m), meter(ADVICE_MODEL_LEVEL[m] ?? 3, 3, null, levelLabel(m))),
       line("effort", _t("Esforço"), EFFORT_NAMES[e] || e, meter(ADVICE_EFFORT_LEVEL[e] ?? 3, 5, "fuel", EFFORT_NAMES[e] || e)));
   };
   const table = h("div", { class: "advice-compare" }, side("now", _t("Hoje")), h("span", { class: "advice-arrow", "aria-hidden": "true" }, icon("chevron-right")), side("next", _t("Proposto")));
@@ -2104,7 +2117,7 @@ function settingsStrategy(l) {
     mark(el, path, show); controls.push(el);
     return el;
   };
-  const modelSelect = (path, label, blank) => select(path, { ...MODEL_NAMES, "": blank || MODEL_NAMES[""] }, label);
+  const modelSelect = (path, label, blank) => select(path, blank ? { "": blank, ...modelNames() } : modelNames(), label);
   const num = (path, min, max, label) => {
     const el = h("input", { class: "input input-num", type: "number", min, max, step: 1, required: true, value: get(path, v), "aria-label": label });
     el.addEventListener("input", () => { if (el.value !== "" && el.checkValidity()) put(path, Number(el.value)); mark(el, path, String); sync(); });
@@ -3970,9 +3983,8 @@ const shortTime = (ms) => {
 };
 /** A model by its family ("Sonnet"), or as Claude Code names it. */
 const modelName = (m) => { const f = /(opus|sonnet|haiku|fable)/i.exec(m || ""); return f ? f[1][0].toUpperCase() + f[1].slice(1).toLowerCase() : m; };
-/** The model levels of Administração › Estratégia de modelos. */
-const MODEL_LEVEL = { strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
-const levelName = (k) => (k ? MODEL_LEVEL[k] || k : _t("Padrão do provedor"));
+/** A model level with its real model, as on Configurações › Estratégia. */
+const levelName = levelLabel;
 /** Distinct models of a task's runs, in the order they ran ("Sonnet", then "Opus" for a fix). */
 const runModels = (run) => [...new Set(((run && run.models) || []).map(modelName))];
 /**
@@ -3999,7 +4011,7 @@ function modelWhy(s) {
   const c = s && s.modelChoice;
   if (!c) return null;
   const used = [...new Set(((s.usage && s.usage.models) || []).map(modelName))].join(", ");
-  const name = used ? `${levelName(c.level)} (${used})` : levelName(c.level);
+  const name = used ? `${MODEL_LEVEL_NAMES[c.level] || c.level} (${used})` : levelName(c.level);
   if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
   if (c.correction) return { text: _t("Correção com o mesmo modelo do trabalho original: {0}.", name) };
   const WORK = { docs: _t("Documento"), build: _t("Código"), review: _t("Revisão") };
