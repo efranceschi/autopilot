@@ -52,18 +52,20 @@ export type ModelStrategy = z.infer<typeof ModelStrategy>;
  * little, one round). Balanced: everyday work. Maximum: mature, mission-critical software (strong models thinking
  * hard, more rounds, higher cut-offs).
  */
+// Each strategy uses two neighbouring levels only, never the fast and the strong one together: Economy fast + mid,
+// Balanced and Maximum mid + strong. A correction climbs one level at most.
 export const STRATEGIES: Record<Preset, ModelStrategy> = Object.freeze({
   prototype: {
     models: { docs: "medium", build: "medium", review: "fast", summary: "fast", auditDeep: "medium", auditLight: "fast" },
     effort: "low",
-    escalation: { model: "strong", reviewRounds: 1, conflictRounds: 2 },
+    escalation: { model: "medium", reviewRounds: 1, conflictRounds: 2 },
     cutoffs: { gate: 70, review: 70 },
   },
   // One step below what Claude Code picks by itself (the strong model thinking hard): the mid model thinking at
   // medium. Corrections still escalate to the strong model, and strategy-advice.ts proposes more when first tries
   // keep failing.
   standard: {
-    models: { docs: "medium", build: "medium", review: "medium", summary: "fast", auditDeep: "strong", auditLight: "fast" },
+    models: { docs: "medium", build: "medium", review: "medium", summary: "medium", auditDeep: "strong", auditLight: "medium" },
     effort: "medium",
     escalation: { model: "strong", reviewRounds: 3, conflictRounds: 3 },
     cutoffs: { gate: 85, review: 80 },

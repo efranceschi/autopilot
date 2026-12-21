@@ -40,7 +40,7 @@ describe("finding a pattern", () => {
     const failing = [false, false, false, false, true];
     expect(adviseWork("build", tries(failing), STRATEGIES.premium)!.change).toEqual({ what: "effort", from: "high", to: "xhigh" });
     expect(adviseWork("build", tries(failing, false), STRATEGIES.standard)!.change).toEqual({ what: "effort", from: "medium", to: "high" });
-    expect(adviseWork("docs", tries(failing, true, undefined), STRATEGIES.prototype)!.change).toEqual({ what: "model", from: "medium", to: "strong" });
+    expect(adviseWork("docs", tries(failing, true, undefined), STRATEGIES.prototype)!.change).toEqual({ what: "effort", from: "low", to: "medium" });
     // At the top, nothing more to offer.
     expect(adviseWork("build", tries(failing), { ...STRATEGIES.premium, effort: "max" })).toBeNull();
     expect([nextEffort("low"), nextEffort(""), nextEffort("max")]).toEqual(["medium", "xhigh", null]);

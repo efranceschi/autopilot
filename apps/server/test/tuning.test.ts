@@ -34,6 +34,9 @@ describe("ready-made strategies", () => {
     for (const st of Object.values(STRATEGIES)) {
       for (const k of ["docs", "build", "review", "summary"] as const) expect(st.models[k]).not.toBe("");
       expect(st.effort).not.toBe("");
+      // Two neighbouring levels at most: never the fast and the strong model in the same strategy.
+      const used = new Set([...Object.values(st.models), st.escalation.model].filter(Boolean));
+      expect(used.has("fast") && used.has("strong")).toBe(false);
     }
   });
 
