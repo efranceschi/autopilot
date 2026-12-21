@@ -184,11 +184,10 @@ describe.skipIf(!pgUp || !agentBuilt())("the Pilot box", () => {
       const page = await ctx.newPage();
       page.on("pageerror", (e: Error) => console.log("PAGEERROR", e.message));
       await page.goto(`${srv.base}/#/p/${id}`);
-      await page.waitForSelector("#pilotFab", { timeout: 20_000 });
-      await page.click("#pilotFab");
+      await page.locator("#appDock .dock-tab", { hasText: "Prompt" }).click({ timeout: 20_000 });
       await page.waitForSelector(".pilot-it", { timeout: 10_000 });
       await page.locator(".pilot-steps summary").first().click();
-      await page.fill("#pilotText", "Por que a tarefa parou?");
+      await page.fill("#appDock .prompt-form textarea", "Por que a tarefa parou?");
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, `chat-${v.name}.png`) });
       await ctx.close();
