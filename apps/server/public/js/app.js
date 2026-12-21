@@ -1907,9 +1907,10 @@ const STRATEGIES = [
   { id: "premium", ill: "max", name: _t("Máxima qualidade"), desc: _t("Software maduro e de missão crítica. Modelos fortes e notas altas.") },
 ];
 /**
- * How a task flies under a project's strategy, drawn as a route: a small plane leaves the task, goes through the build and the review, takes the
- * correction loop once (failed, fixed, reviewed again) and lands approved. The names and numbers are the live settings.
- * With reduced motion the route stays still.
+ * How a task flies under a project's strategy, drawn as a made-up map: each step is a city and each hand-off an air
+ * route between two cities. A small plane leaves Tarefa, flies to the build and the review, takes the correction loop
+ * once (failed, fixed, reviewed again) and lands at Aprovada; the routes stream in their direction. The names and
+ * numbers are the live settings. With reduced motion the map stays still.
  */
 function strategyFlow(v) {
   const NS = "http://www.w3.org/2000/svg";
@@ -1921,65 +1922,81 @@ function strategyFlow(v) {
   };
   const lvl = (k) => (k ? MODEL_NAMES[k] || k : MODEL_NAMES[""]);
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const DUR = "9s", FLY = 0.85; // the plane flies for 85% of the loop, then rests on "Aprovada"
-  const W = 150, H = 56;
-  // Node centres; the plane's route below runs through them.
-  const N = {
-    task: { x: 85, y: 60, title: _t("Tarefa"), sub: _t("código") },
-    build: { x: 290, y: 60, title: lvl(v.models.build), sub: v.effort ? _t("constrói · esforço {0}", (EFFORT_NAMES[v.effort] || v.effort).toLowerCase()) : _t("constrói"), tone: "accent" },
-    review: { x: 495, y: 60, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
-    done: { x: 700, y: 60, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
-    fail: { x: 495, y: 180, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger" },
-    fix: { x: 290, y: 180, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent" },
-    you: { x: 885, y: 180, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention" },
+  const DUR = "10s", FLY = 0.86; // the plane flies for 86% of the loop, then rests at Aprovada
+  const C = {
+    task: { x: 96, y: 196, title: _t("Tarefa"), sub: _t("código"), below: true },
+    build: { x: 300, y: 92, title: lvl(v.models.build), sub: v.effort ? _t("constrói · esforço {0}", (EFFORT_NAMES[v.effort] || v.effort).toLowerCase()) : _t("constrói"), tone: "accent" },
+    review: { x: 540, y: 150, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
+    done: { x: 800, y: 78, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
+    fail: { x: 600, y: 282, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger", below: true },
+    fix: { x: 340, y: 268, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
+    you: { x: 870, y: 262, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention", below: true },
   };
-  // The route, as straight legs, and where along it (0..1 of the whole loop) the plane is inside each node.
-  const pts = [[85, 60], [290, 60], [495, 60], [520, 60], [520, 180], [290, 180], [290, 120], [470, 120], [470, 60], [700, 60]];
-  const legs = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
-  const total = legs.reduce((a, b) => a + b, 0);
-  const at = (d) => (d / total) * FLY;
-  const upto = (i) => legs.slice(0, i).reduce((a, b) => a + b, 0);
-  const visits = { task: [0], build: [at(upto(1))], review: [at(upto(2)), at(upto(8))], fail: [at(upto(4) + 25)], fix: [at(upto(5))], done: [] };
-  const route = "M" + pts.map((p) => p.join(",")).join(" L");
+  // A route is a gentle arc from one city to the next, bowed to one side.
+  const arc = (a, b, bend) => {
+    const p = C[a], q = C[b], mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2, dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy);
+    return { p, q, c: { x: mx - (dy / len) * bend, y: my + (dx / len) * bend } };
+  };
+  const at = (r, t) => ({ x: (1 - t) ** 2 * r.p.x + 2 * (1 - t) * t * r.c.x + t * t * r.q.x, y: (1 - t) ** 2 * r.p.y + 2 * (1 - t) * t * r.c.y + t * t * r.q.y });
+  const lengthOf = (r) => { let s = 0, a = r.p; for (let i = 1; i <= 24; i++) { const b = at(r, i / 24); s += Math.hypot(b.x - a.x, b.y - a.y); a = b; } return s; };
+  const d = (r) => `M${r.p.x},${r.p.y} Q${r.c.x.toFixed(1)},${r.c.y.toFixed(1)} ${r.q.x},${r.q.y}`;
+  const R = {
+    go1: arc("task", "build", -30), go2: arc("build", "review", -26), land: arc("review", "done", -28),
+    down: arc("review", "fail", -18), back: arc("fail", "fix", -26), again: arc("fix", "review", -30), you: arc("fail", "you", 22),
+  };
 
-  const svg = el("svg", { class: "flow-map", viewBox: "0 0 980 236", role: "img", "aria-label": _t("Como uma tarefa voa") });
-  svg.append(el("defs", {}, el("marker", { id: "flowArrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" },
-    el("path", { d: "M0,0 L10,5 L0,10 z", class: "flow-arrowhead" }))));
-  // Connectors between node edges.
-  const line = (d, cls = "") => svg.append(el("path", { d, class: `flow-line ${cls}`.trim(), "marker-end": "url(#flowArrow)" }));
-  line("M160,60 L213,60"); line("M365,60 L418,60"); line("M570,60 L623,60");
-  line("M520,88 L520,150");             // review → failed
-  line("M420,180 L367,180");            // failed → fix
-  line("M290,152 L290,120 L470,120 L470,90", "flow-loop"); // fix → review again
-  line("M570,180 L808,180", "flow-dashed"); // out of rounds → you decide
-  svg.append(el("text", { x: 380, y: 112, class: "flow-note", "text-anchor": "middle" },
+  const svg = el("svg", { class: "flow-map route-map", viewBox: "0 0 980 340", role: "img", "aria-label": _t("Plano de voo") });
+  // The land: a few soft islands on the sea, with faint meridians.
+  svg.append(el("rect", { class: "map-sea", x: 0, y: 0, width: 980, height: 340, rx: 14 }));
+  for (let x = 70; x < 980; x += 110) svg.append(el("path", { class: "map-grid", d: `M${x},0 Q${x + 18},170 ${x},340` }));
+  for (let y = 60; y < 340; y += 80) svg.append(el("path", { class: "map-grid", d: `M0,${y} Q490,${y - 14} 980,${y}` }));
+  for (const p of [
+    "M30,150 C40,92 140,70 210,96 C262,116 250,170 214,214 C176,262 84,270 48,236 C22,212 24,180 30,150Z",
+    "M222,40 C300,14 420,30 470,70 C512,104 470,136 410,140 C340,146 250,128 222,96 C206,76 206,52 222,40Z",
+    "M440,118 C500,100 600,104 640,138 C676,168 650,206 596,214 C540,222 468,206 446,176 C430,154 428,128 440,118Z",
+    "M690,40 C760,12 880,26 920,62 C950,92 914,130 856,134 C790,140 712,124 690,96 C676,76 676,50 690,40Z",
+    "M250,230 C310,204 440,214 520,232 C600,250 690,248 760,226 C830,206 930,214 950,252 C966,290 900,322 820,324 C700,328 560,322 440,316 C340,312 262,300 240,272 C228,256 232,240 250,230Z",
+  ]) svg.append(el("path", { class: "map-land", d: p }));
+
+  // Air routes, streaming in their direction; the correction loop in the accent colour, the way out to a person dotted.
+  const route = (r, cls) => svg.append(el("path", { d: d(r), class: `map-route ${cls || ""}`.trim() },
+    still ? null : el("animate", { attributeName: "stroke-dashoffset", from: "24", to: "0", dur: "1.2s", repeatCount: "indefinite" })));
+  route(R.go1); route(R.go2); route(R.land); route(R.down, "map-route-bad"); route(R.back, "map-route-loop"); route(R.again, "map-route-loop"); route(R.you, "map-route-out");
+  const mid = at(R.again, 0.5);
+  svg.append(el("text", { x: mid.x - 18, y: mid.y + 4, class: "flow-note map-label", "text-anchor": "end" },
     v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds)));
-  // The plane flies over the route; each node lights up as it passes.
-  if (!still) {
-    const plane = el("g", { class: "flow-plane" },
-      el("path", { d: "M-11,-1.6 L-3,-1.6 L-7,-9 L-3.5,-9 L4,-1.6 L10,-1.6 Q13,0 10,1.6 L4,1.6 L-3.5,9 L-7,9 L-3,1.6 L-11,1.6 L-13,4.5 L-15,4.5 L-13.5,0 L-15,-4.5 L-13,-4.5 Z" }),
-      el("animateMotion", { dur: DUR, repeatCount: "indefinite", rotate: "auto", path: route, keyPoints: "0;1;1", keyTimes: `0;${FLY};1`, calcMode: "linear" }));
-    svg.append(el("path", { d: route, class: "flow-trail" }));
-    var flyer = plane;
-  }
-  for (const [k, n] of Object.entries(N)) {
-    const g = el("g", { class: `flow-box${n.tone ? " flow-" + n.tone : ""}` });
-    g.append(el("rect", { x: n.x - W / 2, y: n.y - H / 2, width: W, height: H, rx: 12 }));
-    // A ring that lights up while the plane is inside (twice for the review).
-    if (!still && visits[k]) {
-      const ring = el("rect", { class: "flow-ring", x: n.x - W / 2 - 3, y: n.y - H / 2 - 3, width: W + 6, height: H + 6, rx: 14, opacity: "0" });
+
+  // The plane's trip, as one path through the legs, and when (0..1 of the loop) it reaches each city.
+  const legs = [["build", R.go1], ["review", R.go2], ["fail", R.down], ["fix", R.back], ["review", R.again], ["done", R.land]];
+  const lens = legs.map(([, r]) => lengthOf(r)), total = lens.reduce((a, b) => a + b, 0);
+  const visits = { task: [0], build: [], review: [], fail: [], fix: [], done: [], you: [] };
+  let run = 0;
+  legs.forEach(([city], i) => { run += lens[i]; visits[city].push((run / total) * FLY); });
+  const trip = `M${C.task.x},${C.task.y} ` + legs.map(([, r]) => `Q${r.c.x.toFixed(1)},${r.c.y.toFixed(1)} ${r.q.x},${r.q.y}`).join(" ");
+
+  for (const [k, n] of Object.entries(C)) {
+    const g = el("g", { class: `map-city${n.tone ? " map-" + n.tone : ""}` });
+    // A glow that lights up while the plane is in town (twice for the review); the destination keeps it on arrival.
+    if (!still && visits[k].length) {
+      const glow = el("circle", { class: "map-glow", cx: n.x, cy: n.y, r: 18, opacity: "0" });
       const times = [0], vals = ["0"];
       if (k === "done") { times.push(FLY - 0.02, FLY, 0.99); vals.push("0", "1", "1"); }
       else for (const t of visits[k]) { const a = Math.max(times.at(-1) + 0.001, t - 0.02), b = Math.max(a + 0.001, t + 0.03), c = b + 0.05; times.push(a, b, c); vals.push("0", "1", "0"); }
       times.push(1); vals.push("0");
-      ring.append(el("animate", { attributeName: "opacity", dur: DUR, repeatCount: "indefinite", keyTimes: times.map((t) => t.toFixed(3)).join(";"), values: vals.join(";") }));
-      g.append(ring);
+      glow.append(el("animate", { attributeName: "opacity", dur: DUR, repeatCount: "indefinite", keyTimes: times.map((t) => t.toFixed(3)).join(";"), values: vals.join(";") }));
+      g.append(glow);
     }
-    g.append(el("text", { x: n.x, y: n.y - 4, class: "flow-title", "text-anchor": "middle" }, n.title));
-    g.append(el("text", { x: n.x, y: n.y + 14, class: "flow-sub", "text-anchor": "middle" }, n.sub));
+    g.append(el("circle", { class: "map-dot", cx: n.x, cy: n.y, r: 7 }), el("circle", { class: "map-core", cx: n.x, cy: n.y, r: 2.5 }));
+    const ty = n.below ? n.y + 24 : n.y - 28;
+    g.append(el("text", { x: n.x, y: ty, class: "flow-title map-label", "text-anchor": "middle" }, n.title));
+    g.append(el("text", { x: n.x, y: ty + 15, class: "flow-sub map-label", "text-anchor": "middle" }, n.sub));
     svg.append(g);
   }
-  if (!still) svg.append(flyer);
+  if (!still) {
+    svg.append(el("g", { class: "flow-plane" },
+      el("path", { d: "M-11,-1.6 L-3,-1.6 L-7,-9 L-3.5,-9 L4,-1.6 L10,-1.6 Q13,0 10,1.6 L4,1.6 L-3.5,9 L-7,9 L-3,1.6 L-11,1.6 L-13,4.5 L-15,4.5 L-13.5,0 L-15,-4.5 L-13,-4.5 Z" }),
+      el("animateMotion", { dur: DUR, repeatCount: "indefinite", rotate: "auto", path: trip, keyPoints: "0;1;1", keyTimes: `0;${FLY};1`, calcMode: "linear" })));
+  }
   return h("div", { class: "flow-wrap" }, svg);
 }
 /** How much Claude thinks under a strategy, as 1 to 3 fuel pumps. */
@@ -2070,7 +2087,7 @@ function settingsStrategy(l) {
   sync();
   const custom = JSON.stringify(saved) !== JSON.stringify(base);
   return [options,
-    card({}, cardHead(_t("Como uma tarefa voa")), flowBox,
+    card({}, cardHead(_t("Plano de voo")), flowBox,
       disclosure(custom ? _t("Ajustes (em uso)") : _t("Ajustes"), h("div", { class: "stack-lg" }, adjust, h("div", { class: "row", style: "justify-content:flex-end" }, reset, save)), { open: custom }))];
 }
 // ── Administração › Notas mínimas: the minimum of each review dimension, for the whole server ──

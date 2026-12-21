@@ -1361,22 +1361,27 @@ body:has(#pilot:not([hidden])) .toasts { bottom: calc(var(--space-4) + 80px); }
 /* "Como uma tarefa voa": the route drawn in SVG, a small plane flying it (still with reduced motion). */
 .flow-wrap { overflow-x: auto; }
 .flow-map { display: block; width: 100%; min-width: 640px; height: auto; font-family: inherit; }
-.flow-box rect:first-child { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
-.flow-accent rect:first-child { fill: var(--accent-soft); stroke: transparent; }
-.flow-danger rect:first-child { fill: var(--danger-soft); stroke: transparent; }
-.flow-success rect:first-child { fill: var(--success-soft); stroke: transparent; }
-.flow-attention rect:first-child { fill: var(--attention-soft); stroke: transparent; }
-.flow-ring { fill: none; stroke: var(--accent); stroke-width: 2; }
-.flow-success .flow-ring { stroke: var(--success); }
-.flow-danger .flow-ring { stroke: var(--danger); }
 .flow-title { font-size: 14px; font-weight: var(--weight-semibold); fill: var(--text); }
 .flow-sub { font-size: 12px; fill: var(--text-muted); }
 .flow-note { font-size: 12px; fill: var(--text-muted); font-style: italic; }
-.flow-line { fill: none; stroke: var(--text-subtle); stroke-width: 1.5; }
-.flow-loop { stroke: var(--accent); stroke-dasharray: 5 4; }
-.flow-dashed { stroke-dasharray: 3 4; }
-.flow-arrowhead { fill: var(--text-subtle); }
-.flow-trail { fill: none; stroke: none; }
+/* "Como uma tarefa voa" as a made-up map: cities, air routes, a plane. */
+.map-sea { fill: var(--surface-sunken); }
+.map-grid { fill: none; stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 6; opacity: .7; }
+.map-land { fill: var(--accent-soft); stroke: var(--border); stroke-width: 1; opacity: .75; }
+.map-route { fill: none; stroke: var(--text-subtle); stroke-width: 2; stroke-dasharray: 8 4; stroke-linecap: round; }
+.map-route-loop { stroke: var(--accent); }
+.map-route-bad { stroke: var(--danger); }
+.map-route-out { stroke-dasharray: 2 6; opacity: .8; }
+.map-dot { fill: var(--surface); stroke: var(--text-subtle); stroke-width: 2.5; }
+.map-core { fill: var(--text-subtle); }
+.map-accent .map-dot { stroke: var(--accent); } .map-accent .map-core { fill: var(--accent); }
+.map-success .map-dot { stroke: var(--success); } .map-success .map-core { fill: var(--success); }
+.map-danger .map-dot { stroke: var(--danger); } .map-danger .map-core { fill: var(--danger); }
+.map-attention .map-dot { stroke: var(--attention); } .map-attention .map-core { fill: var(--attention); }
+.map-glow { fill: var(--accent); fill-opacity: .18; stroke: var(--accent); stroke-width: 1.5; }
+.map-success .map-glow { fill: var(--success); stroke: var(--success); }
+.map-danger .map-glow { fill: var(--danger); stroke: var(--danger); }
+.map-label { paint-order: stroke; stroke: var(--surface-sunken); stroke-width: 4px; stroke-linejoin: round; }
 .flow-plane path { fill: var(--accent); }
 .flow-plane path { stroke: var(--surface); stroke-width: 1.5; paint-order: stroke; }
 /* The logo: Capt. Tom's cap and glasses with wings. */
