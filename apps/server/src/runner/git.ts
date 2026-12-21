@@ -343,6 +343,22 @@ export async function pruneOwnBranches(r: Remote, ws: string, o: { base: string;
   return gone;
 }
 
+/** Why the folder cannot change branch: an operation git stopped half way. */
+const HALF_DONE: Record<string, string> = {
+  merging: "A pasta tem um merge pela metade. Encerre-o antes de mudar de branch.",
+  rebasing: "A pasta tem um rebase pela metade. Encerre-o antes de mudar de branch.",
+  reverting: "A pasta tem um revert pela metade. Encerre-o antes de mudar de branch.",
+  "cherry-picking": "A pasta tem um cherry-pick pela metade. Encerre-o antes de mudar de branch.",
+};
+
+/**
+ * Ends a merge, rebase, cherry-pick or revert git stopped half way in the folder, without undoing
+ * anything: git forgets the operation (`--quit`) and the files stay as they are, to keep or discard.
+ */
+export async function quitOperation(r: Remote, ws: string, op: "merge" | "rebase" | "cherry-pick" | "revert") {
+  await git(r, ws, op, "--quit");
+}
+
 /** A name a person may give a new branch: git's rules, and none of the names Auto Pilot keeps for itself. */
 export const NEW_BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!\/)(?!.*[/.]$)(?!.*\.lock(\/|$))(?!(release|task)\/)(?!HEAD$)[\w.@+/-]{1,200}$/;
 
@@ -364,6 +380,8 @@ export async function createBranch(r: Remote, ws: string, o: { name: string; fro
     return;
   }
   await git(r, ws, "switch", "-q", "--no-track", "-c", o.name, start).catch((e: Error) => {
+    const op = /cannot switch branch while (merging|rebasing|reverting|cherry-picking)/i.exec(e.message);
+    if (op) throw new GitError(HALF_DONE[op[1]!.toLowerCase()]!);
     if (/would be overwritten|commit your changes|stash them/i.test(e.message)) {
       throw new GitError("A branch não foi criada: há alterações não salvas na pasta que seriam perdidas. Salve-as num commit ou guarde-as antes.");
     }

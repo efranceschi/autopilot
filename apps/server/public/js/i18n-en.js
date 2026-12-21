@@ -2579,4 +2579,13 @@ window.I18N_EN = {
   "A branch de origem não existe mais.": "The source branch no longer exists.",
   "A branch não foi criada: há alterações não salvas na pasta que seriam perdidas. Salve-as num commit ou guarde-as antes.": "The branch was not created: the folder has unsaved changes that would be lost. Commit or stash them first.",
   "{0} · atual": "{0} · current",
+  "Encerrar (os arquivos ficam como estão)": "End it (files stay as they are)",
+  "Encerre antes a operação pela metade em Você está em.": "First end the half-done operation under You are on.",
+  "Encerrar o {0}?": "End the {0}?",
+  "O git esquece a operação e os arquivos ficam como estão. Depois você pode salvar ou descartar as alterações.": "Git forgets the operation and the files stay as they are. Then you can save or discard the changes.",
+  "Encerrar": "End",
+  "A pasta tem um merge pela metade. Encerre-o antes de mudar de branch.": "The folder has a merge half done. End it before switching branches.",
+  "A pasta tem um rebase pela metade. Encerre-o antes de mudar de branch.": "The folder has a rebase half done. End it before switching branches.",
+  "A pasta tem um revert pela metade. Encerre-o antes de mudar de branch.": "The folder has a revert half done. End it before switching branches.",
+  "A pasta tem um cherry-pick pela metade. Encerre-o antes de mudar de branch.": "The folder has a cherry-pick half done. End it before switching branches.",
 };

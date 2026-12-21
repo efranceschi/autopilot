@@ -8,7 +8,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createBranch, GitError, NEW_BRANCH, pruneOwnBranches, type Remote } from "../src/runner/git.js";
+import { createBranch, GitError, NEW_BRANCH, pruneOwnBranches, quitOperation, type Remote } from "../src/runner/git.js";
 import { agentBuilt, localMachine } from "./agent.js";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -94,5 +94,19 @@ describe.skipIf(!agentBuilt())("new branch", () => {
     await expect(createBranch(r, ws, { name: "x", from: "refs/heads/nada", checkout: false })).rejects.toThrow(/não existe/);
     for (const bad of ["task/T-1", "release/R9", "-x", "a/", "a.lock", "HEAD", "a b", "x@{1}"]) expect(NEW_BRANCH.test(bad), bad).toBe(false);
     for (const good of ["feature/login", "fix-1.2", "dev"]) expect(NEW_BRANCH.test(good), good).toBe(true);
+  });
+
+  it("explains a revert left half way and moves once it is ended, keeping the files", async () => {
+    const { ws, r, commit } = repo();
+    commit("a.txt", "segunda");
+    commit("a.txt", "terceira");
+    // Reverting the middle commit conflicts with the last one: git stops half way.
+    try { sh(ws, "revert", "--no-edit", "HEAD~1"); } catch {}
+    await expect(createBranch(r, ws, { name: "fix/b", from: "refs/heads/main", checkout: true })).rejects.toThrow(/revert pela metade/);
+    await quitOperation(r, ws, "revert");
+    expect(sh(ws, "status", "--porcelain")).toContain("a.txt"); // the conflict stays for the person to settle
+    sh(ws, "reset", "-q", "--hard");
+    await createBranch(r, ws, { name: "fix/b", from: "refs/heads/main", checkout: true });
+    expect(sh(ws, "branch", "--show-current")).toBe("fix/b");
   });
 });

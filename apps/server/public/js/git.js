@@ -75,7 +75,9 @@ function gitHere(o) {
     : h("span", { class: "small git-warn" }, icon("alert", "icon-sm"), o.branch ? _t("A branch base do projeto é {0}.", o.base) : _t("A pasta não está em uma branch (HEAD solto). A base é {0}.", o.base)));
   if (o.operation) {
     const op = { merge: _t("Um merge está pela metade na pasta."), rebase: _t("Um rebase está pela metade na pasta."), "cherry-pick": _t("Um cherry-pick está pela metade na pasta."), revert: _t("Um revert está pela metade na pasta.") }[o.operation];
-    rows.push(h("span", { class: "small git-warn" }, icon("alert", "icon-sm"), op));
+    const quit = can("resume") ? btn("", (e) => gitQuitOperation(pid, o.operation, e.currentTarget), { variant: "ghost", size: "sm", ic: "x",
+      title: _t("Encerrar (os arquivos ficam como estão)"), ariaLabel: _t("Encerrar (os arquivos ficam como estão)") }) : null;
+    rows.push(h("span", { class: "small git-warn" }, icon("alert", "icon-sm"), op, quit));
   }
   // Against its upstream.
   const up = o.upstream;
@@ -332,7 +334,8 @@ function gitNewBranchDialog(pid, o) {
     remote.length ? h("optgroup", { label: _t("Remotas") }, ...remote.map((b) => h("option", { value: b.ref, text: b.name }))) : null);
   const cur = local.find((b) => b.current) || local.find((b) => b.name === o.base);
   if (cur) from.value = cur.ref;
-  const checkout = h("input", { type: "checkbox", checked: true });
+  // With a merge, rebase, cherry-pick or revert half done, git will not move the folder.
+  const checkout = h("input", { type: "checkbox", checked: !o.operation, disabled: !!o.operation });
   const create = btn(_t("Criar"), null, { variant: "primary", type: "submit", ic: "branch" });
   d.replaceChildren(h("form", { onsubmit: async (e) => {
     e.preventDefault();
@@ -340,8 +343,21 @@ function gitNewBranchDialog(pid, o) {
     if (await act(create, () => api("POST", `/api/projects/${pid}/git/branches`, body), _t("Branch {0} criada", body.name))) { d.close(); gitReload(); }
   } }, head,
     h("div", { class: "dialog-body stack" }, field(_t("Nome"), name), field(_t("A partir de"), from),
-      h("label", { class: "check" }, checkout, h("span", { text: _t("Mudar a pasta do projeto para ela") }))),
+      h("label", { class: "check" }, checkout, h("span", { text: _t("Mudar a pasta do projeto para ela") })),
+      o.operation ? h("span", { class: "small git-warn" }, icon("alert", "icon-sm"), _t("Encerre antes a operação pela metade em Você está em.")) : null),
     h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close()), create)));
   d.showModal();
   name.focus();
+}
+
+/** Ends the operation git stopped half way in the folder; nothing is undone. */
+async function gitQuitOperation(pid, operation, button) {
+  const ok = await confirmDialog({
+    title: _t("Encerrar o {0}?", operation),
+    text: _t("O git esquece a operação e os arquivos ficam como estão. Depois você pode salvar ou descartar as alterações."),
+    ok: _t("Encerrar"), danger: false,
+  });
+  if (!ok) return;
+  await act(button, () => api("POST", `/api/projects/${pid}/git/operation/quit`, { operation }));
+  gitReload();
 }
