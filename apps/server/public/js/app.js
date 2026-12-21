@@ -4219,8 +4219,23 @@ function pilotBubble(s) {
 }
 /** Redraws the conversation; keeps the reader at the end when they were there. */
 function fillPilotLog(toEnd = false) {
-  const log = $("pilotLog");
-  if (!log || $("pilotPanel").hidden) return;
+  const panel = $("pilotPanel");
+  if (panel && !panel.hidden) fillLog($("pilotLog"), toEnd);
+  // The Prompt tab of the project's panel shows the same conversation.
+  const dock = window.appRun && appRun.el;
+  if (dock && !dock.hidden && appRunTab() === "prompt") fillLog(dock.promptLog, toEnd);
+}
+/** Sends a manual prompt to the Cap. Tom: the box and the Prompt tab share one conversation. */
+async function pilotSend(text) {
+  const pid = state.project.id;
+  const r = await api("POST", `/api/projects/${pid}/chat`, { text, language: LANG });
+  const s = await api("GET", `/api/projects/${pid}/steps/${r.stepId}`);
+  keepStep(s);
+  if (!pilot.ids.includes(s.stepId)) pilot.ids.push(s.stepId);
+  fillPilotLog(true);
+}
+function fillLog(log, toEnd = false) {
+  if (!log) return;
   const end = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   const steps = pilot.ids.map((id) => state.steps.get(id)).filter(Boolean).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
   // A page redraw that changed nothing here leaves the conversation as it is (focus, open parts, selection).
