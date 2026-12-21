@@ -2012,21 +2012,22 @@ function strategyMarks(st) {
 }
 /** Configurações › Estratégia: one choice that sets the project's path, models, effort, corrections and cut-offs. */
 function settingsStrategy(l) {
-  const pr = l.project, preset = pr.quality_preset || "standard";
+  // A started project that came down to Econômico keeps its path: its card shows the strategy it runs.
+  const pr = l.project, preset = l.strategyId || pr.quality_preset || "standard";
   const ready = (state.me && state.me.strategies) || {};
   const saved = l.strategy;
   const v = structuredClone(saved);
   const base = ready[preset] || saved;
   // Once started, a prototype leaves its short path only by "Passar para Equilibrado", and the others do not enter it.
   const started = pr.engine !== "idle";
-  const locked = (id) => started && (preset === "prototype") !== (id === "prototype");
+  const locked = (id) => started && pr.quality_preset === "prototype" && id !== "prototype";
   const pick = async (id) => {
     if (id === preset || locked(id)) return;
     await settingsPatch({ preset: id }, async () => { await refreshLifecycle(); await reloadProjectHeader(); });
   };
   const options = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
     h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(x.id === preset), disabled: locked(x.id),
-      title: locked(x.id) ? (preset === "prototype" ? _t("Use Passar para Equilibrado na Visão geral.") : _t("O Econômico só vale para projetos que ainda não começaram.")) : undefined,
+      title: locked(x.id) ? _t("Use Passar para Equilibrado na Visão geral.") : undefined,
       onclick: () => pick(x.id) },
       h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
       h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.ill}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),

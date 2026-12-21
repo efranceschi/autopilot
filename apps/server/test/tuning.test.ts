@@ -86,6 +86,20 @@ describe.skipIf(!pgUp)("strategy and minimums", () => {
     expect((await admin.get(`/api/projects/${a}/lifecycle`)).body.strategy).toEqual(STRATEGIES.premium);
     expect((await admin.patch(`/api/projects/${a}/settings`, { preset: "prototype", strategy: { ...STRATEGIES.prototype, effort: "medium" } })).status).toBe(200);
     expect(await env.db.tx(a, (c) => projectStrategy(c, a))).toEqual({ ...STRATEGIES.prototype, effort: "medium" });
+    // A started project may come down to Econômico: it keeps its path and takes the strategy's values.
+    await env.db.tx(a, (c) => c.query("UPDATE projects SET quality_preset = 'standard', engine = 'running', settings = settings - 'strategy' WHERE id = $1", [a]));
+    expect((await admin.patch(`/api/projects/${a}/settings`, { preset: "prototype" })).status).toBe(200);
+    const down = (await admin.get(`/api/projects/${a}/lifecycle`)).body;
+    expect(down.project.quality_preset).toBe("standard");
+    expect(down.strategyId).toBe("prototype");
+    expect(down.strategy).toEqual(STRATEGIES.prototype);
+    expect(await env.db.tx(a, (c) => projectStrategy(c, a))).toEqual(STRATEGIES.prototype);
+    // And back up, to its own path's values.
+    expect((await admin.patch(`/api/projects/${a}/settings`, { preset: "standard" })).status).toBe(200);
+    expect((await admin.get(`/api/projects/${a}/lifecycle`)).body).toMatchObject({ strategyId: "standard", strategy: BALANCED_STRATEGY });
+    // A started prototype still leaves its short path only by Passar para Equilibrado.
+    await env.db.tx(a, (c) => c.query("UPDATE projects SET quality_preset = 'prototype' WHERE id = $1", [a]));
+    expect((await admin.patch(`/api/projects/${a}/settings`, { preset: "premium" })).status).toBe(409);
     // The new-project form shows what each strategy asks.
     expect((await admin.get("/api/me")).body.strategies.premium.cutoffs).toEqual(STRATEGIES.premium.cutoffs);
   });

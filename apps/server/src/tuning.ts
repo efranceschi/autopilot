@@ -90,7 +90,7 @@ type Queryable = { query: (sql: string, values?: unknown[]) => Promise<{ rows: a
 
 /** The strategy of a project, read from its settings. */
 export async function projectStrategy(c: Queryable, projectId: string): Promise<ModelStrategy> {
-  const r = await c.query("SELECT settings->'strategy' AS s, quality_preset AS p FROM projects WHERE id = $1", [projectId]);
+  const r = await c.query("SELECT settings->'strategy' AS s, CASE WHEN settings ? 'economy' THEN 'prototype' ELSE quality_preset END AS p FROM projects WHERE id = $1", [projectId]);
   return strategyFrom(r.rows[0]?.s, r.rows[0]?.p);
 }
 
