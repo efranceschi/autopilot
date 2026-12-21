@@ -110,7 +110,8 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 #main:focus { outline: none; }
 
 .live-btn { position: relative; border-radius: var(--radius-pill); }
-.topbar .update-btn .icon { color: var(--accent); }
+.update-btn { position: relative; }
+.topbar .update-btn .icon { color: var(--nav-text); }
 @media (prefers-reduced-motion: reduce) { .live-btn .icon { animation: none !important; } }
 
 .avatar { width: 32px; height: 32px; border-radius: var(--radius-pill); background: var(--secondary-soft); color: var(--secondary); display: inline-grid; place-items: center; font-size: var(--text-xs); font-weight: var(--weight-bold); flex: none; }
