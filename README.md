@@ -183,6 +183,6 @@ O servidor precisa rodar a partir de um clone git do repositório, com acesso de
 | `AUTOPILOT_UPDATE_BRANCH` | o branch do checkout | branch que o servidor segue |
 | `AUTOPILOT_UPDATE_INSTALL` | `pnpm install --frozen-lockfile` | comando que instala as dependências (vazio não instala) |
 | `AUTOPILOT_RESTART` | `auto` | `exit`: sai com código 75 e deixa o supervisor (systemd com `Restart=on-failure`, Docker com política de restart, pm2) subir de novo; `spawn`: o próprio servidor inicia o substituto. `auto` escolhe `exit` sob systemd, Docker, Kubernetes ou pm2 |
-| `AUTOPILOT_UPDATE_CHECK_HOURS` | `6` | de quanto em quanto tempo o servidor procura versão nova no remoto para avisar os administradores pelo sino (`0` só procura quando alguém pede) |
+| `AUTOPILOT_UPDATE_CHECK_HOURS` | `24` | de quanto em quanto tempo o servidor procura versão nova no remoto para avisar os administradores (ícone na barra superior e sino) (`0` só procura quando alguém pede) |
 | `AUTOPILOT_UPDATES` | ligado | `off` desliga a atualização pela interface (a página só mostra a versão) |
 | `AUTOPILOT_DATA_DIR` | `data` | onde ficam a atualização pendente e o resultado da última |
