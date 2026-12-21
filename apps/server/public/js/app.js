@@ -1982,7 +1982,7 @@ function strategyFlow(v) {
   if (!still) svg.append(flyer);
   return h("div", { class: "flow-wrap" }, svg);
 }
-/** How much Claude thinks under a strategy, from 1 to 3 brains. */
+/** How much Claude thinks under a strategy, as 1 to 3 fuel pumps. */
 const EFFORT_WEIGHT = { low: 1, "": 2, medium: 2, high: 3, xhigh: 3, max: 3 };
 /** A strategy's minimum score and effort, at a glance. */
 function strategyMarks(st) {
@@ -1990,8 +1990,8 @@ function strategyMarks(st) {
   const label = _t("Esforço: {0}", EFFORT_NAMES[st.effort] || st.effort);
   return h("span", { class: "row strategy-marks" },
     h("span", { class: "badge badge-accent num", text: _t("Nota mínima {0}", st.cutoffs.gate) }),
-    h("span", { class: "effort-brains", role: "img", "aria-label": label, title: label },
-      ...[1, 2, 3].map((n) => icon("brain", n <= w ? "on" : "off"))));
+    h("span", { class: "effort-fuel", role: "img", "aria-label": label, title: label },
+      ...[1, 2, 3].map((n) => icon("fuel", n <= w ? "on" : "off"))));
 }
 /** Configurações › Estratégia: one choice that sets the project's path, models, effort, corrections and cut-offs. */
 function settingsStrategy(l) {
