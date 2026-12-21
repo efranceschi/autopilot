@@ -2558,4 +2558,6 @@ window.I18N_EN = {
   "Estratégia ajustada.": "Strategy adjusted.",
   "Ajustar": "Adjust",
   "a proposta não vale mais": "the proposal no longer applies",
+  "Ajuste fino › {0}": "Fine-tuning › {0}",
+  "Proposto": "Proposed",
 };

@@ -952,6 +952,26 @@ a.ft-row { text-decoration: none; }
 /* ── Backlog of large projects: a release or milestone closed to one line ── */
 .release-line { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
 .release-line .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.advice-compare { display: grid; grid-template-columns: 1fr auto 1fr; align-items: stretch; gap: var(--space-3); margin-block: var(--space-4); }
+.advice-side { border: 1px solid var(--border); border-radius: var(--radius-card); padding: var(--space-3) var(--space-4); background: var(--surface-sunken); display: flex; flex-direction: column; gap: var(--space-2); }
+.advice-next { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
+.advice-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-1); }
+.advice-when { font-size: var(--text-xs); font-weight: var(--weight-semibold); text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
+.advice-next .advice-when { color: var(--accent); }
+.advice-area { gap: var(--space-1); font-size: var(--text-sm); color: var(--text-muted); }
+.advice-line { display: grid; grid-template-columns: 5.5em 1fr auto; align-items: center; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); }
+.advice-key { color: var(--text-muted); font-size: var(--text-sm); }
+.advice-line.is-changed { background: var(--accent-soft); }
+.advice-line.is-changed strong { color: var(--accent); }
+.advice-meter { display: inline-flex; align-items: flex-end; gap: 3px; }
+.advice-bar { width: 6px; border-radius: 2px; background: var(--border); }
+.advice-bar.on { background: var(--text-muted); }
+.advice-line.is-changed .advice-bar.on { background: var(--accent); }
+.advice-meter .icon.off { opacity: .25; }
+.advice-line.is-changed .advice-meter .icon.on { color: var(--accent); }
+.advice-arrow { display: flex; align-items: center; color: var(--accent); }
+.advice-arrow .icon { width: 28px; height: 28px; }
+@media (max-width: 720px) { .advice-compare { grid-template-columns: 1fr; } .advice-arrow { justify-content: center; transform: rotate(90deg); } }
 .table-wrap + .pager { border-bottom: 0; border-top: 1px solid var(--border); }
 /* Earlier rounds of a review or gate, shown under the last one. */
 .row-muted > td { background: var(--surface-sunken); }
