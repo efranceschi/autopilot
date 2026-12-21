@@ -62,7 +62,7 @@ export async function startServer(db: Db, extra: Partial<ServerOptions> = {}) {
   const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", oidc: idp.options, signInPort: null, ...extra };
   const server = await buildServer(opts);
   server.app.addHook("onClose", () => idp.close());
-  await server.app.listen({ port: 0, host: "127.0.0.1" });
+  await server.app.listen({ port: Number(new URL(opts.publicUrl).port), host: "127.0.0.1" });
   const addr = server.app.server.address();
   const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
   opts.publicUrl = base;
