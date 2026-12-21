@@ -231,6 +231,11 @@ describe.skipIf(!pgUp || !agentBuilt())("project git page", () => {
       await page.waitForFunction(() => document.querySelectorAll(".git-log .git-row").length < 8);
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, "04-uma-branch.png") });
+      await page.locator(".git-filter").click();
+      await page.locator(".git-here-btn").click();
+      await page.waitForSelector(".git-here-btn.is-picked");
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, "09-branch-atual.png") });
       await ctx.close();
     }
     {
