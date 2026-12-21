@@ -26,6 +26,7 @@ import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/git
 import { NO_FOLDER } from "../project-folder.js";
 import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
 import { ModelStrategy, STRATEGIES, strategyFrom } from "../tuning.js";
+import { phaseTimes } from "../lifecycle/phase-times.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
 const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
@@ -171,8 +172,12 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       // The last time a person asked for the diagrams: still running, or how it ended.
       const diagramsStep =
         (await c.query("SELECT id, state FROM steps WHERE project_id = $1 AND stage = 'draw_diagrams' ORDER BY created_at DESC LIMIT 1", [projectId])).rows[0] ?? null;
+      // When each phase started and ended, for the phase line.
+      const phaseLog = (await c.query("SELECT phase, at FROM project_phase_log WHERE project_id = $1 ORDER BY at", [projectId])).rows;
+      const shownRelease = releases.find((r) => r.seq === current?.seq) ?? releases[releases.length - 1] ?? null;
+      const phases = phaseTimes({ phase: p.phase, startedAt: p.lifecycle_started_at, log: phaseLog, stages, release: shownRelease });
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, maxParallel: serverSettings.maxParallel };
     });
   });
 

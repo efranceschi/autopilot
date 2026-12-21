@@ -17,8 +17,8 @@ import { likeAny } from "./search.js";
  * executions took: the model's working time, its tokens and which models ran. `changed`: files and
  * lines its integrated diff changed.
  */
-export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version,
-  m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind",
+export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version, r.started_at AS "releaseStartedAt", r.released_at AS "releasedAt",
+  m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind", m.closed_at AS "milestoneClosedAt",
   m.fix_round AS "fixRound", (SELECT g.overall FROM gates g WHERE g.milestone_id = m.id AND g.passed ORDER BY g.round DESC LIMIT 1) AS "gateScore", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
   t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
   CASE WHEN t.diff_stat IS NOT NULL THEN t.diff_stat || jsonb_build_object('files', jsonb_array_length(t.files)) END AS changed,

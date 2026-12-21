@@ -1446,3 +1446,44 @@ body.has-dock .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-4)); }
 .effort-fuel { display: inline-flex; gap: 2px; color: var(--accent); }
 .effort-fuel .icon.off { color: var(--text-muted); opacity: .35; }
 .option[aria-checked="true"] .strategy-marks .badge-accent { background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* ── Time on a timeline: when each mark ended, Início/Pronto at the ends, how long it took on the line ── */
+.tm-when { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tm-gap { --tm-x: 14px; list-style: none; position: relative; display: flex; align-items: center; min-height: 20px; padding-left: calc(var(--tm-x) + 12px); }
+.tm-gap::before { content: ""; position: absolute; left: calc(var(--tm-x) - 1px); top: 0; bottom: 0; width: 2px; border-radius: 1px; background: var(--border); }
+.tm-gap-text { font-size: var(--text-xs); line-height: 1; color: var(--text-muted); white-space: nowrap; }
+.tm-gap:not(.tm-gap-done) .tm-gap-text { color: var(--accent); }
+/* Phases */
+.rail .tm-gap { --tm-x: 11px; margin: calc(-1 * var(--space-2)) 0; min-height: calc(18px + 2 * var(--space-2)); }
+.rail .tm-gap-done::before { background: var(--success); opacity: .5; }
+.rail-head .tm-when { margin-left: auto; }
+.rail-edge { padding: var(--space-1) 0; }
+.rail-edge .rail-dot { border: 0; background: transparent; position: relative; }
+.rail-edge .rail-dot::before { content: ""; position: absolute; inset: 7px; border-radius: 50%; background: var(--border-strong); }
+.rail-edge.rail-done .rail-dot::before { background: var(--success); }
+.rail-edge .rail-name { font-size: var(--text-xs); }
+.rail-edge:not(:last-child)::after { top: calc(var(--space-1) + 26px); bottom: calc(4px - var(--space-1)); }
+.rail-edge.rail-done:not(:last-child)::after { background: var(--success); opacity: .5; }
+.rail-stages .tm-gap { --tm-x: calc(var(--space-2) + 8px); min-height: 18px; margin: -2px 0; padding-left: calc(var(--space-2) + 24px); }
+.rail-stages .tm-gap::before { display: none; }
+.rail-stage .tm-when { margin-left: auto; }
+.rail-stage .tm-when + .btn { margin-left: 0; }
+/* Step stories, stages, tests */
+.timeline .tm-gap { margin-top: calc(-1 * var(--space-2)); }
+.tl-side { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 28px; }
+.tl-side:empty { display: none; }
+.tl-side .tl-status { padding-top: 0; display: inline-flex; }
+.tl-edge { padding-bottom: var(--space-2); }
+.tl-edge .tl-dot { background: none; border: 0; }
+.tl-edge .tl-dot::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--border-strong); }
+.tl-edge-on .tl-dot::after { background: var(--success); }
+.tl-edge .tl-title { color: var(--text-muted); font-weight: var(--weight-regular); font-size: var(--text-xs); }
+.tl-edge .tl-body { padding-top: 6px; }
+.tl-edge .tl-side { min-height: 28px; }
+/* A release's milestones, side by side */
+.journey .jgap { padding: 0; min-height: 0; gap: 4px; }
+.journey .jgap::before { position: static; width: 8px; height: 1px; background: var(--border); opacity: 1; }
+.journey .jgap::after { content: ""; width: 8px; height: 1px; background: var(--border); }
+.jstep-edge { background: none; }
+.jstep .tm-when { color: inherit; opacity: .8; font-weight: var(--weight-regular, 400); }
+.jgap + .jstep::before { display: none; }
