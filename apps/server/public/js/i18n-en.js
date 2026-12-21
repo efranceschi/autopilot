@@ -2536,4 +2536,5 @@ window.I18N_EN = {
   "O projeto agora é Equilibrado.": "The project is now Balanced.",
   "o Econômico não muda depois do início: use Passar para Equilibrado": "Economy cannot change after the start: use Move to Balanced",
   "Esforço: {0}": "Effort: {0}",
+  "Plano de voo": "Flight plan",
 };
