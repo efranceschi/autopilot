@@ -51,6 +51,12 @@ func RiskOf(cmd string) *CommandRisk {
 	return readRisk(withoutWrittenText(cmd), 0)
 }
 
+// RiskOfArgv returns why a command given as argv (run without a shell) needs
+// a person, or nil. A shell in it (sh -c '...') still has its script read.
+func RiskOfArgv(argv []string) *CommandRisk {
+	return wordsRisk(argv, 0)
+}
+
 func mkRisk(id string, words []string) *CommandRisk {
 	c := strings.Join(words, " ")
 	if len(c) > 300 {

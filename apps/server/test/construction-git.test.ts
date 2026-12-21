@@ -84,8 +84,10 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     }));
     expect((gate.output as any).hard_floor.tests_ok).toBe(true);
 
-    const fin = await ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0", notes: "# Revisão" }));
+    const fin = await ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0", notes: "# Revisão\n\nDepois rode `sudo systemctl restart app`; ssh host" }));
     expect(fin.output).toMatchObject({ tag: "v0.1.0" });
+    // Release notes that mention risky commands are text in the tag, not a command to approve.
+    expect(sh(ws, "tag", "-l", "--format=%(contents)", "v0.1.0")).toContain("`sudo systemctl restart app`");
     expect(readFileSync(join(ws, "src", "a.txt"), "utf8")).toBe("T-003\n");
     expect(sh(ws, "tag", "-l")).toBe("v0.1.0");
     expect(sh(ws, "log", "-1", "--format=%s", "v0.1.0")).toBe("Release v0.1.0");

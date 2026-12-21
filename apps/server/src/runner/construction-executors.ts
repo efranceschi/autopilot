@@ -35,6 +35,7 @@ import {
   ensureRepo,
   git,
   GitError,
+  gitInput,
   abortWorktreeMerge,
   filesWithMarkers,
   finishWorktreeMerge,
@@ -298,7 +299,7 @@ export const finalizeExecutor: Executor = async (ctx) => {
     }
     const mainCommit = await head(ctx, ws, `refs/heads/${base}`);
     // The release review goes into the tag message, so `git show v1.2.0` explains the release.
-    await git(ctx, ws, "tag", "-a", tag, "-m", input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, mainCommit);
+    await gitInput(ctx, ws, input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, "tag", "-a", tag, "-F", "-", mainCommit);
     ctx.emit("log", `released ${tag} at ${mainCommit.slice(0, 10)} on ${base}`);
     return { output: { tag, mainCommit } };
   });
@@ -342,7 +343,7 @@ async function finalizeOnGitHub(ctx: StepContext, input: z.infer<typeof Finalize
     const message = `Release ${tag}`;
     // A retry keeps the tag it already made (a new tag object could not be pushed over the old one).
     const tagged = await git(ctx, ws, "rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`).catch(() => null);
-    if (tagged !== merged) await git(ctx, ws, "tag", "-a", "-f", tag, "-m", input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, merged);
+    if (tagged !== merged) await gitInput(ctx, ws, input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, "tag", "-a", "-f", tag, "-F", "-", merged);
     await pushRef(ctx, ws, `refs/tags/${tag}`).catch((e) => { throw why(e); });
     for (const i of input.closeIssues) {
       await closeIssue(ctx, ws, i.number, `Resolvida na release ${tag} (PR #${n}), como ${i.key} no Auto Pilot.`).catch((e) =>

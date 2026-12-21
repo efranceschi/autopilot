@@ -28,6 +28,16 @@ func (a *ExecArgs) commandOrArgv() string {
 	return strings.Join(a.Argv, " ")
 }
 
+// risk reads a shell command as the shell would. An argv runs without a
+// shell, so its words are taken as they are: text inside an argument (a tag
+// message with `sudo` in backticks, a PR title) is never read as a command.
+func (a *ExecArgs) risk() *CommandRisk {
+	if a.Command != nil && *a.Command != "" {
+		return RiskOf(*a.Command)
+	}
+	return RiskOfArgv(a.Argv)
+}
+
 // clip keeps the head and the tail of a long text.
 func clip(text string, max int) (string, bool) {
 	if len(text) <= max {
@@ -149,7 +159,7 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	if err != nil {
 		return nil, err
 	}
-	if err := o.checkCommand(a.commandOrArgv(), a.Approved); err != nil {
+	if err := o.checkRisk(a.risk(), a.Approved); err != nil {
 		return nil, err
 	}
 	command := a.Command != nil && *a.Command != ""
