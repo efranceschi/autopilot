@@ -2019,6 +2019,9 @@ function strategyMarks(st) {
     h("span", { class: "effort-fuel", role: "img", "aria-label": label, title: label },
       ...[1, 2, 3].map((n) => icon("fuel", n <= w ? "on" : "off"))));
 }
+/** Model levels and effort on a scale, for the proposal's before and after. */
+const ADVICE_MODEL_LEVEL = { fast: 1, medium: 2, "": 3, strong: 4 };
+const ADVICE_EFFORT_LEVEL = { low: 1, medium: 2, "": 3, high: 3, xhigh: 4, max: 5 };
 /** What a proposal of strategy-advice.ts changes, in a few words. */
 function adviceTitle(a) {
   if (a.what === "effort" || (a.change && a.change.what === "effort")) return _t("Subir o esforço para {0}?", EFFORT_NAMES[a.to ?? a.change.to]);
@@ -2041,8 +2044,23 @@ function adviceCard(a) {
   }, accept ? _t("Estratégia ajustada.") : undefined);
   const yes = btn(_t("Ajustar"), () => answer(true, yes), { variant: "primary", ic: "check" });
   const no = btn(_t("Agora não"), () => answer(false, no), { variant: "ghost" });
-  return card({ class: "card-attention" }, cardHead(adviceTitle(a)),
+  // Exactly what changes, drawn: today's model and effort, an arrow, the proposed ones (what changes stands out).
+  const area = a.work === "docs" ? _t("Documentos") : _t("Código");
+  const meter = (n, of, ic, label) => h("span", { class: "advice-meter", role: "img", "aria-label": label, title: label },
+    ...Array.from({ length: of }, (_, k) => ic ? icon(ic, k < n ? "on" : "off") : h("span", { class: `advice-bar${k < n ? " on" : ""}`, style: `height:${6 + k * 4}px` })));
+  const side = (row, label) => {
+    const m = a[row].model, e = a[row].effort;
+    const line = (k, name, value, gauge) => h("div", { class: `advice-line${row === "next" && a.now[k] !== a.next[k] ? " is-changed" : ""}` },
+      h("span", { class: "advice-key", text: name }), h("strong", { text: value }), gauge);
+    return h("div", { class: `advice-side advice-${row}` },
+      h("div", { class: "advice-head" }, h("span", { class: "advice-when", text: label })),
+      line("model", _t("Modelo"), MODEL_NAMES[m] || m, meter(ADVICE_MODEL_LEVEL[m] ?? 3, 4, null, MODEL_NAMES[m] || m)),
+      line("effort", _t("Esforço"), EFFORT_NAMES[e] || e, meter(ADVICE_EFFORT_LEVEL[e] ?? 3, 5, "fuel", EFFORT_NAMES[e] || e)));
+  };
+  const table = h("div", { class: "advice-compare" }, side("now", _t("Hoje")), h("span", { class: "advice-arrow", "aria-hidden": "true" }, icon("chevron-right")), side("next", _t("Proposto")));
+  return card({ class: "card-attention" }, cardHead(adviceTitle(a), h("span", { class: "row advice-area" }, icon(a.work === "docs" ? "file" : "code"), _t("Ajuste fino › {0}", area))),
     h("p", { text: `${why} ${how}`.trim() }),
+    table,
     h("div", { class: "row", style: "justify-content:flex-end" }, no, yes));
 }
 /** Configurações › Estratégia: one choice that sets the project's path, models, effort, corrections and cut-offs. */

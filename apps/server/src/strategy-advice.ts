@@ -55,6 +55,9 @@ export interface Advice {
   /** The most common cause among the failures (gates only). */
   cause: FirstTry["cause"] | null;
   change: { what: "model"; from: string; to: string } | { what: "effort"; from: string; to: string };
+  /** The model and effort of that kind of work today and with the change (the fine adjustment it touches). */
+  now: { model: string; effort: string };
+  next: { model: string; effort: string };
   /** The project's strategy with the change made. */
   strategy: ModelStrategy;
 }
@@ -99,7 +102,10 @@ export function adviseWork(work: AdviceWork, tries: FirstTry[], strategy: ModelS
     next.effort = e;
     change = { what: "effort", from: strategy.effort, to: e };
   }
-  return { id: `${work}:${change.what}:${change.to || "default"}`, work, samples: recent.length, fails: failed.length, fixed, cause, change, strategy: next };
+  return {
+    id: `${work}:${change.what}:${change.to || "default"}`, work, samples: recent.length, fails: failed.length, fixed, cause, change,
+    now: { model: base, effort: strategy.effort }, next: { model: next.models[work], effort: next.effort }, strategy: next,
+  };
 }
 
 /** When the history of each kind of work starts counting: the last change of strategy, or a proposal turned down. */

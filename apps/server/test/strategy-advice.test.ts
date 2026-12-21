@@ -28,6 +28,7 @@ describe("finding a pattern", () => {
     expect(a.strategy.models.build).toBe("strong");
     expect(a.strategy.models.docs).toBe(STRATEGIES.standard.models.docs);
     expect(a.id).toBe("build:model:strong");
+    expect([a.now, a.next]).toEqual([{ model: "", effort: "" }, { model: "strong", effort: "" }]);
   });
 
   it("looks only at the latest first tries: an old bad streak that has passed says nothing", () => {
