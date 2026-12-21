@@ -41,6 +41,9 @@ type Config struct {
 	// (the agent downloads the binary from the paired server, checks the hash
 	// in the signed call and restarts itself).
 	Updates string `json:"updates,omitempty"`
+	// The PATH of the person's terminal the last time they ran the agent there.
+	// Commands get it, so a service sees the same tools as the terminal.
+	TerminalPath string `json:"terminalPath,omitempty"`
 	// Deploys per project key, set only on this machine.
 	Deploy map[string]DeployTarget `json:"deploy,omitempty"`
 }

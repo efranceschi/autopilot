@@ -46,3 +46,50 @@ func TestLoginPATHAndMerge(t *testing.T) {
 		t.Fatalf("exactly one PATH: %s", env)
 	}
 }
+
+func TestFilterPATHLeavesProtectedFoldersOut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("posix paths")
+	}
+	guarded := protectedDirs("/Users/ana")
+	list := strings.Join([]string{
+		"/opt/homebrew/bin",
+		"/Users/ana/Documents/flutter/bin",
+		"/Users/ana/Downloads/tools",
+		"/Users/ana/Desktop",
+		"/Users/ana/Library/Mobile Documents/com~apple~CloudDocs/bin",
+		"/Volumes/USB/bin",
+		"/Users/ana/Documents/autopilot/app/node_modules/.bin",
+		".",
+		"bin",
+		"/Users/ana/.cargo/bin",
+	}, ":")
+	got := filterPATH(list, guarded, []string{"/Users/ana/Documents/autopilot"})
+	want := "/opt/homebrew/bin:/Users/ana/Documents/autopilot/app/node_modules/.bin:/Users/ana/.cargo/bin"
+	if got != want {
+		t.Fatalf("filtered PATH:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestNVMDefaultBin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("NVM_DIR", "")
+	if got := nvmDefaultBin(home); got != "" {
+		t.Fatalf("no nvm: %q", got)
+	}
+	for _, v := range []string{"v9.11.2", "v20.10.0", "v22.3.0", "v22.12.1"} {
+		os.MkdirAll(filepath.Join(home, ".nvm", "versions", "node", v, "bin"), 0o755)
+	}
+	if got := nvmDefaultBin(home); !strings.HasSuffix(got, "v22.12.1/bin") {
+		t.Fatalf("newest without alias: %q", got)
+	}
+	os.MkdirAll(filepath.Join(home, ".nvm", "alias"), 0o755)
+	os.WriteFile(filepath.Join(home, ".nvm", "alias", "default"), []byte("20\n"), 0o644)
+	if got := nvmDefaultBin(home); !strings.HasSuffix(got, "v20.10.0/bin") {
+		t.Fatalf("alias 20: %q", got)
+	}
+	os.WriteFile(filepath.Join(home, ".nvm", "alias", "default"), []byte("lts/*\n"), 0o644)
+	if got := nvmDefaultBin(home); !strings.HasSuffix(got, "v22.12.1/bin") {
+		t.Fatalf("alias lts: %q", got)
+	}
+}
