@@ -32,10 +32,19 @@ export interface Remote {
 export const trustFolder = (dir: string) => ({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: dir });
 
 export async function git(r: Remote, cwd: string, ...args: string[]) {
+  return gitInput(r, cwd, undefined, ...args);
+}
+
+/**
+ * git with text on its standard input. Long free text (a tag message with the
+ * release notes) goes here rather than in an argument: older agents read an
+ * argv as shell text, and a `sudo` in backticks there made the command look risky.
+ */
+export async function gitInput(r: Remote, cwd: string, stdin: string | undefined, ...args: string[]) {
   const run = () =>
     r.machine.call(
       "exec",
-      { argv: ["git", ...args], cwd, env: trustFolder(cwd), timeoutMs: 10 * 60 * 1000, maxOutput: 5_000_000 },
+      { argv: ["git", ...args], cwd, env: trustFolder(cwd), timeoutMs: 10 * 60 * 1000, maxOutput: 5_000_000, ...(stdin !== undefined ? { stdin } : {}) },
       { signal: r.signal },
     );
   let res = await run();

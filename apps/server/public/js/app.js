@@ -4344,7 +4344,8 @@ function nowCard(l, board) {
       actions, who ? h("p", { class: "small muted", text: who }) : null,
       h("div", { class: "row" }, noAgent ? null : explainButton("blocked"),
         t ? iconLink(`#/p/${pid}/task/${t.key}`, "list", _t("Abrir a tarefa")) : null,
-        plain !== note && !noAgent ? btn("", () => blockedDetails(note), { variant: "ghost", ic: "info", title: _t("Detalhes"), ariaLabel: _t("Detalhes do bloqueio") }) : null));
+        // The summary is written by a model: the reason word for word is always one click away.
+        (summary || plain !== note) && !noAgent ? btn("", () => blockedDetails(note), { variant: "ghost", ic: "info", title: _t("Detalhes"), ariaLabel: _t("Detalhes do bloqueio") }) : null));
   }
   const pending = pendingCount(l);
   if (pending) return h("section", { class: "now-card now-attention" },

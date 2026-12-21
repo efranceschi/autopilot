@@ -341,14 +341,20 @@ func (o *Ops) checkReadable(real string) error {
 }
 
 func (o *Ops) checkCommand(text string, approved bool) error {
-	if !IsRiskyCommand(text) {
+	return o.checkRisk(RiskOf(text), approved)
+}
+
+// checkRisk refuses a risky command unless a person approved it, and names
+// the command, so whoever reads the refusal knows what to look at.
+func (o *Ops) checkRisk(r *CommandRisk, approved bool) error {
+	if r == nil {
 		return nil
 	}
 	if o.cfg.RiskyCommands == "deny" {
-		return deny("risky commands are refused on this machine")
+		return deny("risky commands are refused on this machine (%s)", r.Command)
 	}
 	if !approved {
-		return deny("risky command needs a person's approval in Auto Pilot")
+		return deny("risky command needs a person's approval in Auto Pilot: %s", r.Command)
 	}
 	return nil
 }

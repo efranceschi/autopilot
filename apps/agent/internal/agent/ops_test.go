@@ -53,6 +53,16 @@ func TestPolicy(t *testing.T) {
 	if _, err := run(t, o, "remove", map[string]any{"path": root, "recursive": true}); !IsDenied(err) {
 		t.Fatalf("remove root: %v", err)
 	}
+	// An argv runs without a shell: text in an argument is not a command.
+	if _, err := run(t, o, "exec", map[string]any{"argv": []string{"echo", "Release v1\n\nThen run `sudo systemctl restart app`; ssh host"}, "cwd": root}); err != nil {
+		t.Fatalf("argv with risky words in an argument: %v", err)
+	}
+	if _, err := run(t, o, "exec", map[string]any{"argv": []string{"git", "push", "origin", "main"}, "cwd": root}); !IsDenied(err) || !strings.Contains(err.Error(), "git push origin main") {
+		t.Fatalf("argv git push must be refused and named: %v", err)
+	}
+	if _, err := run(t, o, "exec", map[string]any{"argv": []string{"sh", "-c", "sudo true"}, "cwd": root}); !IsDenied(err) {
+		t.Fatalf("argv sh -c sudo: %v", err)
+	}
 	if _, err := run(t, o, "exec", map[string]any{"cwd": root}); err == nil || IsDenied(err) {
 		t.Fatalf("missing command must be an argument error: %v", err)
 	}
