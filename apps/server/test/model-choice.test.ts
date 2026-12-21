@@ -6,7 +6,7 @@ const step = (type: string, attempt = 1, input: Record<string, unknown> = {}) =>
 
 describe("model choice", () => {
   it("names the kind of work and its level", () => {
-    expect(modelChoice(step("write_prd"))).toEqual({ work: "docs", level: "", from: null, correction: false });
+    expect(modelChoice(step("write_prd"))).toEqual({ work: "docs", level: "medium", from: null, correction: false });
     expect(modelChoice(step("qa_gate"))).toMatchObject({ work: "review" });
     expect(modelChoice(step("implement_task"))).toMatchObject({ work: "build", correction: false });
   });
@@ -25,6 +25,6 @@ describe("model choice", () => {
   it("uses each project's own strategy", () => {
     const max: ModelStrategy = { ...structuredClone(BALANCED_STRATEGY), models: { ...BALANCED_STRATEGY.models, build: "strong" } };
     expect(modelChoice(step("implement_task"), max).level).toBe("strong");
-    expect(modelChoice(step("implement_task"), BALANCED_STRATEGY).level).toBe("");
+    expect(modelChoice(step("implement_task"), BALANCED_STRATEGY).level).toBe("medium");
   });
 });
