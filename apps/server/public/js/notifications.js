@@ -86,6 +86,15 @@ function drawBell() {
   const label = needs ? _t("{0} de você", plural(needs, _t("item precisa"), _t("itens precisam"))) : unread ? _t("Notificações, {0}", plural(unread, _t("novidade"), _t("novidades"))) : _t("Notificações");
   $("bellBtn").setAttribute("aria-label", label);
   $("bellBtn").title = label;
+  // A new Auto Pilot version (found by the daily check) gets its own icon, only while there is one.
+  const update = d && d.items.find((n) => n.type === "server_update");
+  const upd = $("updateBtn");
+  upd.hidden = !update;
+  if (update) {
+    const label = `${_t("Nova versão do Auto Pilot")} · ${plural(update.data.behind, _t("commit novo"), _t("commits novos"))}`;
+    upd.title = label;
+    upd.setAttribute("aria-label", label);
+  }
   pageTitle.needs = needs;
   applyTitle();
   // The installed app's icon shows the same number.
