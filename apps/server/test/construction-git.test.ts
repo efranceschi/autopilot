@@ -74,6 +74,8 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "ls-tree", "-r", "--name-only", "release/R1").split("\n").sort()).toEqual([".gitignore", "docs/prd.md", "src/a.txt", "src/b.txt"]);
     expect(sh(ws, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
     expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1); // worktrees cleaned up
+    // An integrated task's branch is deleted: its work lives on in the release.
+    expect(sh(ws, "for-each-ref", "--format=%(refname:short)", "refs/heads")).toBe("main\nrelease/R1");
 
     // A later task that edits the same file as an integrated one still merges (it starts from the release branch).
     await ex.implement_task(ctx(ws, "implement_task", implInput("T-003", "src/a.txt")));
@@ -91,6 +93,8 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(readFileSync(join(ws, "src", "a.txt"), "utf8")).toBe("T-003\n");
     expect(sh(ws, "tag", "-l")).toBe("v0.1.0");
     expect(sh(ws, "log", "-1", "--format=%s", "v0.1.0")).toBe("Release v0.1.0");
+    // The published release's branch goes too; the tag marks it.
+    expect(sh(ws, "for-each-ref", "--format=%(refname:short)", "refs/heads")).toBe("main");
   });
 
   it("refuses a task whose changes conflict with what was integrated meanwhile", async () => {

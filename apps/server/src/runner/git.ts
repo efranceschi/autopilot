@@ -295,6 +295,82 @@ export async function removeWorktree(r: Remote, ws: string, dir: string) {
   await tryGit(r, ws, "worktree", "prune");
 }
 
+/** Deletes local branches; one that cannot go (checked out somewhere, gone already) is left as it is. */
+export async function deleteBranches(r: Remote, ws: string, names: string[]) {
+  for (let i = 0; i < names.length; i += 100) {
+    const chunk = names.slice(i, i + 100);
+    // One command for many: git deletes what it can and complains about the rest.
+    if ((await tryGit(r, ws, "branch", "-D", "--", ...chunk)) === null && chunk.length > 1) {
+      for (const n of chunk) await tryGit(r, ws, "branch", "-D", "--", n);
+    }
+  }
+}
+
+/** The branches checked out in the project's folder or in any worktree: git will not delete those. */
+async function checkedOut(r: Remote, ws: string) {
+  const out = (await tryGit(r, ws, "worktree", "list", "--porcelain")) ?? "";
+  return new Set(out.split("\n").filter((l) => l.startsWith("branch refs/heads/")).map((l) => l.slice(18)));
+}
+
+const listHeads = async (r: Remote, ws: string, ...args: string[]) =>
+  ((await tryGit(r, ws, "for-each-ref", "--format=%(refname:short)", ...args)) ?? "").split("\n").filter(Boolean);
+
+/**
+ * Auto Pilot's own branches that have nothing left to give: task/<key> already
+ * merged into its release or into the base, and release/R<n> already merged into
+ * the base and published (`keepReleases`: the ones still open, whose branch may
+ * not have a commit yet; null leaves every release branch alone). A branch
+ * checked out anywhere stays. `dryRun`: only says which.
+ */
+export async function pruneOwnBranches(r: Remote, ws: string, o: { base: string; keepReleases: Set<string> | null; dryRun?: boolean }) {
+  const [tasks, releases, busy] = await Promise.all([listHeads(r, ws, "refs/heads/task/"), listHeads(r, ws, "refs/heads/release/"), checkedOut(r, ws)]);
+  if (!tasks.length && !releases.length) return [];
+  const baseRef = `refs/heads/${o.base}`;
+  if (!(await tryGit(r, ws, "rev-parse", "--verify", "-q", baseRef))) return [];
+  const gone: string[] = [];
+  if (tasks.length) {
+    const merged = new Set<string>();
+    for (const into of [baseRef, ...releases.map((b) => `refs/heads/${b}`)]) {
+      for (const b of await listHeads(r, ws, `--merged=${into}`, "refs/heads/task/")) merged.add(b);
+    }
+    gone.push(...tasks.filter((b) => merged.has(b) && !busy.has(b)));
+  }
+  if (releases.length && o.keepReleases) {
+    const merged = new Set(await listHeads(r, ws, `--merged=${baseRef}`, "refs/heads/release/"));
+    gone.push(...releases.filter((b) => merged.has(b) && !busy.has(b) && !o.keepReleases!.has(b)));
+  }
+  if (!o.dryRun && gone.length) await deleteBranches(r, ws, gone);
+  return gone;
+}
+
+/** A name a person may give a new branch: git's rules, and none of the names Auto Pilot keeps for itself. */
+export const NEW_BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!\/)(?!.*[/.]$)(?!.*\.lock(\/|$))(?!(release|task)\/)(?!HEAD$)[\w.@+/-]{1,200}$/;
+
+/**
+ * Creates a branch from `from` (a branch, remote branch or tag); `checkout`:
+ * the project's folder moves to it, carrying its uncommitted changes (git
+ * refuses, and nothing changes, if they would be overwritten).
+ */
+export async function createBranch(r: Remote, ws: string, o: { name: string; from: string; checkout: boolean }) {
+  if (!NEW_BRANCH.test(o.name)) throw new GitError("Nome de branch inválido.");
+  await git(r, ws, "check-ref-format", "--branch", o.name).catch(() => {
+    throw new GitError("Nome de branch inválido.");
+  });
+  if ((await tryGit(r, ws, "rev-parse", "--verify", "-q", `refs/heads/${o.name}`)) !== null) throw new GitError("Já existe uma branch com esse nome.");
+  const start = await tryGit(r, ws, "rev-parse", "--verify", "-q", `${o.from}^{commit}`);
+  if (!start) throw new GitError("A branch de origem não existe mais.");
+  if (!o.checkout) {
+    await git(r, ws, "branch", "--no-track", o.name, start);
+    return;
+  }
+  await git(r, ws, "switch", "-q", "--no-track", "-c", o.name, start).catch((e: Error) => {
+    if (/would be overwritten|commit your changes|stash them/i.test(e.message)) {
+      throw new GitError("A branch não foi criada: há alterações não salvas na pasta que seriam perdidas. Salve-as num commit ou guarde-as antes.");
+    }
+    throw e;
+  });
+}
+
 /**
  * Merges `source` into `target` without a checkout. Fast-forwards when it can;
  * throws GitError on conflict (nothing changes then).

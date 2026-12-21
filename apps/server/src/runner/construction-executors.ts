@@ -43,6 +43,8 @@ import {
   mergeInto,
   mergeIntoWorktree,
   removeWorktree,
+  deleteBranches,
+  pruneOwnBranches,
   withLock,
   worktreeDir,
 } from "./git.js";
@@ -102,6 +104,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       const dirtyBefore = new Set(await dirtyFiles(ctx, ws));
       return { dir: await addWorktree(ctx, ws, task.key, input.releaseBranch, branch), base, start, dirtyBefore };
     });
+    let integrated = false;
     try {
       const prompt = [
         `You are the implementer of Auto Pilot. Build task ${task.key} of milestone ${input.milestone.label} (${input.milestone.title}).`,
@@ -164,6 +167,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         if ("merged" in step && step.merged !== undefined) {
           const files = step.files ?? [];
           ctx.emit("log", `${task.key} integrated into ${input.releaseBranch} at ${step.merged.slice(0, 10)} (${files.length} file(s))`);
+          integrated = true;
           return { output: { ...out, commit: step.merged, files, diff: step.patch, baseBranch: base }, usage };
         }
         from = step.release;
@@ -185,9 +189,24 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         await withLock(ctx, ws, () => finishWorktreeMerge(ctx, dir, `${task.key}: traz ${input.releaseBranch}`));
       }
     } finally {
-      await withLock(ctx, ws, () => removeWorktree(ctx, ws, dir));
+      await withLock(ctx, ws, async () => {
+        await removeWorktree(ctx, ws, dir);
+        // Its work lives on in the release: the branch would only pile up. One waiting on a conflict stays.
+        if (integrated) await deleteBranches(ctx, ws, [branch]);
+      });
     }
   };
+}
+
+/** After a release is published its branch and the task branches merged into it have nothing left to give. */
+async function tidyAfterRelease(ctx: StepContext, ws: string, base: string, releaseBranch: string) {
+  try {
+    await deleteBranches(ctx, ws, [releaseBranch]);
+    const gone = await pruneOwnBranches(ctx, ws, { base, keepReleases: null });
+    if (gone.length) ctx.emit("log", `${gone.length} branch(es) de tarefa já integradas foram apagadas`);
+  } catch (e) {
+    ctx.emit("log", `limpeza de branches não concluída: ${(e as Error).message}`);
+  }
 }
 
 export function gateExecutor(claude: Runner = runClaude): Executor {
@@ -301,6 +320,7 @@ export const finalizeExecutor: Executor = async (ctx) => {
     // The release review goes into the tag message, so `git show v1.2.0` explains the release.
     await gitInput(ctx, ws, input.notes ? `${message}\n\n${input.notes.slice(0, 50_000)}` : message, "tag", "-a", tag, "-F", "-", mainCommit);
     ctx.emit("log", `released ${tag} at ${mainCommit.slice(0, 10)} on ${base}`);
+    await tidyAfterRelease(ctx, ws, base, input.releaseBranch);
     return { output: { tag, mainCommit } };
   });
 };
@@ -351,6 +371,7 @@ async function finalizeOnGitHub(ctx: StepContext, input: z.infer<typeof Finalize
       );
     }
     ctx.emit("log", `released ${tag} at ${merged.slice(0, 10)} via PR #${n}`);
+    await tidyAfterRelease(ctx, ws, base, input.releaseBranch);
     return { output: { tag, mainCommit: merged } };
   });
 }

@@ -132,6 +132,71 @@ describe.skipIf(!pgUp || !agentBuilt())("project git page", () => {
     await shoot();
   });
 
+  it("cleans up Auto Pilot's integrated branches and creates a branch", { timeout: 60_000 }, async () => {
+    // A published release and a task already in it; another task still waiting (its commit is not in main).
+    sh(ws, "branch", "release/R1", "main");
+    sh(ws, "branch", "task/T-001", "main");
+    sh(ws, "branch", "task/T-002", "feature/pagamento");
+    const o = await owner.get(`${base}/git`);
+    expect(o.body.prunable).toBe(2);
+
+    await shootBranches();
+
+    expect((await viewer.post(`${base}/git/prune`)).status).toBe(403);
+    const pr = await owner.post(`${base}/git/prune`);
+    expect(pr.status, JSON.stringify(pr.body)).toBe(200);
+    expect(pr.body.deleted).toBe(2);
+    const heads = sh(ws, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n");
+    expect(heads).not.toContain("task/T-001");
+    expect(heads).not.toContain("release/R1");
+    expect(heads).toContain("task/T-002");
+    expect((await owner.get(`${base}/git`)).body.prunable).toBe(0);
+
+    const make = (body: object) => owner.post(`${base}/git/branches`, body);
+    expect((await viewer.post(`${base}/git/branches`, { name: "x", from: "refs/heads/main" })).status).toBe(403);
+    expect((await make({ name: "task/T-9", from: "refs/heads/main" })).status).toBe(400);
+    expect((await make({ name: "a..b", from: "refs/heads/main" })).status).toBe(400);
+    expect((await make({ name: "x", from: "--all" })).status).toBe(400);
+    const ok = await make({ name: "feature/busca", from: "refs/remotes/origin/main", checkout: false });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(sh(ws, "rev-parse", "feature/busca")).toBe(sh(ws, "rev-parse", "origin/main"));
+    expect(sh(ws, "branch", "--show-current")).toBe("main");
+    const again = await make({ name: "feature/busca", from: "refs/heads/main" });
+    expect(again.status).toBe(409);
+    expect(again.body.error).toMatch(/Já existe/);
+  });
+
+  async function shootBranches() {
+    const shots = process.env.SHOTS;
+    if (!shots) return;
+    const { chromium } = await import(process.env.PW_PATH || "playwright");
+    const browser = await chromium.launch();
+    const u = new URL(srv.base);
+    for (const [theme, lang, suffix] of [["light", "pt-BR", "claro"], ["dark", "en", "escuro-en"]] as const) {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: theme });
+      await ctx.addCookies([...owner.cookies].map(([name, value]) => ({ name, value, domain: u.hostname, path: "/" })));
+      await ctx.addInitScript((l: string) => localStorage.setItem("autopilot.lang", l), lang);
+      const page = await ctx.newPage();
+      page.on("pageerror", (e: Error) => console.log("PAGEERROR", e.message));
+      await page.goto(`${srv.base}/#/p/${id}/git`);
+      await page.waitForSelector(".git-branches .btn-icon", { timeout: 20_000 });
+      await page.waitForTimeout(400);
+      await page.locator(".git-branches").screenshot({ path: join(shots, `06-branches-${suffix}.png`) });
+      await page.locator(".git-branches .btn-icon").last().click();
+      await page.waitForSelector("#gitBranchDialog[open]");
+      await page.fill("#gitBranchDialog input.input", "feature/busca");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(shots, `07-nova-branch-${suffix}.png`) });
+      await page.keyboard.press("Escape");
+      await page.locator(".git-branches .btn-icon").first().click();
+      await page.waitForSelector("#confirmDialog[open]");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(shots, `08-limpar-${suffix}.png`) });
+      await ctx.close();
+    }
+    await browser.close();
+  }
+
   async function shoot() {
     const shots = process.env.SHOTS;
     if (!shots) return;
