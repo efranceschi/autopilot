@@ -104,13 +104,14 @@ function appRunState(v, busy) {
   if (busy === "start") return [_t("Iniciando…"), "dot-off"];
   if (busy === "stop") return [_t("Parando…"), "dot-off"];
   if (!v) return [_t("Carregando…"), "dot-off"];
+  // The dot says it in color: green runs, red does not. The words stay for screen readers.
   if (v.status === "running") return [_t("Rodando"), "dot-on"];
   if (v.status === "exited") {
     if (v.signal) return [_t("Encerrado ({0})", v.signal), "dot-down"];
-    return v.code === 0 ? [_t("Terminou"), "dot-off"] : [_t("Saiu com código {0}", v.code), "dot-down"];
+    return v.code === 0 ? [_t("Terminou"), "dot-down"] : [_t("Saiu com código {0}", v.code), "dot-down"];
   }
   if (v.status === "unknown") return [v.reason || _t("Sem contato com o agente"), "dot-off"];
-  return [_t("Parado"), "dot-off"];
+  return [_t("Parado"), "dot-down"];
 }
 
 function appDockDraw() {
@@ -125,7 +126,7 @@ function appDockDraw() {
   e.termBox.hidden = tab !== "terminal";
   e.promptBox.hidden = tab !== "prompt";
   e.dot.hidden = !isApp;
-  e.status.hidden = !isApp;
+  e.status.hidden = true;
   e.toggle.hidden = false;
   if (!isApp) {
     e.url.replaceChildren();
@@ -141,6 +142,8 @@ function appDockDraw() {
   }
   const [text, tone] = appRunState(v, busy);
   e.dot.className = `dot ${tone}`;
+  e.dot.title = text;
+  e.dot.setAttribute("aria-label", text);
   e.status.textContent = text;
   const running = v && v.status === "running";
   e.url.replaceChildren();
