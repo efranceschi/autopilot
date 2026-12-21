@@ -2,7 +2,7 @@ import { requireAdmin, type AppContext } from "../app.js";
 import { audit } from "../steps-repo.js";
 import { DEFAULT_TUNING, EFFORTS, MODELS, Tuning, resetTuning, saveTuning, tuning } from "../tuning.js";
 
-/** Administração › Modelos e notas: models, escalation and cut-offs for the whole server. */
+/** Administração › Notas mínimas: the minimum of each review dimension, for the whole server. */
 export function registerTuningRoutes({ app, db }: AppContext) {
   app.get("/api/admin/tuning", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;

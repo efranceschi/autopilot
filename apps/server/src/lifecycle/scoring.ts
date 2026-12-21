@@ -8,7 +8,7 @@
  * score at the cut-off.
  */
 import type { Finding, Severity } from "@auto-pilot/protocol";
-import { DEFAULT_TUNING, dimensionMin, tuning } from "../tuning.js";
+import { DEFAULT_TUNING, dimensionMin } from "../tuning.js";
 
 export const PENALTY: Record<Severity, number> = { critical: 40, high: 20, medium: 8, low: 2 };
 export const LOW_CAP = 10;
@@ -16,10 +16,6 @@ export const LOW_CAP = 10;
 export const DEFAULT_MIN = DEFAULT_TUNING.minimums.default;
 
 export type Preset = "prototype" | "standard" | "premium";
-/** Cut-offs per preset in force: milestone gates and pre-implementation reviews (documents). */
-export function cutoffs(preset: Preset) {
-  return tuning().cutoffs[preset] ?? tuning().cutoffs.standard;
-}
 export { dimensionMin };
 
 /** What a milestone's QA gate judges, one auditor per group (runner/auditors.ts), in the order the page shows them. */

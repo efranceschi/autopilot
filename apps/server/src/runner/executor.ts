@@ -1,3 +1,4 @@
+import type { ModelStrategy } from "../tuning.js";
 import { posix, win32 } from "node:path";
 import { addSpend, type ModelSpend } from "../usage-cost.js";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
@@ -64,8 +65,10 @@ export interface StepContext {
   idle?: (ms: number) => Promise<void>;
   /** Marks the step as waiting without working, and why (null: working again). Shown on the pages; set before the status event that says it. */
   hold?: (hold: StepHold | null) => void;
-  /** The model this step's Claude runs with (Administração › Modelos); undefined: Claude Code's own choice. */
+  /** The model this step's Claude runs with (the project's model strategy); undefined: Claude Code's own choice. */
   claudeModel?: () => string | undefined;
+  /** The project's model strategy (auditor models, conflict attempts); absent: the balanced one. */
+  modelStrategy?: ModelStrategy;
   /** How hard Claude thinks (the project's quality level); undefined is the model's default. */
   claudeEffort?: () => "low" | "medium" | "high" | "xhigh" | "max" | undefined;
 }

@@ -4,7 +4,7 @@ import { GateInput, ReviewInput, type StepEnvelope } from "@auto-pilot/protocol"
 import { AUDITORS, auditorModel, auditorPrompt, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { GATE_DIMENSIONS, UI_DIMENSIONS } from "../src/lifecycle/scoring.js";
-import { DEFAULT_TUNING } from "../src/tuning.js";
+import { BALANCED_STRATEGY } from "../src/tuning.js";
 
 function ctx(events: string[], attempt = 1): StepContext {
   const step = { stepId: "s", attempt, projectId: "p", type: "qa_gate", input: {}, limits: { maxTurns: 5, timeoutSec: 60 } } as unknown as StepEnvelope;
@@ -74,8 +74,8 @@ describe("QA gate auditors", () => {
     const sec = AUDITORS.find((a) => a.prefix === "SEC")!;
     const deps = AUDITORS.find((a) => a.prefix === "DEP")!;
     const code = AUDITORS.find((a) => a.prefix === "COD")!;
-    expect(auditorModel(sec, "base", 1)).toBe(DEFAULT_TUNING.models.auditDeep);
-    expect(auditorModel(deps, "base", 1)).toBe(DEFAULT_TUNING.models.auditLight);
+    expect(auditorModel(sec, "base", 1)).toBe(BALANCED_STRATEGY.models.auditDeep);
+    expect(auditorModel(deps, "base", 1)).toBe(BALANCED_STRATEGY.models.auditLight);
     expect(auditorModel(code, "base", 1)).toBe("base");
     expect(auditorModel(sec, "escalada", 2)).toBe("escalada");
   });
@@ -106,7 +106,7 @@ describe("QA gate auditors", () => {
     expect(out.summary).toContain("**Segurança:** Uma injeção.");
     expect(out.summary).toContain("**Volumes grandes:** não terminou");
     expect(r.usage).toMatchObject({ costUsd: 3, turns: 7 });
-    expect(models).toMatchObject({ TST: "claude-sonnet-5-5", SEC: DEFAULT_TUNING.models.auditDeep, VOL: DEFAULT_TUNING.models.auditDeep });
+    expect(models).toMatchObject({ TST: "claude-sonnet-5-5", SEC: BALANCED_STRATEGY.models.auditDeep, VOL: BALANCED_STRATEGY.models.auditDeep });
     // Each auditor shows as a member of the team, with its own actions.
     expect(events).toContain("tool_use agent#audsec: Segurança");
     expect(events).toContain("tool_use #audsec read: a.ts");

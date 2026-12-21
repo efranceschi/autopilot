@@ -23,7 +23,7 @@ import { AgentBinaries, agentBinariesFromEnv, registerAgentInstallRoutes } from 
 import { AgentUpdates } from "./agent-updates.js";
 import { registerUpdateRoutes } from "./routes/update.js";
 import { registerTuningRoutes } from "./routes/tuning.js";
-import { loadTuning, tuning } from "./tuning.js";
+import { loadTuning, projectStrategy } from "./tuning.js";
 import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
@@ -248,7 +248,7 @@ export async function buildServer(opts: ServerOptions) {
       );
       const task = input.task?.title ? `${input.task.key ?? ""} ${input.task.title}`.trim() : step.type;
       try {
-        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }), credential.observe, credential.model?.(tuning().models.summary || undefined));
+        return await haiku(credential.env, explainPrompt({ task, description: input.task?.description, recent, ...ask, language: input.language }), credential.observe, credential.model?.((await db.tx(projectId, (c) => projectStrategy(c, projectId))).models.summary || undefined));
       } finally {
         await credential.dispose();
       }

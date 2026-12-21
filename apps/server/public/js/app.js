@@ -1129,7 +1129,7 @@ const SETTINGS = [
   { id: "language", label: _t("Idioma"), ic: "globe", personal: true },
   { id: "machines", label: _t("Agentes"), ic: "server" },
   { id: "people", label: _t("Pessoas"), ic: "users" },
-  { id: "tuning", label: _t("Estratégia de modelos"), ic: "sparkle" },
+  { id: "tuning", label: _t("Notas mínimas"), ic: "shield" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "updates", label: _t("Atualizações"), ic: "refresh" },
 ];
@@ -1459,14 +1459,14 @@ function renderProjects() {
  * Two steps: the name and the agent that runs the project, then its folder on that agent
  * (the agent's folders are suggested as the person types). The project is created with both.
  */
-/** The quality levels of a new project, with what each asks of reviews (cut-offs from the server). */
+/** The strategies of a new project, with what each asks of reviews (cut-offs from the server). */
 function levelOptions(initial = "standard") {
   let value = initial;
-  const cut = (k) => (state.me && state.me.cutoffs && state.me.cutoffs[k]) || null;
+  const cut = (k) => (state.me && state.me.strategies && state.me.strategies[k] && state.me.strategies[k].cutoffs) || null;
   const LEVELS = [
-    ["prototype", _t("Protótipo"), _t("O caminho mais curto até ver funcionando. Sem revisões.")],
-    ["standard", _t("Padrão"), _t("Pronto para uso real. Testes e revisão em cada tarefa.")],
-    ["premium", "Premium", _t("Mais exigente em segurança e testes.")],
+    ["prototype", _t("Econômico"), _t("Provas de conceito e mockups. O caminho mais curto até ver funcionando.")],
+    ["standard", _t("Equilibrado"), _t("Pronto para uso real. Testes e revisão em cada tarefa.")],
+    ["premium", _t("Máxima qualidade"), _t("Software maduro e de missão crítica.")],
   ];
   const opts = LEVELS.map(([k, label, desc]) => h("button", { type: "button", class: "option level-option", role: "radio", "aria-checked": String(k === value), "data-level": k,
     onclick: () => { value = k; for (const o of opts) o.setAttribute("aria-checked", String(o.dataset.level === value)); } },
@@ -1474,7 +1474,7 @@ function levelOptions(initial = "standard") {
     h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc }),
       k === "prototype" ? h("span", { class: "xs muted", text: _t("Poucas perguntas · um plano rápido · build e testes no fim") })
         : cut(k) ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", cut(k).review) }) : null)));
-  const el = h("div", { class: "field" }, h("span", { class: "label", id: "levelLabel", text: _t("Nível de rigor") }),
+  const el = h("div", { class: "field" }, h("span", { class: "label", id: "levelLabel", text: _t("Estratégia") }),
     h("div", { class: "options level-options", role: "radiogroup", "aria-labelledby": "levelLabel" }, ...opts));
   return { el, value: () => value };
 }
@@ -1897,29 +1897,19 @@ function commitList(commits, more) {
   return ul;
 }
 let updatePoll = null;
-// ── Administração › Modelos e notas ──
-// Models per kind of work, when work escalates and the review cut-offs, for the whole server (server: tuning.ts).
+// ── Estratégia: models, effort, corrections and cut-offs of each project (server: tuning.ts) ──
 // Levels, not names: each person's model provider says which model is each level.
 const MODEL_NAMES = { "": _t("Padrão do provedor"), strong: _t("Forte"), medium: _t("Médio"), fast: _t("Rápido") };
 const EFFORT_NAMES = { "": _t("Padrão do modelo"), low: _t("Baixo"), medium: _t("Médio"), high: _t("Alto"), xhigh: _t("Muito alto"), max: _t("Máximo") };
-const QUALITY_LEVELS = [["prototype", _t("Protótipo")], ["standard", _t("Padrão")], ["premium", "Premium"]];
 const DIMENSION_NAMES = [["security", _t("Segurança")], ["spec", _t("Especificação")], ["tests", _t("Testes")], ["testability", _t("Testabilidade")], ["a11y", _t("Acessibilidade")], ["default", _t("Demais dimensões")]];
-/**
- * Ready-made strategies over the same fields: models per kind of work and the model of corrections.
- * Cut-offs and rounds stay as they are.
- */
+/** The three strategies, by the quality preset each one sets: from a proof of concept to mission-critical software. */
 const STRATEGIES = [
-  { id: "economy", name: _t("Econômico"), desc: _t("Médio para quase tudo, Rápido nos resumos e auditorias leves."), hint: _t("Menor custo"),
-    models: { docs: "medium", build: "medium", review: "medium", summary: "fast", auditDeep: "medium", auditLight: "fast" }, esc: "strong" },
-  { id: "balanced", name: _t("Equilibrado"), desc: _t("O modelo padrão para construir; o Forte só nas correções e auditorias críticas."), hint: _t("Recomendado"),
-    models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" }, esc: "strong" },
-  { id: "max", name: _t("Máxima qualidade"), desc: _t("Forte em documentos, código, revisões e correções."), hint: _t("Maior custo"),
-    models: { docs: "strong", build: "strong", review: "strong", summary: "medium", auditDeep: "strong", auditLight: "medium" }, esc: "strong" },
+  { id: "prototype", ill: "economy", name: _t("Econômico"), desc: _t("Provas de conceito e mockups. Caminho curto, sem revisões.") },
+  { id: "standard", ill: "balanced", name: _t("Equilibrado"), desc: _t("O dia a dia. Testes e revisão em cada tarefa.") },
+  { id: "premium", ill: "max", name: _t("Máxima qualidade"), desc: _t("Software maduro e de missão crítica. Modelos fortes e notas altas.") },
 ];
-const strategyOf = (v) => STRATEGIES.find((x) => v.escalation.model === x.esc && Object.entries(x.models).every(([k, m]) => v.models[k] === m)) || null;
-/** How a task flies: the models and limits in force, as a picture. */
 /**
- * How a task flies, drawn as a route: a small plane leaves the task, goes through the build and the review, takes the
+ * How a task flies under a project's strategy, drawn as a route: a small plane leaves the task, goes through the build and the review, takes the
  * correction loop once (failed, fixed, reviewed again) and lands approved. The names and numbers are the live settings.
  * With reduced motion the route stays still.
  */
@@ -1938,8 +1928,8 @@ function strategyFlow(v) {
   // Node centres; the plane's route below runs through them.
   const N = {
     task: { x: 85, y: 60, title: _t("Tarefa"), sub: _t("código") },
-    build: { x: 290, y: 60, title: lvl(v.models.build), sub: _t("constrói"), tone: "accent" },
-    review: { x: 495, y: 60, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.standard.gate) },
+    build: { x: 290, y: 60, title: lvl(v.models.build), sub: v.effort ? _t("constrói · esforço {0}", (EFFORT_NAMES[v.effort] || v.effort).toLowerCase()) : _t("constrói"), tone: "accent" },
+    review: { x: 495, y: 60, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
     done: { x: 700, y: 60, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
     fail: { x: 495, y: 180, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger" },
     fix: { x: 290, y: 180, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent" },
@@ -1994,117 +1984,120 @@ function strategyFlow(v) {
   if (!still) svg.append(flyer);
   return h("div", { class: "flow-wrap" }, svg);
 }
-async function renderTuning() {
-  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Estratégia de modelos") })), card({}, skeleton(6)));
-  let s;
-  try { s = await api("GET", "/api/admin/tuning"); } catch (e) { fail(e); return setView(errorCard(e, renderTuning)); }
-  if (state.route.page !== "tuning") return;
-  drawTuning(s);
-}
-function drawTuning(s, draft) {
-  const v = structuredClone(draft || s.value), d = s.defaults;
+/** Configurações › Estratégia: one choice that sets the project's path, models, effort, corrections and cut-offs. */
+function settingsStrategy(l) {
+  const pr = l.project, preset = pr.quality_preset || "standard";
+  const ready = (state.me && state.me.strategies) || {};
+  const saved = l.strategy;
+  const v = structuredClone(saved);
+  const base = ready[preset] || saved;
+  // Once started, a prototype leaves its short path only by "Passar para Equilibrado", and the others do not enter it.
+  const started = pr.engine !== "idle";
+  const locked = (id) => started && (preset === "prototype") !== (id === "prototype");
+  const pick = async (id) => {
+    if (id === preset || locked(id)) return;
+    await settingsPatch({ preset: id }, async () => { await refreshLifecycle(); await reloadProjectHeader(); });
+  };
+  const options = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
+    h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(x.id === preset), disabled: locked(x.id),
+      title: locked(x.id) ? (preset === "prototype" ? _t("Use Passar para Equilibrado na Visão geral.") : _t("O Econômico só vale para projetos que ainda não começaram.")) : undefined,
+      onclick: () => pick(x.id) },
+      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.ill}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
+        ready[x.id] ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", ready[x.id].cutoffs.gate) }) : null))));
+
+  // Adjustments over the chosen strategy, saved with the button; a field that differs from it is marked.
   const get = (path, o) => path.reduce((x, k) => x[k], o);
   const put = (path, val) => { path.slice(0, -1).reduce((x, k) => x[k], v)[path.at(-1)] = val; };
   const controls = [];
-  // A field that differs from the original number is marked, with the original in its tooltip.
+  const flowBox = h("div");
   const mark = (el, path, show) => {
-    const changed = get(path, v) !== get(path, d);
+    const changed = get(path, v) !== get(path, base);
     el.classList.toggle("is-changed", changed);
-    el.title = changed ? `Original: ${show(get(path, d))}` : "";
+    el.title = changed ? _t("Na estratégia: {0}", show(get(path, base))) : "";
   };
-  const modelSelect = (path, blank) => {
-    const names = { ...MODEL_NAMES, "": blank || MODEL_NAMES[""] };
-    const list = [...new Set([...s.models, get(path, v)])];
-    const el = h("select", { class: "select" }, ...list.map((m) => h("option", { value: m, text: names[m] || m, selected: m === get(path, v) })));
+  const select = (path, names, label) => {
     const show = (m) => names[m] || m;
+    const el = h("select", { class: "select", "aria-label": label }, ...Object.keys(names).map((m) => h("option", { value: m, text: show(m), selected: m === get(path, v) })));
     el.addEventListener("change", () => { put(path, el.value); mark(el, path, show); sync(); });
     mark(el, path, show); controls.push(el);
     return el;
   };
-  const effortSelect = (path, label) => {
-    const show = (m) => EFFORT_NAMES[m] || m;
-    const el = h("select", { class: "select", "aria-label": label }, ...(s.efforts || Object.keys(EFFORT_NAMES)).map((m) => h("option", { value: m, text: show(m), selected: m === get(path, v) })));
-    el.addEventListener("change", () => { put(path, el.value); mark(el, path, show); sync(); });
-    mark(el, path, show); controls.push(el);
-    return el;
-  };
+  const modelSelect = (path, label, blank) => select(path, { ...MODEL_NAMES, "": blank || MODEL_NAMES[""] }, label);
   const num = (path, min, max, label) => {
     const el = h("input", { class: "input input-num", type: "number", min, max, step: 1, required: true, value: get(path, v), "aria-label": label });
     el.addEventListener("input", () => { if (el.value !== "" && el.checkValidity()) put(path, Number(el.value)); mark(el, path, String); sync(); });
     mark(el, path, String); controls.push(el);
     return el;
   };
-
-  const models = card({}, cardHead(_t("Modelos")),
+  const adjust = h("div", { class: "stack-lg" },
     h("div", { class: "form-grid" },
-      field(_t("Documentos"), modelSelect(["models", "docs"])),
-      field(_t("Código"), modelSelect(["models", "build"])),
-      field(_t("Revisões e gates"), modelSelect(["models", "review"])),
-      field(_t("Resumos"), modelSelect(["models", "summary"])),
-      field(_t("Auditores críticos"), modelSelect(["models", "auditDeep"], _t("Igual às revisões")), _t("Segurança, rastreabilidade e volumes grandes.")),
-      field(_t("Auditores leves"), modelSelect(["models", "auditLight"], _t("Igual às revisões")), _t("Dependências, documentação e textos."))));
-
-  const escalation = card({}, cardHead(_t("Escaladas")),
+      field(_t("Documentos"), modelSelect(["models", "docs"], _t("Documentos"))),
+      field(_t("Código"), modelSelect(["models", "build"], _t("Código"))),
+      field(_t("Revisões e gates"), modelSelect(["models", "review"], _t("Revisões e gates"))),
+      field(_t("Resumos"), modelSelect(["models", "summary"], _t("Resumos"))),
+      field(_t("Auditores críticos"), modelSelect(["models", "auditDeep"], _t("Auditores críticos"), _t("Igual às revisões"))),
+      field(_t("Auditores leves"), modelSelect(["models", "auditLight"], _t("Auditores leves"), _t("Igual às revisões"))),
+      field(_t("Esforço"), select(["effort"], EFFORT_NAMES, _t("Esforço"))),
+      field(_t("Modelo nas correções"), modelSelect(["escalation", "model"], _t("Modelo nas correções"), _t("Não trocar")))),
     h("div", { class: "form-grid" },
-      field(_t("Modelo nas correções"), modelSelect(["escalation", "model"], _t("Não trocar")), _t("Usado quando uma revisão ou gate reprova, ou um passo é repetido.")),
+      field(_t("Nota mínima dos documentos"), num(["cutoffs", "review"], 0, 100, _t("Nota mínima dos documentos"))),
+      field(_t("Nota mínima dos gates"), num(["cutoffs", "gate"], 0, 100, _t("Nota mínima dos gates"))),
       field(_t("Rodadas antes de pedir decisão"), num(["escalation", "reviewRounds"], 1, 10, _t("Rodadas antes de pedir decisão"))),
       field(_t("Tentativas de resolver conflito"), num(["escalation", "conflictRounds"], 1, 10, _t("Tentativas de resolver conflito")))));
-
-  // Each quality level may run on its own model and effort, over the strategy (a prototype: fast and cheap).
-  const levelRows = QUALITY_LEVELS.map(([k, name]) => {
-    const sel = (path, blank, label) => { const el = modelSelect(path, blank); el.setAttribute("aria-label", label); return el; };
-    return h("tr", {}, td(_t("Nível"), h("strong", { text: name })),
-      td(_t("Modelo"), sel(["levels", k, "model"], _t("Da estratégia"), _t("{0}: modelo", name))),
-      td(_t("Esforço"), effortSelect(["levels", k, "effort"], _t("{0}: esforço", name))),
-      td(_t("Nas correções"), sel(["levels", k, "escalation"], _t("Da estratégia"), _t("{0}: modelo nas correções", name))));
-  });
-  const levels = card({}, cardHead(_t("Por nível de rigor")),
-    h("div", { class: "table-wrap" }, h("table", { class: "table" },
-      h("thead", {}, h("tr", {}, h("th", { text: _t("Nível") }), h("th", { text: _t("Modelo") }), h("th", { text: _t("Esforço") }), h("th", { text: _t("Nas correções") }))),
-      h("tbody", {}, ...levelRows))),
-    h("p", { class: "xs muted", style: "margin:0", text: _t("Esforço baixo responde mais rápido e gasta menos do plano.") }));
-
-  const cutRows = QUALITY_LEVELS.map(([k, name]) => h("tr", {}, td(_t("Nível"), name),
-    td(_t("Documentos"), num(["cutoffs", k, "review"], 0, 100, _t("{0}: corte dos documentos", name))),
-    td("Gates", num(["cutoffs", k, "gate"], 0, 100, _t("{0}: corte dos gates", name)))));
-  const cuts = card({ class: "tuning-cuts" }, cardHead(_t("Notas de corte")),
-    h("div", { class: "table-wrap" }, h("table", { class: "table" },
-      h("thead", {}, h("tr", {}, h("th", { text: _t("Nível") }), h("th", { text: _t("Documentos") }), h("th", { text: "Gates" }))),
-      h("tbody", {}, ...cutRows))),
-    h("h3", { class: "tuning-sub", text: _t("Mínimo por dimensão") }),
-    h("div", { class: "form-grid" }, ...DIMENSION_NAMES.map(([k, name]) => field(name, num(["minimums", k], 0, 100, name)))));
-
-  const save = btn(_t("Salvar"), () => act(save, async () => {
+  const save = btn(_t("Salvar"), async () => {
     const bad = controls.find((c) => c.matches("input") && !c.checkValidity());
-    if (bad) { bad.reportValidity(); throw new Error(_t("Corrija o valor marcado.")); }
-    s = await api("PUT", "/api/admin/tuning", v);
-    state.me.cutoffs = s.value.cutoffs;
-    drawTuning(s);
+    if (bad) return bad.reportValidity();
+    await settingsPatch({ strategy: v }, refreshLifecycle);
+  }, { variant: "primary", ic: "check" });
+  const reset = btn("", async () => { await settingsPatch({ strategy: base }, refreshLifecycle); },
+    { variant: "ghost", ic: "undo", title: _t("Voltar aos valores da estratégia"), ariaLabel: _t("Voltar aos valores da estratégia") });
+  function sync() {
+    save.disabled = JSON.stringify(v) === JSON.stringify(saved);
+    reset.disabled = JSON.stringify(saved) === JSON.stringify(base);
+    flowBox.replaceChildren(strategyFlow(v));
+  }
+  sync();
+  const custom = JSON.stringify(saved) !== JSON.stringify(base);
+  return [options,
+    card({}, cardHead(_t("Como uma tarefa voa")), flowBox,
+      disclosure(custom ? _t("Ajustes (em uso)") : _t("Ajustes"), h("div", { class: "stack-lg" }, adjust, h("div", { class: "row", style: "justify-content:flex-end" }, reset, save)), { open: custom }))];
+}
+// ── Administração › Notas mínimas: the minimum of each review dimension, for the whole server ──
+async function renderTuning() {
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Notas mínimas") })), card({}, skeleton(3)));
+  let s;
+  try { s = await api("GET", "/api/admin/tuning"); } catch (e) { fail(e); return setView(errorCard(e, renderTuning)); }
+  if (state.route.page !== "tuning") return;
+  drawTuning(s);
+}
+function drawTuning(s) {
+  const v = structuredClone(s.value), d = s.defaults;
+  const inputs = DIMENSION_NAMES.map(([k, name]) => {
+    const el = h("input", { class: "input input-num", type: "number", min: 0, max: 100, step: 1, required: true, value: v.minimums[k], "aria-label": name });
+    const mark = () => { const changed = v.minimums[k] !== d.minimums[k]; el.classList.toggle("is-changed", changed); el.title = changed ? `Original: ${d.minimums[k]}` : ""; };
+    el.addEventListener("input", () => { if (el.value !== "" && el.checkValidity()) v.minimums[k] = Number(el.value); mark(); sync(); });
+    mark();
+    return [el, field(name, el)];
+  });
+  const save = btn(_t("Salvar"), () => act(save, async () => {
+    const bad = inputs.find(([el]) => !el.checkValidity());
+    if (bad) { bad[0].reportValidity(); throw new Error(_t("Corrija o valor marcado.")); }
+    drawTuning(await api("PUT", "/api/admin/tuning", v));
   }, _t("Salvo. Vale para os próximos passos.")), { variant: "primary", ic: "check" });
   const reset = btn(_t("Restaurar originais"), async () => {
-    if (!(await confirmDialog({ title: _t("Voltar aos números originais?"), text: _t("Modelos, escaladas e notas de corte voltam aos valores de fábrica. Vale para os próximos passos."), ok: _t("Restaurar"), danger: false }))) return;
-    await act(reset, async () => { s = await api("DELETE", "/api/admin/tuning"); state.me.cutoffs = s.value.cutoffs; drawTuning(s); }, _t("Valores originais restaurados."));
+    if (!(await confirmDialog({ title: _t("Voltar aos números originais?"), text: _t("As notas mínimas voltam aos valores de fábrica. Vale para os próximos passos."), ok: _t("Restaurar"), danger: false }))) return;
+    await act(reset, async () => drawTuning(await api("DELETE", "/api/admin/tuning")), _t("Valores originais restaurados."));
   }, { variant: "secondary", ic: "undo" });
   function sync() {
     save.disabled = JSON.stringify(v) === JSON.stringify(s.value);
     reset.disabled = JSON.stringify(s.value) === JSON.stringify(d) && JSON.stringify(v) === JSON.stringify(d);
   }
   sync();
-  // Ready-made strategies first; the fields stay under "Personalizar", open when none of them matches.
-  const cur = strategyOf(v);
-  const pick = (x) => drawTuning(s, { ...v, models: { ...v.models, ...x.models }, escalation: { ...v.escalation, model: x.esc } });
-  const presets = h("div", { class: "options strategy-options", role: "radiogroup", "aria-label": _t("Estratégia") }, ...STRATEGIES.map((x) =>
-    h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(cur === x), onclick: () => pick(x) },
-      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
-      h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.id}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),
-      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
-        h("span", { class: `xs${x.id === "balanced" ? " accent-text" : " muted"}`, text: x.hint })))));
-  setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Estratégia de modelos") }),
-      h("p", { class: "muted", text: _t("Cada tipo de trabalho usa o modelo que vale o custo. Correções podem subir de nível sozinhas.") }))),
-    presets,
-    card({}, cardHead(_t("Como uma tarefa voa")), strategyFlow(v)),
-    levels,
-    disclosure(cur ? _t("Personalizar") : _t("Personalizar (em uso)"), h("div", { class: "stack-lg" }, models, escalation, cuts), { open: !cur }),
+  setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: _t("Notas mínimas") }),
+      h("p", { class: "muted", text: _t("Uma revisão só passa com cada dimensão na sua nota mínima. Modelos e rigor ficam na estratégia de cada projeto.") }))),
+    card({}, h("div", { class: "form-grid" }, ...inputs.map(([, f]) => f))),
     h("div", { class: "row", style: "justify-content:flex-end" }, reset, save));
 }
 // ── Execução: how many tasks the server runs at once ──
@@ -4315,7 +4308,7 @@ function stableCard(l) {
     : null;
   const attention = planned || changes || waiting;
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
-  const promote = canManage() && l.project.quality_preset === "prototype" && !start ? btn(_t("Promover a Padrão"), (e) => promoteDialog(e.currentTarget), { variant: "secondary", ic: "shield" }) : null;
+  const promote = canManage() && l.project.quality_preset === "prototype" && !start ? btn(_t("Passar para Equilibrado"), (e) => promoteDialog(e.currentTarget), { variant: "secondary", ic: "shield" }) : null;
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
     h("span", { class: "eyebrow", text: _t("Agora") }),
     attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
@@ -4341,13 +4334,13 @@ function queuedChanges(n) {
 }
 /** A prototype that proved its point becomes a standard project: the specs are written from the code, then the rest of the standard work. */
 async function promoteDialog(button) {
-  const ok = await confirmDialog({ title: _t("Promover a Padrão?"), ok: _t("Promover"), danger: false,
-    text: _t("Os requisitos e a arquitetura são escritos a partir do código e você os confirma. Depois o plano acrescenta o que o Padrão pede: testes, segurança e documentação. O código fica como está.") });
+  const ok = await confirmDialog({ title: _t("Passar para Equilibrado?"), ok: _t("Passar"), danger: false,
+    text: _t("Os requisitos e a arquitetura são escritos a partir do código e você os confirma. Depois o plano acrescenta o que o Equilibrado pede: testes, segurança e documentação. O código fica como está.") });
   if (!ok) return;
   await act(button, async () => {
     await api("POST", `/api/projects/${state.project.id}/promote`);
     await refreshLifecycle(); await reloadProjectHeader(); invalidateTabData();
-  }, _t("O projeto agora é Padrão."));
+  }, _t("O projeto agora é Equilibrado."));
 }
 /** Opens or closes the live panel beside the board; the choice is remembered. */
 function setLiveOpen(open) {
@@ -6549,6 +6542,7 @@ function agentCard(pid, onSaved) {
 // Project settings, one subject per section (side menu under Configurações): #/p/<id>/settings/<section>.
 const PROJECT_SETTINGS = [
   { id: "general", label: _t("Geral"), ic: "folder" },
+  { id: "strategy", label: _t("Estratégia"), ic: "sparkle" },
   { id: "people", label: _t("Pessoas"), ic: "users", only: () => can("manage_people") },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "permissions", label: _t("Permissões"), ic: "check-circle" },
@@ -6562,7 +6556,7 @@ function settingsSection() {
 function tabSettings(l) {
   if (!canManage()) return card({}, empty("settings", _t("Configurações restritas"), _t("Só quem gerencia o projeto muda as configurações dele.")));
   const sec = settingsSection();
-  const body = { general: settingsGeneral, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
+  const body = { general: settingsGeneral, strategy: settingsStrategy, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
   return h("div", { class: "stack-lg settings-body" }, h("h2", { class: "h-section", text: sec.label }), ...[].concat(body).filter(Boolean));
 }
 /** Who has access, and whether they may act. Only the project's owner (and server administrators) decide it. */
@@ -6658,15 +6652,9 @@ function settingsExecution(l) {
   const oncall = onChange(h("input", { type: "checkbox", checked: !!st.oncall }), (v) => patch({ oncall: v }));
   const autonomy = autonomySlider(autonomyOf(pr), { onChange: (v) => patch({ autonomy: v }, async () => { await refreshLifecycle(); await reloadProjectHeader(); }) });
   const budget = onChange(h("input", { class: "input input-num", type: "number", min: 0, step: 1, placeholder: _t("Sem limite"), value: (st.budget && st.budget.limitUsd) || "" }), (v) => patch({ budget: { limitUsd: Number(v) || 0 } }, refreshLifecycle));
-  // Once started, a prototype leaves its short path only by "Promover a Padrão", and the others do not enter it.
-  const started = pr.engine !== "idle";
-  const levels = [["prototype", _t("Protótipo (mais rápido)")], ["standard", _t("Padrão")], ["premium", _t("Premium (mais exigente)")]]
-    .filter(([v]) => !started || (pr.quality_preset === "prototype") === (v === "prototype"));
-  const quality = onChange(h("select", { class: "select", disabled: levels.length < 2 }, ...levels
-    .map(([v, t]) => h("option", { value: v, text: t, selected: pr.quality_preset === v }))), (v) => patch({ preset: v }, refreshLifecycle));
   return card({ class: "stack" },
     autonomy.el,
-    h("div", { class: "form-grid" }, field(_t("Exigência nas revisões"), quality), field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par)),
+    h("div", { class: "form-grid" }, field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par)),
     field(_t("Comando de build"), build), field(_t("Comando de testes"), test),
     h("div", { class: "field" }, h("label", { for: "appRunCmd", text: _t("Comando para iniciar o app") }), h("div", { class: "input-with-btn" }, run, detect)),
     h("label", { class: "check" }, oncall, _t("Outros desenvolvedores também podem autorizar comandos e continuar o projeto")),

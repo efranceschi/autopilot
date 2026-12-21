@@ -1,6 +1,6 @@
 import { allowedByRule } from "./allow-rules.js";
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
-import { effortForStep, modelForStep } from "./tuning.js";
+import { effortForStep, modelForStep, projectStrategy } from "./tuning.js";
 import type { WebSocket } from "ws";
 import {
   AgentMessage,
@@ -778,6 +778,7 @@ export class Relay {
             if (kind === "permission" && this.opts.explainPermission) void this.explainAsk(projectId, s, askId, extra);
           });
         });
+      const strategy = await this.db.tx(projectId, (c) => projectStrategy(c, projectId));
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
         machine,
@@ -828,8 +829,9 @@ export class Relay {
         hold: (h) => {
           r.hold = h;
         },
-        claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
-        claudeEffort: () => effortForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
+        claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }, strategy),
+        modelStrategy: strategy,
+        claudeEffort: () => effortForStep(strategy),
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);

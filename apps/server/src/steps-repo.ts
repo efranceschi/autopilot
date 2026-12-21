@@ -1,5 +1,5 @@
 import type { Client } from "./db/db.js";
-import { modelChoice } from "./tuning.js";
+import { modelChoice, strategyFrom } from "./tuning.js";
 
 /** Steps whose model is not chosen by the tuning (no Claude, or Capt. Tom's chat with its own fast model). */
 const CLAUDE_FREE = new Set(["echo", "finalize_release", "deploy_release", "pilot_chat"]);
@@ -29,7 +29,7 @@ export const LOG_KEEP = 200;
 export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
   const s = (
     await c.query(
-      `SELECT s.id, s.project_id, p.key AS project_key, s.machine_id, s.type, s.stage, s.stage_meta, s.attempt, s.input, s.state,
+      `SELECT s.id, s.project_id, p.key AS project_key, p.settings->'strategy' AS strategy, p.quality_preset, s.machine_id, s.type, s.stage, s.stage_meta, s.attempt, s.input, s.state,
               s.output, s.error, s.usage, s.traffic, s.created_by, s.created_at, s.finished_at, s.priority, s.events_dropped,
               m.hostname AS machine_hostname, m.last_seen AS machine_last_seen, m.revoked_at IS NOT NULL AS machine_revoked
          FROM steps s JOIN projects p ON p.id = s.project_id LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = $1`,
@@ -83,7 +83,7 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     attempt: s.attempt as number,
     input: s.input,
     /** Why it runs with its model: kind of work, level, and the level a correction escalated from. */
-    modelChoice: CLAUDE_FREE.has(s.type as string) ? null : modelChoice({ type: s.type, attempt: s.attempt, input: s.input ?? {} }),
+    modelChoice: CLAUDE_FREE.has(s.type as string) ? null : modelChoice({ type: s.type, attempt: s.attempt, input: s.input ?? {} }, strategyFrom(s.strategy, s.quality_preset)),
     state: s.state as string,
     output: s.output ?? undefined,
     error: s.error ?? undefined,
