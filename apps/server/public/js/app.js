@@ -4713,7 +4713,11 @@ function tabDocs(l) {
   const pid = state.project.id, order = Object.keys(DOCS);
   const docs = l.artifacts.slice().sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
   if (!docs.length) return card({}, empty("file", _t("Nenhum documento ainda"), _t("Os documentos aparecem aqui assim que o Cap. Tom os escreve.")));
-  return pickList("docs", docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })), _t("Documentos do projeto"), (x) => docView(pid, x.doc));
+  // What the documents define, by kind, each list only when there is something in it.
+  const items = (projectItems() || { items: [] }).items;
+  const lists = ITEM_LISTS.map((x) => ({ key: x.key, label: x.label, ic: "list", items: items.filter((i) => i.type === x.type) })).filter((x) => x.items.length);
+  return pickList("docs", [...docs.map((a) => ({ key: a.kind, label: DOCS[a.kind] || a.kind, ic: "file", doc: a })), ...lists], _t("Documentos do projeto"),
+    (x) => x.items ? itemsView(x) : docView(pid, x.doc));
 }
 function tabDiagrams(l) {
   const pid = state.project.id, diagrams = l.diagrams || [];
@@ -5307,7 +5311,7 @@ function tabQuality() {
   const earlier = (key, query, row) => {
     if (!ui.open.has(key)) return [];
     const d = tabData(`quality:${key}`, `/api/projects/${pid}/quality/rounds?${new URLSearchParams(query)}`);
-    if (!d.data) return [h("tr", {}, h("td", { colspan: 6 }, d.error ? errorCard(d.error, () => { d.stale = true; d.error = null; scheduleRender(); }) : skeleton(2)))];
+    if (!d.data) return [h("tr", {}, h("td", { colspan: 7 }, d.error ? errorCard(d.error, () => { d.stale = true; d.error = null; scheduleRender(); }) : skeleton(2)))];
     return d.data.rounds.slice(0, -1).reverse().map((x) => row(x, true));
   };
   const roundsToggle = (key, n) => n > 1 ? btn("", () => { if (ui.open.has(key)) ui.open.delete(key); else ui.open.add(key); scheduleRender(); },
@@ -5330,29 +5334,29 @@ function tabQuality() {
       td("Release", h("a", { class: "mono xs", href: `#/p/${pid}/backlog/${g.releaseSeq}`, title: g.release, text: `R${g.releaseSeq}` })),
       td(_t("Marco"), h("strong", { text: _t("{0} · rodada {1}", g.label, g.round) })), td(_t("Nota"), scoreCell(g.overall, g.cutoff, g.passed)),
       td(_t("Piso"), g.hardFloor ? (g.hardFloor.ok === false ? badge("failed", _t("não cumprido")) : badge("done", _t("cumprido"))) : "–"),
-      td(_t("Motivos"), h("span", { class: "small muted" }, mdInline((g.reasons || []).join("; ") || "–"))),
+      td(_t("Motivos"), h("span", { class: "small muted" }, mdInline((g.reasons || []).join("; ") || "–"))), td(_t("Achados"), reviewFindings(pid, g)),
       td("", h("div", { class: "row" }, g.stepId ? execButton({ title: _t("Testes de {0} · tentativa {1}", g.milestone || g.label, g.round), stepId: g.stepId }) : null, old ? null : roundsToggle(`M${g.milestoneId}`, g.rounds))));
     const rows = gates.items.flatMap((g) => [row(g, false), ...earlier(`M${g.milestoneId}`, { milestone: g.milestoneId }, row)]);
     out.push(card({ class: "card-flush" }, cardHead(_t("Testes de cada etapa"), filter),
-      rows.length ? table(["Release", _t("Marco"), _t("Nota"), _t("Piso"), _t("Motivos"), ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: _t("Todos os gates passaram.") }),
+      rows.length ? table(["Release", _t("Marco"), _t("Nota"), _t("Piso"), _t("Motivos"), _t("Achados"), ""], rows) : h("p", { class: "small muted", style: "padding:var(--space-4)", text: _t("Todos os gates passaram.") }),
       pager({ offset: gates.offset, limit: gates.limit, total: gates.total, label: _t("marcos"), onpage: (o) => set({ offset: o }) })));
   }
   return out;
 }
-/** A review's findings, loaded when opened. */
+/** The findings of a document's review or of a milestone's tests, loaded when opened. */
 function reviewFindings(pid, r) {
   if (!r.findingCount) return h("span", { class: "small muted", text: _t("Sem achados") });
   return disclosure(`${r.findingCount} ${r.findingCount === 1 ? _t("achado") : _t("achados")}`, h("div"), { onopen: async (box) => {
     if (box.dataset.loaded) return; box.replaceChildren(skeleton(3));
     try {
-      const d = await api("GET", `/api/projects/${pid}/reviews/${r.target}/${r.round}`); box.dataset.loaded = "1";
+      const d = await api("GET", `/api/projects/${pid}/${r.milestoneId ? `gates/${r.milestoneId}` : `reviews/${r.target}`}/${r.round}`); box.dataset.loaded = "1";
       const sevOrder = ["critical", "high", "medium", "low"];
       const fs = d.findings.slice().sort((a, b) => sevOrder.indexOf(a.severity) - sevOrder.indexOf(b.severity));
       box.replaceChildren(...(fs.length ? fs.map((f) => h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
         h("div", { class: "row" }, h("span", { class: `badge badge-${{ critical: "danger", high: "danger", medium: "warning", low: "muted" }[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
-          h("span", { class: "badge badge-muted", text: f.dimension }), h("strong", { class: "small", text: f.title })),
+          h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), h("strong", { class: "small", text: f.title })),
         h("div", { class: "small prose md" }, mdBlocks(f.detail || "")), f.suggestion ? h("p", { class: "small muted prose" }, mdInline(_t("Sugestão: {0}", f.suggestion))) : null,
-        h("span", { class: "xs muted mono" }, `${f.id} · ${f.artifact} `, mdInline(f.section || "")))) : [h("p", { class: "small muted", text: _t("Nenhum achado.") })]));
+        h("span", { class: "xs muted mono" }, r.milestoneId ? f.file || "" : `${f.id} · ${f.artifact}`, f.section ? " " : null, mdInline(f.section || "")))) : [h("p", { class: "small muted", text: _t("Nenhum achado.") })]));
     } catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
   } });
 }
