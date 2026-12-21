@@ -146,14 +146,21 @@ interface RunningStep {
   traffic: TrafficMeter;
 }
 
-/** Places for steps running at once on this server; the rest wait in line, by priority then arrival. */
+/**
+ * Places for steps running at once on this server, and on each agent (a group):
+ * a step starts when both have room. The rest wait in one line, by priority then
+ * arrival; a step whose agent is full lets the steps of other agents go first.
+ */
 export class Slots {
-  private free: number;
+  private used = 0;
   private seq = 0;
-  private readonly waiting: { stepId: string; priority: number; seq: number; go: () => void }[] = [];
-  constructor(private cap: number) {
-    this.free = cap;
-  }
+  private readonly waiting: { stepId: string; priority: number; seq: number; group?: string; go: () => void }[] = [];
+  private readonly groupCap = new Map<string, number>();
+  private readonly groupUsed = new Map<string, number>();
+  constructor(
+    private cap: number,
+    private readonly groupDefault = Number.POSITIVE_INFINITY,
+  ) {}
   get capacity() {
     return this.cap;
   }
@@ -162,21 +169,43 @@ export class Slots {
    * stop nobody: the running ones finish and the line waits until it fits again.
    */
   resize(capacity: number) {
-    this.free += capacity - this.cap;
     this.cap = capacity;
-    while (this.free > 0 && this.waiting.length) {
-      this.free--;
-      this.waiting.shift()!.go();
+    this.pump();
+  }
+  /** Changes how many run at once in one group (an agent), the same way. */
+  resizeGroup(group: string, capacity: number) {
+    this.groupCap.set(group, capacity);
+    this.pump();
+  }
+  groupCapacity(group: string) {
+    return this.groupCap.get(group) ?? this.groupDefault;
+  }
+  groupBusy(group: string) {
+    return this.groupUsed.get(group) ?? 0;
+  }
+  private fits(group?: string) {
+    return this.used < this.cap && (group === undefined || this.groupBusy(group) < this.groupCapacity(group));
+  }
+  private take(group?: string) {
+    this.used++;
+    if (group !== undefined) this.groupUsed.set(group, this.groupBusy(group) + 1);
+  }
+  private pump() {
+    for (let i = 0; i < this.waiting.length && this.used < this.cap; ) {
+      const w = this.waiting[i]!;
+      if (!this.fits(w.group)) {
+        i++;
+        continue;
+      }
+      this.waiting.splice(i, 1);
+      this.take(w.group);
+      w.go();
     }
   }
   /** Waits for a place. Rejects if the signal aborts first (the step was cancelled in line). */
-  async acquire(stepId: string, priority = 0, signal?: AbortSignal) {
-    if (this.free > 0 && !this.waiting.length) {
-      this.free--;
-      return;
-    }
+  async acquire(stepId: string, priority = 0, signal?: AbortSignal, group?: string) {
     await new Promise<void>((resolve, reject) => {
-      const entry = { stepId, priority, seq: this.seq++, go: () => (signal?.removeEventListener("abort", onAbort), resolve()) };
+      const entry = { stepId, priority, seq: this.seq++, group, go: () => (signal?.removeEventListener("abort", onAbort), resolve()) };
       const onAbort = () => {
         const i = this.waiting.indexOf(entry);
         if (i >= 0) this.waiting.splice(i, 1);
@@ -185,24 +214,35 @@ export class Slots {
       signal?.addEventListener("abort", onAbort, { once: true });
       this.waiting.push(entry);
       this.sort();
+      this.pump();
     });
   }
-  release() {
-    // After a shrink the place is not handed on until the running ones fit the new size.
-    const next = this.free >= 0 ? this.waiting.shift() : undefined;
-    if (next) next.go();
-    else this.free++;
+  release(group?: string) {
+    this.used = Math.max(0, this.used - 1);
+    if (group !== undefined) this.groupUsed.set(group, Math.max(0, this.groupBusy(group) - 1));
+    this.pump();
   }
   /** 1-based place in line, or null when the step is not waiting. */
   position(stepId: string) {
     const i = this.waiting.findIndex((w) => w.stepId === stepId);
     return i < 0 ? null : i + 1;
   }
+  /** A waiting step that the server has room for: its agent is full. */
+  heldByGroup(stepId: string) {
+    const w = this.waiting.find((x) => x.stepId === stepId);
+    return w?.group !== undefined && this.used < this.cap ? w.group : null;
+  }
+  /** 1-based place among the steps waiting for the same group. */
+  groupPosition(stepId: string) {
+    const w = this.waiting.find((x) => x.stepId === stepId);
+    if (!w || w.group === undefined) return null;
+    return this.waiting.filter((x) => x.group === w.group).indexOf(w) + 1;
+  }
   waitingIds() {
     return this.waiting.map((w) => w.stepId);
   }
   get busy() {
-    return this.capacity - this.free;
+    return this.used;
   }
   /** Moves a waiting step ahead of the others. */
   prioritize(stepId: string, priority: number) {
@@ -216,6 +256,10 @@ export class Slots {
     this.waiting.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
   }
 }
+
+/** Steps one agent runs at once when no one chose (the agent's own config says 2 unless changed). */
+export const MACHINE_PARALLEL_DEFAULT = 2;
+export const MACHINE_PARALLEL_LIMIT = 16;
 
 /**
  * Terminates machine tunnels and runs steps. A machine proves it holds the key
@@ -245,7 +289,7 @@ export class Relay {
   ) {
     this.heartbeatSec = opts.heartbeatSec ?? HEARTBEAT_SEC;
     this.graceMs = opts.reconnectGraceMs ?? 60_000;
-    this.slots = new Slots(opts.maxConcurrentSteps ?? 4);
+    this.slots = new Slots(opts.maxConcurrentSteps ?? 4, MACHINE_PARALLEL_DEFAULT);
     this.serverKey = createPublicKey(opts.signingKey).export({ format: "der", type: "spki" }).toString("base64");
     this.sweeper = setInterval(() => this.sweep(), Math.min(1000 * Math.max(1, Math.floor(this.heartbeatSec / 3)), this.graceMs));
     this.sweeper.unref();
@@ -393,7 +437,11 @@ export class Relay {
             this.offlineSince.delete(machineId);
             this.opts.onMachineStatus?.(machineId, true);
             // What the agent says about itself (its version, for updates) is kept with the machine.
-            await this.db.one("UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1", [machineId, JSON.stringify(info ?? {})]);
+            const m = await this.db.one<{ max_parallel: number | null }>(
+              "UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1 RETURNING max_parallel",
+              [machineId, JSON.stringify(info ?? {})],
+            );
+            this.setMachineMax(machineId, machineParallel(m?.max_parallel, info?.maxParallelSteps));
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
             await this.flushQueue(machineId);
             return;
@@ -711,13 +759,18 @@ export class Relay {
     let acquired = false;
     // The clock starts once the step has a place: waiting in line does not use its time.
     let clock: StepClock | null = null;
-    try {
-      const place = this.slots.acquire(s.stepId, s.priority ?? 0, r.abort.signal);
-      if (this.slots.position(s.stepId) !== null) {
+    // A place on the server and on its agent, taken and given back together.
+    const take = async (priority: number, show: boolean) => {
+      const place = this.slots.acquire(s.stepId, priority, r.abort.signal, s.machineId);
+      if (show && this.slots.position(s.stepId) !== null) {
         r.inLine = true;
         this.notifyLine();
       }
       await place;
+    };
+    const give = () => this.slots.release(s.machineId);
+    try {
+      await take(s.priority ?? 0, true);
       acquired = true;
       if (r.inLine) {
         r.inLine = false;
@@ -745,11 +798,11 @@ export class Relay {
           theClock.pause();
           if (asking++ === 0 && acquired) {
             acquired = false;
-            this.slots.release();
+            give();
           }
           const back = async () => {
             if (--asking > 0 || acquired) return;
-            await this.slots.acquire(s.stepId, Number.MAX_SAFE_INTEGER, r.abort.signal);
+            await take(Number.MAX_SAFE_INTEGER, false);
             acquired = true;
           };
           const deadline = setTimeout(
@@ -808,7 +861,7 @@ export class Relay {
           const held = acquired && asking === 0;
           if (held) {
             acquired = false;
-            this.slots.release();
+            give();
             this.notifyLine();
           }
           try {
@@ -818,7 +871,7 @@ export class Relay {
               r.abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error(r.stopped?.reason ?? "step cancelled"))), { once: true });
             });
             if (held) {
-              await this.slots.acquire(s.stepId, Number.MAX_SAFE_INTEGER, r.abort.signal);
+              await take(Number.MAX_SAFE_INTEGER, false);
               acquired = true;
             }
           } finally {
@@ -845,7 +898,7 @@ export class Relay {
     } finally {
       clock?.stop();
       flush();
-      if (acquired) this.slots.release();
+      if (acquired) give();
       r.inLine = false;
       this.notifyLine(); // the others moved up
     }
@@ -992,11 +1045,18 @@ export class Relay {
   /** Where a waiting step stands now: is its machine online, and its place in this server's line. */
   liveInfo(stepId: string, machineId: string) {
     const position = this.slots.position(stepId);
+    const agentFull = this.slots.heldByGroup(stepId) !== null;
     return {
       machineOnline: this.live.has(machineId),
       /** Since when this server has not heard from the machine (null: online, or not seen since it started). */
       machineOfflineSince: this.live.has(machineId) ? null : (this.offlineSince.get(machineId) ?? null),
-      line: position === null ? null : { position, running: this.slots.busy, capacity: this.slots.capacity },
+      // Its place in line; on an agent already running all it may, the place among that agent's steps.
+      line:
+        position === null
+          ? null
+          : agentFull
+            ? { position: this.slots.groupPosition(stepId)!, running: this.slots.groupBusy(machineId), capacity: this.slots.groupCapacity(machineId), agent: true }
+            : { position, running: this.slots.busy, capacity: this.slots.capacity },
       /** The step waits without working (the provider refused, the plan's limit, a new sign-in): why. */
       hold: this.running.get(stepId)?.hold ?? null,
       /** The tunnel traffic of a running step so far (a finished step has it in `traffic`). */
@@ -1034,6 +1094,18 @@ export class Relay {
   setMaxConcurrent(n: number) {
     this.slots.resize(n);
     this.notifyLine();
+  }
+
+  /** Changes how many steps one agent runs at once; more places start the next in line, fewer stop nobody. */
+  setMachineMax(machineId: string, n: number) {
+    if (this.slots.groupCapacity(machineId) === n) return;
+    this.slots.resizeGroup(machineId, n);
+    this.notifyLine();
+  }
+
+  /** Steps one agent runs at once now. */
+  machineMax(machineId: string) {
+    return this.slots.groupCapacity(machineId);
   }
 
   /** Moves a step ahead: first in this server's line, and first when its machine comes back. */
@@ -1093,4 +1165,10 @@ export function fmtDuration(ms: number) {
 /** Closes the asks no one can answer anymore, so the pages stop showing them. */
 async function closeOpenAsks(c: Client, stepId: string) {
   await c.query(`UPDATE step_asks SET answer = '{"expired":true}', answered_at = now() WHERE step_id = $1 AND answered_at IS NULL`, [stepId]);
+}
+
+/** Steps an agent runs at once: the administrator's choice, else the agent's own config, else the default. */
+export function machineParallel(chosen: number | null | undefined, fromAgent?: number | null) {
+  const n = chosen ?? fromAgent ?? MACHINE_PARALLEL_DEFAULT;
+  return Math.max(1, Math.min(MACHINE_PARALLEL_LIMIT, Math.floor(n)));
 }

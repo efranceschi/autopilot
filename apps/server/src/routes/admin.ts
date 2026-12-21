@@ -6,6 +6,7 @@ import { PASSWORD_LINK_DAYS, hashToken, newToken } from "../auth.js";
 import { installCommands } from "./agent-install.js";
 import { audit } from "../steps-repo.js";
 import { MachineError } from "../runner/machine.js";
+import { MACHINE_PARALLEL_LIMIT, machineParallel } from "../relay.js";
 import type { FastifyReply } from "fastify";
 import { likeAny } from "./search.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
@@ -324,7 +325,7 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     const rows = (
       await db.pool.query(
         `SELECT m.id, m.hostname, m.paired_at, m.revoked_at, m.last_seen, m.info,
-                m.update_requested_at, m.update_error,
+                m.update_requested_at, m.update_error, m.max_parallel,
                 coalesce(array_agg(mp.project_id) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_ids,
                 coalesce(jsonb_object_agg(mp.project_id, mp.path) FILTER (WHERE mp.project_id IS NOT NULL), '{}') AS project_paths,
                 coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'key', p.key, 'name', p.name, 'path', mp.path) ORDER BY p.key)
@@ -338,8 +339,11 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     ).rows;
     const latest = agentUpdates.version();
     const activity = relay.activityByMachine();
-    return rows.map(({ update_requested_at, update_error, ...m }) => ({
+    return rows.map(({ update_requested_at, update_error, max_parallel, ...m }) => ({
       ...m,
+      // Steps this agent runs at once: chosen here, or the agent's own config (2 unless changed).
+      maxParallel: machineParallel(max_parallel, m.info?.maxParallelSteps),
+      maxParallelChosen: max_parallel != null,
       online: relay.isOnline(m.id),
       // Executions in progress there now (and in line for a place on the server).
       running: activity.get(m.id)?.running ?? 0,
@@ -386,6 +390,26 @@ export function registerAdminRoutes({ app, db, relay, opts, agentUpdates, server
     }
     await db.tx(null, (c) => audit(c, null, "machine.restart", { userId: req.user.id, target: id, detail: { force: body.data.force } }));
     return { restarting: true };
+  });
+  /** How many steps one agent runs at once (null: back to the agent's own config). Applied at once. */
+  app.put<{ Params: { machineId: string } }>("/api/machines/:machineId/parallel", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const id = req.params.machineId;
+    const body = z.object({ maxParallel: z.number().int().min(1).max(MACHINE_PARALLEL_LIMIT).nullable() }).safeParse(req.body);
+    if (!Uuid.safeParse(id).success || !body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const row = await db.tx(null, async (c) => {
+      const r = await c.query<{ max_parallel: number | null; info: { maxParallelSteps?: number } | null; before: number | null }>(
+        `UPDATE machines m SET max_parallel = $2 FROM (SELECT id, max_parallel AS before FROM machines WHERE id = $1) o
+          WHERE m.id = o.id AND m.removed_at IS NULL RETURNING m.max_parallel, m.info, o.before`,
+        [id, body.data.maxParallel],
+      );
+      if (r.rows[0]) await audit(c, null, "machine.max_parallel", { userId: req.user!.id, target: id, detail: { from: r.rows[0].before, to: body.data.maxParallel } });
+      return r.rows[0];
+    });
+    if (!row) return reply.code(404).send({ error: "agente não encontrado" });
+    const maxParallel = machineParallel(row.max_parallel, row.info?.maxParallelSteps);
+    relay.setMachineMax(id, maxParallel);
+    return { maxParallel, maxParallelChosen: row.max_parallel != null };
   });
   app.delete<{ Params: { machineId: string } }>("/api/machines/:machineId/update", async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
