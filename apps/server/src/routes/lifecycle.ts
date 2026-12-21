@@ -1147,8 +1147,11 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         )
       ).rows;
       const items = [];
-      for (const r of ids.reverse()) items.push(await loadStep(c, r.id, EVENT_TAIL_LIST));
-      return { items: items.filter(Boolean) };
+      for (const r of ids.reverse()) {
+        const st = await loadStep(c, r.id, EVENT_TAIL_LIST);
+        if (st) items.push({ ...st, live: relay.liveInfo(st.stepId, st.machineId) });
+      }
+      return { items };
     });
   });
 

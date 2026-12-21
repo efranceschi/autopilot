@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MACHINE_PARALLEL_DEFAULT, Slots, machineParallel } from "../src/relay.js";
+import { CHAT_PARALLEL, MACHINE_PARALLEL_DEFAULT, Slots, chatWait, machineParallel } from "../src/relay.js";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
@@ -118,6 +118,17 @@ describe("machineParallel", () => {
     expect(machineParallel(null, 3)).toBe(3);
     expect(machineParallel(5, 3)).toBe(5);
     expect(machineParallel(999)).toBe(16);
+  });
+});
+
+describe("chatWait", () => {
+  it("estimates from the usual time of the answers and what is under way", () => {
+    expect(chatWait(1, [10_000, 2_000], [])).toBeNull();
+    expect(chatWait(1, [10_000, 2_000], [30_000, 20_000, 90_000])).toBe(20);
+    expect(chatWait(2, [10_000, 2_000], [30_000])).toBe(28);
+    expect(chatWait(3, [10_000, 2_000], [30_000])).toBe(50);
+    // Longer than usual already: any moment now.
+    expect(chatWait(1, [60_000], [30_000])).toBe(5);
   });
 });
 

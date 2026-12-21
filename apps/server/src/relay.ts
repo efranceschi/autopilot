@@ -139,6 +139,10 @@ interface RunningStep {
   jobs: Set<string>;
   /** Waiting for a place on this server (more steps than it runs at once). */
   inLine?: boolean;
+  /** A message to Capt. Tom: it runs in the chat's own places. */
+  chat?: boolean;
+  /** When it got its place (ms). */
+  startedAt?: number;
   /** Waiting without working, and why (the provider refused, the plan's limit, a new sign-in): the pages show it as paused. */
   hold?: StepHold | null;
   asks: Map<string, (a: AskAnswer) => void>;
@@ -262,6 +266,26 @@ export const MACHINE_PARALLEL_DEFAULT = 2;
 export const MACHINE_PARALLEL_LIMIT = 16;
 
 /**
+ * Messages to Capt. Tom each agent answers at once, besides its steps: a person
+ * talking never waits for a task to finish. Short runs on a small model.
+ */
+export const CHAT_PARALLEL = 2;
+/** The latest answers whose time gives the estimate for a message in line. */
+const CHAT_TIMES = 20;
+
+/**
+ * About how long until the message at `position` in line starts: the answers under way
+ * end at the usual time, oldest first. Null when no answer was timed yet.
+ */
+export function chatWait(position: number, elapsedMs: number[], timesMs: number[], capacity = CHAT_PARALLEL) {
+  if (!timesMs.length) return null;
+  const usual = [...timesMs].sort((a, b) => a - b)[Math.floor(timesMs.length / 2)]!;
+  const left = elapsedMs.map((e) => Math.max(5_000, usual - e)).sort((a, b) => a - b);
+  const first = left[(position - 1) % capacity] ?? left.at(-1) ?? 5_000;
+  return Math.ceil((first + Math.floor((position - 1) / capacity) * usual) / 1000);
+}
+
+/**
  * Terminates machine tunnels and runs steps. A machine proves it holds the key
  * it registered at pairing by signing a fresh nonce. Steps run here, on the
  * server; each operation they need on the project goes to the machine as a
@@ -280,6 +304,10 @@ export class Relay {
   private readonly heartbeatSec: number;
   private readonly graceMs: number;
   readonly slots: Slots;
+  /** The chat's own places on each agent, outside the server's and the agent's limits. */
+  readonly chatSlots = new Slots(Number.POSITIVE_INFINITY, CHAT_PARALLEL);
+  /** How long the latest answers of the chat took (ms). */
+  private readonly chatTimes: number[] = [];
   readonly serverKey: string;
 
   constructor(
@@ -706,7 +734,8 @@ export class Relay {
   }
 
   private async runStep(projectId: string, s: PublicStep) {
-    const r: RunningStep = { projectId, machineId: s.machineId, attempt: s.attempt, abort: new AbortController(), asks: new Map(), jobs: new Set(), traffic: new TrafficMeter() };
+    const r: RunningStep = { projectId, machineId: s.machineId, attempt: s.attempt, abort: new AbortController(), asks: new Map(), jobs: new Set(), traffic: new TrafficMeter(), chat: s.type === "pilot_chat" };
+    const slots = r.chat ? this.chatSlots : this.slots;
     const stop = (status: "cancelled" | "timed_out", reason: string) => {
       if (r.abort.signal.aborted) return;
       r.stopped = { status, reason };
@@ -759,22 +788,28 @@ export class Relay {
     let acquired = false;
     // The clock starts once the step has a place: waiting in line does not use its time.
     let clock: StepClock | null = null;
-    // A place on the server and on its agent, taken and given back together.
+    // A place on the server and on its agent, taken and given back together (a message to Capt. Tom: one of the chat's).
     const take = async (priority: number, show: boolean) => {
-      const place = this.slots.acquire(s.stepId, priority, r.abort.signal, s.machineId);
-      if (show && this.slots.position(s.stepId) !== null) {
+      const place = slots.acquire(s.stepId, priority, r.abort.signal, s.machineId);
+      if (show && slots.position(s.stepId) !== null) {
         r.inLine = true;
         this.notifyLine();
       }
       await place;
     };
-    const give = () => this.slots.release(s.machineId);
+    const give = () => slots.release(s.machineId);
     try {
       await take(s.priority ?? 0, true);
       acquired = true;
+      r.startedAt = Date.now();
       if (r.inLine) {
         r.inLine = false;
         this.notifyLine();
+        // Its own page too: it is no longer in line.
+        void this.db
+          .tx(projectId, (c) => loadStep(c, s.stepId))
+          .then((st) => st && this.notify(st))
+          .catch(() => {});
       }
       clock = new StepClock(limits.timeoutSec * 1000, () => stop("timed_out", `tempo esgotado: o passo passou de ${fmtDuration(limits.timeoutSec * 1000)} trabalhando`));
       const theClock = clock;
@@ -889,6 +924,10 @@ export class Relay {
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);
       result = { status: "succeeded", output: out.output, usage: out.usage };
+      if (r.chat) {
+        this.chatTimes.push(Date.now() - r.startedAt);
+        if (this.chatTimes.length > CHAT_TIMES) this.chatTimes.shift();
+      }
     } catch (e) {
       const usage = (e as { usage?: unknown }).usage;
       if (r.stopped) result = { status: r.stopped.status, error: r.stopped.reason, usage };
@@ -1046,13 +1085,16 @@ export class Relay {
   liveInfo(stepId: string, machineId: string) {
     const position = this.slots.position(stepId);
     const agentFull = this.slots.heldByGroup(stepId) !== null;
+    const chatPosition = this.chatSlots.groupPosition(stepId);
     return {
       machineOnline: this.live.has(machineId),
       /** Since when this server has not heard from the machine (null: online, or not seen since it started). */
       machineOfflineSince: this.live.has(machineId) ? null : (this.offlineSince.get(machineId) ?? null),
       // Its place in line; on an agent already running all it may, the place among that agent's steps.
       line:
-        position === null
+        chatPosition !== null
+          ? { position: chatPosition, running: this.chatSlots.groupBusy(machineId), capacity: CHAT_PARALLEL, chat: true, waitSec: this.chatWaitSec(machineId, chatPosition) }
+          : position === null
           ? null
           : agentFull
             ? { position: this.slots.groupPosition(stepId)!, running: this.slots.groupBusy(machineId), capacity: this.slots.groupCapacity(machineId), agent: true }
@@ -1064,9 +1106,15 @@ export class Relay {
     };
   }
 
+  private chatWaitSec(machineId: string, position: number) {
+    const now = Date.now();
+    const elapsed = [...this.running.values()].filter((r) => r.chat && r.machineId === machineId && r.startedAt && !r.asks.size && !r.hold).map((r) => now - r.startedAt!);
+    return chatWait(position, elapsed, this.chatTimes);
+  }
+
   /** Tells the pages again about every step waiting for a place (their positions changed). */
   private notifyLine() {
-    for (const id of this.slots.waitingIds()) {
+    for (const id of [...this.slots.waitingIds(), ...this.chatSlots.waitingIds()]) {
       const r = this.running.get(id);
       if (!r) continue;
       void this.db
@@ -1110,7 +1158,7 @@ export class Relay {
 
   /** Moves a step ahead: first in this server's line, and first when its machine comes back. */
   prioritize(stepId: string, priority: number) {
-    if (this.slots.prioritize(stepId, priority)) this.notifyLine();
+    if (this.slots.prioritize(stepId, priority) || this.chatSlots.prioritize(stepId, priority)) this.notifyLine();
   }
 
   async cancel(projectId: string, stepId: string, by = "uma pessoa") {
