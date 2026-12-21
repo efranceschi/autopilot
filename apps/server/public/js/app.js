@@ -2289,6 +2289,7 @@ function renderUpdateWaiting(head, s) {
   clearTimeout(updatePoll);
   updatePoll = setTimeout(poll, 2000);
 }
+const updateSeen = new Map();
 /** The update as four stages, from what its log says so far. */
 function updateStepper(s) {
   const log = (s.job.log || []).join("\n");
@@ -2301,11 +2302,18 @@ function updateStepper(s) {
   ];
   let current = stages.findIndex(([, done]) => !done);
   if (s.job.phase === "restarting") current = 2;
-  return h("ol", { class: "timeline" }, ...stages.map(([label], i) => {
+  // The log has no times: each stage's end is when this page first saw it done.
+  const began = s.job.startedAt || null;
+  const rows = stages.map(([label], i) => {
     const st = i < current ? "ok" : i === current ? (failed ? "fail" : "running") : "todo";
-    return h("li", { class: `tl-item tl-${st}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, st === "running" ? h("span", { class: "spinner" }) : icon(st === "ok" ? "check" : st === "fail" ? "x" : "circle", "icon-sm")),
-      h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: label }), st === "fail" ? h("p", { class: "tl-meta", text: _t("A atualização falhou. Ative o modo detalhado para ver o log.") }) : null));
-  }));
+    const key = `${began}:${i}`;
+    if (st === "ok" && !updateSeen.has(key)) updateSeen.set(key, Date.now());
+    const end = st === "ok" ? updateSeen.get(key) : null;
+    return { end, live: st === "running", el: h("li", { class: `tl-item tl-${st}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, st === "running" ? h("span", { class: "spinner" }) : icon(st === "ok" ? "check" : st === "fail" ? "x" : "circle", "icon-sm")),
+      h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: label }), st === "fail" ? h("p", { class: "tl-meta", text: _t("A atualização falhou. Ative o modo detalhado para ver o log.") }) : null),
+      h("span", { class: "tl-side" }, tmWhen(end))) };
+  });
+  return h("ol", { class: "timeline" }, began ? tlEdge("start", began) : null, ...withGaps(rows, began));
 }
 function renderUpdateProgress(head, s) {
   const phase = s.job.phase === "restarting" ? _t("Reiniciando o servidor") : _t("Atualizando");
@@ -2409,13 +2417,17 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
       h("div", { class: "tl-body" }, h("p", { class: `tl-title${perModel ? " mono" : ""}`, text: STEP_NAMES[s.id] || s.id }),
         s.state === "fail" && s.note ? h("p", { class: "tl-meta", text: s.note })
           : perModel ? (levelsOf(s.id) ? h("p", { class: "tl-meta", text: levelsOf(s.id) }) : null)
-          : s.model ? h("p", { class: "tl-meta mono", text: s.model }) : null));
+          : s.model ? h("p", { class: "tl-meta mono", text: s.model }) : null),
+      h("span", { class: "tl-side" }, tmWhen(s.end)));
   };
   async function runTest() {
     if (testBtn.disabled) return;
     testBtn.setAttribute("aria-busy", "true"); testBtn.disabled = true;
-    const steps = new Map();
+    const steps = new Map(), began = Date.now();
     const list = h("ol", { class: "timeline", "aria-label": _t("Etapas do teste") });
+    // Each check's end is when its answer came; the line between two says how long it took.
+    const draw = (end) => list.replaceChildren(tlEdge("start", began), ...withGaps([...steps.values()].map((x) => ({ el: stepItem(x), end: x.end || null, live: x.state === "running" })), began),
+      ...(end ? [tmGap([...steps.values()].reduce((m, x) => x.end || m, began), end), tlEdge("end", end, began)] : []));
     testOut.replaceChildren(list);
     let result = null;
     try {
@@ -2433,13 +2445,14 @@ async function claudeCredentialCards(lastTest, rerender, { base = "/api/me/claud
           buf = buf.slice(i + 1);
           if (!line) continue;
           const m = JSON.parse(line);
-          if (m.step) { steps.set(m.step.id, m.step); list.replaceChildren(...[...steps.values()].map(stepItem)); }
+          if (m.step) { const was = steps.get(m.step.id); steps.set(m.step.id, { ...m.step, end: m.step.state === "running" ? null : was && was.end || Date.now() }); draw(); }
           if (m.result) result = m.result;
         }
       }
     } catch (err) { result = { ok: false, message: humanError(err)[0] }; }
     finally { if (testBtn.isConnected) { testBtn.removeAttribute("aria-busy"); testBtn.disabled = false; } }
     result = result || { ok: false, message: _t("O teste parou sem resposta.") };
+    if (steps.size) draw(Date.now());
     testOut.replaceChildren(...(steps.size ? [list] : []), resultBox(result));
     showSuggest(result.suggest);
   }
@@ -3990,13 +4003,23 @@ function constructionBoard(l) {
   const pct = relTasks.length ? Math.round((done / relTasks.length) * 100) : 0;
   const moment = constructionMoment(rel, cur, shown, l);
 
-  const journey = h("ol", { class: "journey", "aria-label": _t("Marcos da release {0}", relSeq) }, ...milestones.map((m) => {
+  // Início and Pronto bound the release; each closed milestone says when it closed, and the line between two how long it took.
+  const jEdge = (label, at) => h("li", { class: "jstep jstep-edge" }, h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: label }), tmWhen(at));
+  const jRows = milestones.map((m) => {
     const st = m.milestoneStatus === "closed" ? "done" : m === cur ? "current" : "todo";
-    return h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
-      st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
-      st === "done" && m.gateScore != null ? h("span", { class: "jscore num", title: _t("Nota dos testes do marco"), text: String(m.gateScore) }) : null,
-      st === "current" ? h("span", { class: "jname", text: m.milestone }) : null);
-  }));
+    return { end: st === "done" ? m.milestoneClosedAt : null, live: st === "current" && rel.releaseStartedAt && rel.releaseStatus !== "released",
+      el: h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
+        st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
+        st === "done" && m.gateScore != null ? h("span", { class: "jscore num", title: _t("Nota dos testes do marco"), text: String(m.gateScore) }) : null,
+        st === "current" ? h("span", { class: "jname", text: m.milestone }) : null,
+        st === "done" ? tmWhen(m.milestoneClosedAt) : null) };
+  });
+  const jLast = jRows.reduce((at, r) => r.end || at, rel.releaseStartedAt);
+  const journey = h("ol", { class: "journey", "aria-label": _t("Marcos da release {0}", relSeq) },
+    rel.releaseStartedAt ? jEdge(_t("Início"), rel.releaseStartedAt) : null,
+    ...withGaps(jRows, rel.releaseStartedAt),
+    rel.releasedAt ? tmGap(jLast, rel.releasedAt) : null, rel.releasedAt ? jEdge(_t("Pronto"), rel.releasedAt) : null);
+  for (const g of journey.querySelectorAll(".tm-gap")) g.classList.add("jgap");
   const scopePick = h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar tarefas de") },
     ...[["milestone", cur.milestoneKind === "quality" ? _t("Qualidade") : `${_t("Marco")} ${cur.label || ""}`.trim()], ["release", _t("Release inteira")]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(scope === id),
       onclick: () => { state.boardScope = id; localStorage.setItem("autopilot.boardScope", id); scheduleRender(); } }, label)));
@@ -4413,22 +4436,35 @@ function phaseRail(l) {
     planning: proto ? _t("Você confirma um plano rápido.") : _t("Você aprova o plano."),
     construction: _t("Os agentes constroem e testam cada marco."),
     quality: proto ? _t("Os agentes conferem build e testes; a release sai sozinha.") : _t("Os agentes testam a release inteira; você aprova a entrega."), stable: _t("Você pede mudanças quando quiser.") };
-  const items = order.filter((ph, i) => explain || i <= at || (ph !== "stable" && i === at + 1)).map((ph) => {
+  const times = l.phases || {};
+  const items = order.filter((ph, i) => explain || i <= at || (ph !== "stable" && i === at + 1)).flatMap((ph) => {
     const i = order.indexOf(ph), done = i < at, cur = ph === pr.phase;
+    const span = times[ph] || {};
+    // The end of the route is Pronto: it only marks when the release went out.
+    if (ph === "stable") return [h("li", { class: `rail-step rail-edge${cur ? " rail-done" : ""}` },
+      h("span", { class: "rail-dot", "aria-hidden": "true" }),
+      h("div", { class: "rail-body" },
+        h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: _t("Pronto") }), cur ? tmWhen(span.start) : null),
+        explain ? h("span", { class: "rail-role-row" }, h("img", { class: "ill rail-ill", src: "/brand/ill/phase-stable.webp", alt: "", width: 40, height: 36, decoding: "async" }), h("span", { class: "xs rail-role", text: ROLE[ph] })) : null))];
     // A prototype leaves out the specs and reviews: only its short path shows.
     const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph && !(proto && x.status === "skipped"))
       .map((x) => proto && PROTO_LABELS[x.key] ? { ...x, label: PROTO_LABELS[x.key] } : x) : [];
     const counted = stages.filter((st) => st.status !== "skipped");
     const count = counted.length ? _t("{0} de {1}", counted.filter((st) => st.status === "done").length, counted.length) : null;
-    return h("li", { class: `rail-step${done ? " rail-done" : cur ? " rail-current" : ""}`, "aria-current": cur ? "step" : null },
+    const stageRows = withGaps(stages.map((st) => ({ el: stageRow(st), end: st.status === "done" ? st.updatedAt : null, live: st.status === "running" })), span.start);
+    return [done || cur ? tmGap(span.start, done ? span.end : null, { done }) : null,
+      h("li", { class: `rail-step${done ? " rail-done" : cur ? " rail-current" : ""}`, "aria-current": cur ? "step" : null },
       h("span", { class: "rail-dot", "aria-hidden": "true" }, done ? icon("check", "icon-sm") : null),
       h("div", { class: "rail-body" },
-        h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : null),
+        h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: PHASES[ph] }), count ? h("span", { class: "rail-count num", text: count }) : done ? tmWhen(span.end) : null),
         where && cur ? h("span", { class: "xs muted", text: where }) : null,
         explain ? h("span", { class: "rail-role-row" }, h("img", { class: "ill rail-ill", src: `/brand/ill/phase-${ph}.webp`, alt: "", width: 40, height: 36, decoding: "async" }), h("span", { class: "xs rail-role", text: ROLE[ph] })) : null,
-        stages.length ? h("ol", { class: "rail-stages" }, ...stages.map(stageRow)) : null));
+        stages.length ? h("ol", { class: "rail-stages" }, ...stageRows) : null))];
   });
-  const rail = h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items);
+  // Início only marks when the project started.
+  if (pr.lifecycle_started_at) items.unshift(h("li", { class: "rail-step rail-edge rail-done" }, h("span", { class: "rail-dot", "aria-hidden": "true" }),
+    h("div", { class: "rail-body" }, h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: _t("Início") }), tmWhen(pr.lifecycle_started_at)))));
+  const rail = h("ol", { class: "rail", "aria-label": _t("Fases do projeto") }, ...items.filter(Boolean));
   if (!explain) return rail;
   return h("div", { class: "rail-explain" }, h("div", { class: "row-between" }, h("span", { class: "eyebrow", text: _t("A rota") }),
     btn("", () => { markTip("route"); scheduleRender(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Entendi"), ariaLabel: _t("Entendi") })), rail);
@@ -4443,6 +4479,7 @@ function stageRow(st) {
     h("span", { class: "st-mark", "aria-hidden": "true" }, mark),
     h("span", { class: "st-label", text: st.label }),
     ["running", "waiting", "failed"].includes(s) ? h("span", { class: "st-state", text: STATUS[s] }) : h("span", { class: "visually-hidden", text: STATUS[s] }),
+    s === "done" ? tmWhen(st.updatedAt) : null,
     st.kind !== "checkpoint" && s !== "pending" && s !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null);
 }
 /** Costs, decisions already taken and every stage: history, one click away. */
@@ -4529,10 +4566,27 @@ function stagesDialog(l) {
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "stagesDialog", "aria-labelledby": "stagesTitle" }); document.body.append(d); }
   const { head } = dialogHead(d, { title: _t("Etapas"), id: "stagesTitle" });
   const phases = ["conception", "planning", "construction", "quality", "stable"].filter((ph) => l.stages.some((x) => x.phase === ph));
-  d.replaceChildren(head, h("div", { class: "dialog-body stack" }, ...phases.map((ph) => h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: PHASES[ph] }),
-    h("ol", { class: "track", "aria-label": PHASES[ph] }, ...l.stages.filter((x) => x.phase === ph).map((st) => h("li", {},
-      badge(st.status, st.label, { title: `${STATUS[st.status]}${st.forced ? _t(" (aceito sem passar)") : ""}${st.error ? ": " + st.error : ""}` }),
-      st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null)))))));
+  const started = l.project.lifecycle_started_at;
+  const TL = { done: "ok", failed: "fail", running: "running", waiting: "running" };
+  const DOT = { done: "check", failed: "x", waiting: "hand" };
+  let prev = started;
+  const sections = phases.map((ph, i) => {
+    const list = l.stages.filter((x) => x.phase === ph);
+    const rows = list.map((st) => ({ end: st.status === "done" ? st.updatedAt : null, live: st.status === "running",
+      el: h("li", { class: `tl-item tl-${TL[st.status] || "todo"}` },
+        h("span", { class: "tl-dot", "aria-hidden": "true" }, st.status === "running" ? h("span", { class: "spinner" }) : icon(DOT[st.status] || "circle", "icon-sm")),
+        h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: st.label }),
+          st.status !== "done" || st.forced || st.error ? h("p", { class: "tl-meta", title: st.error || null, text: `${STATUS[st.status] || st.status}${st.forced ? _t(" (aceito sem passar)") : ""}${st.error ? ": " + st.error : ""}` }) : null),
+        h("span", { class: "tl-side" }, st.status === "done" ? tmWhen(st.updatedAt) : null,
+          st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null)) }));
+    const kids = withGaps(rows, prev);
+    for (const r of rows) if (r.end) prev = r.end;
+    if (i === 0 && started) kids.unshift(tlEdge("start", started));
+    const ready = l.project.phase === "stable" && l.phases && l.phases.stable && l.phases.stable.start;
+    if (i === phases.length - 1 && ready) kids.push(tmGap(prev, ready), tlEdge("end", ready, started));
+    return h("div", { class: "stack-sm" }, h("span", { class: "eyebrow", text: PHASES[ph] }), h("ol", { class: "timeline", "aria-label": PHASES[ph] }, ...kids.filter(Boolean)));
+  });
+  d.replaceChildren(head, h("div", { class: "dialog-body stack" }, ...sections));
   d.showModal();
 }
 // ── Diagrams of the system (draw.io) ──
@@ -5529,6 +5583,7 @@ function summarizeEvents(events, stepId = null) {
     return ag;
   };
   const closeAction = (a, text, at) => {
+    a.end = at;
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;
@@ -5591,13 +5646,13 @@ function summarizeEvents(events, stepId = null) {
     } else if (e.kind === "assistant_text") {
       if (ag) { ag.note = text; continue; }
       const last = items[items.length - 1];
-      if (last && last.type === "note") last.text = text; else items.push({ type: "note", text });
+      if (last && last.type === "note") { last.text = text; last.at = e.at; } else items.push({ type: "note", text, at: e.at });
     } else if (e.kind === "log") {
       const t = text;
-      if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", text: _t("Uma pessoa precisava autorizar este comando, e ele não rodou"), detail: m[1].replace(/^bash(\[[^\]]*\])?: /, "") });
-      else if (/^API call failed/.test(t)) items.push({ type: "problem", tone: "warning", text: _t("A API do modelo falhou e foi tentada de novo"), detail: t });
-      else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", tone: "warning", text: _t("Ferramentas remotas indisponíveis"), detail: t });
-      else if (/^assistant error/.test(t)) items.push({ type: "problem", text: _t("O Cap. Tom relatou um erro"), detail: t });
+      if ((m = /^permission denied: (.*)/.exec(t))) items.push({ type: "problem", at: e.at, text: _t("Uma pessoa precisava autorizar este comando, e ele não rodou"), detail: m[1].replace(/^bash(\[[^\]]*\])?: /, "") });
+      else if (/^API call failed/.test(t)) items.push({ type: "problem", at: e.at, tone: "warning", text: _t("A API do modelo falhou e foi tentada de novo"), detail: t });
+      else if (/^MCP server .* is /.test(t)) items.push({ type: "problem", at: e.at, tone: "warning", text: _t("Ferramentas remotas indisponíveis"), detail: t });
+      else if (/^assistant error/.test(t)) items.push({ type: "problem", at: e.at, text: _t("O Cap. Tom relatou um erro"), detail: t });
     } else if (e.kind === "status") {
       const f = /^Claude finished: (\w+) after (\d+) turn\(s\), (\d+) s, US\$ ([\d.]+)/.exec(text);
       if (f) finished = { ok: f[1] === "success", turns: Number(f[2]), seconds: Number(f[3]), cost: Number(f[4]) };
@@ -5617,13 +5672,21 @@ function itemTitle(it) {
   return it.status === "fail" ? _t("{0}: falhou", it.done) : it.done;
 }
 const STATUS_ICON = { ok: "check-circle", fail: "x-circle", running: "pulse" };
+/** When a story item ended: its last action's end, a subagent's end, or when a note or problem came. */
+function itemEnd(it) {
+  if (it.type === "note" || it.type === "problem") return it.at || null;
+  if (it.type === "group") return it.actions.every((a) => a.end) ? it.actions.reduce((m, a) => Math.max(m, tms(a.end)), 0) : null;
+  return it.end || null;
+}
+/** The items of a story, joined by how long each took. */
+const storyRows = (items, start, live) => withGaps(items.map((it) => ({ el: it.type === "agent" ? agentItem(it, live) : timelineItem(it, live), end: itemEnd(it), live: live && it.status === "running" })), start);
 const JOB_STATE = { running: _t("rodando"), ok: _t("terminou"), fail: _t("falhou"), killed: _t("parado") };
 /** A subagent in the story: its task, where it stands, and (opened) every action it took. */
 function agentItem(it, live) {
   const status = it.status === "running" && !live ? "stopped" : it.status;
   const doing = [...it.actions].reverse().find((a) => a.status === "running");
   const n = it.actions.length;
-  const body = h("ol", { class: "timeline timeline-sub" }, ...it.actions.map((a) => a.type === "agent" ? agentItem(a, live) : timelineItem(a, live)));
+  const body = h("ol", { class: "timeline timeline-sub" }, ...storyRows(it.actions, it.start, live));
   const summary = h("span", { class: "tl-sub-sum" }, `${n} ${n === 1 ? _t("ação") : _t("ações")}`, doing && status === "running" ? _t(" · agora: {0}", doing.doing) : "");
   return h("li", { class: `tl-item tl-agent tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon("users", "icon-sm")),
@@ -5631,7 +5694,8 @@ function agentItem(it, live) {
       it.note && status !== "running" ? h("div", { class: "tl-say md" }, mdBlocks(it.note)) : null,
       it.status === "fail" && it.detail ? h("p", { class: "tl-meta tl-fail-detail mono", text: it.detail }) : null,
       n ? (() => { const d = disclosure(summary, body, { open: state.openAgents.has(it.id) }); d.addEventListener("toggle", () => { if (d.open) state.openAgents.add(it.id); else state.openAgents.delete(it.id); }); return d; })() : h("p", { class: "xs muted", text: status === "running" ? _t("Começando…") : _t("Nenhuma ação registrada.") })),
-    status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
+    h("span", { class: "tl-side" }, status === "running" ? null : tmWhen(it.end),
+      status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm"))));
 }
 // ── Subagents in a few words ──
 // A small model writes one line per subagent: what it does (from its task and first actions) and,
@@ -5690,11 +5754,47 @@ function smartWhen(at) {
   return d.toLocaleDateString(LOCALE, { day: "numeric", month: "short", year: "numeric" });
 }
 const fullWhen = (at) => new Date(at).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "medium" });
-/** How long something ran, short: "8 s", "2 min 5 s", "14 min", "1 h 5 min". */
+/** How long something ran, short: "8 s", "2 min 5 s", "14 min", "1 h 5 min", "2 d 3 h". */
 const runFor = (ms) => {
   const sec = Math.max(0, Math.round(ms / 1000));
-  return sec < 60 ? `${sec} s` : sec < 600 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : sec < 3600 ? `${Math.floor(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+  return sec < 60 ? `${sec} s` : sec < 600 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : sec < 3600 ? `${Math.floor(sec / 60)} min`
+    : sec < 86400 ? `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min` : `${Math.floor(sec / 86400)} d ${Math.floor((sec % 86400) / 3600)} h`;
 };
+// ── Time on a timeline: when each mark ended, Início and Pronto at its ends, and on the line between two, how long it took ──
+const tms = (at) => at == null ? null : typeof at === "number" ? at : new Date(at).getTime();
+/** When a mark ended, short ("14:32", "ontem 09:10"); the full date on hover. */
+function tmWhen(at) {
+  if (at == null || isNaN(tms(at))) return null;
+  const iso = new Date(tms(at)).toISOString();
+  return h("time", { class: "tm-when xs muted num", datetime: iso, title: fullWhen(iso), "data-when": iso, text: smartWhen(iso) });
+}
+/** How long between two marks, written on the line that joins them; live while the second one runs. Under a second, nothing. */
+function tmGap(from, to, { tag = "li", done = true } = {}) {
+  const a = tms(from), b = to == null ? Date.now() : tms(to);
+  if (a == null || b == null || b - a < 1000) return null;
+  const live = to == null;
+  return h(tag, { class: `tm-gap${done ? " tm-gap-done" : ""}`, "aria-label": live ? _t("há {0}", runFor(b - a)) : _t("levou {0}", runFor(b - a)) },
+    h("span", { class: "tm-gap-text num", "aria-hidden": "true", ...(live ? { "data-dur": String(a) } : {}), text: runFor(b - a) }));
+}
+/** Início or Pronto: only bounds the line, with its time. Pronto carries the whole time on hover. */
+function tlEdge(kind, at, from) {
+  const total = kind === "end" && from != null && at != null ? tms(at) - tms(from) : null;
+  return h("li", { class: `tl-item tl-edge${at ? " tl-edge-on" : ""}`, title: total > 0 ? _t("Tempo total: {0}", runFor(total)) : null },
+    h("span", { class: "tl-dot", "aria-hidden": "true" }),
+    h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: kind === "start" ? _t("Início") : _t("Pronto") })),
+    h("span", { class: "tl-side" }, tmWhen(at)));
+}
+/** A list of marks with their end times, joined by how long each took (from the previous end, or from Início). */
+function withGaps(rows, start) {
+  const out = [];
+  let prev = start;
+  for (const r of rows) {
+    if (r.gap !== false && prev != null && (r.end != null || r.live)) out.push(tmGap(prev, r.live ? null : r.end, { done: !r.live }));
+    out.push(r.el);
+    if (r.end != null) prev = r.end;
+  }
+  return out;
+}
 /** A row's time: when it started (running) or ended, and how long it ran, live while it runs. */
 function parTime(x, running) {
   const at = running ? x.start : x.end || x.last || x.start;
@@ -5808,9 +5908,9 @@ const commandRedraw = new Map();
 function timelineItem(it, live) {
   if (it.type === "agent") return agentItem(it, live);
   if (it.type === "note") return h("li", { class: "tl-item tl-note" }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("sparkle", "icon-sm")),
-    h("div", { class: "tl-body" }, h("div", { class: "tl-say md" }, mdBlocks(it.text))));
+    h("div", { class: "tl-body" }, h("div", { class: "tl-say md" }, mdBlocks(it.text))), h("span", { class: "tl-side" }, tmWhen(it.at)));
   if (it.type === "problem") return h("li", { class: `tl-item tl-problem tl-${it.tone || "danger"}` }, h("span", { class: "tl-dot", "aria-hidden": "true" }, icon("alert", "icon-sm")),
-    h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: it.text }), it.detail ? h("p", { class: "tl-meta mono", text: it.detail }) : null));
+    h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: it.text }), it.detail ? h("p", { class: "tl-meta mono", text: it.detail }) : null), h("span", { class: "tl-side" }, tmWhen(it.at)));
   const status = it.status === "running" && !live ? "stopped" : it.status === "bg" ? "ok" : it.status;
   const meta = [];
   if (it.type === "group") {
@@ -5827,7 +5927,8 @@ function timelineItem(it, live) {
     h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, itemTitle(it),
       status === "ok" ? h("span", { class: "visually-hidden", text: _t(" (concluído)") }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: _t("interrompido") }) : null,
       it.type !== "group" && it.change ? changeToggle(it) : null), ...meta),
-    status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm")));
+    h("span", { class: "tl-side" }, status === "running" ? null : tmWhen(itemEnd(it)),
+      status === "running" || status === "stopped" ? null : h("span", { class: `tl-status tl-status-${status}`, "aria-hidden": "true" }, icon(STATUS_ICON[status], "icon-sm"))));
 }
 // ── A run's edits, each one opened as a small diff in the story ──
 const openChanges = new Set();
@@ -5933,9 +6034,16 @@ function fillTimeline(box, s) {
   const hidden = sum.items.length - items.length;
   const kids = [statChips(sum, s, () => goToFailure(box, s)), parallelPanel(sum, live, s.stepId)];
   if (!sum.items.length) kids.push(live ? tomWait(h("p", { class: "small muted", text: _t("Esperando o agente começar…") }), { mood: "tom-thinking" }) : h("p", { class: "small muted", text: _t("Nenhuma ação registrada.") }));
-  else kids.push(h("ol", { class: "timeline", "aria-label": _t("O que {0} fez", stepLabel(s)) },
-    hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? _t("etapa anterior") : _t("etapas anteriores")}` }))) : null,
-    ...items.map((it) => timelineItem(it, live))));
+  else {
+    // Início and Pronto bound the story; with the start hidden, the time counts from the last hidden item.
+    const from = hidden ? sum.items.slice(0, hidden).reduce((m, it) => itemEnd(it) ?? m, null) : s.createdAt;
+    kids.push(h("ol", { class: "timeline", "aria-label": _t("O que {0} fez", stepLabel(s)) },
+      hidden ? h("li", { class: "tl-item tl-more" }, h("span", { class: "tl-dot", "aria-hidden": "true" }), h("div", { class: "tl-body" }, h("p", { class: "xs muted", text: `${hidden} ${hidden === 1 ? _t("etapa anterior") : _t("etapas anteriores")}` }))) : null,
+      hidden || !s.createdAt ? null : tlEdge("start", s.createdAt),
+      ...storyRows(items, from, live),
+      !live && s.finishedAt ? tmGap(items.reduce((m, it) => itemEnd(it) ?? m, from), s.finishedAt) : null,
+      !live && s.finishedAt ? tlEdge("end", s.finishedAt, s.createdAt) : null));
+  }
   box.replaceChildren(...kids.filter(Boolean));
 }
 /** "N falhas no caminho": each click shows the next failure, opening the subagents they are in and the whole story. */

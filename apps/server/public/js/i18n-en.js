@@ -2,6 +2,8 @@
 /* English texts of the interface, by their pt-BR source text (see i18n.js).
  * Texts with {0}, {1}… are also patterns for the server texts that carry values. */
 window.I18N_EN = {
+  "Início": "Start",
+  "Tempo total: {0}": "Total time: {0}",
   "a fazer": "to do",
   "em andamento": "in progress",
   "aguardando você": "waiting for you",
