@@ -6239,7 +6239,8 @@ function queueCard() {
 
 // The overview card: what runs right now, with the end of its console.
 function nowRunning(only, { closable = false } = {}) {
-  const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s) && (!only || only(s))).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  // A message of the Prompt or the Cap. Tom box runs in its own tab, not in the page's live card.
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !isPilotStep(s) && !inQueue(s) && (!only || only(s))).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
   const close = closable && !state.verbose ? btn("", () => setLiveOpen(false), { size: "sm", variant: "ghost", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar o ao vivo") }) : null;
   const c = card({ class: "now", id: "aoVivo" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), closable ? _t("Ao vivo") : _t("Agora")), verboseSwitch(), close));
