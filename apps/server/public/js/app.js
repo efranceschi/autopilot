@@ -2019,6 +2019,32 @@ function strategyMarks(st) {
     h("span", { class: "effort-fuel", role: "img", "aria-label": label, title: label },
       ...[1, 2, 3].map((n) => icon("fuel", n <= w ? "on" : "off"))));
 }
+/** What a proposal of strategy-advice.ts changes, in a few words. */
+function adviceTitle(a) {
+  if (a.what === "effort" || (a.change && a.change.what === "effort")) return _t("Subir o esforço para {0}?", EFFORT_NAMES[a.to ?? a.change.to]);
+  const to = MODEL_NAMES[a.to ?? a.change.to];
+  return a.work === "docs" ? _t("Usar o modelo {0} nos documentos?", to) : _t("Usar o modelo {0} no código?", to);
+}
+/**
+ * A proposal to raise the model or effort, from first tries that keep failing in this project. The person accepts it
+ * (the strategy changes) or turns it down (the history starts again).
+ */
+function adviceCard(a) {
+  const why = a.work === "docs" ? _t("Os documentos não passaram na primeira revisão em {0} das últimas {1}.", a.fails, a.samples)
+    : a.cause === "tests" ? _t("Os testes falharam na primeira tentativa em {0} dos últimos {1} marcos.", a.fails, a.samples)
+    : a.cause === "build" ? _t("O build falhou na primeira tentativa em {0} dos últimos {1} marcos.", a.fails, a.samples)
+    : _t("O código não alcançou a nota na primeira tentativa em {0} dos últimos {1} marcos.", a.fails, a.samples);
+  const how = a.change.what === "model" ? _t("A correção com o modelo {0} resolveu {1}.", MODEL_NAMES[a.change.to], a.fixed) : "";
+  const answer = (accept, b) => act(b, async () => {
+    await api("POST", `/api/projects/${state.project.id}/advice`, { id: a.id, accept });
+    await refreshLifecycle();
+  }, accept ? _t("Estratégia ajustada.") : undefined);
+  const yes = btn(_t("Ajustar"), () => answer(true, yes), { variant: "primary", ic: "check" });
+  const no = btn(_t("Agora não"), () => answer(false, no), { variant: "ghost" });
+  return card({ class: "card-attention" }, cardHead(adviceTitle(a)),
+    h("p", { text: `${why} ${how}`.trim() }),
+    h("div", { class: "row", style: "justify-content:flex-end" }, no, yes));
+}
 /** Configurações › Estratégia: one choice that sets the project's path, models, effort, corrections and cut-offs. */
 function settingsStrategy(l) {
   // A started project that came down to Econômico keeps its path: its card shows the strategy it runs.
@@ -2096,7 +2122,7 @@ function settingsStrategy(l) {
   }
   sync();
   const custom = JSON.stringify(saved) !== JSON.stringify(base);
-  return [options,
+  return [...(l.advice || []).map(adviceCard), options,
     card({}, cardHead(_t("Plano de voo")), flowBox,
       disclosure(custom ? _t("Ajuste fino (em uso)") : _t("Ajuste fino"), h("div", { class: "stack-lg" }, adjust, h("div", { class: "row", style: "justify-content:flex-end" }, reset, save)), { open: custom }))];
 }

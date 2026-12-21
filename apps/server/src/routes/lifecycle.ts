@@ -27,6 +27,7 @@ import { NO_FOLDER } from "../project-folder.js";
 import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
 import { ModelStrategy, STRATEGIES, strategyFrom } from "../tuning.js";
 import { phaseTimes } from "../lifecycle/phase-times.js";
+import { answerAdvice, strategyAdvice } from "../strategy-advice.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
 const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
@@ -176,8 +177,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const phaseLog = (await c.query("SELECT phase, at FROM project_phase_log WHERE project_id = $1 ORDER BY at", [projectId])).rows;
       const shownRelease = releases.find((r) => r.seq === current?.seq) ?? releases[releases.length - 1] ?? null;
       const phases = phaseTimes({ phase: p.phase, startedAt: p.lifecycle_started_at, log: phaseLog, stages, release: shownRelease });
+      // Proposals to raise the model or effort, from failures that keep coming back (strategy-advice.ts).
+      const advice = (await strategyAdvice(c, projectId)).map(({ strategy, ...a }) => a);
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, advice, maxParallel: serverSettings.maxParallel };
     });
   });
 
@@ -443,12 +446,32 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         `UPDATE projects SET settings = settings || $2::jsonb
                 || CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $3::jsonb) END
           WHERE id = $1 RETURNING settings`,
-        [req.params.projectId, JSON.stringify({ ...rest, commands: undefined }), rest.commands ? JSON.stringify(rest.commands) : null],
+        // A new strategy starts its history again (strategy-advice.ts looks only at what ran under it).
+        [req.params.projectId, JSON.stringify({ ...rest, commands: undefined, ...(rest.strategy || preset ? { strategyAt: new Date().toISOString() } : {}) }), rest.commands ? JSON.stringify(rest.commands) : null],
       );
       await audit(c, req.params.projectId, "project.settings", { userId: req.user!.id, target: req.params.projectId, detail: body.data });
       return r.rows[0].settings;
     });
     return settings;
+  });
+
+  // ---- proposals to raise the model or effort (strategy-advice.ts): the person accepts or turns them down ----
+  app.post<Params & { Body: unknown }>(`${P}/advice`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const body = z.object({ id: z.string().max(100), accept: z.boolean() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const projectId = req.params.projectId;
+    const out = await db.tx(projectId, async (c) => {
+      const a = (await strategyAdvice(c, projectId)).find((x) => x.id === body.data.id);
+      if (!a) return null;
+      if (body.data.accept)
+        await c.query("UPDATE projects SET settings = settings || jsonb_build_object('strategy', $2::jsonb, 'strategyAt', now()) WHERE id = $1", [projectId, JSON.stringify(a.strategy)]);
+      await answerAdvice(c, projectId, a.work, !body.data.accept);
+      await audit(c, projectId, body.data.accept ? "strategy.advice_accepted" : "strategy.advice_dismissed", { userId: req.user!.id, target: projectId, detail: { id: a.id, change: a.change } });
+      return a;
+    });
+    if (!out) return reply.code(409).send({ error: "a proposta não vale mais" });
+    return { ok: true };
   });
 
   // ---- plain-words summaries of dense screens (a small model; best effort) ----
