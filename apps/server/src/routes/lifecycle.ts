@@ -18,7 +18,7 @@ import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_COMMAND, MAX_DIFF } from "@auto-pilot/protocol";
-import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensureRepo, folderChanges, GitError, NEW_BRANCH, pruneOwnBranches, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
+import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensureRepo, folderChanges, GitError, NEW_BRANCH, pruneOwnBranches, quitOperation, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { gitCommit, gitLog, gitOverview, LOG_REF } from "../runner/git-view.js";
@@ -954,6 +954,22 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const gone = await withLock(ctx.remote, ctx.remote.cwd, () => pruneOwnBranches(ctx.remote, ctx.remote.cwd, { base: ctx.base, keepReleases }));
       if (gone.length) await repoAudit(req.params.projectId, req.user!.id, "prune", { count: gone.length, branches: gone.slice(0, 50) });
       return { deleted: gone.length };
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** Ends an operation git stopped half way in the folder (merge, rebase, cherry-pick, revert), keeping the files as they are. */
+  app.post<Params>(`${P}/git/operation/quit`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const body = z.object({ operation: z.enum(["merge", "rebase", "cherry-pick", "revert"]) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      await withLock(ctx.remote, ctx.remote.cwd, () => quitOperation(ctx.remote, ctx.remote.cwd, body.data.operation));
+      await repoAudit(req.params.projectId, req.user!.id, "quit", body.data);
+      return { ok: true };
     } catch (e) {
       return repoFailed(reply, e);
     }

@@ -4,7 +4,7 @@
  * can see the project. With SHOTS=<dir> (and PW_PATH), also takes screenshots.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -192,6 +192,13 @@ describe.skipIf(!pgUp || !agentBuilt())("project git page", () => {
       await page.waitForSelector("#confirmDialog[open]");
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, `08-limpar-${suffix}.png`) });
+      await page.keyboard.press("Escape");
+      writeFileSync(join(ws, ".git", "REVERT_HEAD"), sh(ws, "rev-parse", "HEAD") + "\n");
+      await page.reload();
+      await page.waitForSelector(".git-here .git-warn .btn-icon", { timeout: 20_000 });
+      await page.waitForTimeout(400);
+      await page.locator(".git-here").screenshot({ path: join(shots, `10-revert-${suffix}.png`) });
+      rmSync(join(ws, ".git", "REVERT_HEAD"));
       await ctx.close();
     }
     await browser.close();
