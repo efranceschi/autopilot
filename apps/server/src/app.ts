@@ -34,6 +34,7 @@ import { PushNotifier, type PushSender } from "./push.js";
 import { registerPasskeyRoutes } from "./routes/passkeys.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { registerItemRoutes } from "./routes/items.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { registerAppRunRoutes } from "./routes/app-run.js";
 import { AppRunner } from "./app-runner.js";
@@ -440,6 +441,7 @@ export async function buildServer(opts: ServerOptions) {
   registerProjectCostRoutes(ctx);
   registerFileRoutes(ctx);
   registerProjectDataRoutes(ctx);
+  registerItemRoutes(ctx);
   registerAppRunRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));

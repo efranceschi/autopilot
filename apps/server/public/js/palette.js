@@ -23,6 +23,9 @@ function paletteItems(q) {
     const k = `T-${key[1].padStart(3, "0")}`;
     items.push({ ic: "list", label: _t("Abrir a tarefa {0}", k), hint: state.project.name, run: () => openTask(k) });
   }
+  // Any other item: by its code (ADR-001, I-004, R3) or its title.
+  const refs = state.project ? paletteRefs(q).map((i) => ({ ic: "file", label: i.title ? `${i.key} · ${i.title}` : _t("Abrir {0}", i.key), hint: state.project.name, run: () => openRef(i.key), found: true })) : [];
+  items.push(...refs);
   for (const p of state.projects || []) if (p.decision) items.push({ ic: "hand", label: _t("Decidir: {0}", p.name), hint: _t("Esperando você"), href: `#/p/${p.id}/overview`, tone: "attention" });
   items.push({ ic: "dashboard", label: _t("Painel"), href: "#/" }, { ic: "folder", label: _t("Projetos"), href: "#/projects" });
   if (state.project && state.route && state.route.page === "project") {
@@ -32,7 +35,7 @@ function paletteItems(q) {
   for (const x of adminSections()) items.push({ ic: x.ic, label: x.label, hint: _t("Administração"), href: `#/settings/${x.id}` });
   items.push({ ic: "plus", label: _t("Novo projeto"), hint: _t("Ação"), run: () => { location.hash = "#/projects/new"; } });
   if (!nq) return items.slice(0, 12);
-  return items.filter((i) => norm(`${i.label} ${i.hint || ""}`).includes(nq)).slice(0, 12);
+  return items.filter((i) => i.found || norm(`${i.label} ${i.hint || ""}`).includes(nq)).slice(0, 12);
 }
 
 function openPalette() {
@@ -41,7 +44,7 @@ function openPalette() {
     d = h("dialog", { class: "dialog palette", id: "paletteDialog", "aria-label": _t("Ir para") });
     document.body.append(d);
   }
-  const input = h("input", { class: "input palette-input", type: "text", placeholder: _t("Ir para um projeto, página, decisão ou tarefa (T-005)"), "aria-label": _t("Buscar"), role: "combobox", "aria-expanded": "true", "aria-controls": "paletteList", autocomplete: "off" });
+  const input = h("input", { class: "input palette-input", type: "text", placeholder: _t("Ir para um projeto, página, decisão ou item (T-005, ADR-001)"), "aria-label": _t("Buscar"), role: "combobox", "aria-expanded": "true", "aria-controls": "paletteList", autocomplete: "off" });
   const list = h("ul", { class: "palette-list", id: "paletteList", role: "listbox", "aria-label": _t("Resultados") });
   let items = [], at = 0;
   const go = (i) => {
