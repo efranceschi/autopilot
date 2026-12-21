@@ -372,6 +372,7 @@ window.I18N_EN = {
   "Versão desconhecida.": "Unknown version.",
   "Procurar atualizações": "Check for updates",
   "Versão mais recente": "Latest version",
+  "Procurando atualizações…": "Checking for updates…",
   "Clique em Procurar atualizações para buscar a última versão no repositório.": "Click Check for updates to fetch the latest version from the repository.",
   "Verificado em {0}.": "Checked on {0}.",
   "O servidor tem commits que não estão no repositório": "The server has commits that are not in the repository",
