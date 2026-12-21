@@ -3,7 +3,8 @@
 // The repository as a developer follows it: the branch the project's folder is on (and whether it is
 // the base), what is not committed, the history of every branch drawn as a graph (forks and merges),
 // the branches against their upstream and the base, tags and stashes. Shown only when the project's
-// folder is a git repository. Read only; updating and sending stay on the overview's line.
+// folder is a git repository. Here a person can create a branch and clean up Auto Pilot's branches that
+// were already integrated; updating and sending stay on the overview's line.
 // Uses app.js helpers (h, card, btn, tabData, diffView, changesDialog…).
 
 const GIT_ROW = 40, GIT_LANE = 16, GIT_COLORS = 7;
@@ -264,7 +265,14 @@ function gitBranches(o, ui) {
           vsBase,
           h("span", { class: "xs muted", title: b.subject, text: [gitWhen(b.date), b.author].filter(Boolean).join(" · ") }))));
   };
-  return card({ class: "git-branches" }, cardHead(_t("Branches"), seg),
+  const pid = state.project.id;
+  const tools = can("resume") ? [
+    o.prunable ? btn("", (e) => gitPrune(pid, o.prunable, e.currentTarget), { variant: "ghost", size: "sm", ic: "trash",
+      title: o.prunable === 1 ? _t("Apagar 1 branch do Auto Pilot já integrada") : _t("Apagar {0} branches do Auto Pilot já integradas", o.prunable),
+      ariaLabel: _t("Limpar branches já integradas") }) : null,
+    btn("", () => gitNewBranchDialog(pid, o), { variant: "ghost", size: "sm", ic: "plus", title: _t("Nova branch"), ariaLabel: _t("Nova branch") }),
+  ] : [];
+  return card({ class: "git-branches" }, cardHead(_t("Branches"), seg, ...tools.filter(Boolean)),
     list.length ? h("ul", { class: "git-branch-list" }, ...shown.map(row)) : h("p", { class: "small muted", text: remote ? _t("Nenhuma branch do remoto foi lida ainda.") : _t("Nenhuma branch.") }),
     list.length > MAX ? h("div", { class: "git-more" }, btn(ui.allBranches ? _t("Mostrar menos") : _t("Mostrar todas ({0})", list.length), () => { ui.allBranches = !ui.allBranches; scheduleRender(); }, { variant: "ghost", size: "sm" })) : null);
 }
@@ -282,4 +290,45 @@ function gitStashes(o) {
   return card({ class: "git-stashes" }, cardHead(_t("Guardados (stash)")),
     h("ul", { class: "git-stash-list" }, ...o.stashes.slice(0, 10).map((s) => h("li", { class: "small" },
       h("span", { class: "git-subject", text: s.message.replace(/^(WIP on|On) [^:]+: /, "").replace(/^[0-9a-f]{7,40} /, ""), title: s.message }), h("span", { class: "xs muted", text: gitWhen(s.date), title: fmtDate(s.date) })))));
+}
+
+// ── Clean up and new branch ──
+/** Deletes Auto Pilot's task and release branches whose work is already integrated. */
+async function gitPrune(pid, n, button) {
+  const ok = await confirmDialog({
+    title: n === 1 ? _t("Apagar 1 branch já integrada?") : _t("Apagar {0} branches já integradas?", n),
+    text: _t("São branches de tarefas e releases do Auto Pilot cujo trabalho já está na release ou na base. Nenhum commit se perde."),
+    ok: _t("Apagar"),
+  });
+  if (!ok) return;
+  let r;
+  if (await act(button, async () => { r = await api("POST", `/api/projects/${pid}/git/prune`); }))
+    toast(r.deleted === 1 ? _t("1 branch apagada") : _t("{0} branches apagadas", r.deleted));
+  gitReload();
+}
+
+function gitNewBranchDialog(pid, o) {
+  let d = $("gitBranchDialog");
+  if (!d) { d = h("dialog", { class: "dialog", id: "gitBranchDialog", "aria-labelledby": "gitBranchTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: _t("Nova branch"), id: "gitBranchTitle" });
+  const name = h("input", { class: "input mono", required: true, maxLength: 200, autocomplete: "off", spellcheck: false, placeholder: "feature/…" });
+  // From: the branch the folder is on first, then the base, then the other local and remote branches.
+  const local = o.branches.filter((b) => !b.remote && !/^(release|task)\//.test(b.name)), remote = o.branches.filter((b) => b.remote && !/\/(release|task)\//.test(b.name));
+  const from = h("select", { class: "select" },
+    h("optgroup", { label: _t("Locais") }, ...local.map((b) => h("option", { value: b.ref, text: b.name }))),
+    remote.length ? h("optgroup", { label: _t("Remotas") }, ...remote.map((b) => h("option", { value: b.ref, text: b.name }))) : null);
+  const cur = local.find((b) => b.current) || local.find((b) => b.name === o.base);
+  if (cur) from.value = cur.ref;
+  const checkout = h("input", { type: "checkbox", checked: true });
+  const create = btn(_t("Criar"), null, { variant: "primary", type: "submit", ic: "branch" });
+  d.replaceChildren(h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    const body = { name: name.value.trim(), from: from.value, checkout: checkout.checked };
+    if (await act(create, () => api("POST", `/api/projects/${pid}/git/branches`, body), _t("Branch {0} criada", body.name))) { d.close(); gitReload(); }
+  } }, head,
+    h("div", { class: "dialog-body stack" }, field(_t("Nome"), name), field(_t("A partir de"), from),
+      h("label", { class: "check" }, checkout, h("span", { text: _t("Mudar a pasta do projeto para ela") }))),
+    h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close()), create)));
+  d.showModal();
+  name.focus();
 }

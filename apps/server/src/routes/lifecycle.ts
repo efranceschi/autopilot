@@ -18,7 +18,7 @@ import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
 import { MAX_COMMAND, MAX_DIFF } from "@auto-pilot/protocol";
-import { checkoutChanges, detectBase, diff, ensureRepo, folderChanges, GitError, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
+import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensureRepo, folderChanges, GitError, NEW_BRANCH, pruneOwnBranches, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { gitCommit, gitLog, gitOverview, LOG_REF } from "../runner/git-view.js";
@@ -802,6 +802,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       throw e;
     }
     if (!(await run(reply, () => engine.taskAction(req.params.projectId, key, req.user!.id, { action: "resolved", merge: { ...merge, diff: merge.patch } })))) return;
+    // The task's work is in the release now: its branch would only pile up.
+    await withLock(remote, remote.cwd, () => deleteBranches(remote, remote.cwd, [`task/${key}`])).catch(() => {});
     return { ok: true };
   });
 
@@ -892,7 +894,11 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     if (!ctx) return;
     try {
       const o = await gitOverview(ctx.remote, ctx.remote.cwd, ctx.base);
-      return o ? { repo: true, ...o } : { repo: false };
+      if (!o) return { repo: false };
+      // How many of Auto Pilot's branches a clean-up would delete now.
+      const keepReleases = await openReleaseBranches(req.params.projectId);
+      const prunable = (await pruneOwnBranches(ctx.remote, ctx.remote.cwd, { base: ctx.base, keepReleases, dryRun: true }).catch(() => [])).length;
+      return { repo: true, ...o, prunable };
     } catch (e) {
       return repoFailed(reply, e);
     }
@@ -926,6 +932,45 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       return await gitCommit(ctx.remote, ctx.remote.cwd, hash, MAX_DIFF);
     } catch (e) {
       if (e instanceof GitError && /unknown revision|bad object|bad revision|ambiguous argument/i.test(e.message)) return reply.code(404).send({ error: "Este commit não está no repositório." });
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** Releases still open: their branch stays even when it has nothing of its own yet. */
+  const openReleaseBranches = async (projectId: string) =>
+    new Set(
+      (await db.tx(projectId, (c) => c.query<{ seq: number }>("SELECT seq FROM releases WHERE project_id = $1 AND main_commit IS NULL", [projectId]))).rows.map(
+        (r) => `release/R${r.seq}`,
+      ),
+    );
+
+  /** Deletes Auto Pilot's branches that were already integrated (tasks in their release, published releases in the base). */
+  app.post<Params>(`${P}/git/prune`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      const keepReleases = await openReleaseBranches(req.params.projectId);
+      const gone = await withLock(ctx.remote, ctx.remote.cwd, () => pruneOwnBranches(ctx.remote, ctx.remote.cwd, { base: ctx.base, keepReleases }));
+      if (gone.length) await repoAudit(req.params.projectId, req.user!.id, "prune", { count: gone.length, branches: gone.slice(0, 50) });
+      return { deleted: gone.length };
+    } catch (e) {
+      return repoFailed(reply, e);
+    }
+  });
+
+  /** A new branch from a branch, remote branch or tag; `checkout`: the project's folder moves to it. */
+  app.post<Params>(`${P}/git/branches`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "resume"))) return;
+    const body = z.object({ name: z.string().trim().regex(NEW_BRANCH), from: z.string().regex(LOG_REF), checkout: z.boolean().default(false) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "Nome de branch inválido." });
+    const ctx = await repoContext(req.params.projectId, reply);
+    if (!ctx) return;
+    try {
+      await withLock(ctx.remote, ctx.remote.cwd, () => createBranch(ctx.remote, ctx.remote.cwd, body.data));
+      await repoAudit(req.params.projectId, req.user!.id, "branch", body.data);
+      return { ok: true, name: body.data.name };
+    } catch (e) {
       return repoFailed(reply, e);
     }
   });
