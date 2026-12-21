@@ -2089,7 +2089,7 @@ function settingsStrategy(l) {
   const custom = JSON.stringify(saved) !== JSON.stringify(base);
   return [options,
     card({}, cardHead(_t("Plano de voo")), flowBox,
-      disclosure(custom ? _t("Ajustes (em uso)") : _t("Ajustes"), h("div", { class: "stack-lg" }, adjust, h("div", { class: "row", style: "justify-content:flex-end" }, reset, save)), { open: custom }))];
+      disclosure(custom ? _t("Ajuste fino (em uso)") : _t("Ajuste fino"), h("div", { class: "stack-lg" }, adjust, h("div", { class: "row", style: "justify-content:flex-end" }, reset, save)), { open: custom }))];
 }
 // ── Administração › Notas mínimas: the minimum of each review dimension, for the whole server ──
 async function renderTuning() {
