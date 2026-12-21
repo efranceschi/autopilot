@@ -1596,7 +1596,7 @@ function machineActivity(m) {
   const line = m.waiting ? _t(" (+{0} na fila)", m.waiting) : "";
   return m.running
     ? badge("running", _t("{0} em andamento{1}", m.running, line), { title: _t("Execuções em andamento neste agente agora") })
-    : badge("queued", _t("{0} na fila", m.waiting), { title: _t("Execuções esperando a vez no servidor") });
+    : badge("queued", _t("{0} na fila", m.waiting), { title: _t("Execuções esperando a vez") });
 }
 let machineActivityTimer = null;
 function machineActivityPoke() {
@@ -1709,9 +1709,18 @@ async function renderMachines() {
     const updating = up && up.state === "pending" ? badge("running", m.online ? _t("Atualizando") : _t("Atualiza ao conectar"))
       : up && up.state === "failed" ? badge("failed", _t("Atualização falhou")) : null;
     const why = up && up.state === "failed" ? h("div", { class: "xs muted", text: up.error }) : null;
+    // Steps at once on this agent: never unlimited; 2 is the recommended default.
+    const parallel = isAdmin() && !m.revoked_at ? h("select", { class: "select select-sm", title: _t("Passos ao mesmo tempo neste agente"), "aria-label": _t("Passos ao mesmo tempo em {0}", m.hostname),
+      onchange: async () => {
+        const n = Number(parallel.value);
+        if (!(await act(null, () => api("PUT", `/api/machines/${m.id}/parallel`, { maxParallel: n }), _t("{0} agora roda até {1} ao mesmo tempo.", m.hostname, n)))) parallel.value = String(m.maxParallel);
+        else m.maxParallel = n;
+      } },
+      ...[1, 2, 3, 4, 6, 8, 12, 16].concat(m.maxParallel).filter((n, i, a) => a.indexOf(n) === i).sort((x, y) => x - y)
+        .map((n) => h("option", { value: String(n), selected: n === m.maxParallel, text: n === 1 ? _t("1 por vez") : n === 2 ? _t("2 por vez (recomendado)") : _t("{0} por vez", n) }))) : null;
     const use = h("span", { style: "display:contents" }, machineActivity(m));
     machineActivitySlots.set(m.id, use);
-    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, use, version, updateBtn, restartBtn, updating, st));
+    const li = h("li", {}, icon("server"), h("div", { class: "grow stack-sm", style: "flex:1 1 0;min-width:0" }, h("strong", { text: m.hostname }), projectsLine, why), h("div", { class: "row", style: "flex-shrink:0" }, use, parallel, version, updateBtn, restartBtn, updating, st));
     const removeBtn = isAdmin() ? btn(_t("Remover"), async () => {
       if (!(await confirmDialog({ title: _t("Remover {0}?", m.hostname), text: _t("O agente sai da lista, é desconectado e deixa os projetos que o usavam. O histórico dos passos que ele rodou continua. Para usá-lo de novo, será preciso instalar o agente com um novo código."), ok: _t("Remover agente") }))) return;
       if (await act(removeBtn, () => api("DELETE", `/api/machines/${m.id}`), _t("Agente removido."))) renderMachines();
@@ -5980,6 +5989,7 @@ function waitReason(s) {
   const host = (s.machine && s.machine.hostname) || _t("atribuída");
   const live = s.live || {};
   if (s.machine && s.machine.revoked) return { tone: "danger", agent: false, text: _t("O agente {0} foi revogado. Mova o passo para outro agente do projeto ou cancele.", host) };
+  if (live.line && live.line.agent) return { tone: "info", agent: false, text: _t("Esperando vaga no agente: {0} de {1} passos rodando nele agora; este é o {2}º da fila. Começa sozinho quando um terminar.", live.line.running, live.line.capacity, live.line.position) };
   if (live.line) return { tone: "info", agent: false, text: _t("Esperando vaga no servidor: {0} de {1} passos rodando agora; este é o {2}º da fila. Nada a fazer no agente: ele começa sozinho.", live.line.running, live.line.capacity, live.line.position) };
   if (s.state === "queued" && !live.machineOnline) {
     const since = live.machineOfflineSince || (s.machine && s.machine.lastSeen);
