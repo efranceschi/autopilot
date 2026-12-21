@@ -2535,4 +2535,5 @@ window.I18N_EN = {
   "Os requisitos e a arquitetura são escritos a partir do código e você os confirma. Depois o plano acrescenta o que o Equilibrado pede: testes, segurança e documentação. O código fica como está.": "The requirements and architecture are written from the code and you confirm them. Then the plan adds what Balanced asks for: tests, security and documentation. The code stays as it is.",
   "O projeto agora é Equilibrado.": "The project is now Balanced.",
   "o Econômico não muda depois do início: use Passar para Equilibrado": "Economy cannot change after the start: use Move to Balanced",
+  "Esforço: {0}": "Effort: {0}",
 };

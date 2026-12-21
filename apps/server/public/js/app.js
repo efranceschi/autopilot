@@ -1462,7 +1462,6 @@ function renderProjects() {
 /** The strategies of a new project, with what each asks of reviews (cut-offs from the server). */
 function levelOptions(initial = "standard") {
   let value = initial;
-  const cut = (k) => (state.me && state.me.strategies && state.me.strategies[k] && state.me.strategies[k].cutoffs) || null;
   const LEVELS = [
     ["prototype", _t("Econômico"), _t("Provas de conceito e mockups. O caminho mais curto até ver funcionando.")],
     ["standard", _t("Equilibrado"), _t("Pronto para uso real. Testes e revisão em cada tarefa.")],
@@ -1472,8 +1471,7 @@ function levelOptions(initial = "standard") {
     onclick: () => { value = k; for (const o of opts) o.setAttribute("aria-checked", String(o.dataset.level === value)); } },
     h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
     h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: label }), h("span", { class: "opt-desc", text: desc }),
-      k === "prototype" ? h("span", { class: "xs muted", text: _t("Poucas perguntas · um plano rápido · build e testes no fim") })
-        : cut(k) ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", cut(k).review) }) : null)));
+      state.me && state.me.strategies && state.me.strategies[k] ? strategyMarks(state.me.strategies[k]) : null)));
   const el = h("div", { class: "field" }, h("span", { class: "label", id: "levelLabel", text: _t("Estratégia") }),
     h("div", { class: "options level-options", role: "radiogroup", "aria-labelledby": "levelLabel" }, ...opts));
   return { el, value: () => value };
@@ -1984,6 +1982,17 @@ function strategyFlow(v) {
   if (!still) svg.append(flyer);
   return h("div", { class: "flow-wrap" }, svg);
 }
+/** How much Claude thinks under a strategy, from 1 to 3 brains. */
+const EFFORT_WEIGHT = { low: 1, "": 2, medium: 2, high: 3, xhigh: 3, max: 3 };
+/** A strategy's minimum score and effort, at a glance. */
+function strategyMarks(st) {
+  const w = EFFORT_WEIGHT[st.effort] || 2;
+  const label = _t("Esforço: {0}", EFFORT_NAMES[st.effort] || st.effort);
+  return h("span", { class: "row strategy-marks" },
+    h("span", { class: "badge badge-accent num", text: _t("Nota mínima {0}", st.cutoffs.gate) }),
+    h("span", { class: "effort-brains", role: "img", "aria-label": label, title: label },
+      ...[1, 2, 3].map((n) => icon("brain", n <= w ? "on" : "off"))));
+}
 /** Configurações › Estratégia: one choice that sets the project's path, models, effort, corrections and cut-offs. */
 function settingsStrategy(l) {
   const pr = l.project, preset = pr.quality_preset || "standard";
@@ -2005,7 +2014,7 @@ function settingsStrategy(l) {
       h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
       h("img", { class: "ill strategy-ill", src: `/brand/ill/strategy-${x.ill}.webp`, alt: "", width: 96, height: 72, decoding: "async" }),
       h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label", text: x.name }), h("span", { class: "opt-desc", text: x.desc }),
-        ready[x.id] ? h("span", { class: "xs muted num", text: _t("Nota mínima {0}", ready[x.id].cutoffs.gate) }) : null))));
+        ready[x.id] ? strategyMarks(ready[x.id]) : null))));
 
   // Adjustments over the chosen strategy, saved with the button; a field that differs from it is marked.
   const get = (path, o) => path.reduce((x, k) => x[k], o);

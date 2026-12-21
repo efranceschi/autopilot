@@ -1435,3 +1435,9 @@ body.has-dock .pilot { bottom: calc(var(--dock-h, 48px) + var(--space-4)); }
 /* Commands that may be scripts of several lines: no wrapping, scroll sideways, grow with the lines. */
 .script-box { font-family: var(--font-mono); resize: vertical; white-space: pre; overflow-x: auto; min-height: 44px; line-height: 1.5; font-size: var(--text-sm); }
 .input-with-btn:has(.script-box) { align-items: flex-start; }
+
+/* Strategy cards: minimum score badge and effort as 1 to 3 brains. */
+.strategy-marks { gap: var(--space-2); margin-top: var(--space-2); flex-wrap: wrap; }
+.effort-brains { display: inline-flex; gap: 2px; color: var(--accent); }
+.effort-brains .icon.off { color: var(--text-muted); opacity: .35; }
+.option[aria-checked="true"] .strategy-marks .badge-accent { background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); }
