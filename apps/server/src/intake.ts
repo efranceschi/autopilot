@@ -12,7 +12,7 @@ import { z } from "zod";
 import type { Db } from "./db/db.js";
 import type { ModelProviders } from "./model-provider.js";
 import type { Haiku } from "./runner/explain.js";
-import { tuning } from "./tuning.js";
+import { projectStrategy } from "./tuning.js";
 
 /** Rounds of questions before the card is written; the last one always writes it. */
 export const INTAKE_ROUNDS = 3;
@@ -71,11 +71,12 @@ export class Intake {
     const language = input.language || context.language;
     const mustWrite = input.round >= INTAKE_ROUNDS;
     const prompt = intakePrompt({ ...input, language }, context.text, mustWrite);
+    const model = (await this.db.tx(projectId, (c) => projectStrategy(c, projectId))).models.docs || undefined;
     let reply: IntakeReply | null = null;
     try {
       // Two tries: a reply that is not the JSON asked for is asked again once.
       for (let n = 0; n < 2 && !reply; n++) {
-        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(tuning().models.docs || undefined), { maxChars: 24_000, timeoutMs: 150_000 });
+        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(model), { maxChars: 24_000, timeoutMs: 150_000 });
         if (!text) break;
         reply = parseReply(text);
         if (reply && "questions" in reply && (mustWrite || (input.round === 0 && reply.questions.length < 2))) reply = null;

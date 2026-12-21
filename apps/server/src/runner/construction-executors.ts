@@ -46,7 +46,7 @@ import {
   worktreeDir,
 } from "./git.js";
 import { MAX_DIFF, commandLines } from "@auto-pilot/protocol";
-import { tuning } from "../tuning.js";
+import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 import { runAudits } from "./auditors.js";
 
@@ -146,7 +146,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       // cannot settle reaches a person.
       let from = start;
       /** How many times the task catches up with a release that keeps moving before a person is asked. */
-      const maxConflictRounds = tuning().escalation.conflictRounds;
+      const maxConflictRounds = (ctx.modelStrategy ?? BALANCED_STRATEGY).escalation.conflictRounds;
       for (let round = 1; ; round++) {
         const step = await withLock(ctx, ws, async () => {
           try {

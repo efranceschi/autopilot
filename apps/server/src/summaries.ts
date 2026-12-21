@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db/db.js";
 import type { ModelProviders } from "./model-provider.js";
 import { DETAILED, PLAIN, type Haiku } from "./runner/explain.js";
-import { tuning } from "./tuning.js";
+import { projectStrategy } from "./tuning.js";
 
 export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask" | "command" | "agent" | "agent_result";
 
@@ -57,7 +57,7 @@ export class Summaries {
     if (!credential) return null;
     let text: string | null;
     try {
-      text = await this.haiku(credential.env, [ask, style, "", "<material>", material, "</material>"].join("\n"), credential.observe, credential.model?.(tuning().models.summary || undefined));
+      text = await this.haiku(credential.env, [ask, style, "", "<material>", material, "</material>"].join("\n"), credential.observe, credential.model?.((await this.db.tx(projectId, (c) => projectStrategy(c, projectId))).models.summary || undefined));
     } finally {
       await credential.dispose();
     }

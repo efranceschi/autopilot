@@ -9,7 +9,7 @@
 import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./executor.js";
-import { tuning } from "../tuning.js";
+import { BALANCED_STRATEGY, type ModelStrategy } from "../tuning.js";
 import { LANGUAGE, docsBlock, findingsBlock } from "./lifecycle-executors.js";
 import type { ClaudeRunOptions, runClaude } from "./claude.js";
 
@@ -242,9 +242,9 @@ export function auditorsFor(dimensions: readonly string[]) {
 }
 
 /** The model of an auditor's tier; a repeated step keeps the model it was given (the escalation one). */
-export function auditorModel(a: Auditor, base: string | undefined, attempt: number) {
+export function auditorModel(a: Auditor, base: string | undefined, attempt: number, strategy: ModelStrategy = BALANCED_STRATEGY) {
   if (attempt > 1) return base;
-  const m = tuning().models;
+  const m = strategy.models;
   const tiered = a.tier === "deep" ? m.auditDeep : a.tier === "light" ? m.auditLight : "";
   return tiered || base;
 }
@@ -327,7 +327,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   const results = await pool(team, AUDIT_PARALLEL, async (a) => {
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
-    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt) };
+    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy) };
     try {
       const r = await claude(actx, auditorPrompt(a, input, base), a.floor ? FloorOutput : AuditOutput, opts);
       ctx.emit("tool_result", `agent#${a.id} ok`);

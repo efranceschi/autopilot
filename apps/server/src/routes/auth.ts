@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { tuning } from "../tuning.js";
+import { STRATEGIES } from "../tuning.js";
 import { z } from "zod";
 import { LoginThrottle, PASSWORD_MAX, PASSWORD_MIN, SESSION_COOKIE, SESSION_TTL_MS, hashPassword, hashToken, newToken, verifyPassword } from "../auth.js";
 import { authModeOf, requireUser, type AppContext } from "../app.js";
@@ -353,7 +353,7 @@ export function registerAuthRoutes({ app, db, opts }: AppContext) {
               (SELECT count(*)::int FROM passkeys WHERE user_id = $1) AS passkeys FROM users WHERE id = $1`,
       [req.user.id],
     );
-    return { user: req.user, auth: mode, cutoffs: tuning().cutoffs, tips: me?.tips ?? {}, provider: me?.provider ?? false, passkeys: me?.passkeys ?? 0 };
+    return { user: req.user, auth: mode, strategies: STRATEGIES, tips: me?.tips ?? {}, provider: me?.provider ?? false, passkeys: me?.passkeys ?? 0 };
   });
 
   /** Marks first-time tips as seen ({ seen: [...] }) or shows them all again ({ reset: true }). */

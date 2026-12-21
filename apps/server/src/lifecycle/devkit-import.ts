@@ -513,7 +513,7 @@ export async function applyDevkit(c: Client, projectId: string, userId: string, 
   await c.query(
     `UPDATE projects SET idea = $2, autonomy = $3, presence = $4, quality_preset = $5, language = coalesce($6, language), start_mode = $7,
             phase = $8, engine = $9, engine_note = $10, lifecycle_started_at = now(),
-            settings = CASE WHEN $11::jsonb IS NULL THEN settings ELSE jsonb_set(settings, '{paused}', $11::jsonb) END
+            settings = CASE WHEN $11::jsonb IS NULL THEN settings ELSE jsonb_set(settings, '{paused}', $11::jsonb) END - 'strategy'
       WHERE id = $1`,
     [
       projectId, idea, imp.autonomy, imp.autonomy >= 3 ? "unattended" : "supervised", imp.preset, imp.language, imp.startMode,

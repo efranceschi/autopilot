@@ -22,8 +22,8 @@ import { audit } from "../steps-repo.js";
 import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
-import { cutoffs, scoreReview, type Preset } from "./scoring.js";
-import { tuning } from "../tuning.js";
+import { scoreReview, type Preset } from "./scoring.js";
+import { strategyFrom } from "../tuning.js";
 import { storeDiagrams } from "./diagrams.js";
 import {
   CONSTRUCTION_STAGES,
@@ -157,7 +157,9 @@ export class Engine {
       const p = await lockProject(c, projectId);
       if (p.engine !== "idle") throw new EngineError("o ciclo de vida deste projeto já começou");
       await c.query(
+        // Another strategy than the one adjusted before the start: its own ready-made values (tuning.ts).
         `UPDATE projects SET idea = $2, presence = $7, autonomy = $3, quality_preset = $4, language = $5, start_mode = $6, engine = 'running',
+                settings = CASE WHEN quality_preset::text IS DISTINCT FROM $4::text THEN settings - 'strategy' ELSE settings END,
                 engine_note = NULL, phase = 'conception', lifecycle_started_at = now() WHERE id = $1`,
         [projectId, opts.idea, opts.autonomy, opts.preset, opts.language, opts.mode ?? null, presenceOf(opts.autonomy)],
       );
@@ -644,7 +646,7 @@ export class Engine {
       if (stages.some((s) => s.status !== "done" && s.status !== "skipped")) throw new EngineError("espere o planejamento terminar");
       const building = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND status <> 'released' LIMIT 1", [projectId])).rowCount;
       if (building) throw new EngineError("espere a release em andamento terminar");
-      await c.query("UPDATE projects SET quality_preset = 'standard' WHERE id = $1", [projectId]);
+      await c.query("UPDATE projects SET quality_preset = 'standard', settings = settings - 'strategy' WHERE id = $1", [projectId]);
       const brief = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'brief' ORDER BY version DESC LIMIT 1", [projectId])).rows[0];
       const hasUi = brief?.data?.has_ui !== false;
       const built =
@@ -1060,7 +1062,7 @@ export class Engine {
         const docs = await latestDocs(c, projectId, stage.docs);
         const findings = o.findings.map((f) => (docs.some((d) => d.kind === f.artifact) ? f : { ...f, artifact: docs[0]!.kind }));
         const round = s.stage_meta.round ?? row.round + 1;
-        const result = scoreReview(stage.dimensions, findings, cutoffs(p.quality_preset).review);
+        const result = scoreReview(stage.dimensions, findings, strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.review);
         await c.query(
           `INSERT INTO reviews(project_id, target, round, artifact_versions, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
@@ -1080,7 +1082,7 @@ export class Engine {
         // What to revise: documents with a finding that costs points, in flow order.
         const toFix = stage.docs.filter((k) => findings.some((f) => f.artifact === k && f.severity !== "low") && docs.some((d) => d.kind === k));
         const revise = toFix.length ? toFix : docs.map((d) => d.kind);
-        const limit = tuning().escalation.reviewRounds + (row.data.extraRounds ?? 0);
+        const limit = strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + (row.data.extraRounds ?? 0);
         if (round - (row.data.baseRound ?? 0) < limit) {
           await setStage(c, projectId, stage.key, { status: "pending", round, data: { ...row.data, revise, findings } });
           return;

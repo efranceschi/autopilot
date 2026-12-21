@@ -43,11 +43,11 @@ describe.skipIf(!pgUp || !agentBuilt())("platform (Postgres)", () => {
       const c = srv.client();
       const { userId } = await c.signup("ana@example.com");
       const me = await c.get("/api/me");
-      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, auth: "oidc", cutoffs: expect.any(Object), tips: {}, provider: false, passkeys: 0 });
+      expect(me.body).toEqual({ user: { id: userId, email: "ana@example.com", name: expect.any(String), isAdmin: true, guest: false }, auth: "oidc", strategies: expect.any(Object), tips: {}, provider: false, passkeys: 0 });
       // Besides the account: the cut-offs in force (they name the quality levels on the new-project form),
       // the tips already seen and whether a model provider is saved (the pre-flight checklist),
       // and how many passkeys they registered (the installed app offers one).
-      expect(Object.keys(me.body)).toEqual(["user", "auth", "cutoffs", "tips", "provider", "passkeys"]);
+      expect(Object.keys(me.body)).toEqual(["user", "auth", "strategies", "tips", "provider", "passkeys"]);
       await c.post("/api/auth/logout");
       expect((await c.get("/api/me")).status).toBe(401);
       // Later accounts are not administrators and start with no projects.

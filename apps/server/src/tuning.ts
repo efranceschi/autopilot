@@ -1,61 +1,107 @@
 /**
- * Global tuning that a server administrator may change on the Administração
- * page: which model level each kind of work uses, when work escalates (a
- * stronger model for corrections, how many rounds before a person decides)
- * and the review cut-offs. Kept in one row of server_settings and in memory,
- * so the engine and the runner read it without a query. The defaults are the
- * original numbers (dev-kit 3.x); "reset" deletes the row.
+ * How hard each project works, and with which models: its strategy
+ * (Configurações › Estratégia). Three ready-made strategies go from a quick
+ * proof of concept to mission-critical software; each one sets, together, the
+ * project's path (its quality preset), the model of each kind of work, how hard
+ * Claude thinks, when work escalates and the review cut-offs. A project may
+ * adjust any of them for itself.
+ *
+ * What stays for the whole server (Administração › Notas mínimas) is the
+ * minimum score of each review dimension, kept in one row of server_settings
+ * and in memory; "reset" deletes the row.
  */
 import { z } from "zod";
 import type { StepEnvelope } from "@auto-pilot/protocol";
 import type { Db } from "./db/db.js";
-import { tierOf } from "./model-provider.js";
 
 /**
- * Levels offered on the page; "" is the model Claude Code picks by itself.
- * Each person's model provider names its model for each level
- * (model-provider.ts), so the same choice works on a subscription and on a
- * gateway whose names differ.
+ * Model levels; "" is the model Claude Code picks by itself. Each person's
+ * model provider names its model for each level (model-provider.ts), so the
+ * same choice works on a subscription and on a gateway whose names differ.
  */
 export const MODELS = ["", "strong", "medium", "fast"] as const;
 const Model = z.enum(MODELS);
 const Score = z.number().int().min(0).max(100);
 const Rounds = z.number().int().min(1).max(10);
-const Cut = z.object({ gate: Score, review: Score }).strict();
 /** How hard Claude thinks before it answers; "" is the model's own default. Lower answers sooner and spends less of the plan. */
 export const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"] as const;
 const Effort = z.enum(EFFORTS);
-/**
- * What one quality level runs with, over the strategy: a model for all its work, its effort and the model of its
- * corrections. "" keeps the strategy's choice (or the model's default effort).
- */
-const Level = z.object({ model: Model, effort: Effort, escalation: Model }).strict();
+/** The strategies, by the quality preset they set: economy (prototype), balanced (standard), maximum (premium). */
 export const PRESETS = ["prototype", "standard", "premium"] as const;
 export type Preset = (typeof PRESETS)[number];
 
 export const DIMENSIONS = ["security", "spec", "tests", "testability", "a11y"] as const;
 
-export const Tuning = z
+/** One project's strategy: models per kind of work, effort, corrections and cut-offs. */
+export const ModelStrategy = z
   .object({
     models: z.object({ docs: Model, build: Model, review: Model, summary: Model, auditDeep: Model, auditLight: Model }).strict(),
+    effort: Effort,
     escalation: z.object({ model: Model, reviewRounds: Rounds, conflictRounds: Rounds }).strict(),
-    levels: z.object({ prototype: Level, standard: Level, premium: Level }).strict(),
-    cutoffs: z.object({ prototype: Cut, standard: Cut, premium: Cut }).strict(),
+    cutoffs: z.object({ gate: Score, review: Score }).strict(),
+  })
+  .strict();
+export type ModelStrategy = z.infer<typeof ModelStrategy>;
+
+/**
+ * The ready-made strategies. Economy: proofs of concept and mockups (the short path, mid and fast models thinking
+ * little, one round). Balanced: everyday work. Maximum: mature, mission-critical software (strong models thinking
+ * hard, more rounds, higher cut-offs).
+ */
+export const STRATEGIES: Record<Preset, ModelStrategy> = Object.freeze({
+  prototype: {
+    models: { docs: "medium", build: "medium", review: "fast", summary: "fast", auditDeep: "medium", auditLight: "fast" },
+    effort: "low",
+    escalation: { model: "strong", reviewRounds: 1, conflictRounds: 2 },
+    cutoffs: { gate: 70, review: 70 },
+  },
+  standard: {
+    models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" },
+    effort: "",
+    escalation: { model: "strong", reviewRounds: 3, conflictRounds: 3 },
+    cutoffs: { gate: 85, review: 80 },
+  },
+  premium: {
+    models: { docs: "strong", build: "strong", review: "strong", summary: "medium", auditDeep: "strong", auditLight: "medium" },
+    effort: "high",
+    escalation: { model: "strong", reviewRounds: 5, conflictRounds: 4 },
+    cutoffs: { gate: 92, review: 88 },
+  },
+}) as Record<Preset, ModelStrategy>;
+export const BALANCED_STRATEGY = STRATEGIES.standard;
+
+const presetOr = (p: unknown): Preset => ((PRESETS as readonly string[]).includes(p as string) ? (p as Preset) : "standard");
+
+/** A project's saved strategy over the ready-made one of its preset, field by field (a project saved before has none). */
+export function strategyFrom(saved: unknown, preset?: unknown): ModelStrategy {
+  const base = STRATEGIES[presetOr(preset)];
+  const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, any>;
+  const out = {
+    models: { ...base.models, ...(s.models ?? {}) },
+    effort: s.effort ?? base.effort,
+    escalation: { ...base.escalation, ...(s.escalation ?? {}) },
+    cutoffs: { ...base.cutoffs, ...(s.cutoffs ?? {}) },
+  };
+  const r = ModelStrategy.safeParse(out);
+  return r.success ? r.data : structuredClone(base);
+}
+
+type Queryable = { query: (sql: string, values?: unknown[]) => Promise<{ rows: any[] }> };
+
+/** The strategy of a project, read from its settings. */
+export async function projectStrategy(c: Queryable, projectId: string): Promise<ModelStrategy> {
+  const r = await c.query("SELECT settings->'strategy' AS s, quality_preset AS p FROM projects WHERE id = $1", [projectId]);
+  return strategyFrom(r.rows[0]?.s, r.rows[0]?.p);
+}
+
+export const Tuning = z
+  .object({
     minimums: z.object({ default: Score, security: Score, spec: Score, tests: Score, testability: Score, a11y: Score }).strict(),
   })
   .strict();
 export type Tuning = z.infer<typeof Tuning>;
 
 export const DEFAULT_TUNING: Tuning = Object.freeze({
-  models: { docs: "", build: "", review: "", summary: "fast", auditDeep: "strong", auditLight: "fast" },
-  escalation: { model: "", reviewRounds: 3, conflictRounds: 3 },
-  // A prototype is about speed: a mid model thinking little, a strong one when a try fails.
-  levels: {
-    prototype: { model: "medium", effort: "low", escalation: "strong" },
-    standard: { model: "", effort: "", escalation: "" },
-    premium: { model: "", effort: "", escalation: "" },
-  },
-  cutoffs: { prototype: { gate: 70, review: 70 }, standard: { gate: 85, review: 80 }, premium: { gate: 92, review: 88 } },
   minimums: { default: 70, security: 90, spec: 85, tests: 80, testability: 80, a11y: 80 },
 }) as Tuning;
 
@@ -66,15 +112,11 @@ export function tuning(): Tuning {
   return current;
 }
 
-/** Saved values over the defaults, section by section, so a field added later starts at its default. */
+/** Saved values over the defaults, section by section; sections an older server saved are left out. */
 function merge(saved: unknown): Tuning {
   const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, any>;
   const out: any = {};
   for (const k of Object.keys(DEFAULT_TUNING) as (keyof Tuning)[]) out[k] = { ...DEFAULT_TUNING[k], ...(s[k] ?? {}) };
-  for (const l of PRESETS) out.levels[l] = { ...DEFAULT_TUNING.levels[l], ...(s.levels?.[l] ?? {}) };
-  // Saved before the levels: an Anthropic model name becomes its level.
-  for (const group of [out.models, out.escalation])
-    for (const [k, v] of Object.entries(group)) if (typeof v === "string" && !(MODELS as readonly string[]).includes(v)) group[k] = tierOf(v) ?? "";
   const r = Tuning.safeParse(out);
   return r.success ? r.data : structuredClone(DEFAULT_TUNING);
 }
@@ -121,34 +163,26 @@ export function isCorrection(step: Pick<StepEnvelope, "type" | "attempt" | "inpu
 
 type StepLike = Pick<StepEnvelope, "type" | "attempt" | "input">;
 
-/** The quality level a step was created for (absent for steps outside a project's flow). */
-function levelOf(step: StepLike) {
-  const p = (step.input as Record<string, unknown>)?.preset;
-  return typeof p === "string" && (PRESETS as readonly string[]).includes(p) ? current.levels[p as Preset] : null;
-}
-
 /**
  * Why a step runs with the model it does, for the pages (task card, execution): the kind of work, the level
  * chosen for it ("" = the provider's default) and, for a correction with a stronger model, the level it came from.
- * The project's quality level wins over the strategy. Read from the tuning in force, as the step was given it when it started.
+ * Read from the project's strategy in force.
  */
-export function modelChoice(step: StepLike) {
-  const t = current;
-  const lvl = levelOf(step);
+export function modelChoice(step: StepLike, strategy: ModelStrategy = BALANCED_STRATEGY) {
   const correction = isCorrection(step);
   const work = DOC_STEPS.has(step.type) ? "docs" : REVIEW_STEPS.has(step.type) ? "review" : "build";
-  const base = lvl?.model || t.models[work];
-  const up = lvl?.escalation || t.escalation.model;
+  const base = strategy.models[work];
+  const up = strategy.escalation.model;
   const escalated = correction && !!up && up !== base;
   return { work, level: (escalated ? up : base) as string, from: escalated ? (base as string) : null, correction };
 }
 
 /** The model a step's Claude runs with; undefined leaves the choice to Claude Code. */
-export function modelForStep(step: StepLike): string | undefined {
-  return modelChoice(step).level || undefined;
+export function modelForStep(step: StepLike, strategy?: ModelStrategy): string | undefined {
+  return modelChoice(step, strategy).level || undefined;
 }
 
-/** The effort a step's Claude runs with, from its project's quality level; undefined is the model's default. */
-export function effortForStep(step: StepLike): Exclude<(typeof EFFORTS)[number], ""> | undefined {
-  return levelOf(step)?.effort || undefined;
+/** The effort a step's Claude runs with, from its project's strategy; undefined is the model's default. */
+export function effortForStep(strategy: ModelStrategy = BALANCED_STRATEGY): Exclude<(typeof EFFORTS)[number], ""> | undefined {
+  return strategy.effort || undefined;
 }

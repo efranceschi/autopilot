@@ -9,7 +9,7 @@ import { AppError } from "../app-runner.js";
 import { runFromAnswer, runFromMachine, runPrompt, type RunCandidate } from "../app-detect.js";
 import { MachineError } from "../runner/machine.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
-import { tuning } from "../tuning.js";
+import { projectStrategy } from "../tuning.js";
 import { audit } from "../steps-repo.js";
 import { projectAccess, type Req } from "./projects.js";
 
@@ -90,7 +90,7 @@ export function registerAppRunRoutes({ app, db, relay, appRunner, credentials, h
       if (credential) {
         const readme = [...found.names].find((n) => /^readme(\.md|\.txt|\.rst)?$/i.test(n));
         try {
-          const text = await haiku(credential.env, runPrompt(found.names, readme ? await found.read(readme) : null), credential.observe, credential.model?.(tuning().models.summary || undefined));
+          const text = await haiku(credential.env, runPrompt(found.names, readme ? await found.read(readme) : null), credential.observe, credential.model?.((await db.tx(projectId, (c) => projectStrategy(c, projectId))).models.summary || undefined));
           const command = runFromAnswer(text);
           if (command) candidates.push({ command, source: "pilot" });
         } catch {

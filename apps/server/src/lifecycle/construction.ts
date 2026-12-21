@@ -17,8 +17,8 @@ import { audit } from "../steps-repo.js";
 import { currentPayer } from "../payer.js";
 import { autonomyPolicy } from "./autonomy.js";
 import { applyOrganize, organizeInput } from "./planning.js";
-import { cutoffs, dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
-import { tuning } from "../tuning.js";
+import { dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
+import { strategyFrom } from "../tuning.js";
 
 export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 
@@ -40,6 +40,8 @@ export interface ProjectSettings {
   github?: { enabled?: boolean };
   /** Paused by a person: no new step starts until someone resumes it. */
   paused?: { by: string; at: string; now: boolean };
+  /** Models per kind of work and escalation (tuning.ts strategyFrom); absent: balanced. */
+  strategy?: unknown;
 }
 
 /** The base branch for step inputs, when the project knows it (the agent detects it otherwise). */
@@ -682,7 +684,7 @@ export class Construction {
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
     // A dimension its auditor found nothing to judge in (no data layer, no app to open) stays out of the score.
     const dims = (await this.gateDimensions(c, p, floorGate)).filter((d) => !o.skipped.includes(d));
-    const result = scoreReview(dims, findings, cutoffs(p.quality_preset).gate);
+    const result = scoreReview(dims, findings, strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.gate);
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
     if (!o.hard_floor.tests_ok) floor.push("os testes falharam");
@@ -717,7 +719,7 @@ export class Construction {
       return true;
     }
     const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
-    if (round < tuning().escalation.reviewRounds + ms.extra_rounds) {
+    if (round < strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + ms.extra_rounds) {
       await this.createFixTasks(c, p.id, msId, gate);
       return true;
     }
