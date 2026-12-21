@@ -2954,7 +2954,7 @@ const canDecide = (cp) => can(cp.kind === "release" ? "approve_release" : "confi
 /** Only what this person can act on. */
 function pendingCount(l) {
   let n = l.openCheckpoint && canDecide(l.openCheckpoint) ? 1 : 0;
-  for (const s of state.steps.values()) n += s.asks.filter((a) => !a.answered && canAnswer(a)).length;
+  for (const s of state.steps.values()) if (!isPilotStep(s)) n += s.asks.filter((a) => !a.answered && canAnswer(a)).length;
   return n;
 }
 /** One word for where the project is, the same on every page. */
@@ -3028,7 +3028,8 @@ function renderAttention(l, { blocked = true } = {}) {
         : can("resume") ? _t("Corrija a causa (agente offline, conflito, comando) e clique em Continuar.") : _t("Quem gerencia o projeto precisa clicar em Continuar.") }))));
   }
   if (l.openCheckpoint) items.push(renderCheckpoint(pid, l.openCheckpoint));
-  for (const s of state.steps.values()) for (const ask of s.asks.filter((a) => !a.answered)) items.push(renderAsk(s, ask));
+  // Questions of the Prompt and the Cap. Tom box are answered there, not on the main page.
+  for (const s of state.steps.values()) if (!isPilotStep(s)) for (const ask of s.asks.filter((a) => !a.answered)) items.push(renderAsk(s, ask));
   return items.length ? h("div", { class: "stack" }, ...items) : null;
 }
 
