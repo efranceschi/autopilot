@@ -14,12 +14,12 @@ import { Client, freshDatabase, postgresAvailable, startServer, until } from "./
 
 const pgUp = await postgresAvailable();
 
-let answer: (() => void) | null = null;
+const answers = new Map<string, () => void>();
 const pilotChat: Executor = async (c) => {
   c.emit("tool_use", "bash[Roda os testes]: npm test");
-  await new Promise<void>((resolve) => { answer = resolve; });
+  await new Promise<void>((resolve) => { answers.set((c.step.input as any).text, resolve); });
   c.emit("tool_result", "ok");
-  return { output: { answer_markdown: "Os **42 testes** passaram." } };
+  return { output: { answer_markdown: (c.step.input as any).text === "Rode os testes" ? "Os **42 testes** passaram." : "Falta só a tela de **login**." } };
 };
 
 describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab", () => {
@@ -37,7 +37,7 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab"
     srv = await startServer(env.db, { publicUrl: `http://127.0.0.1:${port}`, executors: { pilot_chat: pilotChat } });
     owner = srv.client();
     await owner.signup("dono@example.com");
-    await owner.post("/api/me/tips", { seen: ["welcome", "preflight", "tour"] });
+    await owner.post("/api/me/tips", { seen: ["welcome", "preflight", "tour", "first.pilot"] });
     id = (await owner.post(`/api/projects`, { key: "prompt", name: "Prompt" })).body.id;
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     agent = await pairAgent(srv.base, code, realpathSync(mkdtempSync(join(tmpdir(), "ap-prompt-"))));
@@ -84,9 +84,24 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab"
     await mine.waitFor({ timeout: 10_000 });
     await log.locator(".pilot-status").waitFor({ timeout: 10_000 });
     expect(await box.inputValue()).toBe("");
-    await until(async () => answer);
+    await until(async () => answers.has("Rode os testes"));
+    // Taken: a thumbs-up on the message.
+    await mine.locator(".pilot-react", { hasText: "👍" }).waitFor({ timeout: 10_000 });
+    expect(await mine.locator(".avatar").innerText()).not.toBe("");
     await shot("01-enviada");
-    answer!();
+    // With the chat's places taken, the next message is seen (eyes) and taken when one frees up.
+    const say = async (t: string) => { await box.fill(t); await box.press("Enter"); await log.locator(".pilot-me", { hasText: t }).waitFor({ timeout: 10_000 }); };
+    await say("O que mudou hoje?");
+    await until(async () => answers.has("O que mudou hoje?"));
+    await say("E o que falta?");
+    const third = log.locator(".pilot-me", { hasText: "E o que falta?" });
+    await third.locator(".pilot-react", { hasText: "👀" }).waitFor({ timeout: 10_000 });
+    await shot("03-fila");
+    answers.get("O que mudou hoje?")!();
+    await third.locator(".pilot-react", { hasText: "👍" }).waitFor({ timeout: 10_000 });
+    await until(async () => answers.has("E o que falta?"));
+    answers.get("E o que falta?")!();
+    answers.get("Rode os testes")!();
     // The person still has the cursor in the box when the answer comes.
     await reply.waitFor({ timeout: 10_000 });
     await shot("02-resposta");

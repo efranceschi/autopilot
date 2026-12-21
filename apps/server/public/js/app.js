@@ -4228,8 +4228,18 @@ function pilotStatus(s) {
   if (s.state === "queued" && !(s.live && s.live.machineOnline)) return _t("O agente está offline. O Cap. Tom responde quando ele voltar.");
   return _t("Começando…");
 }
+/** Capt. Tom's reaction to a message: eyes while it waits behind something else, a thumbs-up once it is taken; none while the agent is away. */
+function pilotReaction(s) {
+  if (s.state === "queued" && !(s.live && s.live.machineOnline)) return null;
+  if (s.state === "cancelled" && !s.eventCount) return null;
+  const [emoji, label] = inQueue(s) ? ["👀", _t("O Cap. Tom viu e responde em seguida")] : ["👍", _t("O Cap. Tom recebeu")];
+  return h("span", { class: "pilot-react", role: "img", title: label, "aria-label": label, text: emoji });
+}
+/** One message and its answer, as in a messenger: the person on the right, Capt. Tom on the left. */
 function pilotBubble(s) {
-  const out = [h("div", { class: "pilot-msg pilot-me" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }))];
+  const out = [h("div", { class: "pilot-msg pilot-me" },
+    h("div", { class: "pilot-me-body" }, h("p", { class: "prose", text: (s.input && s.input.text) || "" }), pilotReaction(s)),
+    h("span", { class: "avatar pilot-me-face", "aria-hidden": "true", text: initials(_tx(state.me.user.name)) }))];
   const live = isActive(s) || s.state === "queued";
   const kids = [];
   for (const a of s.asks || []) if (!a.answered) kids.push(renderAsk(s, a));

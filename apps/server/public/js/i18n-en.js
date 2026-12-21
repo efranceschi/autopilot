@@ -995,6 +995,8 @@ window.I18N_EN = {
   "Esperando o agente começar…": "Waiting for the agent to start…",
   "Sem registro.": "No log.",
   "Começando…": "Starting…",
+  "O Cap. Tom viu e responde em seguida": "Capt. Tom saw it and will answer next",
+  "O Cap. Tom recebeu": "Capt. Tom got it",
   "Rodar de novo": "Run again",
   "Etapa retomada.": "Stage resumed.",
   "Passo enviado de novo.": "Step sent again.",
