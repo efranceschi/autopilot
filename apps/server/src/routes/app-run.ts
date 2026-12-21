@@ -6,6 +6,7 @@
 import type { FastifyReply } from "fastify";
 import { requireUser, type AppContext } from "../app.js";
 import { AppError } from "../app-runner.js";
+import { runTerminal, TerminalError } from "../runner/terminal.js";
 import { runFromAnswer, runFromMachine, runPrompt, type RunCandidate } from "../app-detect.js";
 import { MachineError } from "../runner/machine.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
@@ -64,6 +65,20 @@ export function registerAppRunRoutes({ app, db, relay, appRunner, credentials, h
       return view;
     } catch (e) {
       return fail(reply, e);
+    }
+  });
+
+  /** The Terminal tab: one command in the project's folder, under the agent's sandbox. */
+  app.post<Params>("/api/projects/:projectId/terminal", async (req, reply) => {
+    if (!(await guard(req as Req, reply))) return;
+    const body = (req.body ?? {}) as { command?: unknown; approved?: unknown };
+    const command = typeof body.command === "string" ? body.command.trim() : "";
+    if (!command || command.length > 4000) return reply.code(400).send({ error: "Digite um comando (até 4000 caracteres)." });
+    try {
+      return await runTerminal(db, relay, req.params.projectId, command, body.approved === true, (req as Req).user.id);
+    } catch (e) {
+      if (e instanceof TerminalError) return reply.code(e.status).send({ error: e.message, approval: e.needsApproval || undefined });
+      throw e;
     }
   });
 

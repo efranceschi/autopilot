@@ -131,6 +131,9 @@ type ExecArgs struct {
 	// When the result has to cut the output, the whole of it (stdout and
 	// stderr, as they came, up to 50 MB) stays in this file on the machine.
 	SaveFullTo string `json:"saveFullTo"`
+	// Set by the terminal (terminal_run): the command runs in the terminal's
+	// sandbox, which shows it only the allowed folders and /tmp.
+	Terminal bool `json:"terminal,omitempty"`
 }
 
 // DefaultMaxStream is the live output of one command (the server keeps at most 2 MB per step).

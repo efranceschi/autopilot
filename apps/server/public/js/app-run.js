@@ -1,11 +1,11 @@
-// ── Project: the app's Iniciar / Parar and its console ──
+// ── Project: the app's Iniciar / Parar, its console, and the Terminal ──
 // A bar docked at the bottom of the project's pages, like the Run panel of an
-// IDE: the app's state, its address, start and stop, and the console with its
-// output as it comes. Only for who manages the project, and only when the
-// project has a command to start the app (Configurações › Execução).
-// Uses app.js helpers.
+// IDE. Two tabs: App (the app's state, its address, start and stop, and its
+// console; only when the project has a command to start it, in Configurações ›
+// Execução) and Terminal (one command at a time, in the project's folder, under
+// the agent's sandbox). Only for who manages the project. Uses app.js helpers.
 const APP_LOG_MAX = 256 * 1024;
-const appRun = { pid: null, view: null, busy: null, seq: 0, el: null, open: localStorage.getItem("autopilot.appConsole") === "1" };
+const appRun = { pid: null, view: null, busy: null, seq: 0, el: null, open: localStorage.getItem("autopilot.appConsole") === "1", tab: localStorage.getItem("autopilot.dockTab"), termBusy: false, termHist: [], termHi: 0 };
 
 function appRunCommand() {
   const st = state.lifecycle && state.lifecycle.project && state.lifecycle.project.settings;
@@ -15,7 +15,7 @@ function appRunCommand() {
 /** Shows, hides or redraws the bar for the page on screen. */
 function appDockSync() {
   const r = state.route;
-  const show = r && r.page === "project" && state.project && state.project.id === r.id && state.lifecycle && can("manage_project") && !!appRunCommand();
+  const show = r && r.page === "project" && state.project && state.project.id === r.id && state.lifecycle && can("manage_project");
   if (!show) {
     if (appRun.el) appRun.el.hidden = true;
     document.body.classList.remove("has-dock");
@@ -23,9 +23,10 @@ function appDockSync() {
   }
   appDockBuild();
   if (appRun.pid !== state.project.id) {
-    appRun.pid = state.project.id; appRun.view = null; appRun.busy = null;
+    appRun.pid = state.project.id; appRun.view = null; appRun.busy = null; appRun.termBusy = false; appRun.termHist = []; appRun.termHi = 0;
     appRun.el.log.textContent = "";
-    appRunLoad();
+    appRun.el.termOut.replaceChildren();
+    if (appRunCommand()) appRunLoad();
   }
   appRun.el.hidden = false;
   document.body.classList.add("has-dock");
@@ -35,22 +36,46 @@ function appDockSync() {
 function appDockBuild() {
   if (appRun.el) return;
   const log = h("pre", { class: "app-log", tabindex: "0", "aria-label": _t("Saída do app"), "data-empty": _t("A saída do app aparece aqui.") });
-  const body = h("div", { class: "app-dock-body", hidden: !appRun.open },
+  const logWrap = h("div", { class: "app-dock-part" },
     h("div", { class: "app-log-tools" },
       btn("", () => { navigator.clipboard.writeText(log.textContent).then(() => announce(_t("Copiado.")), () => toast(_t("Não foi possível copiar. Selecione o texto e copie manualmente."), "error")); },
         { size: "sm", variant: "ghost", ic: "copy", title: _t("Copiar"), ariaLabel: _t("Copiar a saída") }),
       btn("", () => { log.textContent = ""; }, { size: "sm", variant: "ghost", ic: "trash", title: _t("Limpar"), ariaLabel: _t("Limpar o console") })),
     log);
+  const termOut = h("div", { class: "term-out", tabindex: "0", "aria-label": _t("Saída do terminal"), "data-empty": _t("Digite um comando. Ele roda na pasta do projeto, no agente dele, preso a essa pasta.") });
+  const termIn = h("input", { class: "term-input", id: "termInput", "aria-label": _t("Comando"), placeholder: "npm test", spellcheck: "false", autocomplete: "off", autocapitalize: "off" });
+  const termForm = h("form", { class: "term-form app-dock-part", onsubmit: (e) => { e.preventDefault(); termSubmit(); } },
+    h("span", { class: "term-prompt", "aria-hidden": "true", text: "$" }), termIn,
+    h("button", { type: "submit", class: "btn btn-ghost btn-sm btn-icon", title: _t("Rodar"), "aria-label": _t("Rodar o comando") }, icon("play")));
+  const termBox = h("div", { class: "term-box app-dock-part" }, termOut, termForm);
+  const body = h("div", { class: "app-dock-body", hidden: !appRun.open }, logWrap, termBox);
   const dot = h("span", { class: "dot dot-off" });
   const status = h("span", { class: "app-dock-status" });
   const url = h("span", { class: "app-dock-url" });
   const actions = h("div", { class: "row btn-group" });
+  const tabApp = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("app"), text: _t("App") });
+  const tabTerm = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("terminal"), text: _t("Terminal") });
   const toggle = btn("", () => appDockOpen(!appRun.open), { size: "sm", variant: "ghost", ic: "chevron-up" });
-  const el = h("section", { class: "app-dock", id: "appDock", "aria-label": _t("App do projeto"), hidden: true },
-    h("div", { class: "app-dock-bar" }, dot, h("strong", { text: _t("App") }), status, url, h("span", { class: "grow" }), actions, toggle),
+  const el = h("section", { class: "app-dock", id: "appDock", "aria-label": _t("Painel do projeto"), hidden: true },
+    h("div", { class: "app-dock-bar", role: "tablist" }, tabApp, tabTerm, dot, status, url, h("span", { class: "grow" }), actions, toggle),
     body);
   document.body.append(el);
-  appRun.el = Object.assign(el, { log, body, dot, status, url, actions, toggle });
+  appRun.el = Object.assign(el, { log, logWrap, body, dot, status, url, actions, toggle, tabApp, tabTerm, termOut, termIn, termBox, termForm });
+}
+
+/** The tab shown: the app's only when the project has a command to start it. */
+function appRunTab() {
+  const hasApp = !!appRunCommand();
+  if (appRun.tab === "app" && hasApp) return "app";
+  return hasApp && !appRun.tab ? "app" : "terminal";
+}
+
+function appRunSetTab(t) {
+  appRun.tab = t;
+  localStorage.setItem("autopilot.dockTab", t);
+  if (!appRun.open) appDockOpen(true);
+  appDockDraw();
+  if (t === "terminal") appRun.el.termIn.focus();
 }
 
 function appDockOpen(open) {
@@ -77,6 +102,27 @@ function appRunState(v, busy) {
 
 function appDockDraw() {
   const e = appRun.el, v = appRun.view, busy = appRun.busy;
+  const tab = appRunTab();
+  const isApp = tab === "app";
+  e.tabApp.setAttribute("aria-selected", String(isApp));
+  e.tabTerm.setAttribute("aria-selected", String(!isApp));
+  e.tabApp.hidden = !appRunCommand();
+  e.logWrap.hidden = !isApp;
+  e.termBox.hidden = isApp;
+  e.dot.hidden = !isApp;
+  e.status.hidden = !isApp;
+  e.toggle.hidden = false;
+  if (!isApp) {
+    e.url.replaceChildren();
+    e.actions.replaceChildren();
+    e.toggle.title = appRun.open ? _t("Fechar o painel") : _t("Abrir o painel");
+    e.toggle.setAttribute("aria-label", e.toggle.title);
+    e.toggle.setAttribute("aria-expanded", String(appRun.open));
+    e.toggle.replaceChildren(icon(appRun.open ? "chevron-down" : "chevron-up"));
+    document.documentElement.style.setProperty("--dock-h", `${e.offsetHeight || 48}px`);
+    e.termIn.disabled = appRun.termBusy;
+    return;
+  }
   const [text, tone] = appRunState(v, busy);
   e.dot.className = `dot ${tone}`;
   e.status.textContent = text;
@@ -92,7 +138,7 @@ function appDockDraw() {
     ? [btn("", () => appRunAct("restart"), { size: "sm", variant: "ghost", ic: "refresh", title: _t("Reiniciar"), ariaLabel: _t("Reiniciar o app"), disabled: off }),
        btn("", () => appRunAct("stop"), { size: "sm", variant: "ghost", ic: "stop", title: _t("Parar"), ariaLabel: _t("Parar o app"), disabled: off })]
     : [btn("", () => appRunAct("start"), { size: "sm", variant: "ghost", ic: "play", title: _t("Iniciar"), ariaLabel: _t("Iniciar o app"), disabled: off })]));
-  e.toggle.title = appRun.open ? _t("Fechar o console") : _t("Abrir o console");
+  e.toggle.title = appRun.open ? _t("Fechar o painel") : _t("Abrir o painel");
   e.toggle.setAttribute("aria-label", e.toggle.title);
   e.toggle.setAttribute("aria-expanded", String(appRun.open));
   e.toggle.replaceChildren(icon(appRun.open ? "chevron-down" : "chevron-up"));
@@ -149,4 +195,67 @@ function appRunPoke(m) {
   }
   // The agent came back: what runs there may have changed.
   if (m.type === "agent" && m.online && !appRun.el.hidden) appRunLoad();
+}
+
+// ── Terminal: one command at a time, in the project's folder ──
+// Each command is posted and its output comes back whole (the agent keeps it
+// bounded). A risky command (sudo, git push, ssh…) asks first, on the output.
+
+function termBlock(text) {
+  const out = appRun.el.termOut;
+  const block = h("div", { class: "term-run" },
+    h("div", { class: "term-cmd mono", text }),
+    h("div", { class: "term-body" }));
+  out.append(block);
+  out.scrollTop = out.scrollHeight;
+  return block;
+}
+
+function termSubmit() {
+  const input = appRun.el.termIn;
+  const text = input.value.trim();
+  if (!text || appRun.termBusy) return;
+  input.value = "";
+  appRun.termHist.push(text); appRun.termHi = appRun.termHist.length;
+  termExec(termBlock(text), text, false);
+}
+
+async function termExec(block, text, approved) {
+  const pid = appRun.pid;
+  const body = block.querySelector(".term-body");
+  const out = appRun.el.termOut;
+  appRun.termBusy = true;
+  appDockDraw();
+  const meta = h("div", { class: "term-meta", text: _t("Rodando…") });
+  body.replaceChildren(meta);
+  try {
+    const r = await api("POST", `/api/projects/${pid}/terminal`, { command: text, approved });
+    if (appRun.pid !== pid) return;
+    const secs = (r.durationMs / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const ok = r.code === 0;
+    body.replaceChildren(
+      r.stdout ? h("pre", { class: "term-text", text: r.stdout.replace(/\n$/, "") }) : null,
+      r.stderr ? h("pre", { class: "term-text term-err", text: r.stderr.replace(/\n$/, "") }) : null,
+      h("div", { class: `term-meta${ok ? "" : " term-err"}`, text: [r.timedOut ? _t("Tempo esgotado (10 min)") : r.code === null ? _t("Interrompido") : ok ? _t("Terminou") : _t("código {0}", r.code), `${secs} s`, r.truncated ? _t("saída cortada") : ""].filter(Boolean).join(" · ") }));
+  } catch (err) {
+    if (appRun.pid !== pid) return;
+    if (err.status === 409 && err.body && err.body.approval) {
+      body.replaceChildren(
+        h("div", { class: "term-ask" },
+          h("span", { text: _t("Este comando precisa da sua confirmação.") }),
+          h("span", { class: "grow" }),
+          btn(_t("Cancelar"), () => { body.replaceChildren(h("div", { class: "term-meta", text: _t("Cancelado") })); }, { size: "sm", variant: "secondary", ariaLabel: _t("Cancelar") }),
+          btn(_t("Rodar mesmo assim"), () => { termExec(block, text, true); }, { size: "sm", variant: "primary", ariaLabel: _t("Rodar mesmo assim") })));
+      out.scrollTop = out.scrollHeight;
+      return;
+    }
+    body.replaceChildren(h("div", { class: "term-meta term-err", text: humanError(err)[0] || _t("Não foi possível rodar o comando.") }));
+  } finally {
+    if (appRun.pid === pid) {
+      appRun.termBusy = false;
+      appDockDraw();
+      out.scrollTop = out.scrollHeight;
+      if (appRunTab() === "terminal") appRun.el.termIn.focus();
+    }
+  }
 }
