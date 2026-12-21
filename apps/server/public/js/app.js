@@ -1069,7 +1069,7 @@ async function route() {
   if (r.page === "projects") return renderProjects();
   if (r.page === "machines") return renderMachines();
   if (r.page === "people") return r.personId ? renderPerson(r.personId) : renderPeople();
-  if (r.page === "updates") return renderUpdates();
+  if (r.page === "updates") return renderUpdates(true);
   if (r.page === "tuning") return renderTuning();
   if (r.page === "execution") return renderExecution();
   if (r.page === "language") return renderLanguage();
@@ -2220,7 +2220,8 @@ async function renderUpdates(check) {
       commitList(c.commits, c.behind - c.commits.length), when].filter(Boolean));
   };
   async function doCheck() {
-    await act(checkBtn, async () => { const c = await api("POST", "/api/admin/update/check", {}); s.lastCheck = c; showCheck(c); });
+    const ok = await act(checkBtn, async () => { const c = await api("POST", "/api/admin/update/check", {}); s.lastCheck = c; showCheck(c); });
+    if (!ok && !s.lastCheck) showCheck(null);
   }
   async function doApply(button, c) {
     const n = s.runningSteps || 0;
@@ -2237,9 +2238,12 @@ async function renderUpdates(check) {
     });
     if (started) renderUpdates();
   }
-  showCheck(s.lastCheck);
+  // Opening the page checks right away; re-renders after an action don't.
+  const autoCheck = check && !s.problem;
+  if (autoCheck && !s.lastCheck) out.replaceChildren(h("p", { class: "small muted", text: _t("Procurando atualizações…") }));
+  else showCheck(s.lastCheck);
   setView(head, ...notes, installed, latest);
-  if (check) doCheck();
+  if (autoCheck) doCheck();
 }
 /** A graceful update waiting for the running steps; "Forçar" restarts now and interrupts them. */
 function renderUpdateWaiting(head, s) {
