@@ -25,7 +25,7 @@ import { gitCommit, gitLog, gitOverview, LOG_REF } from "../runner/git-view.js";
 import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
 import { NO_FOLDER } from "../project-folder.js";
 import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
-import { ModelStrategy, strategyFrom } from "../tuning.js";
+import { ModelStrategy, STRATEGIES, strategyFrom } from "../tuning.js";
 
 /** How the Diagramas tab lists the kinds: the overview first, then the product, the data and the details. */
 const DIAGRAM_ORDER = ["architecture", "flow", "data", "states", "deploy", "components", "integrations", "permissions", "events", "sequence", "dataflow"];
@@ -172,7 +172,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const diagramsStep =
         (await c.query("SELECT id, state FROM steps WHERE project_id = $1 AND stage = 'draw_diagrams' ORDER BY created_at DESC LIMIT 1", [projectId])).rows[0] ?? null;
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.quality_preset), costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, maxParallel: serverSettings.maxParallel };
     });
   });
 
@@ -409,17 +409,27 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     const { presence, autonomy, preset, name, ...rest } = body.data;
     const level = autonomy ?? (presence ? autonomyFromPresence(presence) : undefined);
     // A prototype takes a shorter path: once started, it leaves it only by Promover (which writes the specs it skipped).
+    // A started project that comes down to Econômico keeps its path and takes only the strategy's values (settings.economy).
+    let economy = false;
     if (preset) {
       const cur = await db.tx(req.params.projectId, async (c) => (await c.query("SELECT quality_preset, engine FROM projects WHERE id = $1", [req.params.projectId])).rows[0]);
-      if (cur && cur.engine !== "idle" && cur.quality_preset !== preset && (cur.quality_preset === "prototype" || preset === "prototype"))
+      if (cur && cur.engine !== "idle" && cur.quality_preset === "prototype" && preset !== "prototype")
         return reply.code(409).send({ error: "o Econômico não muda depois do início: use Passar para Equilibrado" });
+      economy = !!cur && cur.engine !== "idle" && cur.quality_preset !== "prototype" && preset === "prototype";
     }
     const settings = await db.tx(req.params.projectId, async (c) => {
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);
       // Another strategy starts from its ready-made values; adjustments sent with it apply over them.
-      if (preset)
+      if (economy)
+        await c.query("UPDATE projects SET settings = settings || jsonb_build_object('economy', true, 'strategy', $2::jsonb) WHERE id = $1", [
+          req.params.projectId,
+          JSON.stringify(STRATEGIES.prototype),
+        ]);
+      else if (preset)
         await c.query(
-          "UPDATE projects SET quality_preset = $2, settings = CASE WHEN quality_preset::text IS DISTINCT FROM $2::text THEN settings - 'strategy' ELSE settings END WHERE id = $1",
+          `UPDATE projects SET quality_preset = $2,
+                  settings = CASE WHEN quality_preset::text IS DISTINCT FROM $2::text OR settings ? 'economy' THEN settings - 'strategy' - 'economy' ELSE settings END
+            WHERE id = $1`,
           [req.params.projectId, preset],
         );
       if (name) await c.query("UPDATE projects SET name = $2 WHERE id = $1", [req.params.projectId, name]);
