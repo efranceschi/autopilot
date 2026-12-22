@@ -2,6 +2,7 @@ import { AllowRule } from "../allow-rules.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { raiseOffer } from "../lifecycle/raise.js";
+import { answerCalibration, calibration } from "../calibration.js";
 import { z } from "zod";
 import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
@@ -183,8 +184,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const phases = phaseTimes({ phase: p.phase, startedAt: p.lifecycle_started_at, log: phaseLog, stages, release: shownRelease });
       // Proposals to raise the model or effort, from failures that keep coming back (strategy-advice.ts).
       const advice = (await strategyAdvice(c, projectId)).map(({ strategy, ...a }) => a);
+      // One level up, down or back, from the milestones that just closed (calibration.ts).
+      const calibrationOffer = await calibration(c, projectId);
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, advice, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, maxParallel: serverSettings.maxParallel };
     });
   });
 
@@ -490,6 +493,23 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         await c.query("UPDATE projects SET settings = settings || jsonb_build_object('strategy', $2::jsonb, 'strategyAt', now()) WHERE id = $1", [projectId, JSON.stringify(a.strategy)]);
       await answerAdvice(c, projectId, a.work, !body.data.accept);
       await audit(c, projectId, body.data.accept ? "strategy.advice_accepted" : "strategy.advice_dismissed", { userId: req.user!.id, target: projectId, detail: { id: a.id, change: a.change } });
+      return a;
+    });
+    if (!out) return reply.code(409).send({ error: "a proposta não vale mais" });
+    return { ok: true };
+  });
+
+  // ---- calibration when a milestone closes (calibration.ts): the person accepts or turns it down ----
+  app.post<Params & { Body: unknown }>(`${P}/calibration`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const body = z.object({ id: z.string().max(100), accept: z.boolean() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const projectId = req.params.projectId;
+    const out = await db.tx(projectId, async (c) => {
+      const a = await calibration(c, projectId);
+      if (!a || a.id !== body.data.id) return null;
+      await answerCalibration(c, projectId, a, body.data.accept);
+      await audit(c, projectId, body.data.accept ? "strategy.calibrated" : "strategy.calibration_dismissed", { userId: req.user!.id, target: projectId, detail: { ...a } });
       return a;
     });
     if (!out) return reply.code(409).send({ error: "a proposta não vale mais" });
