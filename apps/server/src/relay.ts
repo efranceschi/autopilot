@@ -919,7 +919,7 @@ export class Relay {
         },
         claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }, strategy),
         modelStrategy: strategy,
-        claudeEffort: () => effortForStep(strategy),
+        claudeEffort: () => effortForStep(strategy, { type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }),
       };
       ctx.emit("status", `machine ${s.machineId} · workspace ${ws.path} (${ws.platform})`);
       const out = await executor(ctx);

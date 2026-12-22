@@ -21,6 +21,7 @@ import type { Client, Db } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
+import { raiseOffer } from "./raise.js";
 import { PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
@@ -250,6 +251,9 @@ export class Engine {
       if (!cp) throw new EngineError("checkpoint não encontrado", 404);
       if (cp.status !== "open") throw new EngineError("checkpoint já decidido");
       const valid = CHECKPOINT_OPTIONS[cp.kind as CheckpointKind].map((o) => o.id as string);
+      const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
+      if (raise?.model) valid.push("raise_model");
+      if (raise?.effort) valid.push("raise_effort");
       if (!valid.includes(decision)) throw new EngineError("decisão inválida", 400);
       if ((decision === "request_changes" || decision === "reject") && !note?.trim()) throw new EngineError("descreva as mudanças pedidas", 400);
       if (cp.stage.includes(":")) await this.construction.decide(c, p, cp.stage, decision, note);

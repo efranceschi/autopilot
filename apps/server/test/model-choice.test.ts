@@ -15,11 +15,13 @@ describe("model choice", () => {
     const t: ModelStrategy = structuredClone(BALANCED_STRATEGY);
     t.models.build = "medium";
     t.escalation.model = "strong";
-    expect(modelChoice(step("implement_task", 2), t)).toEqual({ work: "build", level: "strong", from: "medium", correction: true });
-    expect(modelChoice(step("implement_task", 1, { task: { kind: "fix" } }), t)).toMatchObject({ level: "strong", from: "medium" });
+    expect(modelChoice(step("write_prd", 2), t)).toEqual({ work: "docs", level: "strong", from: "medium", correction: true });
+    // Code keeps its level until a person raises it on the decision card.
+    expect(modelChoice(step("implement_task", 2), t)).toEqual({ work: "build", level: "medium", from: null, correction: true });
+    expect(modelChoice(step("implement_task", 1, { task: { kind: "fix" }, raised: { model: "strong", effort: null } }), t)).toMatchObject({ level: "strong", from: "medium" });
     expect(modelChoice(step("implement_task"), t)).toMatchObject({ level: "medium", from: null });
     t.escalation.model = "";
-    expect(modelChoice(step("implement_task", 2), t)).toEqual({ work: "build", level: "medium", from: null, correction: true });
+    expect(modelChoice(step("write_prd", 2), t)).toEqual({ work: "docs", level: "medium", from: null, correction: true });
   });
 
   it("uses each project's own strategy", () => {

@@ -236,7 +236,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
       }, 15000);
       await owner.post(`${base}/checkpoints/${x.openCheckpoint.id}/decide`, { decision: "approve" });
     }
-    const l = await until(async () => {
+    let l = await until(async () => {
       const v = await life();
       return v.openCheckpoint?.kind === "rounds_exhausted" && v;
     }, 15000);
@@ -247,6 +247,20 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(l.openCheckpoint.review.overall).toBe(l.gates[2].overall);
     expect(l.openCheckpoint.review.findings.length).toBe(l.gates[2].findingCount);
     expect(l.openCheckpoint.review.scores.every((d: any) => typeof d.min === "number" && d.ok === d.score >= d.min)).toBe(true);
+    // Code did not go up by itself: the card offers the model, the effort, or the same again.
+    const fixInputs = async () => (await env.db.tx(id, (c) => c.query("SELECT input FROM steps WHERE project_id = $1 AND type = 'implement_task' AND input->'task'->>'kind' = 'fix' ORDER BY created_at", [id]))).rows.map((r: any) => r.input.raised ?? null);
+    expect((await fixInputs()).every((r: any) => r === null)).toBe(true);
+    expect(l.openCheckpoint.raise).toEqual({ now: { model: "medium", effort: "medium" }, model: "strong", effort: "high", recommended: "raise_model" });
+    expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "raise_model" })).status).toBe(200);
+    l = await until(async () => {
+      const v = await life();
+      return v.openCheckpoint?.kind === "rounds_exhausted" && v.openCheckpoint.review.round === 4 && v;
+    }, 15000);
+    expect((await fixInputs()).at(-1)).toEqual({ model: "strong", effort: null });
+    // The model is at the top now: only the effort is left, for this milestone alone.
+    expect(l.openCheckpoint.raise).toEqual({ now: { model: "strong", effort: "medium" }, model: null, effort: "high", recommended: "raise_effort" });
+    expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "raise_model" })).status).toBe(400);
+    expect(l.strategy.models.build).toBe("medium");
     // A plain-words summary of the round, written once and kept while the round is the same.
     const before = prompts.length;
     const sum = await owner.get(`${base}/summary/checkpoint?ref=${l.openCheckpoint.id}`);

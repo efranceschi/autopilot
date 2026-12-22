@@ -1956,7 +1956,7 @@ function strategyFlow(v) {
     review: { x: 540, y: 150, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
     done: { x: 800, y: 78, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
     fail: { x: 600, y: 282, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger", below: true },
-    fix: { x: 340, y: 268, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
+    fix: { x: 340, y: 268, title: _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
     you: { x: 870, y: 262, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention", below: true },
   };
   // A route is a gentle arc from one city to the next, bowed to one side.
@@ -2138,7 +2138,7 @@ function settingsStrategy(l) {
       field(_t("Auditores críticos"), modelSelect(["models", "auditDeep"], _t("Auditores críticos"), _t("Igual às revisões"))),
       field(_t("Auditores leves"), modelSelect(["models", "auditLight"], _t("Auditores leves"), _t("Igual às revisões"))),
       field(_t("Esforço"), select(["effort"], EFFORT_NAMES, _t("Esforço"))),
-      field(_t("Modelo nas correções"), modelSelect(["escalation", "model"], _t("Modelo nas correções"), _t("Não trocar")))),
+      field(_t("Modelo nas correções dos documentos"), modelSelect(["escalation", "model"], _t("Modelo nas correções dos documentos"), _t("Não trocar")))),
     h("div", { class: "form-grid" },
       field(_t("Nota mínima dos documentos"), num(["cutoffs", "review"], 0, 100, _t("Nota mínima dos documentos"))),
       field(_t("Nota mínima dos gates"), num(["cutoffs", "gate"], 0, 100, _t("Nota mínima dos gates"))),
@@ -3179,7 +3179,8 @@ function roundReview(cp) {
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
-    h("p", { class: "small muted", text: _t(cp.raise ? "Não passou depois de {0} {1}." : "Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
+    h("p", { class: "small muted", text: cp.raise ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
+      : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
     h("div", { class: "meters" },
       meter(_t("Nota geral"), r.overall, r.cutoff, r.overall >= r.cutoff),
       ...failing.map((d) => meter(dimLabel(d.dimension), d.score, d.min, false))),
@@ -4054,7 +4055,7 @@ function modelWhy(s) {
   if (!c) return null;
   const used = [...new Set(((s.usage && s.usage.models) || []).map(modelName))].join(", ");
   const name = used ? `${MODEL_LEVEL_NAMES[c.level] || c.level} (${used})` : levelName(c.level);
-  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
+  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: c.work === "build" ? _t("Correção com um modelo mais forte: {0}.", name) : _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
   if (c.correction) return { text: _t("Correção com o mesmo modelo do trabalho original: {0}.", name) };
   const WORK = { docs: _t("Documento"), build: _t("Código"), review: _t("Revisão") };
   return { text: _t("{0}: modelo {1}.", WORK[c.work] || WORK.build, name) };
@@ -6296,7 +6297,7 @@ function keepStep(s) {
   }
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
-  if (s.modelChoice && s.modelChoice.from !== null && s.taskKey && isActive(s)) {
+  if (s.modelChoice && s.modelChoice.from !== null && s.modelChoice.work !== "build" && s.taskKey && isActive(s)) {
     firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) }, "working");
   }
   if (state.steps.size > STEPS_KEPT + 50) pruneSteps();
