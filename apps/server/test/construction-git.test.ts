@@ -33,7 +33,10 @@ function ctx(ws: string, type: string, input: Record<string, unknown>): StepCont
 }
 
 /** Stand-in for Claude: writes the files the task title names, then answers. */
-const fakeClaude = (async (c: StepContext, _prompt: string, _schema: unknown, o: { cwd?: string }) => {
+/** What the gate's auditors were told, and the diff file they found when it did not fit in the prompt. */
+const gateSaw = { prompt: "", diffFile: "" };
+
+const fakeClaude = (async (c: StepContext, prompt: string, _schema: unknown, o: { cwd?: string }) => {
   const input = c.step.input as any;
   if (c.step.type === "implement_task") {
     const dir = o.cwd!;
@@ -44,6 +47,9 @@ const fakeClaude = (async (c: StepContext, _prompt: string, _schema: unknown, o:
     return { output: { summary: `fez ${input.task.key}`, tests: "ok" } };
   }
   if (c.step.type === "qa_gate") {
+    gateSaw.prompt = prompt;
+    const file = /The whole diff is in (.+?): read or search it\./.exec(prompt)?.[1];
+    gateSaw.diffFile = file ? readFileSync(file, "utf8") : "";
     return { output: { hard_floor: { build_ok: true, tests_ok: true, secrets_found: false, evidence: "" }, exit_check: { passed: true, evidence: "" }, findings: [], summary: "", commands: {} } };
   }
   return { output: { version: "0.1.0", review_markdown: "# Revisão", summary: "" } };
@@ -85,6 +91,18 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
       releaseBranch: "release/R1", milestone: { label: "M1.1", title: "Base", exit_check: "ok" }, round: 1, dimensions: ["spec"], tasks: [], sources: [],
     }));
     expect((gate.output as any).hard_floor.tests_ok).toBe(true);
+    // The auditors get the commits, the files and the diff, so none of them collects them.
+    expect(gateSaw.prompt).toContain("## Changes (already collected");
+    expect(gateSaw.prompt).toContain("src/b.txt");
+    expect(gateSaw.prompt).toContain("+T-003");
+
+    // A diff too big for the prompt goes to a file in the gate's worktree, which leaves with it.
+    await ex.implement_task(ctx(ws, "implement_task", implInput("T-004", Array.from({ length: 300 }, (_, i) => `src/muitos/arquivo-${i}.txt`).join(","))));
+    await ex.qa_gate(ctx(ws, "qa_gate", {
+      releaseBranch: "release/R1", milestone: { label: "M1.1", title: "Base", exit_check: "ok" }, round: 1, dimensions: ["spec"], tasks: [], sources: [],
+    }));
+    expect(gateSaw.diffFile).toContain("src/muitos/arquivo-299.txt");
+    expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
 
     const fin = await ex.finalize_release(ctx(ws, "finalize_release", { releaseBranch: "release/R1", version: "0.1.0", notes: "# Revisão\n\nDepois rode `sudo systemctl restart app`; ssh host" }));
     expect(fin.output).toMatchObject({ tag: "v0.1.0" });

@@ -51,7 +51,7 @@ import {
 import { MAX_DIFF, commandLines } from "@auto-pilot/protocol";
 import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
-import { runAudits } from "./auditors.js";
+import { runAudits, type GateChanges } from "./auditors.js";
 
 type Runner = typeof runClaude;
 
@@ -59,6 +59,10 @@ function commandsBlock(c: { build?: string; test?: string }) {
   const lines = commandLines(c);
   return lines.length ? `## Project commands\n${lines.join("\n")}` : "No build/test commands are known yet: find them from the project files.";
 }
+
+/** A task tests what it touched; the whole suite runs once, at the milestone's gate. */
+const TARGETED_TESTS =
+  "Run only the tests of what you changed: the test files you wrote and the ones that cover the files you touched (narrow the project's test command to them). Do not run the whole suite: the milestone's gate runs it. The exception is a task to make the build or the test suite pass.";
 
 function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T> {
   const r = schema.safeParse(ctx.step.input);
@@ -79,6 +83,7 @@ function resolvePrompt(input: z.infer<typeof ImplementInput>, files: string[]) {
     "Do not commit, abort the merge, change branches or touch git config: the agent finishes the merge.",
     "Return a short summary of how you resolved each file and which tests you ran with their result, as 2-5 Markdown bullet points.",
     task.description ? `## Task ${task.key}\n${task.description}` : "",
+    TARGETED_TESTS,
     commandsBlock(input.commands),
     LANGUAGE(input.language),
   ]
@@ -122,6 +127,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             ]
           : [
               "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
+              TARGETED_TESTS,
               "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
             ]),
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
@@ -209,6 +215,31 @@ async function tidyAfterRelease(ctx: StepContext, ws: string, base: string, rele
   }
 }
 
+/** A diff up to this size goes in each auditor's prompt; a bigger one goes to a file they read. */
+const INLINE_DIFF = 30_000;
+/** The most of a diff that is saved for the auditors. */
+const GATE_DIFF = 1_500_000;
+
+/** The milestone's commits, files and diff, collected once for the whole team. Without them the auditors use git themselves. */
+async function gateChanges(ctx: StepContext, dir: string, base: string): Promise<GateChanges | undefined> {
+  try {
+    const range = `${base}..HEAD`;
+    const log = await git(ctx, dir, "log", "--no-color", "--oneline", "-n", "200", range);
+    const files = await git(ctx, dir, "diff", "--no-color", "--stat=200", "--stat-count=400", range);
+    const patch = await diff(ctx, dir, range, GATE_DIFF);
+    if (patch.length <= INLINE_DIFF) return { log, files, diff: patch };
+    // Inside the worktree, so it goes away with it; .autopilot/ never shows in git.
+    const folder = ctx.path.join(dir, ".autopilot");
+    const diffFile = ctx.path.join(folder, "gate.diff");
+    await ctx.machine.call("mkdir", { path: folder }, { signal: ctx.signal });
+    await ctx.machine.call("write_file", { path: diffFile, content: patch }, { signal: ctx.signal });
+    return { log, files, diffFile };
+  } catch (e) {
+    ctx.emit("log", `diff do gate não preparado: ${(e as Error).message.slice(0, 300)}`);
+    return undefined;
+  }
+}
+
 export function gateExecutor(claude: Runner = runClaude): Executor {
   return async (ctx) => {
     const input = parseInput(GateInput, ctx);
@@ -221,7 +252,8 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
     try {
       const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
       // A team of auditors, each with its own focus and model, side by side on the same worktree.
-      const r = await runAudits(ctx, claude, input, dir, base);
+      const changes = await gateChanges(ctx, dir, base);
+      const r = await runAudits(ctx, claude, input, dir, base, changes);
       return r;
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, `gate-${input.milestone.label}`)));

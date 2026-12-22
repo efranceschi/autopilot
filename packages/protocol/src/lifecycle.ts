@@ -324,6 +324,8 @@ export const GateInput = z.object({
   tasks: z.array(TaskSpec).max(500),
   sources: z.array(SourceDoc).max(10),
   previousFindings: z.array(Finding).max(200).default([]),
+  /** Dimensions the previous round found nothing to judge in. */
+  previousSkipped: z.array(z.string().max(40)).max(20).default([]),
   commands: Commands.default({}),
 });
 export const GateOutput = z.object({
