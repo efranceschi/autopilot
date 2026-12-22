@@ -16,7 +16,7 @@ import { projectView } from "./helpers.js";
 const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
 const interviews: any[] = [];
-const built: { key: string; description: string }[] = [];
+const built: { key: string; description: string; codeSearch?: boolean }[] = [];
 let failLogin = true;
 
 const fakes: Record<string, Executor> = {
@@ -34,7 +34,7 @@ const fakes: Record<string, Executor> = {
   implement_task: async (c) => {
     const t = (c.step.input as any).task;
     if (t.title === "Login" && failLogin) throw new Error("CONFLICT (content): Merge conflict in src/login.ts");
-    built.push({ key: t.key, description: t.description });
+    built.push({ key: t.key, description: t.description, codeSearch: c.codeSearch });
     return ok({ summary: `fez ${t.title}`, commit: `c-${t.key}`, files: [] });
   },
   qa_gate: async () => ok({ hard_floor: { build_ok: true, tests_ok: true, secrets_found: false, evidence: "" }, exit_check: { passed: true, evidence: "" }, findings: [], summary: "", commands: {} }),
@@ -163,6 +163,8 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
       return x.plan.find((t: any) => t.key === perfil)?.status === "done" && x;
     }, 15000);
     expect(built.findLast((b) => b.key === login)!.description).toBe("Login com e-mail e senha\n\nNota de quem pediu de novo: resolvi o conflito na release, use a versão nova");
+    // The agent said it has the code index, so its runs get it (the project did not turn it off).
+    expect(built.every((b) => b.codeSearch === true)).toBe(true);
     void rel;
   });
 

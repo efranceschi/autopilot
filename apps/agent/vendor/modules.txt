@@ -8,3 +8,38 @@ github.com/coder/websocket/internal/bpool
 github.com/coder/websocket/internal/errd
 github.com/coder/websocket/internal/util
 github.com/coder/websocket/internal/wsjs
+# github.com/fsnotify/fsnotify v1.10.1
+## explicit; go 1.23
+github.com/fsnotify/fsnotify
+github.com/fsnotify/fsnotify/internal
+# github.com/odvcencio/gotreesitter v0.59.0
+## explicit; go 1.22.0
+github.com/odvcencio/gotreesitter
+github.com/odvcencio/gotreesitter/grammars
+github.com/odvcencio/gotreesitter/grammars/internal/pythonruntime
+github.com/odvcencio/gotreesitter/grammars/internal/standaloneregistry
+github.com/odvcencio/gotreesitter/grammars/runtime
+github.com/odvcencio/gotreesitter/internal/ccore
+github.com/odvcencio/gotreesitter/internal/ccore/bind
+github.com/odvcencio/gotreesitter/internal/ccore/certified
+github.com/odvcencio/gotreesitter/internal/ccore/certified/certifiedtest
+github.com/odvcencio/gotreesitter/internal/coresource
+github.com/odvcencio/gotreesitter/internal/declarationfacts
+github.com/odvcencio/gotreesitter/internal/incr
+github.com/odvcencio/gotreesitter/internal/lexexact
+github.com/odvcencio/gotreesitter/internal/lexrun
+github.com/odvcencio/gotreesitter/internal/luapattern
+github.com/odvcencio/gotreesitter/internal/query
+github.com/odvcencio/gotreesitter/internal/recover
+github.com/odvcencio/gotreesitter/internal/recoverymerge
+github.com/odvcencio/gotreesitter/internal/recoveryturn
+github.com/odvcencio/gotreesitter/internal/reducechoice
+github.com/odvcencio/gotreesitter/internal/scanmode
+github.com/odvcencio/gotreesitter/internal/scannerspan
+github.com/odvcencio/gotreesitter/internal/scannerstate
+github.com/odvcencio/gotreesitter/internal/sched
+github.com/odvcencio/gotreesitter/internal/syntaxfacts
+# golang.org/x/sys v0.13.0
+## explicit; go 1.17
+golang.org/x/sys/unix
+golang.org/x/sys/windows

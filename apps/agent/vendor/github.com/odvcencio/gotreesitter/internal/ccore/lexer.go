@@ -1,0 +1,378 @@
+package ccore
+
+// Lexing: C/parser.c ts_parser__lex (lex modes, error retry, error skip,
+// keyword promotion, token cache, leaf construction) is core code. The
+// automaton walk is lexdfa.go.
+
+import "unicode/utf8"
+
+// Token is one lexed token.
+type Token struct {
+	Symbol       Symbol
+	BuiltinEnd   bool // an explicit builtin end acceptance, even with source left
+	StartByte    uint32
+	EndByte      uint32
+	StartRow     uint32
+	StartCol     uint32
+	EndRow       uint32
+	EndCol       uint32
+	LookaheadEnd uint32 // the farthest byte inspected while selecting the token
+}
+
+// scan runs the main lex automaton (the generated ts_lex of the grammar) and
+// records where a failed attempt began and ended. When a scan provider is bound
+// (scanprovider.go) it answers in place of the automaton walk; the keyword
+// automaton, the external scanner, the error-mode retry and the leaf
+// construction stay here.
+func (p *Parser) scan(lexState uint32, pos int, row, col uint32, out *Token) bool {
+	if p.scanProv != nil {
+		return p.scanProv.Scan(lexState, pos, row, col, out, &p.fail)
+	}
+	if len(p.t.lexStates) != 0 && len(p.t.LexAscii16) == len(p.t.lexStates) {
+		return scanDFA16(p.t.lexStates, p.t.lexTrans, p.t.LexAscii16, p.src, lexState, pos, row, col, out, &p.fail)
+	}
+	return scanDFA(p.t.LexStates, p.t.LexAscii, p.src, lexState, pos, row, col, out, &p.fail)
+}
+
+func (p *Parser) scanIncluded(lexState uint32, pos int, row, col uint32, out *Token) (bool, bool) {
+	cursor := newIncludedCursor(p.src, p.includedRanges, NewLength(uint32(pos), row, col))
+	if p.scanProv != nil {
+		return p.scanProv.(RangedScanProvider).ScanIncluded(lexState, ScannerCursor{cursor}, out, &p.fail)
+	}
+	return scanIncludedDFA(p.t.LexStates, p.t.LexAscii, p.t.LexAscii16, cursor, lexState, out, &p.fail)
+}
+
+// C/parser.c:505 ts_parser__lex: external scan, internal scan, error-mode
+// retry, error skip, keyword promotion and leaf construction.
+func (p *Parser) lex(version int, parseState uint16) (Handle, bool) {
+	p.lexCalls++
+	if p.forestElection != nil {
+		return p.forestLex(version, parseState)
+	}
+	return p.nativeLex(version, parseState)
+}
+
+func (p *Parser) nativeLex(version int, parseState uint16) (Handle, bool) {
+	if int(parseState) >= len(p.t.LexModes) {
+		p.stop = "needs recovery: no lex mode"
+		return 0, false
+	}
+	mode := p.t.LexModes[parseState]
+	if mode.LexState == 0xFFFF {
+		if p.logf != nil {
+			p.log("no_lookahead_after_non_terminal_extra")
+		}
+		return 0, true
+	}
+	start := p.nodes[p.heads[version].node].position
+	pos, row, col := int(start.bytes), start.row, start.col
+	errorMode := parseState == 0
+	tok := &p.lexTok // scratch in the Parser: a pointer passed to an interface method would escape
+	*tok = Token{}
+	var lookaheadEnd uint32 // C lookahead_end_byte
+	var foundExternal, calledGetColumn bool
+	var ext extResult
+retry:
+	if mode.ExternalLexState != 0 {
+		if foundExternal = p.lexExternal(version, parseState, mode, start, errorMode, &ext, &lookaheadEnd, &calledGetColumn); foundExternal {
+			*tok = ext.tok
+		} else if p.stop != "" {
+			return 0, false
+		}
+	}
+	if !foundExternal && p.logf != nil {
+		p.log("lex_internal state:%d, row:%d, column:%d", mode.LexState, start.row, start.col)
+	}
+	for !foundExternal {
+		var lexed bool
+		if p.includedRanges == nil {
+			lexed = p.scan(mode.Index, pos, row, col, tok)
+		} else {
+			var includedEnd bool
+			lexed, includedEnd = p.scanIncluded(mode.Index, pos, row, col, tok)
+			if includedEnd {
+				break
+			}
+		}
+		if !lexed && errorMode && p.includedRanges != nil {
+			cursor := newIncludedCursor(p.src, p.includedRanges, NewLength(uint32(pos), row, col))
+			if cursor.eof() {
+				end := cursor.pos
+				*tok = Token{StartByte: end.bytes, EndByte: end.bytes, StartRow: end.row, EndRow: end.row,
+					StartCol: end.col, EndCol: end.col, LookaheadEnd: cursor.frontier()}
+				break
+			}
+		}
+		if !lexed && errorMode && pos >= len(p.src) {
+			// HEURISTIC. In C the error-state lex function accepts the end token at
+			// the end of input, so the error skip below never starts there. A blob
+			// from the grammar generator can leave end-token acceptance out of its
+			// lex states (it keeps it in the parser's own end check), and then the
+			// walk fails at the end of input and the error skip would add empty
+			// ERROR leaves for ever. The walk's failure is read as the empty end
+			// token. Cannot differ on a C table: 239 of 240 error-state lex states
+			// have "if (eof)" (the other, swift, a bare "lookahead == 0").
+			lexed = true
+			*tok = Token{}
+		}
+		if lexed && p.includedRanges == nil && pos >= len(p.src) {
+			// C/lexer.c:251-263: the walk ran at the end of input; if it accepted no
+			// token, the end token is empty and the lookahead end is one byte past.
+			if tok.Symbol == 0 {
+				*tok = Token{StartByte: uint32(pos), EndByte: uint32(pos), StartRow: row, StartCol: col, EndRow: row, EndCol: col, LookaheadEnd: uint32(pos) + 1}
+			}
+			break
+		}
+		if !lexed {
+			// C/parser.c:601 ts_lexer_finish runs after a failed main lex too, so its
+			// lookahead end counts toward the token that is lexed next.
+			if tok.LookaheadEnd > lookaheadEnd {
+				lookaheadEnd = tok.LookaheadEnd
+			}
+			if !errorMode {
+				// C/parser.c:604-609: retry from the start in the error state's lex mode.
+				errorMode = true
+				mode = p.t.LexModes[0]
+				pos, row, col = int(start.bytes), start.row, start.col
+				goto retry
+			}
+			// C/parser.c:611-627: skip characters into an ERROR leaf (lexErrorSkip below).
+			result := p.lexErrorSkip(version, parseState, start, mode, lookaheadEnd, &calledGetColumn)
+			if p.stop != "" {
+				return 0, false
+			}
+			if p.logf != nil {
+				p.log("lexed_lookahead sym:%s, size:%d", escape(p.symName(symError)), p.totalSize(result).bytes)
+			}
+			return result, true
+		}
+		if tok.Symbol == 0 && !tok.BuiltinEnd {
+			if int(tok.EndByte) <= pos {
+				p.stop = "needs recovery: lexer made no progress"
+				return 0, false
+			}
+			pos, row, col = int(tok.EndByte), tok.EndRow, tok.EndCol
+			continue
+		}
+		break
+	}
+	if !foundExternal && tok.BuiltinEnd {
+		p.scannedBuiltinEnd = true
+	}
+	tokStart := Length{bytes: tok.StartByte, row: tok.StartRow, col: tok.StartCol}
+	tokEnd := Length{bytes: tok.EndByte, row: tok.EndRow, col: tok.EndCol}
+	padding := lenSub(tokStart, start)
+	size := lenSub(tokEnd, tokStart)
+	if tok.LookaheadEnd > lookaheadEnd {
+		lookaheadEnd = tok.LookaheadEnd
+	}
+	var lookahead uint32
+	if lookaheadEnd > tok.EndByte {
+		lookahead = lookaheadEnd - tok.EndByte
+	}
+	sym := tok.Symbol
+	isKeyword := false
+	if !foundExternal && sym == p.t.KeywordCapture && sym != 0 && len(p.t.KeywordLexStates) != 0 {
+		if p.includedRanges == nil && p.t.kwAsciiStartSimple && int(tok.StartByte) < len(p.src) {
+			if b0 := p.src[tok.StartByte]; b0 < 0x80 {
+				v0 := p.t.KeywordLexAscii16[0][b0]
+				if v0 == lexAscii16NoMatch {
+					goto doneKeyword
+				}
+				if v0 >= 0 {
+					if kwSym, kwEnd, handled := scanKeywordAscii16(p.t.kwLexStates, p.t.KeywordLexAscii16, p.src, int(tok.StartByte), int32(v0)); handled {
+						if kwSym != 0 {
+							isKeyword = true
+							if kwEnd == tok.EndByte && (p.hasActions(parseState, kwSym) || p.isReserved(parseState, kwSym)) {
+								sym = kwSym
+							}
+						}
+						goto doneKeyword
+					}
+				}
+			}
+		}
+		kt := &p.kwTok
+		*kt = Token{}
+		var keyword bool
+		if p.includedRanges == nil {
+			if len(p.t.kwLexStates) != 0 && len(p.t.KeywordLexAscii16) == len(p.t.kwLexStates) {
+				keyword = scanDFA16(p.t.kwLexStates, p.t.kwLexTrans, p.t.KeywordLexAscii16, p.src, 0, int(tok.StartByte), tok.StartRow, tok.StartCol, kt, &p.kwFail)
+			} else {
+				keyword = scanDFA(p.t.KeywordLexStates, p.t.KeywordLexAscii, p.src, 0, int(tok.StartByte), tok.StartRow, tok.StartCol, kt, &p.kwFail)
+			}
+		} else {
+			cursor := newIncludedCursor(p.src, p.includedRanges, tokStart)
+			keyword, _ = scanIncludedDFA(p.t.KeywordLexStates, p.t.KeywordLexAscii, p.t.KeywordLexAscii16, cursor, 0, kt, &p.kwFail)
+		}
+		if keyword && kt.Symbol != 0 {
+			isKeyword = true
+			if kt.EndByte == tok.EndByte && (p.hasActions(parseState, kt.Symbol) || p.isReserved(parseState, kt.Symbol)) {
+				sym = kt.Symbol
+			}
+		}
+	}
+doneKeyword:
+	result := p.newLeaf(sym, padding, size, lookahead, parseState, isKeyword, foundExternal, calledGetColumn)
+	if foundExternal {
+		p.extAttach(result, &ext)
+	}
+	if p.logf != nil {
+		p.log("lexed_lookahead sym:%s, size:%d", escape(p.symName(p.symbol(result))), p.totalSize(result).bytes)
+	}
+	return result, true
+}
+
+// C/parser.c:470 ts_parser__can_reuse_first_leaf.
+func (p *Parser) canReuseFirstLeaf(state uint16, tree Handle, entry *ActionEntry) bool {
+	if tree&1 != 0 {
+		leafSym := p.symbol(tree)
+		leafState := p.parseState(tree)
+		return p.canReuseFirstLeafFields(state, leafSym, leafState, uint64(tree)&inlKeyword != 0, leafState, uint32(tree>>56)&0xff, entry)
+	}
+	r := p.rec(tree)
+	var leafSym Symbol
+	var leafState uint16
+	if r.childCount == 0 {
+		leafSym, leafState = r.symbol, r.parseState
+	} else {
+		m := p.recMeta(tree)
+		leafSym, leafState = m.firstLeafSymbol, m.firstLeafState
+	}
+	return p.canReuseFirstLeafFields(state, leafSym, leafState, r.flags&heapKeyword != 0, r.parseState, r.size.bytes, entry)
+}
+
+func (p *Parser) canReuseFirstLeafFields(state uint16, leafSym Symbol, leafState uint16, isKw bool, nodeState uint16, sizeBytes uint32, entry *ActionEntry) bool {
+	cur := p.t.LexModes[state]
+	leaf := p.t.LexModes[leafState]
+	if cur.LexState == 0xFFFF {
+		return false
+	}
+	if len(entry.Actions) > 0 && leaf == cur &&
+		(leafSym != p.t.KeywordCapture || (!isKw && nodeState == state)) {
+		return true
+	}
+	if sizeBytes == 0 && leafSym != 0 {
+		return false
+	}
+	return cur.ExternalLexState == 0 && entry.Reusable
+}
+
+// C/parser.c:703 ts_parser__get_cached_token.
+func (p *Parser) cachedToken(state uint16, position uint32, lastExternal Handle, entry **ActionEntry) Handle {
+	if p.cacheTok != 0 && p.cacheAt == position && p.extStateEq(p.ext.cacheLast, lastExternal) {
+		e := p.tableEntry(state, p.symbol(p.cacheTok))
+		*entry = e
+		if p.canReuseFirstLeaf(state, p.cacheTok, e) {
+			return p.cacheTok
+		}
+	}
+	return 0
+}
+
+// lexErrorSkip is the error branch of C/parser.c:505 ts_parser__lex after
+// the lex in the error state's mode failed: skip characters until a token
+// can be lexed (or the input ends) and return them as one ERROR leaf.
+func (p *Parser) lexErrorSkip(version int, parseState uint16, start Length, mode LexMode, lookaheadEnd uint32, calledGetColumn *bool) Handle {
+	if p.logf != nil {
+		p.log("skip_unrecognized_character")
+	}
+	errStart, cur := p.fail[0], p.fail[1]
+	errEnd := errStart
+	// The failed scans' lookahead ends are already in lookaheadEnd (C/parser.c:601).
+	for {
+		if cur.bytes == errEnd.bytes {
+			var ok bool
+			cur, ok = p.advanceErrorRune(cur)
+			if !ok {
+				break
+			}
+		}
+		errEnd = cur
+		if mode.ExternalLexState != 0 { // loop top of C/parser.c:505: the scanner runs again after each skipped character
+			var ext extResult
+			if p.lexExternal(version, parseState, mode, cur, true, &ext, &lookaheadEnd, calledGetColumn) {
+				break
+			}
+			if p.stop != "" {
+				break
+			}
+		}
+		if p.logf != nil {
+			p.log("lex_internal state:%d, row:%d, column:%d", mode.LexState, cur.row, cur.col)
+		}
+		found, failEnd, la := p.scanFrom(mode, cur)
+		if la > lookaheadEnd {
+			lookaheadEnd = la
+		}
+		if found {
+			break
+		}
+		cur = failEnd
+	}
+	padding := lenSub(errStart, start)
+	size := lenSub(errEnd, errStart)
+	var lookahead uint32
+	if lookaheadEnd > errEnd.bytes {
+		lookahead = lookaheadEnd - errEnd.bytes
+	}
+	return p.newErrorLeaf(padding, size, lookahead, parseState)
+}
+
+func (p *Parser) advanceErrorRune(at Length) (Length, bool) {
+	if p.includedRanges != nil {
+		cursor := newIncludedCursor(p.src, p.includedRanges, at)
+		if cursor.eof() {
+			return at, false
+		}
+		cursor.advance(cursor.lookahead())
+		return cursor.pos, true
+	}
+	if int(at.bytes) >= len(p.src) {
+		return at, false
+	}
+	r, size := utf8.DecodeRune(p.src[at.bytes:])
+	at.bytes += uint32(size)
+	if r == '\n' {
+		at.row++
+		at.col = 0
+	} else {
+		at.col += uint32(size)
+	}
+	return at, true
+}
+
+// scanFrom runs the lexer from a position as the clean path's lex does
+// (whitespace skips, end of input); it reports whether a token was found,
+// and on failure the position where the failed scan stopped.
+func (p *Parser) scanFrom(mode LexMode, at Length) (bool, Length, uint32) {
+	pos, row, col := int(at.bytes), at.row, at.col
+	tok := &p.skipTok
+	*tok = Token{}
+	for {
+		var matched bool
+		if p.includedRanges == nil {
+			if pos >= len(p.src) {
+				return true, Length{}, uint32(pos) + 1
+			}
+			matched = p.scan(mode.Index, pos, row, col, tok)
+		} else {
+			var includedEnd bool
+			matched, includedEnd = p.scanIncluded(mode.Index, pos, row, col, tok)
+			if includedEnd {
+				return true, Length{}, tok.LookaheadEnd
+			}
+		}
+		if !matched {
+			return false, p.fail[1], tok.LookaheadEnd
+		}
+		if tok.Symbol == 0 && !tok.BuiltinEnd {
+			if int(tok.EndByte) <= pos {
+				return false, Length{bytes: uint32(pos), row: row, col: col}, tok.LookaheadEnd
+			}
+			pos, row, col = int(tok.EndByte), tok.EndRow, tok.EndCol
+			continue
+		}
+		return true, Length{}, tok.LookaheadEnd
+	}
+}

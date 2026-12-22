@@ -467,7 +467,8 @@ export class Relay {
             // What the agent says about itself (its version, for updates) is kept with the machine.
             const m = await this.db.one<{ max_parallel: number | null }>(
               "UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1 RETURNING max_parallel",
-              [machineId, JSON.stringify(info ?? {})],
+              // An agent from before a capability says nothing about it: it does not have it.
+              [machineId, JSON.stringify({ explore: false, ...info })],
             );
             this.setMachineMax(machineId, machineParallel(m?.max_parallel, info?.maxParallelSteps));
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
@@ -867,9 +868,21 @@ export class Relay {
           });
         });
       const strategy = await this.db.tx(projectId, (c) => projectStrategy(c, projectId));
+      // The code index: on unless the project turned it off, and only on an agent that has it.
+      const codeSearch = await this.db.tx(projectId, async (c) =>
+        (
+          await c.query(
+            `SELECT coalesce((SELECT info->>'explore' = 'true' FROM machines WHERE id = $2), false)
+                AND coalesce(settings->'codeSearch'->>'enabled', 'true') <> 'false' AS on
+               FROM projects WHERE id = $1`,
+            [projectId, s.machineId],
+          )
+        ).rows[0]?.on === true,
+      );
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
         machine,
+        codeSearch,
         cwd: ws.path,
         path: pathFor(ws.platform),
         signal: r.abort.signal,

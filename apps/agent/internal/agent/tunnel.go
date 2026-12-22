@@ -275,7 +275,7 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 				return wasUp, err
 			}
 			host, _ := os.Hostname()
-			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps)), TLSTrust: true}}); err != nil {
+			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps)), TLSTrust: true, Explore: true}}); err != nil {
 				return wasUp, err
 			}
 			if err := t.send(sctx, c, authMsg{Type: "auth", Signature: b64(ed25519.Sign(key, []byte(f.Nonce)))}); err != nil {

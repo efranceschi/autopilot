@@ -42,11 +42,16 @@ async function projectInstructions(ctx: StepContext, root: string) {
   }
 }
 
-export function systemPrompt(root: string, platform: string, instructions: string) {
+/** How Claude is told to use the code index. */
+const EXPLORE_INSTRUCTIONS =
+  "## Finding code\nTo understand code, call the explore tool first (in the shell: `explore NAME...`), before grep, find, cat or read: one call returns a definition with its line numbers, who uses it and its tests; a file or folder returns its outline. Ask for several names at once. You can edit straight from what it shows. Use grep only for free text (messages, strings) and read for what explore did not show.";
+
+export function systemPrompt(root: string, platform: string, instructions: string, explore = false) {
   return [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
     `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
     "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
+    explore ? EXPLORE_INSTRUCTIONS : "",
     instructions ? `## Project instructions (CLAUDE.md)\n${instructions}` : "",
   ]
     .filter(Boolean)
@@ -74,7 +79,8 @@ const COMMAND_MAX = 8000;
 export function toolSummary(name: string, input: unknown) {
   if (!input || typeof input !== "object") return name;
   const o = input as Record<string, unknown>;
-  const main = o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
+  const asked = Array.isArray(o.queries) ? o.queries.join(", ") : undefined;
+  const main = asked ?? o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
   if (typeof main !== "string") return name;
   const shell = typeof o.command === "string" && isShell(name);
   const line = shell ? main.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim() : main.replace(/\s+/g, " ").trim();
@@ -178,7 +184,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   }
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
-    const system = systemPrompt(root, platform, await projectInstructions(ctx, root));
+    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch);
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */

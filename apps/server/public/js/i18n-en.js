@@ -1175,6 +1175,8 @@ window.I18N_EN = {
   "Gravações": "Writes",
   "Edições": "Edits",
   "Buscas (grep)": "Searches (grep)",
+  "Buscas no índice (explore)": "Index lookups (explore)",
+  "Índice de código para o Claude (explore)": "Code index for Claude (explore)",
   "Listagens (glob)": "Listings (glob)",
   "Saída em segundo plano": "Background output",
   "Parar comando": "Stop command",

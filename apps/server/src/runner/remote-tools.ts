@@ -105,6 +105,17 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
   const signal = ctx.signal;
 
   const all = {
+    explore: tool(
+      "explore",
+      "Looks up the project's code in one call, from an index kept up to date on the machine. Give names (function, class, method as Class.method, variable, attribute), file paths or folders. A name returns its whole definition with line numbers, where it is used (with the enclosing function) and the tests that use it; a file returns its outline; a folder returns what each file defines. Full analysis for Python; other files get an approximate text search.",
+      { queries: z.array(z.string()).min(1).max(10).describe("Names, files or folders; ask for several at once") },
+      async (a) =>
+        guard(async () => {
+          const queries = a.queries.map((q) => q.trim()).filter(Boolean).map((q) => (ctx.path.isAbsolute(q) ? abs(q) : q));
+          const r = await m.call("explore", { path: state.root, queries }, { signal });
+          return text(r.output || "Nada encontrado.");
+        }),
+    ),
     read: tool(
       "read",
       "Reads a file of the project on the machine. Returns lines numbered from 1 (cat -n). Use offset and limit for long files. Images come back as images.",
@@ -256,6 +267,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
 
   const wanted = new Set(names.map((n) => REMOTE_TOOL_NAMES[n]).filter(Boolean) as string[]);
   if (wanted.has("bash")) wanted.add("bash_output").add("kill_shell");
+  if (ctx.codeSearch && wanted.has("read")) wanted.add("explore");
   const tools = Object.entries(all)
     .filter(([k]) => wanted.has(k))
     .map(([, t]) => t);

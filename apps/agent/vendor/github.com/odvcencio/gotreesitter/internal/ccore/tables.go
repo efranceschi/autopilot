@@ -1,0 +1,816 @@
+package ccore
+
+// Tables is the language data the core reads. The root adapter builds one per
+// language (ccore_bind.go); lookups are plain slice reads with no interface
+// and no error return. Slices of basic types are shared with the language;
+// the action, lex-mode and alias tables are converted once.
+//
+// Ports of C/language.c and C/language.h (runtime 0.27.1):
+//   ts_language_lookup, ts_language_table_entry, ts_language_next_state,
+//   ts_language_has_actions, ts_language_is_reserved_word,
+//   ts_language_symbol_metadata, ts_language_symbol_name,
+//   ts_language_lookaheads (ts_lookahead_iterator__next).
+// The action-index and goto lookups return the same values as the root
+// package's lookupActionIndex and lookupGoto; the cgo_harness test TestCcoreTables checks that.
+
+// SmallPair is one (symbol, value) pair of a small state's sparse lookup.
+type SmallPair struct{ Sym, Val uint16 }
+
+// Parse action kinds, in the root package's order.
+const (
+	ActionShift uint8 = iota
+	ActionReduce
+	ActionAccept
+	ActionRecover
+)
+
+// Action is one parse action (C TSParseAction).
+// Exported field order is preserved for JSON golden compatibility.
+type Action struct {
+	Type              uint8
+	State             uint32
+	Symbol            Symbol
+	ChildCount        uint8
+	DynamicPrecedence int16
+	ProductionID      uint16
+	Extra             bool
+	Repetition        bool
+}
+
+const (
+	actionKindUnprepared uint8 = iota
+	actionKindEmpty
+	actionKindSingleShift
+	actionKindSingleReduce
+	actionKindRepeatReduce
+	actionKindOther
+)
+
+// ActionEntry is the group of actions for one (state, symbol) pair.
+type ActionEntry struct {
+	Reusable bool
+	fastKind uint8
+	Actions  []Action
+	first    Action
+}
+
+// LexMode is C's TSLexerMode. Index is the DFA start state the lex walk
+// takes (the root's LexMode.LexStateIndex); it is a function of the other
+// fields, so struct equality keeps the meaning C gives to mode equality.
+type LexMode struct {
+	LexState                  uint16
+	ExternalLexState          uint16
+	ReservedWordSetID         uint16
+	AfterWhitespaceLexState   uint16
+	LexStateID                uint32
+	AfterWhitespaceLexStateID uint32
+	Index                     uint32
+}
+
+// SymbolMeta is C's TSSymbolMetadata (the fields the core reads).
+type SymbolMeta struct{ Visible, Named bool }
+
+// Tables holds one language's parse tables and symbol data.
+type Tables struct {
+	TokenCount   uint32
+	StateCount   uint32
+	InitialState uint32
+	DenseLimit   int
+	SmallBase    int
+
+	Dense            [][]uint16 // [state][symbol] -> action index
+	SmallMap         []uint32   // small state -> offset into Small
+	Small            []uint16   // compressed sparse table
+	SmallTokenLookup [][]uint16 // derived dense rows of small states (may be nil)
+	SmallLookup      [][]SmallPair
+	LargeStateGotos  map[uint64]uint32 // key: state<<32 | symbol
+
+	Actions  []ActionEntry
+	LexModes []LexMode
+	Meta     []SymbolMeta
+	Names    []string
+	Alias    [][]Symbol // [production id][structural child] -> alias symbol
+
+	KeywordCapture         Symbol
+	ReservedWords          []Symbol
+	MaxReservedWordSetSize uint16
+
+	// The lex automata (lexdfa.go). The ASCII tables are an optional speed-up
+	// derived from the transitions; the walk gives the same answer without them.
+	LexStates         []LexDFAState
+	LexAscii          [][128]int32 `json:"-"`
+	LexAscii16        [][128]int16 `json:"-"`
+	KeywordLexStates  []LexDFAState
+	KeywordLexAscii   [][128]int32 `json:"-"`
+	KeywordLexAscii16 [][128]int16 `json:"-"`
+
+	ExternalSymbols   []Symbol // external token index -> symbol
+	ExternalLexStates [][]bool // valid-symbol rows; empty: derived from the action table
+
+	// Precomputed compact views built by Prepare/BuildAscii (json:"-").
+	flatTable          []uint16    `json:"-"` // flat [state*flatCols+sym] when StateCount*cols <= flatTableMaxEntries
+	flatStates         uint32      `json:"-"`
+	flatCols           uint32      `json:"-"`
+	rowTable           [][]uint16  `json:"-"` // unified dense/small-token rows by state (zero-copy)
+	rowTableComplete   bool        `json:"-"` // true when rowTable holds every Dense and SmallTokenLookup row
+	smallPairFlat      []SmallPair `json:"-"`
+	smallPairSpan      [][2]uint32 `json:"-"`
+	smallGotoSpan      [][2]uint32 `json:"-"` // subspan of smallPairFlat with Sym >= TokenCount
+	lexStates          []lexState  `json:"-"`
+	lexTrans           []LexTrans  `json:"-"`
+	kwLexStates        []lexState  `json:"-"`
+	kwLexTrans         []LexTrans  `json:"-"`
+	kwAsciiStartSimple bool        `json:"-"`
+}
+
+// BuildAscii derives the compact ASCII fast-path tables and flattened lookup
+// views from the exported slices (a table read from a file has none).
+func (t *Tables) BuildAscii() {
+	t.Prepare()
+}
+
+// Prepare builds the contiguous flat lookup views (Dense, SmallLookup,
+// LexStates/LexTrans) and 16-bit ASCII fast-path tables once per language
+// binding. Call before sharing *Tables across concurrent parsers.
+func (t *Tables) Prepare() {
+	t.prepareActions()
+	t.flattenParseTables()
+	t.lexStates, t.lexTrans = flattenLexStates(t.LexStates)
+	t.LexAscii16 = BuildLexAscii16(t.LexStates)
+	if t.LexAscii16 != nil {
+		t.LexAscii = nil
+	} else if len(t.LexStates) != 0 {
+		t.LexAscii = BuildLexAscii(t.LexStates)
+	} else {
+		t.LexAscii = nil
+	}
+	t.kwLexStates, t.kwLexTrans = nil, nil
+	t.KeywordLexAscii16 = nil
+	t.KeywordLexAscii = nil
+	t.kwAsciiStartSimple = false
+	if len(t.KeywordLexStates) != 0 {
+		t.kwLexStates, t.kwLexTrans = flattenLexStates(t.KeywordLexStates)
+		t.KeywordLexAscii16 = BuildLexAscii16(t.KeywordLexStates)
+		if t.KeywordLexAscii16 == nil {
+			t.KeywordLexAscii = BuildLexAscii(t.KeywordLexStates)
+		} else if len(t.kwLexStates) > 0 &&
+			t.kwLexStates[0].acceptToken == 0 &&
+			t.kwLexStates[0].flags == 0 &&
+			t.kwLexStates[0].def < 0 {
+			t.kwAsciiStartSimple = true
+		}
+	}
+}
+
+func (t *Tables) prepareActions() {
+	for i := range t.Actions {
+		e := &t.Actions[i]
+		e.first = Action{}
+		switch len(e.Actions) {
+		case 0:
+			e.fastKind = actionKindEmpty
+		case 1:
+			a := e.Actions[0]
+			if a.Type == ActionShift && !a.Repetition {
+				e.fastKind = actionKindSingleShift
+				e.first = a
+			} else if a.Type == ActionReduce {
+				e.fastKind = actionKindSingleReduce
+				e.first = a
+			} else {
+				e.fastKind = actionKindOther
+			}
+		case 2:
+			a0, a1 := e.Actions[0], e.Actions[1]
+			if a0.Type == ActionReduce && a1.Type == ActionShift && a1.Repetition {
+				e.fastKind = actionKindRepeatReduce
+				e.first = a0
+			} else if a1.Type == ActionReduce && a0.Type == ActionShift && a0.Repetition {
+				e.fastKind = actionKindRepeatReduce
+				e.first = a1
+			} else {
+				e.fastKind = actionKindOther
+			}
+		default:
+			e.fastKind = actionKindOther
+		}
+	}
+}
+
+const flatTableMaxEntries = 393216 // 768 KiB cap per language
+
+func (t *Tables) flattenParseTables() {
+	t.flatTable = nil
+	t.flatStates, t.flatCols = 0, 0
+	t.rowTable = nil
+	t.rowTableComplete = false
+	t.smallPairFlat, t.smallPairSpan, t.smallGotoSpan = nil, nil, nil
+
+	denseRows := len(t.Dense)
+	if t.DenseLimit >= 0 && t.DenseLimit < denseRows {
+		denseRows = t.DenseLimit
+	} else if t.DenseLimit < 0 {
+		denseRows = 0
+	}
+	smallRows := len(t.SmallTokenLookup)
+	if len(t.SmallMap) < smallRows {
+		smallRows = len(t.SmallMap)
+	}
+	rowCount := denseRows
+	if smallRows > 0 && t.SmallBase+smallRows > rowCount {
+		rowCount = t.SmallBase + smallRows
+	}
+	complete := true
+	if rowCount > 0 {
+		rows := make([][]uint16, rowCount)
+		for s := 0; s < denseRows; s++ {
+			if row := t.Dense[s]; len(row) > 0 {
+				if len(row) <= int(symErrorRepeat) {
+					rows[s] = row
+				} else {
+					complete = false
+				}
+			}
+		}
+		for smallIdx := 0; smallIdx < smallRows; smallIdx++ {
+			s := t.SmallBase + smallIdx
+			if s < 0 || s < t.DenseLimit || s >= rowCount {
+				if len(t.SmallTokenLookup[smallIdx]) > 0 {
+					complete = false
+				}
+				continue
+			}
+			if row := t.SmallTokenLookup[smallIdx]; len(row) > 0 {
+				if len(row) <= int(symErrorRepeat) {
+					rows[s] = row
+				} else {
+					complete = false
+				}
+			}
+		}
+		t.rowTable = rows
+	}
+	t.rowTableComplete = complete
+
+	if len(t.SmallLookup) > 0 {
+		var base []SmallPair
+		contiguous := true
+		totalPairs := 0
+		for _, pairs := range t.SmallLookup {
+			if len(pairs) == 0 {
+				continue
+			}
+			if base == nil {
+				base = pairs
+			} else if contiguous && (totalPairs+len(pairs) > cap(base) ||
+				&pairs[0] != &base[:totalPairs+1][totalPairs]) {
+				contiguous = false
+			}
+			totalPairs += len(pairs)
+		}
+		if totalPairs > 0 {
+			var flat []SmallPair
+			if contiguous && base != nil {
+				flat = base[:totalPairs]
+			} else {
+				flat = make([]SmallPair, 0, totalPairs)
+			}
+			spans := make([][2]uint32, len(t.SmallLookup))
+			var gotoSpans [][2]uint32
+			wantGoto := t.TokenCount > 0 && t.TokenCount <= 0xffff && len(t.SmallMap) > 0
+			gotoLen := len(t.SmallLookup)
+			if len(t.SmallMap) < gotoLen {
+				gotoLen = len(t.SmallMap)
+			}
+			if wantGoto {
+				gotoSpans = make([][2]uint32, gotoLen)
+			}
+			tokLimit := uint16(t.TokenCount)
+			off := uint32(0)
+			for i, pairs := range t.SmallLookup {
+				n := uint32(len(pairs))
+				if n == 0 {
+					continue
+				}
+				if !contiguous {
+					flat = append(flat, pairs...)
+				}
+				spans[i] = [2]uint32{off, n}
+				if wantGoto && i < gotoLen {
+					// pairs is sorted by Sym (lookupSmallPairs requires it);
+					// find the contiguous suffix with Sym >= TokenCount.
+					first := len(pairs)
+					for j, pr := range pairs {
+						if pr.Sym >= tokLimit {
+							first = j
+							break
+						}
+					}
+					if first < len(pairs) {
+						gotoSpans[i] = [2]uint32{off + uint32(first), n - uint32(first)}
+					}
+				}
+				off += n
+			}
+			t.smallPairFlat = flat
+			t.smallPairSpan = spans
+			t.smallGotoSpan = gotoSpans
+		}
+	}
+
+	if t.StateCount > 0 {
+		var cols uint32
+		symCount := uint32(len(t.Meta))
+		if symCount < t.TokenCount {
+			symCount = t.TokenCount
+		}
+		if symCount > 0 && symCount <= uint32(symErrorRepeat) && uint64(t.StateCount)*uint64(symCount) <= flatTableMaxEntries {
+			cols = symCount
+		} else if t.TokenCount > 0 && t.TokenCount <= uint32(symErrorRepeat) && uint64(t.StateCount)*uint64(t.TokenCount) <= flatTableMaxEntries {
+			cols = t.TokenCount
+		}
+		if cols > 0 {
+			flat := make([]uint16, int(t.StateCount)*int(cols))
+			for s := uint32(0); s < t.StateCount; s++ {
+				dst := flat[int(s)*int(cols) : int(s+1)*int(cols)]
+				if int(s) < t.DenseLimit {
+					if int(s) < len(t.Dense) {
+						copy(dst, t.Dense[s])
+					}
+					continue
+				}
+				smallIdx := int(s) - t.SmallBase
+				if uint(smallIdx) >= uint(len(t.SmallMap)) {
+					continue
+				}
+				tokLen := 0
+				if smallIdx < len(t.SmallTokenLookup) {
+					row := t.SmallTokenLookup[smallIdx]
+					tokLen = len(row)
+					copy(dst, row)
+				}
+				if smallIdx < len(t.smallPairSpan) && t.smallPairSpan[smallIdx][1] > 0 {
+					sp := t.smallPairSpan[smallIdx]
+					for _, pr := range t.smallPairFlat[sp[0] : sp[0]+sp[1]] {
+						if int(pr.Sym) >= tokLen && uint32(pr.Sym) < cols && dst[pr.Sym] == 0 {
+							dst[pr.Sym] = pr.Val
+						}
+					}
+					continue
+				}
+				offset := t.SmallMap[smallIdx]
+				table := t.Small
+				if int(offset) >= len(table) {
+					continue
+				}
+				groupCount := table[offset]
+				pos := int(offset) + 1
+				for g := uint16(0); g < groupCount; g++ {
+					if pos+1 >= len(table) {
+						break
+					}
+					val := table[pos]
+					symbolCount := table[pos+1]
+					pos += 2
+					for j := uint16(0); j < symbolCount; j++ {
+						if pos >= len(table) {
+							break
+						}
+						sym := table[pos]
+						if int(sym) >= tokLen && uint32(sym) < cols && dst[sym] == 0 {
+							dst[sym] = val
+						}
+						pos++
+					}
+				}
+			}
+			t.flatTable = flat
+			t.flatStates = t.StateCount
+			t.flatCols = cols
+		}
+	}
+}
+
+// BuildLexAscii16 derives the compact 16-bit ASCII fast-path table when every
+// state index fits in 0..32766 (bit 15 holds SKIP; 0x7fff marks no match).
+// Returns nil when states is empty or any transition target exceeds 32766.
+func BuildLexAscii16(states []LexDFAState) [][128]int16 {
+	if len(states) == 0 || len(states) > lexAscii16MaxStates {
+		return nil
+	}
+	tbl := make([][128]int16, len(states))
+	for si := range states {
+		row := &tbl[si]
+		for c := range row {
+			row[c] = lexAscii16NoMatch
+		}
+		remaining := 128
+		for ti := range states[si].Trans {
+			if remaining == 0 {
+				break
+			}
+			tr := &states[si].Trans[ti]
+			if tr.Hi < 0 || tr.Lo >= 128 {
+				continue
+			}
+			if tr.Next < 0 || tr.Next >= lexAscii16MaxStates {
+				return nil
+			}
+			lo, hi := tr.Lo, tr.Hi
+			if lo < 0 {
+				lo = 0
+			}
+			if hi > 127 {
+				hi = 127
+			}
+			v := int16(tr.Next)
+			if tr.Skip {
+				v |= lexAscii16SkipBit
+			}
+			for c := int(lo); c <= int(hi); c++ {
+				if row[c] == lexAscii16NoMatch {
+					row[c] = v
+					remaining--
+				}
+			}
+		}
+	}
+	return tbl
+}
+
+func flattenLexStates(states []LexDFAState) ([]lexState, []LexTrans) {
+	if len(states) == 0 {
+		return nil, nil
+	}
+	var base []LexTrans
+	contiguous := true
+	totalTrans := 0
+	for i := range states {
+		tr := states[i].Trans
+		if len(tr) == 0 {
+			continue
+		}
+		if base == nil {
+			base = tr
+		} else if contiguous && (totalTrans+len(tr) > cap(base) ||
+			&tr[0] != &base[:totalTrans+1][totalTrans]) {
+			contiguous = false
+		}
+		totalTrans += len(tr)
+	}
+	out := make([]lexState, len(states))
+	var pool []LexTrans
+	if totalTrans > 0 {
+		if contiguous && base != nil {
+			pool = base[:totalTrans]
+		} else {
+			pool = make([]LexTrans, 0, totalTrans)
+		}
+	}
+	off := uint32(0)
+	for i := range states {
+		st := &states[i]
+		var fl uint8
+		if st.Skip {
+			fl |= lexFlagSkip
+		}
+		if st.AcceptEOF {
+			fl |= lexFlagAcceptEOF
+		}
+		if st.AcceptEnd {
+			fl |= lexFlagAcceptEnd
+		}
+		n := uint32(len(st.Trans))
+		if !contiguous && n > 0 {
+			pool = append(pool, st.Trans...)
+		}
+		wf, ws0, ws1 := computeLexWideSelfLoop(int32(i), st)
+		out[i] = lexState{
+			transStart:     off,
+			transLen:       n,
+			def:            st.Default,
+			eof:            st.EOF,
+			acceptToken:    st.AcceptToken,
+			acceptPriority: st.AcceptPriority,
+			flags:          fl,
+			wideFlags:      wf,
+			wideStop0:      ws0,
+			wideStop1:      ws1,
+		}
+		off += n
+	}
+	return out, pool
+}
+
+func lookupSmallPairs(pairs []SmallPair, target uint16) uint16 {
+	if len(pairs) <= 8 {
+		for i := 0; i < len(pairs); i++ {
+			if pairs[i].Sym == target {
+				return pairs[i].Val
+			}
+			if pairs[i].Sym > target {
+				return 0
+			}
+		}
+		return 0
+	}
+	lo, hi := 0, len(pairs)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if pairs[mid].Sym < target {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(pairs) && pairs[lo].Sym == target {
+		return pairs[lo].Val
+	}
+	return 0
+}
+
+// ActionIndex is the root's lookupActionIndex: the action index for
+// (state, symbol), or 0.
+func (t *Tables) ActionIndex(state uint32, sym Symbol) uint16 {
+	if state < t.flatStates && uint32(sym) < t.flatCols {
+		return t.flatTable[state*t.flatCols+uint32(sym)]
+	}
+	if int(state) < len(t.rowTable) {
+		if row := t.rowTable[state]; int(sym) < len(row) {
+			return row[sym]
+		}
+	}
+	return t.actionIndexSlow(state, sym)
+}
+
+func (t *Tables) actionIndexSlow(state uint32, sym Symbol) uint16 {
+	if int(state) < t.DenseLimit {
+		if int(state) < len(t.Dense) {
+			if row := t.Dense[state]; int(sym) < len(row) {
+				return row[sym]
+			}
+		}
+		return 0
+	}
+	smallIdx := int(state) - t.SmallBase
+	if uint(smallIdx) >= uint(len(t.SmallMap)) {
+		return 0
+	}
+	if smallIdx < len(t.SmallTokenLookup) {
+		if row := t.SmallTokenLookup[smallIdx]; int(sym) < len(row) {
+			return row[sym]
+		}
+	}
+	if smallIdx < len(t.smallPairSpan) {
+		if sp := t.smallPairSpan[smallIdx]; sp[1] > 0 {
+			return lookupSmallPairs(t.smallPairFlat[sp[0]:sp[0]+sp[1]], uint16(sym))
+		}
+	} else if smallIdx < len(t.SmallLookup) {
+		pairs := t.SmallLookup[smallIdx]
+		if len(pairs) > 0 {
+			return lookupSmallPairs(pairs, uint16(sym))
+		}
+	}
+	offset := t.SmallMap[smallIdx]
+	table := t.Small
+	if int(offset) >= len(table) {
+		return 0
+	}
+	groupCount := table[offset]
+	pos := int(offset) + 1
+	for i := uint16(0); i < groupCount; i++ {
+		if pos+1 >= len(table) {
+			break
+		}
+		sectionValue := table[pos]
+		symbolCount := table[pos+1]
+		pos += 2
+		for j := uint16(0); j < symbolCount; j++ {
+			if pos >= len(table) {
+				break
+			}
+			if table[pos] == uint16(sym) {
+				return sectionValue
+			}
+			pos++
+		}
+	}
+	return 0
+}
+
+// Goto is the root's lookupGoto: the goto target of a nonterminal.
+func (t *Tables) Goto(state uint32, sym Symbol) uint32 {
+	if t.TokenCount > 0 && uint32(sym) >= t.TokenCount {
+		if len(t.LargeStateGotos) != 0 {
+			if target := t.LargeStateGotos[uint64(state)<<32|uint64(sym)]; target != 0 {
+				return target
+			}
+		}
+		if t.StateCount > 0 && t.InitialState > 0 {
+			if state < t.flatStates && uint32(sym) < t.flatCols {
+				return uint32(t.flatTable[state*t.flatCols+uint32(sym)])
+			}
+			if int(state) < len(t.rowTable) {
+				if row := t.rowTable[state]; int(sym) < len(row) {
+					return uint32(row[sym])
+				}
+			}
+			if t.rowTableComplete && int(state) >= t.DenseLimit {
+				if smallIdx := int(state) - t.SmallBase; uint(smallIdx) < uint(len(t.smallGotoSpan)) {
+					if sp := t.smallGotoSpan[smallIdx]; sp[1] > 0 {
+						return uint32(lookupSmallPairs(t.smallPairFlat[sp[0]:sp[0]+sp[1]], uint16(sym)))
+					}
+					if t.smallPairSpan[smallIdx][1] > 0 {
+						return 0
+					}
+				}
+			}
+		}
+	}
+	raw := t.ActionIndex(state, sym)
+	if raw == 0 {
+		return 0
+	}
+	if t.TokenCount > 0 && uint32(sym) >= t.TokenCount && t.StateCount > 0 && t.InitialState > 0 {
+		return uint32(raw)
+	}
+	if int(raw) < len(t.Actions) {
+		entry := &t.Actions[raw]
+		if len(entry.Actions) > 0 && entry.Actions[0].Type == ActionShift {
+			return entry.Actions[0].State
+		}
+	}
+	return 0
+}
+
+var emptyActionEntry = ActionEntry{fastKind: actionKindEmpty}
+
+func (p *Parser) tableEntry(state uint16, sym Symbol) *ActionEntry { // C/language.c ts_language_table_entry
+	t := p.t
+	if uint32(state) < t.flatStates && uint32(sym) < t.flatCols {
+		if idx := t.flatTable[uint32(state)*t.flatCols+uint32(sym)]; int(idx) < len(t.Actions) {
+			return &t.Actions[idx]
+		}
+		return &emptyActionEntry
+	}
+	if int(state) < len(t.rowTable) {
+		if row := t.rowTable[state]; int(sym) < len(row) {
+			if idx := row[sym]; int(idx) < len(t.Actions) {
+				return &t.Actions[idx]
+			}
+			return &emptyActionEntry
+		}
+	}
+	return p.tableEntrySlow(state, sym)
+}
+
+func (p *Parser) tableEntrySlow(state uint16, sym Symbol) *ActionEntry {
+	if sym == symError || sym == symErrorRepeat {
+		return &emptyActionEntry
+	}
+	t := p.t
+	if t.rowTableComplete && int(state) >= t.DenseLimit {
+		if smallIdx := int(state) - t.SmallBase; uint(smallIdx) < uint(len(t.smallPairSpan)) && smallIdx < len(t.SmallMap) {
+			if sp := t.smallPairSpan[smallIdx]; sp[1] > 0 {
+				idx := lookupSmallPairs(t.smallPairFlat[sp[0]:sp[0]+sp[1]], uint16(sym))
+				if int(idx) < len(t.Actions) {
+					return &t.Actions[idx]
+				}
+				return &emptyActionEntry
+			}
+		}
+	}
+	idx := t.actionIndexSlow(uint32(state), sym)
+	if int(idx) >= len(t.Actions) {
+		return &emptyActionEntry
+	}
+	return &t.Actions[idx]
+}
+
+func (p *Parser) nextState(state uint16, sym Symbol) uint16 { // C/language.h ts_language_next_state
+	if sym == symError || sym == symErrorRepeat {
+		return 0
+	}
+	if uint32(sym) < p.t.TokenCount {
+		e := p.tableEntry(state, sym)
+		if n := len(e.Actions); n > 0 {
+			a := e.Actions[n-1]
+			if a.Type == ActionShift {
+				if a.Extra {
+					return state
+				}
+				return uint16(a.State)
+			}
+		}
+		return 0
+	}
+	return uint16(p.t.Goto(uint32(state), sym))
+}
+
+func (p *Parser) hasActions(state uint16, sym Symbol) bool { // C/language.h ts_language_has_actions
+	return p.t.ActionIndex(uint32(state), sym) != 0
+}
+
+func (p *Parser) isReserved(state uint16, sym Symbol) bool { // C/language.h ts_language_is_reserved_word
+	if int(state) >= len(p.t.LexModes) {
+		return false
+	}
+	set := uint64(p.t.LexModes[state].ReservedWordSetID)
+	if set == 0 {
+		return false
+	}
+	// The product of two 16-bit values needs 32 bits; int is 32 bits on some
+	// targets, so the index is computed in uint64 and bounded by the table.
+	n := uint64(p.t.MaxReservedWordSetSize)
+	start, words := set*n, uint64(len(p.t.ReservedWords))
+	for i := start; i < start+n && i < words; i++ {
+		if p.t.ReservedWords[i] == sym {
+			return true
+		}
+		if p.t.ReservedWords[i] == 0 {
+			break
+		}
+	}
+	return false
+}
+
+func (p *Parser) meta(sym Symbol) (visible, named bool) { // C/language.c ts_language_symbol_metadata
+	switch sym {
+	case symError:
+		return true, true
+	case symErrorRepeat:
+		return false, false
+	}
+	if int(sym) < len(p.t.Meta) {
+		m := p.t.Meta[sym]
+		return m.Visible, m.Named
+	}
+	return false, false
+}
+
+func (p *Parser) symName(sym Symbol) string { // C/language.c ts_language_symbol_name
+	switch sym {
+	case symError:
+		return "ERROR"
+	case symErrorRepeat:
+		return "_ERROR"
+	}
+	if int(sym) < len(p.t.Names) {
+		return p.t.Names[sym]
+	}
+	return ""
+}
+
+// C/language.h:224 ts_language_alias_sequence: production_id 0 has no alias sequence.
+func (p *Parser) aliasSeq(productionID uint16) []Symbol {
+	if productionID != 0 && int(productionID) < len(p.t.Alias) {
+		return p.t.Alias[productionID]
+	}
+	return nil
+}
+
+// forEachLookahead is C/language.h ts_language_lookaheads with
+// ts_lookahead_iterator__next: the symbols with an entry in a state, in
+// table order, with their table value.
+func (p *Parser) forEachLookahead(state uint16, visit func(sym Symbol, value uint16)) {
+	t := p.t
+	if int(state) < t.DenseLimit {
+		if int(state) >= len(t.Dense) {
+			return
+		}
+		row := t.Dense[state]
+		for sym := range row {
+			if row[sym] != 0 {
+				visit(Symbol(sym), row[sym])
+			}
+		}
+		return
+	}
+	idx := int(state) - t.SmallBase
+	if idx < 0 || idx >= len(t.SmallMap) {
+		return
+	}
+	table := t.Small
+	pos := int(t.SmallMap[idx])
+	if pos >= len(table) {
+		return
+	}
+	groups := int(table[pos])
+	pos++
+	for g := 0; g < groups && pos+1 < len(table); g++ {
+		value, count := table[pos], int(table[pos+1])
+		pos += 2
+		for k := 0; k < count && pos < len(table); k++ {
+			visit(Symbol(table[pos]), value)
+			pos++
+		}
+	}
+}
+
+// NextState is C ts_language_next_state: the next state for a state and a
+// symbol (a goto for a non-terminal; for a token the shift target when the last
+// action of the table entry is a shift, the same state for an extra, otherwise 0;
+// 0 for the error symbols).
+func (t *Tables) NextState(state uint16, sym Symbol) uint16 {
+	return (&Parser{t: t}).nextState(state, sym)
+}
