@@ -1956,7 +1956,7 @@ function strategyFlow(v) {
     review: { x: 540, y: 150, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
     done: { x: 800, y: 78, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
     fail: { x: 600, y: 282, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger", below: true },
-    fix: { x: 340, y: 268, title: v.escalation.model ? lvl(v.escalation.model) : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
+    fix: { x: 340, y: 268, title: _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
     you: { x: 870, y: 262, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention", below: true },
   };
   // A route is a gentle arc from one city to the next, bowed to one side.
@@ -2138,7 +2138,7 @@ function settingsStrategy(l) {
       field(_t("Auditores críticos"), modelSelect(["models", "auditDeep"], _t("Auditores críticos"), _t("Igual às revisões"))),
       field(_t("Auditores leves"), modelSelect(["models", "auditLight"], _t("Auditores leves"), _t("Igual às revisões"))),
       field(_t("Esforço"), select(["effort"], EFFORT_NAMES, _t("Esforço"))),
-      field(_t("Modelo nas correções"), modelSelect(["escalation", "model"], _t("Modelo nas correções"), _t("Não trocar")))),
+      field(_t("Modelo nas correções dos documentos"), modelSelect(["escalation", "model"], _t("Modelo nas correções dos documentos"), _t("Não trocar")))),
     h("div", { class: "form-grid" },
       field(_t("Nota mínima dos documentos"), num(["cutoffs", "review"], 0, 100, _t("Nota mínima dos documentos"))),
       field(_t("Nota mínima dos gates"), num(["cutoffs", "gate"], 0, 100, _t("Nota mínima dos gates"))),
@@ -3104,6 +3104,7 @@ function renderCheckpoint(pid, cp) {
   // The note opens only for a decision that needs it (send back with changes); approving takes one click.
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? _t("O que precisa mudar") : _t("Mudanças pedidas"), note) : null;
   if (noteField) noteField.hidden = true;
+  if (cp.raise) { c.append(raiseChoice(pid, cp)); return c; }
   const buttons = cp.options.map((o, i) => {
     const needsNote = noteField && i > 0;
     const b = btn(o.label, () => {
@@ -3118,6 +3119,38 @@ function renderCheckpoint(pid, cp) {
   // A missing note field must not reach append(): the DOM turns null into the text "null".
   c.append(...[noteField, h("div", { class: "btn-group" }, ...buttons, explainButton("checkpoint", cp.id))].filter(Boolean));
   return c;
+}
+
+/**
+ * After the rounds ran out: the next try with a stronger model, with more effort, or as it is. Only what can
+ * still go up is offered; the recommended one comes chosen.
+ */
+function raiseChoice(pid, cp) {
+  const r = cp.raise;
+  const step = (from, to) => h("span", { class: "opt-desc row raise-step" }, from, icon("chevron-right", "icon-sm"), h("strong", { text: to }));
+  const list = [
+    r.model && { id: "raise_model", label: _t("Subir o modelo"), desc: step(levelLabel(r.now.model), levelLabel(r.model)) },
+    r.effort && { id: "raise_effort", label: _t("Subir o esforço"), desc: step(EFFORT_NAMES[r.now.effort], EFFORT_NAMES[r.effort]) },
+    { id: "another_round", label: _t("Tentar mais uma vez"), desc: h("span", { class: "opt-desc", text: _t("Sem mudar nada") }) },
+  ].filter(Boolean);
+  let chosen = r.recommended;
+  const opts = list.map((o) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(o.id === chosen), onclick: () => {
+    chosen = o.id;
+    opts.forEach((b, i) => b.setAttribute("aria-checked", String(list[i].id === chosen)));
+  } }, h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm raise-opt" }, h("span", { class: "row" }, h("span", { class: "opt-label", text: o.label }),
+      o.id === r.recommended ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), o.desc)));
+  const decide = (b, decision) => act(b, async () => {
+    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision });
+    await refreshLifecycle();
+  }, _t("Decisão registrada."));
+  const go = btn(_t("Continuar"), () => decide(go, chosen), { variant: "primary" });
+  const accept = btn(_t("Aceitar como está"), () => decide(accept, "accept"), { variant: "secondary" });
+  const stop = btn(_t("Parar"), () => decide(stop, "stop"), { variant: "secondary" });
+  return h("div", { class: "stack" },
+    h("h3", { id: "raiseTitle", text: _t("Como tentar de novo neste marco?") }),
+    h("div", { class: "options raise-options", role: "radiogroup", "aria-labelledby": "raiseTitle" }, ...opts),
+    h("div", { class: "btn-group" }, go, accept, stop, explainButton("checkpoint", cp.id)));
 }
 
 const SEV_BADGE = { critical: "danger", high: "danger", medium: "warning", low: "muted" };
@@ -3146,7 +3179,8 @@ function roundReview(cp) {
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
-    h("p", { class: "small muted", text: _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
+    h("p", { class: "small muted", text: cp.raise ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
+      : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
     h("div", { class: "meters" },
       meter(_t("Nota geral"), r.overall, r.cutoff, r.overall >= r.cutoff),
       ...failing.map((d) => meter(dimLabel(d.dimension), d.score, d.min, false))),
@@ -4021,7 +4055,7 @@ function modelWhy(s) {
   if (!c) return null;
   const used = [...new Set(((s.usage && s.usage.models) || []).map(modelName))].join(", ");
   const name = used ? `${MODEL_LEVEL_NAMES[c.level] || c.level} (${used})` : levelName(c.level);
-  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
+  if (c.from !== null) return { up: true, title: _t("Por que o modelo {0}?", levelName(c.level)), text: c.work === "build" ? _t("Correção com um modelo mais forte: {0}.", name) : _t("Correção: o trabalho anterior não passou, então troquei para um modelo mais forte: {0}.", name) };
   if (c.correction) return { text: _t("Correção com o mesmo modelo do trabalho original: {0}.", name) };
   const WORK = { docs: _t("Documento"), build: _t("Código"), review: _t("Revisão") };
   return { text: _t("{0}: modelo {1}.", WORK[c.work] || WORK.build, name) };
@@ -6263,7 +6297,7 @@ function keepStep(s) {
   }
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
-  if (s.modelChoice && s.modelChoice.from !== null && s.taskKey && isActive(s)) {
+  if (s.modelChoice && s.modelChoice.from !== null && s.modelChoice.work !== "build" && s.taskKey && isActive(s)) {
     firstTime("first.escalation", _t("A revisão não passou. Troquei para um modelo mais forte para corrigir; você não precisa fazer nada."), { label: _t("Ver a execução"), onclick: () => stepsDialog({ stepId: s.stepId, title: s.taskKey }) }, "working");
   }
   if (state.steps.size > STEPS_KEPT + 50) pruneSteps();

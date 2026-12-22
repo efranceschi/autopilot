@@ -20,6 +20,7 @@ import { applyOrganize, organizeInput } from "./planning.js";
 import { dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
+import { raiseOffer } from "./raise.js";
 
 export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 
@@ -255,6 +256,8 @@ export class Construction {
         task: { key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind, findings: t.origin?.findings ?? [] },
         sources,
         commands: p.settings.commands ?? {},
+        // A stronger model or more effort a person chose for this milestone's corrections.
+        ...(t.kind === "fix" && (ms.raised_model || ms.raised_effort) ? { raised: { model: ms.raised_model, effort: ms.raised_effort } } : {}),
       };
       const id = await this.host.createStep(c, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key }, t.requested_by ?? undefined);
       if (!id) return { dispatch, stop: true };
@@ -375,7 +378,13 @@ export class Construction {
       if (decision === "accept") {
         await c.query("UPDATE milestones SET status = 'closed', forced = true, closed_at = now() WHERE id = $1", [id]);
         await audit(c, p.id, "milestone.closed", { target: id, detail: { forced: true } });
-      } else if (decision === "another_round") {
+      } else if (decision === "another_round" || decision === "raise_model" || decision === "raise_effort") {
+        if (decision !== "another_round") {
+          const offer = (await raiseOffer(c, p.id, stage))!;
+          const what = decision === "raise_model" ? "model" : "effort";
+          await c.query(`UPDATE milestones SET raised_${what} = $2 WHERE id = $1`, [id, offer[what]]);
+          await audit(c, p.id, "milestone.raised", { target: id, detail: { what, from: offer.now[what], to: offer[what] } });
+        }
         const gate = (await c.query("SELECT * FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [id])).rows[0];
         await c.query("UPDATE milestones SET extra_rounds = extra_rounds + 1 WHERE id = $1", [id]);
         await this.createFixTasks(c, p.id, id, gate);

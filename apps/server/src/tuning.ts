@@ -62,8 +62,8 @@ export const STRATEGIES: Record<Preset, ModelStrategy> = Object.freeze({
     cutoffs: { gate: 70, review: 70 },
   },
   // One step below what Claude Code picks by itself (the strong model thinking hard): the mid model thinking at
-  // medium. Corrections still escalate to the strong model, and strategy-advice.ts proposes more when first tries
-  // keep failing.
+  // medium. A document's corrections escalate to the strong model; code asks first (lifecycle/raise.ts), and
+  // strategy-advice.ts proposes more when first tries keep failing.
   standard: {
     models: { docs: "medium", build: "medium", review: "medium", summary: "medium", auditDeep: "strong", auditLight: "medium" },
     effort: "medium",
@@ -184,7 +184,8 @@ export function modelChoice(step: StepLike, strategy: ModelStrategy = BALANCED_S
   const correction = isCorrection(step);
   const work = DOC_STEPS.has(step.type) ? "docs" : REVIEW_STEPS.has(step.type) ? "review" : "build";
   const base = strategy.models[work];
-  const up = strategy.escalation.model;
+  // Code goes up only when a person chose it for the milestone (lifecycle/raise.ts); the rest, by itself.
+  const up = work === "build" ? higherModel((step.input as Record<string, any>).raised?.model, base) : strategy.escalation.model;
   const escalated = correction && !!up && up !== base;
   return { work, level: (escalated ? up : base) as string, from: escalated ? (base as string) : null, correction };
 }
@@ -194,7 +195,23 @@ export function modelForStep(step: StepLike, strategy?: ModelStrategy): string |
   return modelChoice(step, strategy).level || undefined;
 }
 
-/** The effort a step's Claude runs with, from its project's strategy. */
-export function effortForStep(strategy: ModelStrategy = BALANCED_STRATEGY): (typeof EFFORTS)[number] {
-  return strategy.effort;
+/** What a person raised, unless the project's strategy has since gone above it. */
+export function higherModel(raised: string | null | undefined, base: ModelStrategy["models"]["build"]) {
+  const r = Model.safeParse(raised);
+  const rank = ["fast", "medium", "strong"];
+  return r.success && rank.indexOf(r.data) > rank.indexOf(base) ? r.data : base;
+}
+export function higherEffort(raised: string | null | undefined, base: ModelStrategy["effort"]) {
+  const r = Effort.safeParse(raised);
+  return r.success && EFFORTS.indexOf(r.data) > EFFORTS.indexOf(base) ? r.data : base;
+}
+
+/** The model level one step above, or null at the top. */
+export function nextModel(level: string): "medium" | "strong" | null {
+  return level === "fast" ? "medium" : level === "medium" ? "strong" : null;
+}
+
+/** The effort a step's Claude runs with: its project's strategy, or what a person chose for the milestone's corrections. */
+export function effortForStep(strategy: ModelStrategy = BALANCED_STRATEGY, step?: StepLike): (typeof EFFORTS)[number] {
+  return higherEffort((step?.input as Record<string, any> | undefined)?.raised?.effort, strategy.effort);
 }

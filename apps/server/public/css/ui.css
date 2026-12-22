@@ -1530,3 +1530,7 @@ body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6))
 .jstep-edge { background: none; }
 .jstep .tm-when { color: inherit; opacity: .8; font-weight: var(--weight-regular, 400); }
 .jgap + .jstep::before { display: none; }
+
+/* The next try after the rounds ran out: stronger model, more effort, or as it is. */
+.raise-step { gap: var(--space-1); }
+.raise-step strong { color: var(--text); }

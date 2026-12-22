@@ -1,6 +1,7 @@
 import { AllowRule } from "../allow-rules.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
+import { raiseOffer } from "../lifecycle/raise.js";
 import { z } from "zod";
 import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
@@ -161,7 +162,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       ).rows;
       // A "rounds exhausted" decision shows the scores and the open findings of the last round, not only the text summary.
       const openCheckpoint = checkpoints.find((x) => x.status === "open") ?? null;
-      if (openCheckpoint?.kind === "rounds_exhausted") openCheckpoint.review = await lastRound(c, projectId, openCheckpoint.stage);
+      if (openCheckpoint?.kind === "rounds_exhausted") {
+        openCheckpoint.review = await lastRound(c, projectId, openCheckpoint.stage);
+        openCheckpoint.raise = await raiseOffer(c, projectId, openCheckpoint.stage);
+      }
       // The system's diagrams (the draw.io files come from GET diagrams/:kind).
       const diagrams = (
         await c.query(
@@ -548,6 +552,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         if (!cp) return null;
         const r = cp.kind === "rounds_exhausted" ? await lastRound(c, projectId, cp.stage) : null;
         const findings = (r?.findings ?? []).slice(0, 30);
+        const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
+        const labels = [...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...(cp.options as { label: string }[]).map((o) => o.label)];
         return {
           language,
           material: [
@@ -556,7 +562,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
             findings.length
               ? `Open findings:\n${findings.map((f) => `- [${f.severity}] ${f.title}${f.detail ? `: ${f.detail.slice(0, 400)}` : ""}`).join("\n")}`
               : "",
-            `Options on the screen: ${(cp.options as { label: string }[]).map((o) => `"${o.label}"`).join(", ")}.`,
+            `Options on the screen: ${labels.map((l) => `"${l}"`).join(", ")}.`,
           ]
             .filter(Boolean)
             .join("\n\n"),

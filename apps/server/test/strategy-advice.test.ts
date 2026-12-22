@@ -9,9 +9,9 @@ import { Client, freshDatabase, makeAdmin, postgresAvailable, startServer } from
 
 const pgUp = await postgresAvailable();
 
-/** First tries, oldest first: true passed, false failed (fixed by the correction unless `fixed` says otherwise). */
-const tries = (list: boolean[], fixed = true, cause: FirstTry["cause"] = "tests"): FirstTry[] =>
-  list.map((passed, i) => ({ at: new Date(2026, 0, 1 + i), passed, fixedLater: !passed && fixed, cause: passed ? undefined : cause }));
+/** First tries, oldest first: true passed, false failed (fixed by the correction, with the model raised, unless `fixed` and `raised` say otherwise). */
+const tries = (list: boolean[], fixed = true, cause: FirstTry["cause"] = "tests", raised = true): FirstTry[] =>
+  list.map((passed, i) => ({ at: new Date(2026, 0, 1 + i), passed, fixedLater: !passed && fixed, raisedModel: !passed && raised ? "strong" : null, cause: passed ? undefined : cause }));
 
 describe("finding a pattern", () => {
   it("never proposes on one or two failures, nor on too little history", () => {
@@ -41,6 +41,8 @@ describe("finding a pattern", () => {
     expect(adviseWork("build", tries(failing), STRATEGIES.premium)!.change).toEqual({ what: "effort", from: "high", to: "xhigh" });
     expect(adviseWork("build", tries(failing, false), STRATEGIES.standard)!.change).toEqual({ what: "effort", from: "medium", to: "high" });
     expect(adviseWork("docs", tries(failing, true, undefined), STRATEGIES.prototype)!.change).toEqual({ what: "effort", from: "low", to: "medium" });
+    // Fixed by the same model: nobody raised it, so there is no sign that a stronger one helps.
+    expect(adviseWork("build", tries(failing, true, "tests", false), STRATEGIES.standard)!.change).toMatchObject({ what: "effort" });
     // At the top, nothing more to offer.
     expect(adviseWork("build", tries(failing), { ...STRATEGIES.premium, effort: "max" })).toBeNull();
     expect([nextEffort("low"), nextEffort(""), nextEffort("max")]).toEqual(["medium", "xhigh", null]);
@@ -73,7 +75,7 @@ describe.skipIf(!pgUp)("proposals in a project", () => {
       if (!r) r = (await c.query("INSERT INTO releases(project_id, seq, title, plan_version) VALUES ($1, 1, 'R1', 1) RETURNING id", [projectId])).rows[0].id;
       for (const passed of results) {
         const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM milestones WHERE release_id = $1", [r])).rows[0].n;
-        const ms = (await c.query("INSERT INTO milestones(project_id, release_id, seq, title) VALUES ($1, $2, $3, 'M') RETURNING id", [projectId, r, seq])).rows[0].id;
+        const ms = (await c.query("INSERT INTO milestones(project_id, release_id, seq, title, raised_model) VALUES ($1, $2, $3, 'M', $4) RETURNING id", [projectId, r, seq, passed ? null : "strong"])).rows[0].id;
         const add = (round: number, ok: boolean) =>
           c.query(
             `INSERT INTO gates(project_id, milestone_id, round, hard_floor, exit_check, findings, scores, overall, cutoff, passed)

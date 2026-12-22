@@ -51,8 +51,14 @@ describe("ready-made strategies", () => {
     expect(strategyFrom(undefined, "premium")).toEqual(STRATEGIES.premium);
     expect(strategyFrom({ cutoffs: { gate: 60 } }, "standard").cutoffs).toEqual({ gate: 60, review: 80 });
     expect(strategyFrom({ models: { build: "opus; rm -rf /" } }, "standard")).toEqual(BALANCED_STRATEGY);
-    // Corrections escalate: a fix task, a document revised after review, a retry.
-    expect(modelForStep(step("implement_task", { task: { kind: "fix" } }))).toBe("strong");
+    // Corrections escalate: a document revised after review, a retry. Code only when a person chose it for the milestone.
+    expect(modelForStep(step("implement_task", { task: { kind: "fix" } }))).toBe("medium");
+    expect(modelForStep(step("implement_task", { task: { kind: "fix" }, raised: { model: "strong", effort: null } }))).toBe("strong");
+    expect(effortForStep(BALANCED_STRATEGY, step("implement_task", { raised: { model: null, effort: "high" } }))).toBe("high");
+    expect(effortForStep(BALANCED_STRATEGY, step("implement_task", { raised: { model: "strong", effort: null } }))).toBe("medium");
+    // A strategy that has since gone above what was raised wins: raising never brings a milestone down.
+    const low = step("implement_task", { task: { kind: "fix" }, raised: { model: "medium", effort: "medium" } });
+    expect([modelForStep(low, STRATEGIES.premium), effortForStep(STRATEGIES.premium, low)]).toEqual(["strong", "high"]);
     expect(modelForStep(step("write_plan", { findings: [{ id: "x" }] }))).toBe("strong");
     expect(modelForStep(step("qa_gate", {}, 2))).toBe("strong");
   });

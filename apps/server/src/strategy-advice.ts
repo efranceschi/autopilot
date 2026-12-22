@@ -2,7 +2,8 @@
  * Proposals to raise a project's model or effort, from its own history.
  *
  * When work falls short (a milestone's gate or a document's review does not
- * pass) the correction runs with the stronger model of the strategy. Once in a
+ * pass) the correction runs again: a document's with the stronger model of the
+ * strategy, code's with the one a person chose for the milestone. Once in a
  * while that is expected; when it happens again and again, the first try is
  * spending tokens at a level that has shown it cannot finish the job. Then the
  * project is offered, for the person to accept or not, the level that has been
@@ -40,6 +41,8 @@ export interface FirstTry {
   passed: boolean;
   /** Whether a later round of the same work passed (the correction did it). */
   fixedLater: boolean;
+  /** Code only: the stronger model a person had chosen for the milestone's corrections, if any. */
+  raisedModel?: string | null;
   /** Why it failed, for the gates: the tests, the build, or the score. */
   cause?: "tests" | "build" | "score";
 }
@@ -83,18 +86,20 @@ export function adviseWork(work: AdviceWork, tries: FirstTry[], strategy: ModelS
   const recent = [...tries].sort((a, b) => +a.at - +b.at).slice(-R.window);
   const failed = recent.filter((t) => !t.passed);
   if (recent.length < R.minSamples || failed.length < R.minFails || failed.length / recent.length < R.minRate) return null;
-  const fixed = failed.filter((t) => t.fixedLater).length;
+  // Code goes up only when a person chooses it: the stronger model gets credit only for what it fixed itself.
+  const base = strategy.models[work];
+  const raised = failed.filter((t) => t.fixedLater && t.raisedModel && MODEL_RANK[t.raisedModel]! > MODEL_RANK[base]!);
+  const fixed = work === "build" ? raised.length : failed.filter((t) => t.fixedLater).length;
   const counts = new Map<string, number>();
   for (const t of failed) if (t.cause) counts.set(t.cause, (counts.get(t.cause) ?? 0) + 1);
   const cause = ([...counts].sort((a, b) => b[1] - a[1])[0]?.[0] as FirstTry["cause"]) ?? null;
 
-  const base = strategy.models[work];
-  const up = strategy.escalation.model;
+  const up = work === "build" ? raised.at(-1)?.raisedModel : strategy.escalation.model;
   const strongerHelps = fixed / failed.length >= R.fixedRate;
   const next = structuredClone(strategy);
   let change: Advice["change"];
   if (up && MODEL_RANK[up]! > MODEL_RANK[base]! && strongerHelps) {
-    next.models[work] = up;
+    next.models[work] = up as ModelStrategy["models"][AdviceWork];
     change = { what: "model", from: base, to: up };
   } else {
     const e = nextEffort(strategy.effort);
@@ -118,12 +123,12 @@ function sinceOf(settings: any, work: AdviceWork): Date {
 async function gateTries(c: Queryable, projectId: string, since: Date): Promise<FirstTry[]> {
   const rows = (
     await c.query(
-      `SELECT g.milestone_id, g.round, g.passed, g.hard_floor, g.created_at FROM gates g
+      `SELECT g.milestone_id, g.round, g.passed, g.hard_floor, g.created_at, m.raised_model FROM gates g JOIN milestones m ON m.id = g.milestone_id
         WHERE g.project_id = $1 AND g.milestone_id IN (SELECT milestone_id FROM gates WHERE project_id = $1 AND round = 1 AND created_at > $2)
         ORDER BY g.milestone_id, g.round`,
       [projectId, since],
     )
-  ).rows as { milestone_id: string; round: number; passed: boolean; hard_floor: any; created_at: Date }[];
+  ).rows as { milestone_id: string; round: number; passed: boolean; hard_floor: any; created_at: Date; raised_model: string | null }[];
   const byMs = new Map<string, typeof rows>();
   for (const r of rows) byMs.set(r.milestone_id, [...(byMs.get(r.milestone_id) ?? []), r]);
   const out: FirstTry[] = [];
@@ -135,6 +140,7 @@ async function gateTries(c: Queryable, projectId: string, since: Date): Promise<
       at: new Date(first.created_at),
       passed: first.passed,
       fixedLater: !first.passed && list.some((r) => r.round > 1 && r.passed),
+      raisedModel: first.raised_model,
       cause: first.passed ? undefined : hf.tests_ok === false ? "tests" : hf.build_ok === false ? "build" : "score",
     });
   }
