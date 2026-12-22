@@ -34,6 +34,8 @@ type helloInfo struct {
 	MaxParallelSteps int    `json:"maxParallelSteps"`
 	// This agent accepts a pinned TLS certificate and learns a new one from a signed statement.
 	TLSTrust bool `json:"tlsTrust"`
+	// This agent has the explore operation (the code index).
+	Explore bool `json:"explore"`
 }
 
 type helloMsg struct {

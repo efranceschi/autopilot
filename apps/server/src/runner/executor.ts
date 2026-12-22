@@ -47,6 +47,8 @@ export interface StepHold {
 export interface StepContext {
   step: StepEnvelope;
   machine: Machine;
+  /** The machine has the code index and the project uses it: Claude gets the explore tool and command. */
+  codeSearch?: boolean;
   /** The project's workspace folder on the machine. */
   cwd: string;
   /** Path functions for the machine's platform. */

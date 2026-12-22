@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/efranceschi/autopilot/apps/agent/internal/codeindex"
 )
 
 // Denied is a refusal by this machine's policy (as opposed to an operation failing).
@@ -50,6 +52,10 @@ type Ops struct {
 	mu   sync.Mutex
 	jobs map[string]*job
 	apps map[string]*app
+
+	indexes *codeindex.Manager
+	// commandDir holds the explore command, when this process installed it.
+	commandDir string
 }
 
 // NewOps prepares the operations for a configuration. auditFile "" turns the audit log off.
@@ -72,6 +78,7 @@ func NewOps(cfg *Config, auditFile string) *Ops {
 	}
 	o.rg = has("rg")
 	o.bwrap = runtime.GOOS == "linux" && has("bwrap")
+	o.indexes = o.newIndexes()
 	usePathConfig(cfg)
 	go commandPATH() // works the PATH out now, not on the first command
 	return o
@@ -114,6 +121,16 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 		return nil
 	}
 	switch op {
+	case "explore":
+		var a ExploreArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = strings.Join(a.Queries, " ")
+		if len(what) > 500 {
+			what = what[:500]
+		}
+		return o.explore(ctx, &a, true)
 	case "exec":
 		var a ExecArgs
 		if err = parse(&a); err != nil {

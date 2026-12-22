@@ -273,7 +273,17 @@ export const TerminalArgs = z.object({
   timeoutMs: z.number().int().min(1000).max(600_000).default(600_000),
 });
 
+/** The code index: where the names, files or folders asked about are defined and used (agents whose hello says `explore`). */
+export const ExploreArgs = z.object({
+  /** The checkout or worktree. */
+  path: Path,
+  queries: z.array(z.string().trim().min(1).max(500)).min(1).max(10),
+  maxBytes: z.number().int().min(1000).max(100_000).default(12 * 1024),
+});
+export const ExploreResult = z.object({ output: z.string(), truncated: z.boolean() });
+
 export const TOOL_OPS = {
+  explore: { args: ExploreArgs, result: ExploreResult },
   exec: { args: ExecArgs, result: ExecResult },
   job_output: { args: JobOutputArgs, result: JobOutputResult },
   job_kill: { args: JobKillArgs, result: z.object({ killed: z.boolean() }) },

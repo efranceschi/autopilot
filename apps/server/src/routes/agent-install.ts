@@ -50,13 +50,16 @@ export class PendingReleaseError extends Error {
   readonly pending = true;
 }
 
+/** Only the grammars the agent's code index reads go into the binary. */
+export const AGENT_TAGS = "grammar_subset,grammar_subset_python";
+
 /** Builds one target with the Go toolchain into `outDir`. */
 export async function buildAgent(os: string, arch: string, outDir: string, version: string) {
   await mkdir(outDir, { recursive: true });
   const out = join(outDir, fileName(os, arch));
   const tmp = `${out}.tmp-${process.pid}`;
   try {
-    await run("go", ["build", "-mod=vendor", "-trimpath", "-ldflags", `-s -w -X github.com/efranceschi/autopilot/apps/agent/internal/agent.Version=${version}`, "-o", tmp, "."], {
+    await run("go", ["build", "-mod=vendor", "-tags", AGENT_TAGS, "-trimpath", "-ldflags", `-s -w -X github.com/efranceschi/autopilot/apps/agent/internal/agent.Version=${version}`, "-o", tmp, "."], {
       cwd: AGENT_SRC,
       env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch, GOFLAGS: "" },
       maxBuffer: 16 * 1024 * 1024,

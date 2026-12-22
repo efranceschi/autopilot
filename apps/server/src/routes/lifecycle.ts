@@ -432,6 +432,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         oncall: z.boolean().optional(),
         // Releases become pull requests on GitHub and are published by merging them (gh on the machine).
         github: z.object({ enabled: z.boolean() }).optional(),
+        // The code index on the agent (explore); on when absent.
+        codeSearch: z.object({ enabled: z.boolean() }).optional(),
         // "Permitir sempre" rules; the page sends the list without the ones removed.
         allowRules: z.array(AllowRule).max(100).optional(),
         // Empty: the repository's default branch.

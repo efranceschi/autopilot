@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
+import { systemPrompt } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { RunState, commandIntoWorktree, intoWorktree, remoteTools } from "../src/runner/remote-tools.js";
 import { agentBuilt, localMachine } from "./agent.js";
@@ -184,5 +185,32 @@ describe("a run in a worktree keeps the person's checkout untouched", () => {
     const own = new RunState("/p");
     expect(intoWorktree(own, "/p/README.md")).toBe("/p/README.md");
     expect(commandIntoWorktree(own, "cd /p")).toBe("cd /p");
+  });
+});
+
+describe.skipIf(!agentBuilt())("explore", () => {
+  it("is offered only to a run with the code index, and answers about the run's folder", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-explore-")));
+    writeFileSync(join(ws, "app.py"), "def greet(name):\n    return name\n\nprint(greet('a'))\n");
+    const ctx: StepContext = {
+      step: { stepId: "s", attempt: 1, projectId: "p", type: "implement_task", input: {}, limits: { maxTurns: 5, timeoutSec: 60 } },
+      machine: localMachine([ws]),
+      path: posix,
+      cwd: ws,
+      signal: new AbortController().signal,
+      emit: () => {},
+      askQuestions: async () => ({ answers: {} }),
+      askPermission: async () => false,
+    };
+    const names = (c: StepContext) => remoteTools(c, new RunState(ws), ["Read", "Grep"]).tools.map((t) => t.name);
+    expect(names(ctx)).not.toContain("explore");
+    const on = { ...ctx, codeSearch: true };
+    expect(names(on)).toContain("explore");
+    const r = await callRaw(remoteTools(on, new RunState(ws), ["Read"]).all, "explore", { queries: ["greet", join(ws, "app.py")] });
+    expect(r.isError).toBeFalsy();
+    expect(r.content[0]!.text).toContain("function greet");
+    expect(r.content[0]!.text).toContain("app.py:4");
+    expect(systemPrompt(ws, "posix", "", true)).toContain("explore tool");
+    expect(systemPrompt(ws, "posix", "")).not.toContain("explore tool");
   });
 });

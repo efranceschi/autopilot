@@ -5583,7 +5583,7 @@ function describeCommand(cmd) {
     [/^(mkdir|cp|mv|touch)\b/, _t("Organizou arquivos"), _t("Organizando arquivos"), "folder"],
     [/^(curl|wget)\b/, _t("Acessou a rede"), _t("Acessando a rede"), "activity"],
     [/^(docker|kubectl|systemctl)\b/, _t("Operou o ambiente"), _t("Operando o ambiente"), "server"],
-    [/^(grep|rg|ag)\b/, _t("Buscou no código"), _t("Buscando no código"), "list"],
+    [/^(grep|rg|ag|explore)\b/, _t("Buscou no código"), _t("Buscando no código"), "list"],
   ];
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: _t("Rodou um comando"), doing: _t("Rodando um comando"), icon: "play" };
@@ -5600,6 +5600,7 @@ function describeTool(text) {
     case "write": return { group: "change", icon: "file", done: _t("Criou {0}", base(arg)), doing: _t("Criando {0}", base(arg)), target: base(arg), arg };
     case "edit": return { group: "change", icon: "file", done: _t("Editou {0}", base(arg)), doing: _t("Editando {0}", base(arg)), target: base(arg), arg };
     case "grep": return { group: "search", icon: "list", done: _t("Buscou “{0}”", arg), doing: _t("Buscando “{0}”", arg), target: `“${arg}”`, arg };
+    case "explore": return { group: "search", icon: "list", done: _t("Buscou “{0}”", arg), doing: _t("Buscando “{0}”", arg), target: `“${arg}”`, arg };
     case "glob": return { group: "search", icon: "list", done: _t("Procurou {0}", arg), doing: _t("Procurando {0}", arg), target: arg, arg };
     case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "bash_output": return { group: "follow", icon: "clock", done: _t("Acompanhou um comando em segundo plano"), doing: _t("Acompanhando um comando em segundo plano"), arg };
@@ -6468,7 +6469,7 @@ function refreshStepsDialog() {
 const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 
 // What the step's calls to its machine cost on the tunnel: total, and per operation in a table.
-const OP_LABEL = { exec: _t("Comandos"), read_file: _t("Leituras"), write_file: _t("Gravações"), edit_file: _t("Edições"), grep: _t("Buscas (grep)"), glob: _t("Listagens (glob)"), job_output: _t("Saída em segundo plano"), job_kill: _t("Parar comando"), workspace: "Workspace", stat: "Stat", mkdir: _t("Criar pasta"), remove: _t("Remover"), deploy: "Deploy", list_dir: _t("Listar pasta"), read_ref: _t("Ler da release"), grep_ref: _t("Buscar na release") };
+const OP_LABEL = { exec: _t("Comandos"), read_file: _t("Leituras"), write_file: _t("Gravações"), edit_file: _t("Edições"), grep: _t("Buscas (grep)"), explore: _t("Buscas no índice (explore)"), glob: _t("Listagens (glob)"), job_output: _t("Saída em segundo plano"), job_kill: _t("Parar comando"), workspace: "Workspace", stat: "Stat", mkdir: _t("Criar pasta"), remove: _t("Remover"), deploy: "Deploy", list_dir: _t("Listar pasta"), read_ref: _t("Ler da release"), grep_ref: _t("Buscar na release") };
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0).replace(".", DECIMAL)} KB`;
@@ -6893,9 +6894,11 @@ function settingsGeneral(l) {
   branches();
   const out = [nameCard(pid), agentCard(pid, branches)];
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
+  const ex = onChange(h("input", { type: "checkbox", checked: !(st.codeSearch && st.codeSearch.enabled === false) }), (v) => patch({ codeSearch: { enabled: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
     h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox)),
-    h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)"))));
+    h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)")),
+    h("label", { class: "check" }, ex, _t("Índice de código para o Claude (explore)"))));
   return out;
 }
 /** The project's name, saved with the button. */

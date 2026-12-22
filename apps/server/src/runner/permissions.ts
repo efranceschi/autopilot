@@ -14,7 +14,7 @@ import { shortName, type RunState } from "./remote-tools.js";
 
 export { isRiskyCommand };
 
-const READ_TOOLS = new Set(["read", "glob", "grep"]);
+const READ_TOOLS = new Set(["read", "glob", "grep", "explore"]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const ALWAYS = new Set(["bash_output", "kill_shell"]);
 
