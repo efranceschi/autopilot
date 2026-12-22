@@ -4323,6 +4323,31 @@ function tabOverview() {
 // ── Overview: two columns ──
 // Left (the moment): name and state, one card that says what happens now and what to do, the phases,
 // costs/decisions/stages one click away, and the line to Claude. Right: decisions in full, then the work.
+/**
+ * When a milestone closes: a proposal to run the project's code one level up, one level down, or back to where it
+ * was, from how the latest milestones went. It never stops the project.
+ */
+function calibrationCard(a) {
+  if (!a) return null;
+  const name = a.what === "model" ? levelLabel : (e) => EFFORT_NAMES[e];
+  const title = a.what === "model"
+    ? { up: _t("Subir o modelo do código?"), down: _t("Descer o modelo do código?"), back: _t("Voltar o modelo do código?") }[a.move]
+    : { up: _t("Subir o esforço?"), down: _t("Descer o esforço?"), back: _t("Voltar o esforço?") }[a.move];
+  const why = { up: _t("Os últimos {0} marcos só passaram depois de subir.", a.milestones),
+    down: _t("Os últimos {0} marcos passaram de primeira, com folga.", a.milestones),
+    back: _t("O primeiro marco depois de descer não passou de primeira.") }[a.move];
+  const answer = (accept, b) => act(b, async () => {
+    await api("POST", `/api/projects/${state.project.id}/advice`, { id: a.id, accept });
+    await refreshLifecycle();
+  }, accept ? _t("Estratégia ajustada.") : undefined);
+  const yes = btn(_t("Ajustar"), () => answer(true, yes), { variant: "primary", ic: "check" });
+  const no = btn(_t("Agora não"), () => answer(false, no), { variant: "ghost" });
+  return card({ class: "calibration", id: "calibragem" }, h("div", { class: "row" }, icon("fuel"), h("h2", { text: title })),
+    h("p", { text: why }),
+    h("div", { class: "row calibration-foot" },
+      h("span", { class: "row raise-step" }, h("span", { class: "muted", text: name(a.from) }), icon("chevron-right", "icon-sm"), h("strong", { text: name(a.to) })),
+      h("span", { class: "grow" }), no, yes));
+}
 function overviewLayout(l) {
   const p = state.project, pr = l.project;
   const board = constructionBoard(l);
@@ -4335,7 +4360,7 @@ function overviewLayout(l) {
   // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
   const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
   firstTimes(l);
-  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), landingBanner(l), board, live, queueCard()].filter(Boolean));
+  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), calibrationCard(l.calibration), landingBanner(l), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
