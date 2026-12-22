@@ -203,7 +203,9 @@ export class Construction {
             )
           : await c.query("SELECT key, title, description, acceptance, kind FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])
       ).rows;
-      const previous = (await c.query("SELECT findings FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [ms.id])).rows[0];
+      const previous = (
+        await c.query("SELECT g.findings, s.output->'skipped' AS skipped FROM gates g LEFT JOIN steps s ON s.id = g.step_id WHERE g.milestone_id = $1 ORDER BY g.round DESC LIMIT 1", [ms.id])
+      ).rows[0];
       const input = {
         language: p.language,
         autoAnswer: true,
@@ -218,6 +220,7 @@ export class Construction {
         tasks: tasks.map((t) => ({ key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind })),
         sources: await this.host.sources(c, p.id),
         previousFindings: previous?.findings ?? [],
+        previousSkipped: previous?.skipped ?? [],
         commands: p.settings.commands ?? {},
       };
       const gateId = await this.host.createStep(c, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round });

@@ -4,7 +4,8 @@
  * and they run side by side on the same read-only worktree. The floor auditor
  * always runs: it builds, runs the whole suite, looks for secrets and checks the
  * milestone's exit condition. The others run when the gate asks for one of their
- * dimensions. Their answers become one GateOutput.
+ * dimensions. From round 2 on only the floor and the auditors that had found
+ * something medium or worse run again. Their answers become one GateOutput.
  */
 import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines } from "@auto-pilot/protocol";
 import { z } from "zod";
@@ -241,6 +242,36 @@ export function auditorsFor(dimensions: readonly string[]) {
   return AUDITORS.filter((a) => a.floor || a.dimensions.some((d) => dimensions.includes(d)));
 }
 
+/**
+ * Who runs in this round. A first round runs the whole team. A later one runs
+ * the floor and whoever found something medium or worse the round before; with
+ * nothing that serious (the gate failed on its score), whoever found anything.
+ */
+export function teamOfRound(team: readonly Auditor[], input: Pick<z.infer<typeof GateInput>, "round" | "previousFindings">) {
+  if (input.round < 2) return [...team];
+  const serious = input.previousFindings.filter((f) => f.severity !== "low");
+  const dims = new Set((serious.length ? serious : input.previousFindings).map((f) => f.dimension));
+  return team.filter((a) => a.floor || a.dimensions.some((d) => dims.has(d)));
+}
+
+/** What a gate's auditors are told about the changes, so none of them has to collect it. */
+export interface GateChanges {
+  log: string;
+  files: string;
+  /** The diff itself when it is small; else the file it was saved to. */
+  diff?: string;
+  diffFile?: string;
+}
+
+function changesBlock(c: GateChanges) {
+  return [
+    "## Changes (already collected: do not run git to list them again)",
+    `Commits:\n${c.log || "-"}`,
+    `Files:\n${c.files || "-"}`,
+    c.diffFile ? `The whole diff is in ${c.diffFile}: read or search it.` : `Diff:\n\`\`\`diff\n${c.diff ?? ""}\n\`\`\``,
+  ].join("\n\n");
+}
+
 /** The model of an auditor's tier; a repeated step keeps the model it was given (the escalation one). */
 export function auditorModel(a: Auditor, base: string | undefined, attempt: number, strategy: ModelStrategy = BALANCED_STRATEGY) {
   if (attempt > 1) return base;
@@ -249,7 +280,7 @@ export function auditorModel(a: Auditor, base: string | undefined, attempt: numb
   return tiered || base;
 }
 
-export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string) {
+export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string, changes?: GateChanges) {
   const previous = input.previousFindings.filter((f) => a.dimensions.includes(f.dimension));
   const release = input.scope === "release";
   const unit = release ? "release" : "milestone";
@@ -273,6 +304,7 @@ export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base
     `## ${release ? "Release" : "Milestone"}\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || `the ${unit} goal is met`}`,
     `## Tasks of the ${unit}\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n") || "-"}`,
     previous.length ? findingsBlock(previous).replace("Findings to address", "Findings of the previous round") : "",
+    changes ? changesBlock(changes) : "",
     docsBlock("Project documents", input.sources),
   ]
     .filter(Boolean)
@@ -320,16 +352,19 @@ export const AUDIT_PARALLEL = 4;
  * failing becomes a high finding of its dimension, so the gate cannot pass
  * without that review.
  */
-export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string) {
-  const team = auditorsFor(input.dimensions);
+export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges) {
+  const asked = auditorsFor(input.dimensions);
+  const team = teamOfRound(asked, input);
+  const idle = asked.filter((a) => !team.includes(a));
   const lang = input.language.toLowerCase().startsWith("pt") ? "pt" : "en";
   const baseModel = ctx.claudeModel?.();
+  if (idle.length) ctx.emit("log", `Rodada ${input.round}: rodam ${team.length} de ${asked.length} auditores; os outros não tinham achado médio ou pior`);
   const results = await pool(team, AUDIT_PARALLEL, async (a) => {
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
     const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy) };
     try {
-      const r = await claude(actx, auditorPrompt(a, input, base), a.floor ? FloorOutput : AuditOutput, opts);
+      const r = await claude(actx, auditorPrompt(a, input, base, changes), a.floor ? FloorOutput : AuditOutput, opts);
       ctx.emit("tool_result", `agent#${a.id} ok`);
       return { output: AuditOutput.parse(r.output), usage: r.usage };
     } catch (e) {
@@ -366,6 +401,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     usage.durationMs = Math.max(usage.durationMs!, u?.durationMs ?? 0);
     usage.turns! += u?.turns ?? 0;
     usage.tokens! += u?.tokens ?? 0;
+    (usage.auditors ??= {})[a.id] = { costUsd: u?.costUsd ?? 0, turns: u?.turns ?? 0, tokens: u?.tokens ?? 0 };
     Object.assign(usage, modelsOf(usage, u), spendOfBoth(usage, u));
     if (a.floor) floor = o as z.infer<typeof FloorOutput>;
     if (!o.applicable && !a.floor) skipped.push(...a.dimensions);
@@ -373,6 +409,11 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     const line = o.summary.replace(/\s+/g, " ").trim();
     if (line) summary.push(`- **${a.label[lang]}:** ${line}`);
   });
+  // Who did not run again keeps what it had left open (lows) and what it could not judge, so the score stays honest.
+  const idleDims = new Set(idle.flatMap((a) => a.dimensions));
+  findings.push(...input.previousFindings.filter((f) => idleDims.has(f.dimension)));
+  skipped.push(...input.previousSkipped.filter((d) => idleDims.has(d)));
+  if (idle.length) summary.push(`- **${lang === "pt" ? "Não rodaram de novo" : "Did not run again"}:** ${idle.map((a) => a.label[lang]).join(", ")}`);
   if (!floor?.hard_floor || !floor.exit_check) throw new Error("the floor auditor did not report the build, the tests and the exit check");
   const output: z.infer<typeof GateOutput> = GateOutput.parse({
     hard_floor: floor.hard_floor,

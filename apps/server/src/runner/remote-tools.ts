@@ -147,19 +147,20 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
     ),
     edit: tool(
       "edit",
-      "Replaces exact text in a file on the machine. old_string must be unique unless replace_all. Read the file first.",
+      "Replaces exact text in a file on the machine. old_string must be unique unless replace_all.",
       { file_path: z.string(), old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() },
       async (a) =>
         guard(async () => {
           const path = abs(a.file_path);
           const seen = state.hashes.get(path);
-          if (!seen) return fail("Leia o arquivo antes de editá-lo.");
           const r = await m.call(
             "edit_file",
+            // No read is asked for first: old_string must match exactly (and only once), whatever it was read with.
             { path, oldString: a.old_string, newString: a.new_string, replaceAll: a.replace_all ?? false, expectedSha256: seen },
             { signal },
           );
-          state.hashes.set(path, r.sha256);
+          // Only a file seen whole may be overwritten by write later.
+          if (seen) state.hashes.set(path, r.sha256);
           return text(`Editado ${path} (${r.replacements} substituição(ões)).`);
         }),
     ),

@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GateInput, ReviewInput, type StepEnvelope } from "@auto-pilot/protocol";
-import { AUDITORS, auditorModel, auditorPrompt, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
+import { AUDITORS, auditorModel, auditorPrompt, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, teamOfRound, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { GATE_DIMENSIONS, UI_DIMENSIONS } from "../src/lifecycle/scoring.js";
 import { BALANCED_STRATEGY } from "../src/tuning.js";
@@ -31,6 +31,7 @@ const input = (dimensions: string[]) => ({
   tasks: [],
   sources: [],
   previousFindings: [],
+  previousSkipped: [],
   commands: {},
 });
 
@@ -112,6 +113,44 @@ describe("QA gate auditors", () => {
     expect(events).toContain("tool_use #audsec read: a.ts");
     expect(events).toContain("tool_result agent#audsec ok");
     expect(events.some((e) => e.startsWith("tool_result agent#audscale falhou: Claude run ended"))).toBe(true);
+  });
+
+  const finding = (id: string, dimension: string, severity: string) => ({ id, dimension, severity, artifact: "code", section: "", title: id, detail: "", suggestion: "" });
+
+  it("runs again only the floor and whoever found something medium or worse", () => {
+    const team = auditorsFor(GATE_DIMENSIONS);
+    const ids = (round: number, previousFindings: unknown[]) => teamOfRound(team, { round, previousFindings } as never).map((a) => a.prefix);
+    expect(ids(1, [])).toHaveLength(AUDITORS.length);
+    expect(ids(2, [finding("SEC-1", "security", "medium"), finding("COD-1", "code_quality", "low")])).toEqual(["TST", "SEC"]);
+    // The floor failed with nothing found: only it runs.
+    expect(ids(2, [])).toEqual(["TST"]);
+    // Only lows, yet the gate failed on its score: whoever found them runs.
+    expect(ids(3, [finding("COD-1", "code_quality", "low")])).toEqual(["TST", "COD"]);
+  });
+
+  it("keeps what the idle auditors had left open, tells the team the changes and counts each one's cost", async () => {
+    const events: string[] = [];
+    const prompts: string[] = [];
+    const claude = (async (_c: StepContext, prompt: string) => {
+      prompts.push(prompt);
+      const p = prefixOf(prompt);
+      if (p === "TST") return { output: { findings: [], hard_floor: floor, exit_check: { passed: true, evidence: "" } }, usage: { costUsd: 1, turns: 2 } };
+      return { output: { findings: [] }, usage: { costUsd: 2, turns: 3 } };
+    }) as never;
+    const gate = GateInput.parse({
+      ...input(["spec", "security", "data", "code_quality"]),
+      round: 2,
+      previousFindings: [finding("SEC-1", "security", "high"), finding("COD-1", "code_quality", "low")],
+      previousSkipped: ["data"],
+    });
+    const r = await runAudits(ctx(events), claude, gate, "/w/gate", "abc", { log: "c1 T-001", files: "a.ts | 2 +-", diff: "+nova linha" });
+    const out = r.output as any;
+    expect(prompts.map(prefixOf).sort()).toEqual(["SEC", "TST"]);
+    expect(prompts[0]).toContain("+nova linha");
+    expect(out.findings.map((f: any) => f.id)).toEqual(["COD-1"]);
+    expect(out.skipped).toEqual(["data"]);
+    expect(out.summary).toContain("**Não rodaram de novo:** Rastreabilidade, Código, Dados");
+    expect((r.usage as any).auditors).toMatchObject({ audsec: { costUsd: 2, turns: 3 }, audfloor: { costUsd: 1 } });
   });
 
   it("fails the step when the floor auditor fails", async () => {

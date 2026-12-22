@@ -46,7 +46,7 @@ export function systemPrompt(root: string, platform: string, instructions: strin
   return [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
     `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
-    "Read a file before you edit or overwrite it. Do not use git to commit, push or change branches unless the task says so.",
+    "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
     instructions ? `## Project instructions (CLAUDE.md)\n${instructions}` : "",
   ]
     .filter(Boolean)

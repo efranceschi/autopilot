@@ -92,6 +92,8 @@ export interface StepUsage {
   provider?: string;
   /** The person whose provider paid. */
   payer?: string;
+  /** What each auditor of a gate's team spent, by its id. */
+  auditors?: Record<string, { costUsd: number; turns: number; tokens: number }>;
 }
 
 export interface StepOutcome {

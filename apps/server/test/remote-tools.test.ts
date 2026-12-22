@@ -79,15 +79,16 @@ function noisePng(w: number, h: number) {
 }
 
 describe.skipIf(!agentBuilt())("remote tools", () => {
-  it("reads with line numbers, and edits or overwrites only what was read", async () => {
+  it("reads with line numbers, edits what matches and overwrites only what was read", async () => {
     const { ws, call } = setup();
     writeFileSync(join(ws, "a.txt"), "um\ndois\ntrês\n");
-    expect((await call("edit", { file_path: "a.txt", old_string: "dois", new_string: "2" })).text).toMatch(/Leia o arquivo/);
+    // No read first: the exact text is enough. Overwriting the whole file still asks for one.
+    expect((await call("edit", { file_path: "a.txt", old_string: "um", new_string: "UM" })).isError).toBe(false);
     expect((await call("write", { file_path: "a.txt", content: "x" })).text).toMatch(/already exists/);
     const r = await call("read", { file_path: "a.txt" });
     expect(r.text).toContain("     2\tdois");
     expect((await call("edit", { file_path: "a.txt", old_string: "dois", new_string: "2" })).isError).toBe(false);
-    expect(readFileSync(join(ws, "a.txt"), "utf8")).toBe("um\n2\ntrês\n");
+    expect(readFileSync(join(ws, "a.txt"), "utf8")).toBe("UM\n2\ntrês\n");
     writeFileSync(join(ws, "a.txt"), "mudou por fora\n");
     expect((await call("edit", { file_path: "a.txt", old_string: "2", new_string: "dois" })).text).toMatch(/changed since it was read/);
     expect((await call("write", { file_path: "novo/b.txt", content: "b" })).isError).toBe(false);
