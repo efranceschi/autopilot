@@ -1092,6 +1092,8 @@ function setView(...nodes) {
   const r = state.route;
   if (r && r.settings) nodes = settingsFrame(nodes);
   else if (!r || r.page !== "project") setLocalNav(null);
+  // The runway belongs to the project on screen: gone on other pages and while another project loads.
+  if (!r || r.page !== "project" || !state.project || state.project.id !== r.id) runwayHide();
   const view = $("view");
   view.replaceChildren(...nodes);
   // A new page fades in once; live redraws of the same page don't move.
@@ -2891,12 +2893,7 @@ const docTitle = (t) => (t && t === t.toUpperCase() && t.length > 3 ? t.charAt(0
 function renderProject(keepScroll) {
   const p = state.project, l = state.lifecycle, pr = l.project, tab = state.route.tab;
   const y = window.scrollY;
-  const primary = primaryAction(l);
-  const head = h("div", { class: "page-head" },
-    h("div", { class: "grow" },
-      h("h1", { class: "row", style: "gap:var(--space-3)" }, h("span", { text: p.name }), projectStateBadge(l), budgetChip(l))),
-    h("div", { class: "btn-group" }, pauseButton(l), primary));
-
+  runwayShow();
   projectNav(p, l, tab);
   const panel = h("div", { id: "tabpanel", class: "stack-lg" });
   if (tab === "overview" && pr.engine !== "idle") {
@@ -2907,28 +2904,19 @@ function renderProject(keepScroll) {
     const attention = tab === "overview" ? renderAttention(l) : null;
     const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
-    setView(head, attention, panel);
+    setView(attention, panel);
   }
   if (keepScroll) window.scrollTo(0, y);
   refreshStepsDialog();
   appDockSync();
-  // Phones: the sticky "decision" button would cover the decision card's own buttons; it hides while the card is on screen.
-  const target = $("decisao"), sticky = primary && primary.classList.contains("sticky-mobile") && primary.tagName === "A" ? primary : null;
-  if (state.decisionObserver) state.decisionObserver.disconnect();
-  if (target && sticky && "IntersectionObserver" in window) {
-    state.decisionObserver = new IntersectionObserver(([e]) => sticky.classList.toggle("sticky-hidden", e.isIntersecting));
-    state.decisionObserver.observe(target);
-  }
 }
 
-/** The project's sections in the side menu, with its name on top. */
+/** The project's sections in the side menu; its name is on the runway. */
 function projectNav(p, l, tab) {
-  const listed = state.projects && state.projects.find((x) => x.id === p.id);
   // Git joins them only when the project's folder is a repository.
   const git = typeof gitEnabled === "function" && gitEnabled(p.id);
   setLocalNav({
     sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}:${git}`,
-    head: h("div", { class: "localnav-title" }, h("strong", {}, listed ? agentDot(listed) : null, h("span", { text: p.name, title: p.name }))),
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
     items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key === "git" ? git : key !== "issues"))
       .map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab || (key === "backlog" && tab === "issues"),
@@ -2939,17 +2927,12 @@ function projectNav(p, l, tab) {
   });
 }
 
-// The one primary action of the project page, top right (sticky at the bottom on phones).
+/** The way on for a stopped project, inside the card that says why it stopped (the throttle does the same). */
 function primaryAction(l) {
   const pid = state.project.id, pr = l.project;
-  // Paused: one button, Retomar. Lifting the pause also resumes a blocked project.
-  if (pr.settings && pr.settings.paused && can("resume") && pr.engine !== "idle" && pr.engine !== "done") {
-    const b = btn(_t("Retomar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/unpause`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
-    b.classList.add("sticky-mobile"); return b;
-  }
   if (pr.engine === "blocked" && can("resume")) {
-    const b = btn(_t("Continuar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
-    b.classList.add("sticky-mobile"); return b;
+    const b = btn(_t("Continuar"), () => act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/${pr.settings && pr.settings.paused ? "unpause" : "resume"}`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
+    return b;
   }
   return null;
 }
@@ -2998,22 +2981,6 @@ function choiceDialog({ title, options }) {
     d.showModal();
   });
 }
-/** Pausar: the brake of the project. Pausing lets what runs finish, or stops it now. Retomar is the primary action. */
-function pauseButton(l) {
-  const pr = l.project, pid = state.project.id;
-  if (!can("resume") || pr.engine === "idle" || pr.engine === "done" || (pr.settings && pr.settings.paused)) return null;
-  const b = btn(_t("Pausar"), async () => {
-    const running = [...state.steps.values()].some(isActive);
-    const how = running ? await choiceDialog({ title: _t("Pausar o projeto?"), options: [
-      { id: "drain", ic: "pause", label: _t("Terminar o que está rodando"), desc: _t("Nada novo começa até você retomar.") },
-      { id: "now", ic: "stop", label: _t("Parar agora"), desc: _t("O que está rodando é interrompido."), danger: true },
-    ] }) : "drain";
-    if (!how) return;
-    await act(b, async () => { await api("POST", `/api/projects/${pid}/lifecycle/pause`, { now: how === "now" }); await refreshLifecycle(); }, _t("Projeto pausado."));
-  }, { variant: "secondary", ic: "pause" });
-  return b;
-}
-
 // "Precisa de você": decisions and questions, above everything else.
 function renderAttention(l, { blocked = true } = {}) {
   const pid = state.project.id;
@@ -4082,43 +4049,13 @@ function runTime(t, s) {
     text: shortTime(ticking ? Date.now() - since : prior) });
 }
 function constructionBoard(l) {
-  const tasks = l.plan.filter((t) => t.key);
-  if (!tasks.length) return null;
-  const releases = [...new Set(l.plan.map((t) => t.releaseSeq))];
-  // An open hotfix goes before everything, as the engine builds it first.
-  const hotfix = l.releases.find((r) => r.kind === "hotfix" && r.status !== "released");
-  // The server says which release is on the board (the plan also carries blocked tasks of other releases).
-  const relSeq = l.currentReleaseSeq != null ? l.currentReleaseSeq
-    : hotfix ? hotfix.seq : releases.find((r) => l.plan.some((t) => t.releaseSeq === r && t.releaseStatus !== "released")) ?? releases[releases.length - 1];
-  const relRows = l.plan.filter((t) => t.releaseSeq === relSeq);
-  const rel = relRows[0];
-  const milestones = [];
-  for (const t of relRows) if (!milestones.some((m) => m.milestoneSeq === t.milestoneSeq)) milestones.push(t);
-  const cur = milestones.find((m) => m.milestoneStatus === "active" || m.milestoneStatus === "qa") || milestones.find((m) => m.milestoneStatus !== "closed") || milestones[milestones.length - 1];
+  const b = boardRelease(l);
+  if (!b) return null;
+  const { seq: relSeq, rows: relRows, rel, cur, hotfix } = b;
   const scope = state.boardScope === "release" ? "release" : "milestone";
   const shown = relRows.filter((t) => t.key && (scope === "release" || t.milestoneSeq === cur.milestoneSeq));
-  const relTasks = relRows.filter((t) => t.key);
-  const done = relTasks.filter((t) => t.status === "done").length;
-  const pct = relTasks.length ? Math.round((done / relTasks.length) * 100) : 0;
   const moment = constructionMoment(rel, cur, shown, l);
 
-  // Início and Pronto bound the release; each closed milestone says when it closed, and the line between two how long it took.
-  const jEdge = (label, at) => h("li", { class: "jstep jstep-edge" }, h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: label }), tmWhen(at));
-  const jRows = milestones.map((m) => {
-    const st = m.milestoneStatus === "closed" ? "done" : m === cur ? "current" : "todo";
-    return { end: st === "done" ? m.milestoneClosedAt : null, live: st === "current" && rel.releaseStartedAt && rel.releaseStatus !== "released",
-      el: h("li", { class: `jstep jstep-${st}`, "aria-current": st === "current" ? "step" : null, title: `${m.label || ""} ${m.milestone}: ${MS[m.milestoneStatus] || m.milestoneStatus}` },
-        st === "done" ? icon("check", "icon-sm") : h("span", { class: "jdot", "aria-hidden": "true" }), h("span", { text: m.label || `M${m.releaseSeq}.${m.milestoneSeq}` }),
-        st === "done" && m.gateScore != null ? h("span", { class: "jscore num", title: _t("Nota dos testes do marco"), text: String(m.gateScore) }) : null,
-        st === "current" ? h("span", { class: "jname", text: m.milestone }) : null,
-        st === "done" ? tmWhen(m.milestoneClosedAt) : null) };
-  });
-  const jLast = jRows.reduce((at, r) => r.end || at, rel.releaseStartedAt);
-  const journey = h("ol", { class: "journey", "aria-label": _t("Marcos da release {0}", relSeq) },
-    rel.releaseStartedAt ? jEdge(_t("Início"), rel.releaseStartedAt) : null,
-    ...withGaps(jRows, rel.releaseStartedAt),
-    rel.releasedAt ? tmGap(jLast, rel.releasedAt) : null, rel.releasedAt ? jEdge(_t("Pronto"), rel.releasedAt) : null);
-  for (const g of journey.querySelectorAll(".tm-gap")) g.classList.add("jgap");
   const scopePick = h("div", { class: "segmented", role: "group", "aria-label": _t("Mostrar tarefas de") },
     ...[["milestone", cur.milestoneKind === "quality" ? _t("Qualidade") : `${_t("Marco")} ${cur.label || ""}`.trim()], ["release", _t("Release inteira")]].map(([id, label]) => h("button", { type: "button", class: "seg-btn seg-text", "aria-pressed": String(scope === id),
       onclick: () => { state.boardScope = id; localStorage.setItem("autopilot.boardScope", id); scheduleRender(); } }, label)));
@@ -4138,16 +4075,12 @@ function constructionBoard(l) {
         extra ? h("li", {}, h("a", { class: "bcol-more small", href: `#/p/${state.project.id}/backlog/${relSeq}`, text: _t("e mais {0}", extra) })) : null)
         : h("p", { class: "bcol-empty xs muted", text: _t("Nada aqui") }));
   });
-  // "Release 1 — Levantamento" already says the number: the eyebrow carries it once, the title the name.
-  const relName = String(rel.release || "").replace(new RegExp(`^\\s*release\\s*${relSeq}\\s*[—–:·-]?\\s*`, "i"), "") || `Release ${relSeq}`;
+  const relName = releaseName(rel);
   const c = card({ class: "board-card" },
     h("div", { class: "board-head" },
       h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, hotfix ? h("span", { class: "badge badge-danger", style: "align-self:flex-start", text: _t("Hotfix na frente") }) : null, h("span", { class: "eyebrow", text: `Release ${relSeq}` }),
         h("h2", { class: "board-title", text: relName, title: rel.release })),
       scopePick),
-    h("div", { class: "board-progress" }, journey,
-      h("div", { class: "row-between xs muted" }, h("span", { text: _t("{0} de {1} tarefas prontas na release", done, relTasks.length) }), h("span", { class: "num", text: `${pct}%` })),
-      h("div", { class: "progress", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": _t("Progresso da release") }, h("span", { style: `width:${pct}%` }))),
     h("div", { class: "board" }, ...cols));
   c.moment = moment;
   return c;
@@ -4349,13 +4282,10 @@ function calibrationCard(a) {
       h("span", { class: "grow" }), no, yes));
 }
 function overviewLayout(l) {
-  const p = state.project, pr = l.project;
+  const pr = l.project;
   const board = constructionBoard(l);
-  const head = h("div", { class: "ov-head" },
-    h("h1", { class: "ov-title" }, h("span", { text: p.name, title: p.name }), projectStateBadge(l), budgetChip(l)),
-    h("div", { class: "btn-group" }, pr.engine === "blocked" ? null : pauseButton(l) || primaryAction(l)));
   const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
-    head, nowCard(l, board), phaseRail(l), overviewTools(l), repoLine());
+    nowCard(l, board), phaseRail(l), overviewTools(l), repoLine());
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
   const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
