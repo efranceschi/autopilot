@@ -29,14 +29,17 @@ function releaseName(rel) {
 
 /**
  * What the runway shows, from the lifecycle: the marks (st: done, cur or todo; x and w are fractions of the runway),
- * where the plane is (p, 0 to 1), the text of the moment and whether it is in the air (the release went out).
+ * how far the work is (p, 0 to 1), the text of the moment and whether it is in the air (the release went out).
  */
 function runwayModel(l) {
   const pr = l.project, idle = pr.engine === "idle";
   const early = pr.phase === "conception" || pr.phase === "planning";
-  const b = early || idle ? null : boardRelease(l);
-  const out = { marks: [], p: 0, sub: PHASES[pr.phase] || "", end: _t("Decolagem"), air: false, code: "", name: "", since: null };
+  // The plan is written before it is reviewed: from then on the runway shows the milestones it brings.
+  const found = pr.phase === "conception" || idle ? null : boardRelease(l);
+  const b = early && found && found.rel.releaseStatus === "released" ? null : found;
+  const out = { marks: [], p: 0, sub: PHASES[pr.phase] || "", end: _t("Decolagem"), air: false, code: "", name: "", since: null, parked: early };
   if (idle) return { ...out, sub: "" };
+  let stage = null;
   if (early) {
     const proto = pr.quality_preset === "prototype";
     out.end = pr.phase === "conception" ? PHASES.planning : PHASES.construction;
@@ -46,9 +49,12 @@ function runwayModel(l) {
       out.marks.push({ key: s.key, code: "", name: (proto && PROTO_LABELS[s.key]) || s.label, n: 1, d: done ? 1 : 0, closed: done, from, to: done ? s.updatedAt : null });
       if (done) from = s.updatedAt;
     }
-  } else if (b) {
+    stage = out.marks.find((m) => !m.closed) || null;
+    if (b) { out.marks = []; out.end = _t("Decolagem"); }
+  }
+  if (b) {
     const name = releaseName(b.rel);
-    out.sub = `${name === `Release ${b.seq}` || /^R\d/i.test(name) ? name : `Release ${b.seq} · ${name}`} · ${_t("{0} de {1} tarefas", b.done, b.tasks.length)}`;
+    if (!early) out.sub = `${name === `Release ${b.seq}` || /^R\d/i.test(name) ? name : `Release ${b.seq} · ${name}`} · ${_t("{0} de {1} tarefas", b.done, b.tasks.length)}`;
     let from = b.rel.releaseStartedAt || null;
     for (const m of b.milestones) {
       const tasks = b.tasks.filter((t) => t.milestoneSeq === m.milestoneSeq), closed = m.milestoneStatus === "closed";
@@ -58,16 +64,17 @@ function runwayModel(l) {
       if (closed && m.milestoneClosedAt) from = m.milestoneClosedAt;
     }
     out.air = b.rel.releaseStatus === "released";
-  } else out.air = pr.phase === "stable" || pr.phase === "operate";
+  } else if (!early) out.air = pr.phase === "stable" || pr.phase === "operate";
 
   // A stretch is as long as its tasks, but never too short to see.
   const marks = out.marks, total = marks.reduce((a, m) => a + m.n, 0);
   const w = marks.map((m) => Math.max(m.n / total, 0.85 / marks.length)), sum = w.reduce((a, x) => a + x, 0);
   let x = 0;
   marks.forEach((m, i) => { m.x = x; m.w = w[i] / sum; x += m.w; });
-  const cur = marks.find((m) => m.current && !m.closed) || marks.find((m) => !m.closed) || null;
+  const cur = early && b ? null : marks.find((m) => m.current && !m.closed) || marks.find((m) => !m.closed) || null;
   for (const m of marks) m.st = m.closed ? "done" : m === cur ? "cur" : "todo";
   if (out.air) return { ...out, p: 1, code: _t("Decolou"), sub: b && b.rel.releasedAt ? `${releaseName(b.rel)} · ${smartWhen(b.rel.releasedAt)}` : out.sub };
+  if (early && b) return { ...out, code: stage ? stage.name : PHASE_VERB[pr.phase] || "", since: stage && stage.from };
   if (cur) {
     // Everything done but not tested yet is still before the mark; a stage has no tasks to count, so it shows halfway.
     const part = cur.tasks === undefined ? 0.5 : Math.min(cur.d / cur.n, 0.94);
@@ -89,7 +96,7 @@ function runwayFacts(m) {
 
 /**
  * The people of the first phases, drawn in the clay look of the illustrations: passengers climb the stairs while the
- * project is being conceived, and a marshaller with lit wands guides the plane while it is being planned.
+ * project is being conceived, and a marshaller with lit wands holds it at the start while it is being planned.
  */
 function runwayCrew() {
   const NS = "http://www.w3.org/2000/svg";
@@ -176,10 +183,9 @@ function runwayShow() {
   x.el.classList.toggle("rwy-jump", fresh);
   x.el.style.setProperty("--p", rwyPct(m.p));
   x.el.style.setProperty("--n", String(m.marks.length));
-  // While the passengers board the plane stands at the start; the lit line alone shows how far the phase went.
-  const boarding = pr.phase === "conception" && pr.engine !== "idle";
-  x.el.dataset.scene = boarding ? "boarding" : pr.phase === "planning" ? "marshal" : "";
-  x.el.style.setProperty("--at", boarding ? "0%" : rwyPct(x.el.dataset.scene === "marshal" ? m.p * 0.88 : m.p)); // the marshaller needs room ahead
+  // Until the construction starts the plane stands at the start, so the runway ahead is all for the milestones.
+  x.el.dataset.scene = !m.parked || pr.engine === "idle" ? "" : pr.phase === "conception" ? "boarding" : "marshal";
+  x.el.style.setProperty("--at", m.parked ? "0%" : rwyPct(m.p));
   x.plane.className = `rwy-plane${m.air ? " rwy-air" : moving ? " rwy-roll" : ""}`;
 
   const listed = state.projects && state.projects.find((o) => o.id === p.id);
@@ -233,7 +239,7 @@ function runwayMarks(m) {
   x.hits.replaceChildren(...m.marks.map((k, i) => h("li", { class: `rwy-${k.st}`, style: `left:${rwyPct(k.x)};width:${rwyPct(k.w)}`, "aria-current": k.st === "cur" ? "step" : null }, buttons[i])));
   if (focused >= 0 && buttons[focused]) buttons[focused].focus({ preventScroll: true });
   // Many marks on a narrow screen: the runway scrolls sideways and the plane stays in view.
-  requestAnimationFrame(() => { const t = x.lights, max = x.scroll.scrollWidth - x.scroll.clientWidth; if (max > 0) x.scroll.scrollLeft = t.offsetLeft + t.offsetWidth * m.p - x.scroll.clientWidth / 2; });
+  requestAnimationFrame(() => { const t = x.lights, max = x.scroll.scrollWidth - x.scroll.clientWidth; if (max > 0) x.scroll.scrollLeft = t.offsetLeft + t.offsetWidth * (m.parked ? 0 : m.p) - x.scroll.clientWidth / 2; });
 }
 /** The tooltip lives outside the part that scrolls, so it is never cut. */
 function runwayTip(b, lines) {

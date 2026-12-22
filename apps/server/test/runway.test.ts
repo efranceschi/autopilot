@@ -52,6 +52,17 @@ describe("the project's runway", () => {
     expect(m).toMatchObject({ p: 0.75, end: "Planejamento", code: "b" });
   });
 
+  it("keeps the plane at the start while planning, with the plan's milestones ahead", () => {
+    const stages = [["plan", "done"], ["plan_review", "running"], ["plan_checkpoint", "pending"]].map(([key, status]) => ({ key, phase: "planning", status, label: key, updatedAt: at(5) }));
+    const planning = { phase: "planning" };
+    expect(runwayModel(life({ stages }, planning))).toMatchObject({ parked: true, code: "plan_review", end: "Construção" });
+    const m = runwayModel(life({ stages, plan: plan([["planned", 0, 2], ["planned", 0, 3]], "planned") }, planning));
+    expect(m).toMatchObject({ parked: true, p: 0, code: "plan_review", since: at(5), end: "Decolagem", sub: "Planejamento" });
+    expect(m.marks.map((k: any) => [k.code, k.st])).toEqual([["M2.1", "todo"], ["M2.2", "todo"]]);
+    // A new plan after a release: the one already out is not what is ahead.
+    expect(runwayModel(life({ stages, plan: plan([["closed", 1, 1]], "released") }, planning)).marks[0].key).toBe("plan");
+  });
+
   it("has nothing to mark before the start or without a plan", () => {
     expect(runwayModel(life({}, { phase: "conception", engine: "idle" })).marks).toEqual([]);
     expect(runwayModel(life())).toMatchObject({ marks: [], p: 0 });

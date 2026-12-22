@@ -52,12 +52,12 @@ html:has(.shell[data-runway]) { scroll-padding-top: calc(var(--topbar-h) + 92px 
 .rwy-air img { transform: rotate(-9deg); }
 .rwy-trail { position: absolute; right: 86%; top: 58%; width: 120%; height: 6%; min-height: 4px; border-radius: 9px; background: linear-gradient(90deg, transparent, #A99CFF); transform: rotate(-17deg); transform-origin: 100% 50%; opacity: 0; transition: opacity .8s .8s; }
 .rwy-air .rwy-trail { opacity: .8; }
-/* Conception: passengers board. Planning: a marshaller guides the plane. Paused, waiting or with reduced motion, they stand still. */
+/* Conception: passengers board. Planning: a marshaller holds it at the start. Paused, waiting or with reduced motion, they stand still. */
 .rwy-boarding, .rwy-marshal { display: none; position: absolute; bottom: -4px; overflow: visible; }
 .rwy-boarding { left: 77%; width: 104%; }
 .rwy-marshal { left: 114%; width: 46%; }
 [data-scene="boarding"] .rwy-boarding, [data-scene="marshal"] .rwy-marshal { display: block; }
-[data-scene="boarding"] .rwy-roll > img { animation: none; }
+.rwy:not([data-scene=""]) .rwy-roll > img { animation: none; }
 .rwy-pax { animation: rwy-board 12s calc(var(--i) * -2.4s) linear infinite; }
 @keyframes rwy-board { 0% { transform: translate(168px, 79px); opacity: 0; } 5% { opacity: 1; } 55% { transform: translate(68px, 79px); } 92% { transform: translate(16px, 38px); opacity: 1; } 100% { transform: translate(5px, 38px); opacity: 0; } }
 .rwy-walk { animation: rwy-bob .5s infinite alternate ease-in-out; }
@@ -147,7 +147,7 @@ html:has(.shell[data-runway]) { scroll-padding-top: calc(var(--topbar-h) + 92px 
   .rwy:not(.rwy-slim) .rwy-tower { height: 78px; right: 10px; }
   .rwy:not(.rwy-slim) .rwy-tag { bottom: 62px; max-width: 210px; }
   .rwy:not(.rwy-slim) .rwy-air + .rwy-tag { bottom: 46px; }
-  [data-scene="marshal"] .rwy-tower, .rwy-sub, .rwy-c1, .rwy-c2, .rwy-say small, .rwy-slim .badge, .rwy-slim .chip { display: none; }
+  .rwy-sub, .rwy-c1, .rwy-c2, .rwy-say small, .rwy-slim .badge, .rwy-slim .chip { display: none; }
   .rwy-c3 { width: 44px; top: 66px; left: 66%; }
   .rwy-end-b { width: auto; right: 10px; }
   .rwy-name { left: 14px; right: 172px; }
