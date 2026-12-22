@@ -127,6 +127,95 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("the Prompt tab"
     await ctx.close();
   });
 
+  it("changes height by its top edge, and maximizes", { timeout: 60_000 }, async () => {
+    const open = async (options: object) => {
+      const ctx = await browser.newContext(options);
+      await ctx.addCookies([...owner.cookies].map(([name, value]) => ({ name, value, domain: new URL(srv.base).hostname, path: "/" })));
+      await ctx.addInitScript(() => { localStorage.setItem("autopilot.lang", "pt-BR"); localStorage.setItem("autopilot.dockTab", "prompt"); localStorage.setItem("autopilot.appConsole", "1"); });
+      const page = await ctx.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (e: Error) => errors.push(e.message));
+      await page.goto(`${srv.base}/#/p/${id}`);
+      await page.locator("#appDock .prompt-form").waitFor({ timeout: 10_000 });
+      const shot = async (name: string) => {
+        if (!process.env.SHOTS) return;
+        mkdirSync(process.env.SHOTS, { recursive: true });
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+      };
+      return { ctx, page, errors, shot };
+    };
+    const { ctx, page, errors, shot } = await open({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "light" });
+    const edge = page.locator("#appDock .dock-edge");
+    const top = async () => Math.round((await page.locator("#appDock").boundingBox()).y);
+    const height = () => page.evaluate(() => (document.querySelector("#appDock .app-dock-body") as any).clientHeight);
+    const drag = async (y: number) => {
+      const b = await edge.boundingBox();
+      await page.mouse.move(700, b.y + 6);
+      await page.mouse.down();
+      await page.mouse.move(700, y, { steps: 6 });
+      await page.mouse.up();
+    };
+    const button = (name: string) => page.locator(`#appDock button[aria-label="${name}"]`);
+
+    await drag(300);
+    const tall = await height();
+    expect(Math.abs((await top()) - 300)).toBeLessThan(8);
+    await shot("04-arrastado");
+    // The form stays in view, and the height is still there after a reload.
+    const form = await page.locator("#appDock .prompt-form").boundingBox();
+    expect(form.y + form.height).toBeLessThanOrEqual(900);
+    await page.reload();
+    await page.locator("#appDock .prompt-form").waitFor({ timeout: 10_000 });
+    expect(await height()).toBe(tall);
+
+    // Maximized: right under the top bar, whose menus open over it.
+    await button("Maximizar o painel").click();
+    expect(await top()).toBe(56);
+    await shot("05-maximizado");
+    await page.locator("#userBtn").click();
+    expect(await page.evaluate(() => { const r = document.querySelector("#userMenu")!.getBoundingClientRect(); return !!document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)!.closest("#userMenu"); })).toBe(true);
+    await page.keyboard.press("Escape");
+    for (const tab of ["Terminal", "Prompt"]) {
+      await page.locator("#appDock .dock-tab", { hasText: tab }).click();
+      const f = await page.locator("#appDock form:visible").boundingBox();
+      expect(Math.round(f.y + f.height)).toBe(900);
+    }
+    await button("Restaurar o painel").click();
+    expect(await height()).toBe(tall);
+    await edge.dblclick({ position: { x: 700, y: 7 } });
+    expect(await top()).toBe(56);
+    await edge.dblclick({ position: { x: 700, y: 7 } });
+    expect(await height()).toBe(tall);
+
+    // Dragged down it closes, and opens again as it was.
+    await drag(895);
+    expect(await height()).toBe(0);
+    await button("Abrir o painel").click();
+    expect(await height()).toBe(tall);
+    await edge.focus();
+    await page.keyboard.press("ArrowDown");
+    expect(await height()).toBe(tall - 40);
+    // A window made smaller never pushes the panel past the top bar.
+    await page.setViewportSize({ width: 1440, height: 400 });
+    expect(await top()).toBeGreaterThanOrEqual(56);
+    // Another page shows itself, not the maximized panel.
+    await button("Maximizar o painel").click();
+    await page.evaluate((p: string) => { location.hash = `#/p/${p}/backlog`; }, id);
+    await button("Maximizar o painel").waitFor({ timeout: 10_000 });
+    expect(errors).toEqual([]);
+    await ctx.close();
+
+    // On a phone the edge does not drag; the button maximizes.
+    const phone = await open({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: "dark", isMobile: true, hasTouch: true });
+    expect(await phone.page.locator("#appDock .dock-edge").isVisible()).toBe(false);
+    await phone.page.locator('#appDock button[aria-label="Maximizar o painel"]').tap();
+    expect(Math.round((await phone.page.locator("#appDock").boundingBox()).y)).toBe(56);
+    await phone.shot("06-celular");
+    expect(phone.errors).toEqual([]);
+    await phone.ctx.close();
+  });
+
   it("is the only tab for who runs steps without managing the project", { timeout: 60_000 }, async () => {
     const dev = srv.client();
     const { userId } = await dev.signup("dev@example.com");

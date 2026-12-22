@@ -4,9 +4,13 @@
 // console; only when the project has a command to start it, in Configurações ›
 // Execução) and Terminal (one command at a time, in the project's folder, under
 // the agent's sandbox), both only for who manages the project, and Prompt (the
-// conversation with the Cap. Tom), for who runs steps. Uses app.js helpers.
+// conversation with the Cap. Tom), for who runs steps. Its top edge drags to
+// change the height, and a button maximizes it. Uses app.js helpers.
 const APP_LOG_MAX = 256 * 1024;
-const appRun = { pid: null, view: null, busy: null, seq: 0, el: null, open: localStorage.getItem("autopilot.appConsole") === "1", tab: localStorage.getItem("autopilot.dockTab"), termBusy: false, termHist: [], termHi: 0 };
+const DOCK_MIN = 140;   // the lowest the open panel stays
+const DOCK_CLOSE = 80;  // dragged below this, it closes
+const DOCK_STEP = 40;   // one arrow key on the edge
+const appRun = { height: Number(localStorage.getItem("autopilot.dockHeight")) || null, max: false, pid: null, view: null, busy: null, seq: 0, el: null, open: localStorage.getItem("autopilot.appConsole") === "1", tab: localStorage.getItem("autopilot.dockTab"), termBusy: false, termHist: [], termHi: 0 };
 
 function appRunCommand() {
   const st = state.lifecycle && state.lifecycle.project && state.lifecycle.project.settings;
@@ -19,6 +23,7 @@ function appDockSync() {
   const show = r && r.page === "project" && state.project && state.project.id === r.id && state.lifecycle && (canManage() || (canRunSteps() && state.lifecycle.project.engine !== "idle"));
   if (!show) {
     if (appRun.el) appRun.el.hidden = true;
+    appRun.max = false;
     document.body.classList.remove("has-dock");
     return;
   }
@@ -69,11 +74,17 @@ function appDockBuild() {
   const tabTerm = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("terminal"), text: _t("Terminal") });
   const tabPrompt = h("button", { type: "button", class: "dock-tab", role: "tab", onclick: () => appRunSetTab("prompt"), text: _t("Prompt") });
   const toggle = btn("", () => appDockOpen(!appRun.open), { size: "sm", variant: "ghost", ic: "chevron-up" });
+  const maxBtn = btn("", () => appDockMax(!(appRun.max && appRun.open)), { size: "sm", variant: "ghost", ic: "maximize" });
+  const edge = h("div", { class: "dock-edge", role: "separator", tabindex: "0", "aria-orientation": "horizontal", "aria-label": _t("Altura do painel"), "aria-valuemin": "0", "aria-valuemax": "100" });
   const el = h("section", { class: "app-dock", id: "appDock", "aria-label": _t("Painel do projeto"), hidden: true },
-    h("div", { class: "app-dock-bar" }, dot, status, h("div", { class: "dock-tabs", role: "tablist" }, tabApp, tabTerm, tabPrompt), url, h("span", { class: "grow" }), actions, toggle),
+    edge,
+    h("div", { class: "app-dock-bar" }, dot, status, h("div", { class: "dock-tabs", role: "tablist" }, tabApp, tabTerm, tabPrompt), url, h("span", { class: "grow" }), actions, maxBtn, toggle),
     body);
   document.body.append(el);
-  appRun.el = Object.assign(el, { log, logWrap, body, dot, status, url, actions, toggle, tabApp, tabTerm, tabPrompt, termOut, termIn, termBox, termForm, promptBox, promptLog, promptText, promptSend, promptFresh });
+  appDockDrag(edge);
+  // What the page leaves free under it follows the panel. Maximized, it covers the page: only its bar counts.
+  new ResizeObserver(() => document.documentElement.style.setProperty("--dock-h", `${(!appRun.max && el.offsetHeight) || 48}px`)).observe(el);
+  appRun.el = Object.assign(el, { log, logWrap, body, dot, status, url, actions, toggle, maxBtn, edge, tabApp, tabTerm, tabPrompt, termOut, termIn, termBox, termForm, promptBox, promptLog, promptText, promptSend, promptFresh });
 }
 
 /** The tab shown: App (only when the project has a command to start it), Terminal or Prompt. Who runs steps without managing the project has only the Prompt. */
@@ -104,6 +115,75 @@ function appDockOpen(open) {
   if (open && appRunTab() === "prompt") { loadPilotChat(); fillPilotLog(true); }
 }
 
+/** The panel over the whole page, under the top bar, or back to its height. */
+function appDockMax(max) {
+  appRun.max = max;
+  if (!appRun.open) appDockOpen(true);
+  else appDockKeepEnd(appDockDraw);
+}
+
+/** The most the panel's content can take, as in ui.css (.app-dock). */
+function appDockRoom() {
+  return innerHeight - parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar-h")) - 50;
+}
+
+/** A new height for the panel's content: too low closes it, up to the top maximizes it. */
+function appDockResize(px) {
+  const open = px >= DOCK_CLOSE;
+  appRun.max = open && px > appDockRoom() - 24;
+  if (open && !appRun.max) appRun.height = Math.max(DOCK_MIN, Math.round(px));
+  if (open !== appRun.open) appDockOpen(open);
+  else appDockKeepEnd(appDockDraw);
+}
+
+/** Changes the panel's size without losing the last line of what was at its end. */
+function appDockKeepEnd(change) {
+  const e = appRun.el;
+  const atEnd = [e.log, e.termOut, e.promptLog].filter((x) => x.scrollTop + x.clientHeight >= x.scrollHeight - 8);
+  change();
+  for (const x of atEnd) x.scrollTop = x.scrollHeight;
+}
+
+/** The top edge: drag, double click (maximizes) and, from the keyboard, arrows and Enter. */
+function appDockDrag(edge) {
+  const height = () => (appRun.open ? appRun.el.body.clientHeight : 0);
+  const save = () => { if (appRun.height) localStorage.setItem("autopilot.dockHeight", String(appRun.height)); };
+  let drag = null;
+  edge.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    edge.setPointerCapture(e.pointerId);
+    drag = { y: e.clientY, from: height(), before: appRun.height, moved: false };
+  });
+  edge.addEventListener("pointermove", (e) => {
+    if (!drag || (!drag.moved && Math.abs(e.clientY - drag.y) < 4)) return;
+    drag.moved = true;
+    document.documentElement.classList.add("dock-dragging");
+    appDockResize(drag.from + drag.y - e.clientY);
+  });
+  const end = () => {
+    if (!drag) return;
+    // Dragged until it closed or filled the page: it comes back at the height it had.
+    if (drag.moved && (!appRun.open || appRun.max)) { appRun.height = drag.before; appDockDraw(); }
+    drag = null;
+    document.documentElement.classList.remove("dock-dragging");
+    save();
+  };
+  edge.addEventListener("pointerup", end);
+  edge.addEventListener("pointercancel", end);
+  edge.addEventListener("dblclick", () => appDockMax(!(appRun.max && appRun.open)));
+  edge.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") appDockMax(!(appRun.max && appRun.open));
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      // Closed, the first arrow up opens it at its lowest.
+      appDockResize(e.key === "ArrowUp" ? Math.max(DOCK_MIN, height() + DOCK_STEP) : height() <= DOCK_MIN ? 0 : Math.max(DOCK_MIN, height() - DOCK_STEP));
+      save();
+    }
+  });
+  // A link followed from the maximized panel shows the page it opens.
+  window.addEventListener("hashchange", () => { if (appRun.max) { appRun.max = false; if (!appRun.el.hidden) appDockDraw(); } });
+}
+
 /** The state in words, and the color of its dot. */
 function appRunState(v, busy) {
   if (busy === "start") return [_t("Iniciando…"), "dot-off"];
@@ -117,6 +197,19 @@ function appRunState(v, busy) {
   }
   if (v.status === "unknown") return [v.reason || _t("Sem contato com o agente"), "dot-off"];
   return [_t("Parado"), "dot-down"];
+}
+
+/** The panel's height, and its two buttons: maximize or restore, close or open. */
+function appDockSize() {
+  const e = appRun.el, open = appRun.open, max = appRun.max && open;
+  e.toggleAttribute("data-max", max);
+  if (appRun.height) e.style.setProperty("--dock-body-h", `${appRun.height}px`);
+  else e.style.removeProperty("--dock-body-h");
+  const label = (b, text, ic) => { b.title = text; b.setAttribute("aria-label", text); b.replaceChildren(icon(ic)); };
+  label(e.maxBtn, max ? _t("Restaurar o painel") : _t("Maximizar o painel"), max ? "minimize" : "maximize");
+  label(e.toggle, open ? _t("Fechar o painel") : _t("Abrir o painel"), open ? "chevron-down" : "chevron-up");
+  e.toggle.setAttribute("aria-expanded", String(open));
+  e.edge.setAttribute("aria-valuenow", String(max ? 100 : open ? Math.min(100, Math.round((e.body.clientHeight / appDockRoom()) * 100)) : 0));
 }
 
 function appDockDraw() {
@@ -133,15 +226,10 @@ function appDockDraw() {
   e.promptBox.hidden = tab !== "prompt";
   e.dot.hidden = !isApp;
   e.status.hidden = true;
-  e.toggle.hidden = false;
+  appDockSize();
   if (!isApp) {
     e.url.replaceChildren();
     e.actions.replaceChildren();
-    e.toggle.title = appRun.open ? _t("Fechar o painel") : _t("Abrir o painel");
-    e.toggle.setAttribute("aria-label", e.toggle.title);
-    e.toggle.setAttribute("aria-expanded", String(appRun.open));
-    e.toggle.replaceChildren(icon(appRun.open ? "chevron-down" : "chevron-up"));
-    document.documentElement.style.setProperty("--dock-h", `${e.offsetHeight || 48}px`);
     e.termIn.disabled = appRun.termBusy;
     e.promptSend.disabled = appRun.promptBusy;
     return;
@@ -163,11 +251,6 @@ function appDockDraw() {
     ? [btn("", () => appRunAct("restart"), { size: "sm", variant: "ghost", ic: "refresh", title: _t("Reiniciar"), ariaLabel: _t("Reiniciar o app"), disabled: off }),
        btn("", () => appRunAct("stop"), { size: "sm", variant: "ghost", ic: "stop", title: _t("Parar"), ariaLabel: _t("Parar o app"), disabled: off })]
     : [btn("", () => appRunAct("start"), { size: "sm", variant: "ghost", ic: "play", title: _t("Iniciar"), ariaLabel: _t("Iniciar o app"), disabled: off })]));
-  e.toggle.title = appRun.open ? _t("Fechar o painel") : _t("Abrir o painel");
-  e.toggle.setAttribute("aria-label", e.toggle.title);
-  e.toggle.setAttribute("aria-expanded", String(appRun.open));
-  e.toggle.replaceChildren(icon(appRun.open ? "chevron-down" : "chevron-up"));
-  document.documentElement.style.setProperty("--dock-h", `${e.offsetHeight || 48}px`);
 }
 
 async function appRunLoad() {

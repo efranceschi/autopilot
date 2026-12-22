@@ -1435,6 +1435,20 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 /* ── The project's app: bar docked at the bottom (Iniciar / Parar) and its console ── */
 .app-dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 14; background: var(--surface); border-top: 1px solid var(--border); box-shadow: var(--shadow-2); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .app-dock[hidden] { display: none; }
+/* The height the person dragged to (--dock-body-h), never past the top bar. Phones keep the default and only maximize. */
+.app-dock { --dock-part-h: min(var(--dock-body-h, min(40vh, 420px)), calc(100dvh - var(--topbar-h) - 50px)); }
+/* Maximized: the whole page under the top bar, whose menus still open over it. */
+.app-dock[data-max] { top: var(--topbar-h); z-index: 9; display: flex; flex-direction: column; }
+.app-dock[data-max][hidden] { display: none; }
+.app-dock[data-max] .app-dock-body { flex: 1; min-height: 0; }
+.app-dock[data-max] .app-dock-part:not(.term-form), .app-dock[data-max] .app-log { height: 100%; }
+.dock-edge { position: absolute; left: 0; right: 0; top: -5px; height: 11px; z-index: 2; cursor: ns-resize; touch-action: none; }
+.dock-edge::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 3px; background: var(--accent); opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.dock-edge::after { content: ""; position: absolute; left: calc(50% - 20px); top: 8px; width: 40px; height: 4px; border-radius: var(--radius-pill); background: var(--border-strong); opacity: .55; }
+.dock-edge:hover::before, .dock-edge:focus-visible::before, .dock-dragging .dock-edge::before { opacity: 1; }
+.dock-edge:hover::after, .dock-edge:focus-visible::after, .dock-dragging .dock-edge::after { opacity: 0; }
+.dock-edge:focus-visible { outline: none; }
+.dock-dragging, .dock-dragging * { cursor: ns-resize !important; user-select: none !important; }
 .app-dock-bar { display: flex; align-items: center; gap: var(--space-2); min-height: 48px; padding: var(--space-1) var(--space-4); }
 .app-dock-status { font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .app-dock-url { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
@@ -1442,13 +1456,13 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .app-dock-bar .btn-group { flex-wrap: nowrap; flex-direction: row; flex: none; }
 .app-dock-body { position: relative; border-top: 1px solid var(--border); }
 .app-dock-body[hidden] { display: none; }
-.app-log { margin: 0; height: min(40vh, 420px); overflow: auto; padding: var(--space-3) var(--space-4); background: var(--surface-sunken); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.app-log { margin: 0; height: var(--dock-part-h); overflow: auto; padding: var(--space-3) var(--space-4); background: var(--surface-sunken); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .dock-tab { border: 0; background: none; padding: 6px 10px; border-radius: var(--radius-control); font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--text-muted); cursor: pointer; min-height: 32px; }
 .dock-tab:hover { background: var(--bg-hover); color: var(--text); }
 .dock-tab[aria-selected="true"] { background: var(--bg-active); color: var(--text); }
 .dock-tab[hidden], .app-dock-part[hidden] { display: none; }
 .dock-tabs { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.term-box { display: flex; flex-direction: column; height: min(40vh, 420px); background: var(--surface-sunken); }
+.term-box { display: flex; flex-direction: column; height: var(--dock-part-h); background: var(--surface-sunken); }
 .term-out { flex: 1; min-height: 0; overflow: auto; padding: var(--space-3) var(--space-4); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; overflow-wrap: anywhere; color: var(--text); }
 .term-out:empty::before { content: attr(data-empty); color: var(--text-muted); font-family: var(--font-sans); font-size: var(--text-sm); }
 .term-run { margin-bottom: var(--space-3); }
@@ -1463,7 +1477,7 @@ html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 .term-prompt { font-family: var(--font-mono); color: var(--accent); font-weight: var(--weight-bold); }
 .term-input { flex: 1; min-width: 0; border: 0; background: none; font-family: var(--font-mono); font-size: 16px; color: var(--text); padding: 8px 0; outline: none; }
 .term-input:disabled { opacity: .6; }
-.prompt-box { display: flex; flex-direction: column; height: min(40vh, 420px); background: var(--surface-sunken); }
+.prompt-box { display: flex; flex-direction: column; height: var(--dock-part-h); background: var(--surface-sunken); }
 .prompt-box .prompt-log { flex: 1 1 auto; min-height: 0; }
 .prompt-box .pilot-form { border-top: 1px solid var(--border); }
 .app-log:empty::before { content: attr(data-empty); color: var(--text-muted); }
@@ -1473,7 +1487,10 @@ body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6))
 @media (max-width: 767px) {
   .app-dock-bar { padding: var(--space-1) var(--space-3); }
   .app-dock-url .mono { display: none; }
+  .app-dock { --dock-part-h: min(40vh, 420px); }
   .app-log { height: 35vh; }
+  .dock-edge { display: none; }
+  body:has(.app-dock[data-max]) .page-head .btn-primary.sticky-mobile { display: none; }
   body.has-dock .page-head .btn-primary.sticky-mobile { bottom: calc(var(--dock-h, 48px) + var(--space-3)); }
 }
 /* An input with an icon button beside it (Detectar, next to the app's command). */
