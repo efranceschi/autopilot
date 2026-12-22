@@ -4328,7 +4328,7 @@ function tabOverview() {
  * was, from how the latest milestones went. It never stops the project.
  */
 function calibrationCard(a) {
-  if (!a) return null;
+  if (!a || !canManage()) return null;
   const name = a.what === "model" ? levelLabel : (e) => EFFORT_NAMES[e];
   const title = a.what === "model"
     ? { up: _t("Subir o modelo do código?"), down: _t("Descer o modelo do código?"), back: _t("Voltar o modelo do código?") }[a.move]
@@ -4337,7 +4337,7 @@ function calibrationCard(a) {
     down: _t("Os últimos {0} marcos passaram de primeira, com folga.", a.milestones),
     back: _t("O primeiro marco depois de descer não passou de primeira.") }[a.move];
   const answer = (accept, b) => act(b, async () => {
-    await api("POST", `/api/projects/${state.project.id}/advice`, { id: a.id, accept });
+    await api("POST", `/api/projects/${state.project.id}/calibration`, { id: a.id, accept });
     await refreshLifecycle();
   }, accept ? _t("Estratégia ajustada.") : undefined);
   const yes = btn(_t("Ajustar"), () => answer(true, yes), { variant: "primary", ic: "check" });
