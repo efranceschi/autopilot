@@ -3104,6 +3104,7 @@ function renderCheckpoint(pid, cp) {
   // The note opens only for a decision that needs it (send back with changes); approving takes one click.
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? _t("O que precisa mudar") : _t("Mudanças pedidas"), note) : null;
   if (noteField) noteField.hidden = true;
+  if (cp.raise) { c.append(raiseChoice(pid, cp)); return c; }
   const buttons = cp.options.map((o, i) => {
     const needsNote = noteField && i > 0;
     const b = btn(o.label, () => {
@@ -3118,6 +3119,38 @@ function renderCheckpoint(pid, cp) {
   // A missing note field must not reach append(): the DOM turns null into the text "null".
   c.append(...[noteField, h("div", { class: "btn-group" }, ...buttons, explainButton("checkpoint", cp.id))].filter(Boolean));
   return c;
+}
+
+/**
+ * After the rounds ran out: the next try with a stronger model, with more effort, or as it is. Only what can
+ * still go up is offered; the recommended one comes chosen.
+ */
+function raiseChoice(pid, cp) {
+  const r = cp.raise;
+  const step = (from, to) => h("span", { class: "opt-desc row raise-step" }, from, icon("chevron-right", "icon-sm"), h("strong", { text: to }));
+  const list = [
+    r.model && { id: "raise_model", label: _t("Subir o modelo"), desc: step(levelLabel(r.now.model), levelLabel(r.model)) },
+    r.effort && { id: "raise_effort", label: _t("Subir o esforço"), desc: step(EFFORT_NAMES[r.now.effort], EFFORT_NAMES[r.effort]) },
+    { id: "another_round", label: _t("Tentar mais uma vez"), desc: h("span", { class: "opt-desc", text: _t("Sem mudar nada") }) },
+  ].filter(Boolean);
+  let chosen = r.recommended;
+  const opts = list.map((o) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(o.id === chosen), onclick: () => {
+    chosen = o.id;
+    opts.forEach((b, i) => b.setAttribute("aria-checked", String(list[i].id === chosen)));
+  } }, h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm raise-opt" }, h("span", { class: "row" }, h("span", { class: "opt-label", text: o.label }),
+      o.id === r.recommended ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), o.desc)));
+  const decide = (b, decision) => act(b, async () => {
+    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision });
+    await refreshLifecycle();
+  }, _t("Decisão registrada."));
+  const go = btn(_t("Continuar"), () => decide(go, chosen), { variant: "primary" });
+  const accept = btn(_t("Aceitar como está"), () => decide(accept, "accept"), { variant: "secondary" });
+  const stop = btn(_t("Parar"), () => decide(stop, "stop"), { variant: "secondary" });
+  return h("div", { class: "stack" },
+    h("h3", { id: "raiseTitle", text: _t("Como tentar de novo neste marco?") }),
+    h("div", { class: "options raise-options", role: "radiogroup", "aria-labelledby": "raiseTitle" }, ...opts),
+    h("div", { class: "btn-group" }, go, accept, stop, explainButton("checkpoint", cp.id)));
 }
 
 const SEV_BADGE = { critical: "danger", high: "danger", medium: "warning", low: "muted" };
@@ -3146,7 +3179,7 @@ function roundReview(cp) {
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
-    h("p", { class: "small muted", text: _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
+    h("p", { class: "small muted", text: _t(cp.raise ? "Não passou depois de {0} {1}." : "Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
     h("div", { class: "meters" },
       meter(_t("Nota geral"), r.overall, r.cutoff, r.overall >= r.cutoff),
       ...failing.map((d) => meter(dimLabel(d.dimension), d.score, d.min, false))),
