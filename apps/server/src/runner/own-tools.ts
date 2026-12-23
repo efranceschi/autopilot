@@ -56,7 +56,7 @@ const Query = z.object({
   in: z.string().optional().describe("With text: the file or folder to search"),
   files: z.string().optional().describe("With text or folder: a file pattern, such as *.py or **/*.ts"),
   ignore_case: z.boolean().optional(),
-  context: z.number().int().min(0).max(20).optional().describe("With text: lines to show around each match"),
+  context: z.number().int().min(0).optional().describe("With text: lines to show around each match, up to 20"),
 });
 const GitOp = z.object({
   op: z.enum(["status", "log", "diff", "show", "blame", "branches", "remotes", "remote_refs", "fetch", "restore"]),
@@ -92,11 +92,34 @@ const ScriptShape = {
 };
 
 const range = (s: string | undefined) => {
-  const m = /^\s*(\d+)\s*(?:(-|:|\.\.)\s*(\d+)?)?\s*$/.exec(s ?? "");
+  const m = /^\s*(\d+)\s*(?:(-|:|,|\.\.)\s*(\d+)?)?\s*$/.exec(s ?? "");
   if (!m) return null;
   const from = Math.max(1, Number(m[1]));
   return { from, to: m[2] ? (m[3] ? Math.max(from, Number(m[3])) : undefined) : from };
 };
+
+/** The tools that take a list, and its name. */
+const LISTS: Record<string, string> = { inspect: "queries", git: "operations", edit: "changes", http_request: "requests" };
+/**
+ * A call whose list came as text, as a single item or with the item's fields
+ * loose has one possible meaning: it is put in the list's shape instead of
+ * refused, which would cost a turn. Anything else stays as it came.
+ */
+export function asList(name: string | null, input: Record<string, unknown>): Record<string, unknown> {
+  const key = name ? LISTS[name] : undefined;
+  if (!key || Array.isArray(input[key])) return input;
+  let list = input[key];
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return input;
+    }
+  }
+  if (list === undefined && Object.keys(input).length) return { [key]: [input] };
+  if (!list || typeof list !== "object") return input;
+  return { ...input, [key]: Array.isArray(list) ? list : [list] };
+}
 
 // ---- the shell command behind a call -----------------------------------------------
 
@@ -318,7 +341,7 @@ export function ownTools(
       return said(r) === "Nada encontrado." ? text(`Nothing found for ${q.symbol}.`) : r;
     }
     if (q.text) {
-      const r = await basic("grep", { pattern: q.text, path: q.in, glob: q.files, output_mode: "content", case_insensitive: q.ignore_case, context: q.context, head_limit: 300 });
+      const r = await basic("grep", { pattern: q.text, path: q.in, glob: q.files, output_mode: "content", case_insensitive: q.ignore_case, context: q.context === undefined ? undefined : Math.min(20, q.context), head_limit: 300 });
       return !r.isError && said(r) === "Nada encontrado." ? text(`Nothing found for "${q.text}"${q.in ? ` in ${q.in}` : ""}${q.files ? ` (${q.files})` : ""}.`) : r;
     }
     if (q.file) {
@@ -496,7 +519,7 @@ export function ownTools(
       ? `Skipped:\n${skips.slice(0, 40).map((l) => `- ${l}`).join("\n")}${skips.length > 40 ? `\n(and ${skips.length - 40} more in the log)` : ""}`
       : r?.skipped ? "Skipped: this output does not name them." : "";
     const counts = r ? [r.failed ? `${r.failed} failed` : "", r.passed ? `${r.passed} passed` : "", r.skipped ? `${r.skipped} skipped` : ""].filter(Boolean).join(", ") : "";
-    const head = `${code === 0 ? "Passed" : r?.failures.length || r?.failed ? "Failed" : `Ended with ${code} before any result`}${counts ? `: ${counts}` : ""}. Command: ${command}${note}`;
+    const head = `${code === 0 ? "Passed" : "Failed"}${counts ? `: ${counts}` : code === 0 ? "" : ": the output does not say how many, but the command ended with an error"}. Command: ${command}${note}`;
     if (code === 0) return text([head, skipped, r ? "" : tailOf(out, 2_000)].filter(Boolean).join("\n\n"));
     const failures = (r?.failures ?? []).slice(0, 50).map((f) => `- ${f.name}${f.message ? `: ${f.message.slice(0, 500)}` : ""}`);
     return text([head, failures.join("\n"), skipped, `End of the output:\n${tailOf(out, 14_000)}`].filter(Boolean).join("\n\n"));
@@ -598,6 +621,10 @@ export function ownTools(
         guard(async () => {
           let command = a.command?.trim();
           let note = "";
+          const files = (a.paths ?? []).map((p) => {
+            const [file, ...test] = p.split("::");
+            return [ctx.path.relative(root, abs(file)) || ".", ...test].join("::");
+          });
           if (!command) {
             const suite = o.commands?.test?.trim() || (await findTestCommand(read));
             if (!suite) return fail("The project's files do not say how its tests run. Find it (README, CI) and call again with command.");
@@ -605,10 +632,6 @@ export function ownTools(
             if (a.scope === "all") command = a.name ? ((await narrowTests(suite, { name: a.name }, read, ctx.path)) ?? undefined) : suite;
             else if (a.scope === "paths") {
               if (!a.paths?.length && !a.name) return fail("scope paths needs paths or name.");
-              const files = (a.paths ?? []).map((p) => {
-                const [file, ...test] = p.split("::");
-                return [ctx.path.relative(root, abs(file)) || ".", ...test].join("::");
-              });
               command = (await narrowTests(await narrowable(suite, read), { files, name: a.name }, read, ctx.path)) ?? undefined;
             } else {
               const c = await changedTests(await narrowable(suite, read));
@@ -640,6 +663,16 @@ export function ownTools(
             await remember(ctx, tree, { command: suite, ok: code === 0, code, output: out.slice(-20_000), tests: readTests(out), skips: skips.slice(0, 100) });
             const log = await keepLog(out, cut);
             if (code === 5 && /no tests ran|collected 0 items|deselected/.test(out)) note = "\nNo test matched.";
+            const own = !a.command?.trim();
+            const ran = !!readTests(out);
+            if (code !== 0 && own && files.length && !ran) note += "\nIf the project runs these tests another way (its scripts, README or CI say how), call again with that command.";
+            for (const [file, f] of state.failing) {
+              const covered = files.some((x) => x === "." || file === x || file.startsWith(`${x}/`) || file.startsWith(`${x}::`));
+              // A run by the project's command says nothing about tests that command was never seen to run.
+              if (code === 0 && (covered || (!files.length && own && !a.name && f.own))) state.failing.delete(file);
+            }
+            if (code !== 0) for (const file of files) state.failing.set(file, { own: own && ran });
+            else if (state.failing.size) note += `\nStill not passing in this step: ${[...state.failing.keys()].slice(0, 20).join(", ")}. This run does not show that they pass.`;
             const facts = `\nExit code ${code ?? "none"}, ${late ? "up to " : ""}${howLong(now.getTime() - started)}, finished ${now.toISOString().slice(0, 19)}Z.${log ? ` Whole output: ${log} (search it with inspect).` : ""}`;
             return testAnswer(out, code, suite, `${note}${facts}${written ? `\n${await written()}` : ""}`, skips);
           };

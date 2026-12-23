@@ -84,7 +84,7 @@ Returns how many passed, failed and were skipped, the name and message of each f
 When the run needs variables set or cleared, give env. When the suite writes its verdict or a report in a file, give result_file. The project's own test script is a test run too: call it here (command), not through bash.
 There is no time limit to set. If the tests are still running, the answer brings a process id; wait for it with process instead of running them again.
 After a failure, fix the cause and run only what failed${scopes.includes("changed") ? "; then run changed once before you finish" : ""}. If a test fails and passes with no change in between, report it as unstable instead of running it until it passes.
-Give command only when the project's own is not the one you need, or the answer says it could not work it out.
+Give command only when the project's own is not the one you need, or the answer says it could not work it out. Some projects run part of their tests another way, such as the ones that need the app running: for those, give paths and also the command the project documents for them.
 Example: {"scope": "paths", "paths": ["tests/test_trips.py"], "env": {"PORT": "8917", "DEBUG": null}}`,
   run_check: `Runs one or more of the project's checks: lint, types, build, or install for dependencies. Uses the commands the project already has. For a check of the project's own (a script that verifies versions, formats, contracts...), give only its command, and its variables in env.
 Run lint and types once, when your change is complete, not after every edit. Run install only when a dependency is missing or you changed the manifest.

@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from "@anthropic-ai/claude-agent-sdk";
+import { query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext, StepUsage } from "./executor.js";
 import { claudeEnv } from "./claude-env.js";
@@ -26,6 +26,8 @@ export interface ClaudeRunOptions extends OwnToolOptions {
   autoAnswer: boolean;
   /** Folder on the machine Claude works in (default: the step's workspace). */
   cwd?: string;
+  /** Asks Claude once more when it ends with a test file whose last run failed. */
+  testsMustPass?: boolean;
   /** Lets Bash run without asking, except risky commands. */
   allowBash?: boolean;
   /** Nobody is asked for a permission: what needs one is refused with the reason, and the run goes on another way. */
@@ -186,6 +188,9 @@ function resultText(content: unknown) {
   return "";
 }
 
+const stillFailing = (files: string) =>
+  `Not finished: the last run of these tests failed: ${files}. Read why in its output, fix it and run them again with run_tests (scope paths). If it cannot be fixed in this task (it already failed before your change, or something is missing on this machine), answer again and say in your summary which tests did not pass and why.`;
+
 /** Runs Claude with a structured output and returns it validated. */
 export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodType, o: ClaudeRunOptions) {
   const abortController = new AbortController();
@@ -203,6 +208,18 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   // A worktree of Auto Pilot inside the person's checkout: their files stay out of reach.
   if (root !== ctx.cwd && root.startsWith(ctx.cwd + ctx.path.sep)) state.checkout = ctx.cwd;
   const { server } = remoteTools(ctx, state, o.tools, o);
+  /** Once: a step does not end with a failed test left behind without a word. */
+  let reminded = false;
+  const beforeAnswer: HookCallback = async () => {
+    if (!state.failing.size) return {};
+    const files = [...state.failing.keys()].slice(0, 20).join(", ");
+    if (reminded) {
+      ctx.emit("log", `aviso: a tarefa terminou com testes que não passaram: ${files}`);
+      return {};
+    }
+    reminded = true;
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: stillFailing(files) } };
+  };
   if (ctx.ownTools) prompt = ownWords(prompt);
   const context = o.context && ctx.ownTools ? ownWords(o.context) : o.context;
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
@@ -291,6 +308,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).filter(([, short]) => !ctx.ownTools || short === "bash" || short === "process").map(([native, short]) => [native, remoteName(short)])),
           mcpServers: { [server.name]: server },
           strictMcpConfig: true,
+          ...(o.testsMustPass ? { hooks: { PreToolUse: [{ matcher: "StructuredOutput", hooks: [beforeAnswer] }] } } : {}),
           canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash, neverAsk: o.neverAsk }),
           outputFormat: { type: "json_schema", schema: outputSchema(output) },
           stderr,
