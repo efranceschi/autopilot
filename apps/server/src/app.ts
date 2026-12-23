@@ -30,6 +30,7 @@ import { registerPlanUsageRoutes } from "./routes/plan-usage.js";
 import { registerUsageRoutes } from "./routes/usage.js";
 import { registerProjectCostRoutes } from "./routes/project-costs.js";
 import { registerProjectTimeRoutes } from "./routes/project-time.js";
+import { registerPage } from "./web-page.js";
 import { forgetNotifications } from "./notifications.js";
 import { PushNotifier, type PushSender } from "./push.js";
 import { registerPasskeyRoutes } from "./routes/passkeys.js";
@@ -287,7 +288,9 @@ export async function buildServer(opts: ServerOptions) {
     options: { maxPayload: 64 * 1024 * 1024, perMessageDeflate: { threshold: 256, zlibDeflateOptions: { level: 6 }, concurrencyLimit: 8 } },
   });
   // preCompressed: the draw.io viewer (5 MB) also ships gzipped and goes out as 1.2 MB.
-  await app.register(fastifyStatic, { root: fileURLToPath(new URL("../public", import.meta.url)), preCompressed: true });
+  const publicDir = fileURLToPath(new URL("../public", import.meta.url));
+  await app.register(fastifyStatic, { root: publicDir, preCompressed: true });
+  registerPage(app, publicDir);
 
   // A project's tabs are asked again after every change in the project: when the answer is the
   // same as the page already has, only "not modified" goes back (the browser keeps the body).
