@@ -60,6 +60,16 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect((await call("inspect", { queries: [{ file: "a", text: "b" }] })).text).toMatch(/exactly one/);
   });
 
+  it("says whether something is there, which is an answer and not a failure", async () => {
+    const { call } = setup({ "a.txt": "x\n", "CHANGELOG.md": "y\n" });
+    expect(await call("inspect", { queries: [{ folder: "node_modules" }] })).toEqual({ isError: false, text: "There is no node_modules." });
+    expect((await call("inspect", { queries: [{ folder: "a.txt" }, { folder: ".", files: "CHANGELOG*" }] })).text).toMatch(/a\.txt is a file\.[\s\S]*CHANGELOG\.md/);
+    const ls = await call("bash", { command: "echo a; ls -d falta 2>&1", reason: "x" });
+    expect(ls.isError).toBe(false);
+    expect(ls.text).toMatch(/falta[\s\S]*\(saída [12]\)$/);
+    expect((await call("bash", { command: "cat falta", reason: "x" })).isError).toBe(true);
+  });
+
   it("inspect finds a name without the code index", async () => {
     const { call } = setup({ "a.rb": "def close\nend\n" }, { codeSearch: false });
     expect((await call("inspect", { queries: [{ symbol: "Trip.close" }] })).text).toContain("def close");
@@ -130,14 +140,14 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
   });
 
   it("run_tests sets the run up and reports it whole, so nothing is left to do by hand", async () => {
-    const script = `#!/bin/sh\necho "porta $PORT modo [$MODE]"\nprintf '\\033[33m ↓ src/a.test.ts > espera a rede [sem rede]\\033[0m\\n'\necho "verdict=ok" > "$RESULT"\necho "      Tests  1 skipped | 3 passed (4)"\n`;
+    const script = `#!/bin/sh\necho "porta $PORT modo [$MODE] em $DIR"\nprintf '\\033[33m ↓ src/a.test.ts > espera a rede [sem rede]\\033[0m\\n'\necho "verdict=ok" > "$RESULT"\necho "      Tests  1 skipped | 3 passed (4)"\n`;
     const { ws, call } = setup({ "scripts/test-all.sh": script, "velho.txt": "de antes\n" });
     process.env.MODE = "v3";
-    const r = await call("run_tests", { scope: "all", command: "sh scripts/test-all.sh", env: { PORT: "89 17", RESULT: "r.txt", MODE: null }, result_file: "r.txt" });
+    const r = await call("run_tests", { scope: "all", command: "sh scripts/test-all.sh", env: { PORT: "89 17", RESULT: "r.txt", MODE: null, DIR: "~/a b" }, result_file: "r.txt" });
     delete process.env.MODE;
     expect(r.text).toMatch(/^Passed: 3 passed, 1 skipped\.[\s\S]*Exit code 0, \d+ s, finished[\s\S]*r\.txt:\nverdict=ok\n\nSkipped:\n- ↓ src\/a\.test\.ts > espera a rede \[sem rede\]$/);
     const log = /Whole output: (\S+)/.exec(r.text)![1]!;
-    expect(readFileSync(log, "utf8")).toContain("porta 89 17 modo []");
+    expect(readFileSync(log, "utf8")).toContain(`porta 89 17 modo [] em ${process.env.HOME}/a b`);
     expect((await call("inspect", { queries: [{ text: "porta", in: log }] })).text).toContain("porta 89 17");
     // A file from before says nothing about this run.
     expect((await call("run_tests", { scope: "all", command: "true", result_file: "velho.txt" })).text).toContain("velho.txt: this run did not write it.");
@@ -267,6 +277,31 @@ describe("own tools: rules", () => {
     expect(ownWords("look at it first (`git log --oneline r..HEAD`, `git diff r...HEAD`), keep")).toBe("look at it first (git: log and diff of r..HEAD), keep");
   });
 
+  // Commands taken from real runs (names changed): each went through bash because nothing said which tool does it.
+  it("knows the project's suite and its preparation, and gives the call for it", () => {
+    const suite = "export PATH=/opt/homebrew/bin:$PATH && ./scripts/test-all.sh";
+    const run = `cd /w && export PATH=/opt/homebrew/bin:$PATH && unset APP_V3 APP_GATE && d=/tmp/t1-default && rm -rf $d && mkdir -p $d && start=$SECONDS && APP_RESULT=$d/test-all.result PORT=8917 ./scripts/test-all.sh > $d/test-all.log 2>&1 < /dev/null; rc=$?; printf 'exit=%s seconds=%s finished=%s %s\\n' "$rc" "$(( SECONDS - start ))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(head -n 1 $d/test-all.result 2>/dev/null || echo verdict=unknown)" > $d/test-all.exit; cat $d/test-all.exit; tail -n 60 $d/test-all.log | sed 's/\\x1b\\[[0-9;]*m//g'`;
+    const call = (c: string, scopes?: ("changed" | "paths" | "all")[]) => { const e = equivalent(c, "/w", { suite, scopes }); return e && [e.tool, JSON.parse(e.call)]; };
+    expect(call(run)).toEqual(["run_tests", { scope: "all", env: { APP_V3: null, APP_GATE: null, APP_RESULT: "/tmp/t1-default/test-all.result", PORT: "8917" }, result_file: "/tmp/t1-default/test-all.result" }]);
+    // The same suite as the milestone's gate: other variables and an argument.
+    expect(call(run.replace("APP_RESULT=", "SOURCE_DIR=~/Projects/x APP_RESULT=").replace("test-all.sh >", "test-all.sh --milestone >"))).toEqual(["run_tests", { scope: "all", command: "./scripts/test-all.sh --milestone", env: { APP_V3: null, APP_GATE: null, SOURCE_DIR: "~/Projects/x", APP_RESULT: "/tmp/t1-default/test-all.result", PORT: "8917" }, result_file: "/tmp/t1-default/test-all.result" }]);
+    expect(call(run, ["changed", "paths"])).toEqual(["run_tests", { scope: "changed" }]);
+    expect(call("bash /w/scripts/test-all.sh --only 'a b' | tail -5")).toEqual(["run_tests", { scope: "all", command: "bash /w/scripts/test-all.sh --only 'a b'" }]);
+    for (const c of ["./scripts/test-all.sh && git push", "for i in 1 2; do ./scripts/test-all.sh; done", "cat scripts/test-all.sh > /tmp/x", "./scripts/other.sh"]) expect(call(c), c).toBeUndefined();
+  });
+
+  it("gives the call for the looks of real runs", () => {
+    const call = (c: string) => equivalent(c, "/w")?.call;
+    expect(call("cd /w && wc -l docs/status.md && grep -n '^## ' docs/status.md | tail -15")).toBe('{"queries":[{"text":"^## ","in":"docs/status.md"}]}');
+    expect(call("wc -l a.py")).toBe('{"queries":[{"file":"a.py","lines":"1-1"}]}');
+    expect(call("cd /w && git status --short | grep -v '^ M tests/' ; git diff --stat release/R1 -- . | tail -3; ls node_modules/.bin/vitest deploy/libs 2>&1 | head -3")).toBe(
+      '{"queries":[{"folder":"node_modules/.bin/vitest"},{"folder":"deploy/libs"}]} and git: {"operations":[{"op":"status"},{"op":"diff","ref":"release/R1","stat":true}]}',
+    );
+    expect(call("ls CHANGELOG* docs/*.md 2>&1; find src -name '*.py'")).toBe('{"queries":[{"folder":".","files":"CHANGELOG*"},{"folder":"docs","files":"*.md"},{"folder":"src","files":"**/*.py"}]}');
+    expect(call("git diff -- a.py")).toBe('{"operations":[{"op":"diff","paths":["a.py"]}]}');
+    expect(call("cat docs/*.md")).toBeUndefined();
+  });
+
   it("knows which commands a tool covers whole", () => {
     const eq = (c: string) => equivalent(c, "/w");
     expect(eq("sed -n '10,20p' src/a.py")).toEqual({ tool: "inspect", call: '{"queries":[{"file":"src/a.py","lines":"10-20"}]}' });
@@ -274,7 +309,7 @@ describe("own tools: rules", () => {
     expect(eq("cd /w && git log --oneline main..HEAD && git diff --stat")).toEqual({ tool: "git", call: '{"operations":[{"op":"log","ref":"main..HEAD"},{"op":"diff","stat":true}]}' });
     expect(eq("git status; cat a.py")?.call).toContain("and git:");
     expect(eq("python -m pytest tests/test_a.py 2>&1 | tail -20")?.tool).toBe("run_tests");
-    for (const c of ["cat a | sort | uniq -c", "cat /etc/hosts", "ls ~", "git commit -m x", "cat a > b", "pytest && ./deploy.sh", "for f in *; do cat $f; done", "wc -l a.py", "npm run build", "git stash list", "cat $(ls)"]) expect(eq(c), c).toBeUndefined();
+    for (const c of ["cat a | sort | uniq -c", "cat /etc/hosts", "ls ~", "git commit -m x", "cat a > b", "pytest && ./deploy.sh", "for f in *; do cat $f; done", "npm run build", "git stash list", "cat $(ls)"]) expect(eq(c), c).toBeUndefined();
   });
 
   it("asks a person for what is risky in any tool that runs a command", async () => {

@@ -440,7 +440,7 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .tl-meta { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-fail-detail { white-space: pre-wrap; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-control); padding: var(--space-1) var(--space-2); }
 .tl-status { padding-top: 5px; }
-.tl-status-ok { color: var(--success); } .tl-status-fail { color: var(--danger); }
+.tl-status-turned { color: var(--text-muted); } .tl-status-ok { color: var(--success); } .tl-status-fail { color: var(--danger); }
 .tl-ok .tl-dot { color: var(--success); background: var(--success-soft); border-color: transparent; }
 .tl-fail .tl-dot { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
 .tl-running .tl-dot { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }

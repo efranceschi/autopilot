@@ -5585,17 +5585,12 @@ function mainCommand(cmd) {
 /** A shell command, in words. */
 function describeCommand(cmd) {
   const c = mainCommand(cmd);
+  // Those that say by their first word what they do come first: a test file in their arguments does not make them a test run.
   const rules = [
     // A script fed inline: its body is code, not a command, so it is matched before anything it might mention.
     [/^(python3?|node|bash|sh|ruby|perl)\s+-\s*<</, _t("Rodou um script"), _t("Rodando um script"), "play"],
     [/^(cat|tee)\s+>/, _t("Escreveu um arquivo"), _t("Escrevendo um arquivo"), "file"],
     [/^(rm|rmdir)\b/, _t("Removeu arquivos"), _t("Removendo arquivos"), "x"],
-    [/\b(vitest|jest|pytest|mocha|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|\btest\b)/, _t("Rodou os testes"), _t("Rodando os testes"), "gauge"],
-    [/\b(tsc|build|compile|make|cargo build|go build|webpack|vite build)\b/, _t("Compilou o projeto"), _t("Compilando o projeto"), "layers"],
-    [/\b(npm|pnpm|yarn|pip|bundle|go mod|cargo) (install|i|add|ci|get|download)\b|\bpnpm install\b|\buv (sync|add|pip install)\b/, _t("Instalou dependências"), _t("Instalando dependências"), "plus"],
-    [/\b(npm|pnpm|yarn|bun) (run )?(dev|start|serve|preview)\b|\b(vite|next dev|uvicorn|flask run|rails s|python -m http\.server)\b/, _t("Subiu o servidor de desenvolvimento"), _t("Servidor de desenvolvimento"), "server"],
-    [/\b(watch|--watch|nodemon)\b/, _t("Acompanhou mudanças nos arquivos"), _t("Acompanhando mudanças nos arquivos"), "refresh"],
-    [/\b(eslint|prettier|lint|ruff|black|gofmt)\b/, _t("Conferiu o estilo do código"), _t("Conferindo o estilo do código"), "check"],
     [/^git push\b/, _t("Enviou ao repositório remoto"), _t("Enviando ao repositório remoto"), "branch"],
     [/^git (commit|add)\b/, _t("Registrou mudanças no git"), _t("Registrando mudanças no git"), "branch"],
     [/^git\b/, _t("Consultou o git"), _t("Consultando o git"), "branch"],
@@ -5605,6 +5600,12 @@ function describeCommand(cmd) {
     [/^(curl|wget)\b/, _t("Acessou a rede"), _t("Acessando a rede"), "activity"],
     [/^(docker|kubectl|systemctl)\b/, _t("Operou o ambiente"), _t("Operando o ambiente"), "server"],
     [/^(grep|rg|ag|explore)\b/, _t("Buscou no código"), _t("Buscando no código"), "list"],
+    [/\b(vitest|jest|pytest|mocha|go test|cargo test|npm (run )?test|pnpm (run )?test|yarn test|\btest\b)/, _t("Rodou os testes"), _t("Rodando os testes"), "gauge"],
+    [/\b(tsc|build|compile|make|cargo build|go build|webpack|vite build)\b/, _t("Compilou o projeto"), _t("Compilando o projeto"), "layers"],
+    [/\b(npm|pnpm|yarn|pip|bundle|go mod|cargo) (install|i|add|ci|get|download)\b|\bpnpm install\b|\buv (sync|add|pip install)\b/, _t("Instalou dependências"), _t("Instalando dependências"), "plus"],
+    [/\b(npm|pnpm|yarn|bun) (run )?(dev|start|serve|preview)\b|\b(vite|next dev|uvicorn|flask run|rails s|python -m http\.server)\b/, _t("Subiu o servidor de desenvolvimento"), _t("Servidor de desenvolvimento"), "server"],
+    [/\b(watch|--watch|nodemon)\b/, _t("Acompanhou mudanças nos arquivos"), _t("Acompanhando mudanças nos arquivos"), "refresh"],
+    [/\b(eslint|prettier|lint|ruff|black|gofmt)\b/, _t("Conferiu o estilo do código"), _t("Conferindo o estilo do código"), "check"],
   ];
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: _t("Rodou um comando"), doing: _t("Rodando um comando"), icon: "play" };
@@ -5653,7 +5654,7 @@ function toolWords(text) {
       const what = gitWords(arg);
       return { group: "git", icon: "branch", done: what ? _t("Consultou o git: {0}", what) : _t("Consultou o git"), doing: what ? _t("Consultando o git: {0}", what) : _t("Consultando o git"), target: what, arg };
     }
-    case "run_tests": return { group: null, icon: "gauge", ...testWords(arg), arg: arg.replace(/^(changed|paths|all)(\s+|$)/, ""), command: true };
+    case "run_tests": return { group: null, icon: "gauge", ...testWords(arg), arg: arg.replace(/^(changed|paths|all)(\s+|$)/, "").replace(/^(?:[^\s=]*[/.][^\s=]*\s+)+(?=\w+=|[^\s/.]+\s)/, ""), command: true };
     case "run_check": return { group: null, icon: "check", done: _t("Conferiu o projeto"), doing: _t("Conferindo o projeto"), arg, command: true };
     case "start_service": return { group: null, icon: "server", done: _t("Subiu um serviço"), doing: _t("Subindo um serviço"), arg, command: true };
     case "http_request": return { group: null, icon: "activity", done: _t("Acessou a rede"), doing: _t("Acessando a rede"), arg };
@@ -5689,6 +5690,9 @@ function summarizeEvents(events, stepId = null) {
     a.end = at;
     // The other files of the same edit end with it.
     if (a.rest) { const rest = a.rest; delete a.rest; for (const x of rest) closeAction(x, /^falhou/.test(text) ? "ok" : text, at), /^falhou/.test(text) && (x.status = "fail"); }
+    // Not run, with the call to make instead: Claude goes on by it, so nothing failed.
+    const turned = /^falhou:? \(?Não executado: (?:(\w+) covers this)?/.exec(text);
+    if (turned) { a.status = "turned"; a.detail = turned[1] ? _t("Não rodou: a IA foi orientada a usar {0}", turned[1]) : _t("Não rodou: a IA recebeu outro jeito de fazer"); return; }
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;
@@ -5782,7 +5786,7 @@ function itemTitle(it) {
   if (it.status === "running") return it.doing;
   return it.status === "fail" ? _t("{0}: falhou", it.done) : it.done;
 }
-const STATUS_ICON = { ok: "check-circle", fail: "x-circle", running: "pulse" };
+const STATUS_ICON = { ok: "check-circle", fail: "x-circle", running: "pulse", turned: "swap" };
 /** When a story item ended: its last action's end, a subagent's end, or when a note or problem came. */
 function itemEnd(it) {
   if (it.type === "note" || it.type === "problem") return it.at || null;
@@ -6032,6 +6036,7 @@ function timelineItem(it, live) {
   } else if (it.change) {
     if (openChanges.has(changeKey(it))) meta.push(changeBody(it));
   } else if (it.command) meta.push(commandLine(it.arg, `${it.owner || ""}|${it.at}|${it.arg.slice(0, 80)}`, "tl-meta", it.step && it.seq != null ? `${it.step}/${it.seq}` : null));
+  if (it.status === "turned") meta.push(h("p", { class: "tl-meta", text: it.detail }));
   if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
   return h("li", { class: `tl-item tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),

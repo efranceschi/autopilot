@@ -4,6 +4,7 @@
  * turned off, and their names are aliased to these, so nothing a run does
  * touches the server's disk.
  */
+import { lookedInVain } from "../step-timing.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
 import { shellQuote } from "./project-commands.js";
 import { randomUUID } from "node:crypto";
@@ -175,6 +176,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
     if (r.jobId && !r.left) return text(`${parts.join("\n") || "(sem saída até agora)"}${full}\n${goesOn(r.jobId, r.state)}`);
     const left = r.left ? `\n(o comando terminou e deixou algo rodando: ${r.jobId}, que para no fim deste passo ou com process stop)` : "";
     if (foundNothing(command, r.code, r.stderr)) return text((parts.join("\n") || "Nada encontrado.") + full + left);
+    if (lookedInVain(command, r.code)) return text(`${parts.join("\n") || "(sem saída)"}${full}${left}\n(saída ${r.code})`);
     const tail = full + left + (r.timedOut ? `\n(interrompido após ${howLong(LONGEST_MS)})` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");
     return { content: [{ type: "text" as const, text: (parts.join("\n") || "(sem saída)") + tail }], isError: r.code !== 0 };
   };

@@ -14,6 +14,7 @@ import { trustFolder } from "./git.js";
 import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
 import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
+import { suiteCall } from "./suite-command.js";
 import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
@@ -133,11 +134,15 @@ export const httpKey = (input: Record<string, unknown>) => `http ${JSON.stringif
 const LOOK = new Set("cat head tail nl sed grep egrep fgrep rg ls find tree wc cd pwd echo printf true".split(" "));
 const GIT_READS = new Set(["status", "log", "diff", "show", "blame", "branch", "remote"]);
 
+const isPattern = (f: string) => /[*?[]/.test(f);
+
 /**
  * The tool that does the whole of a shell command, with the call to make.
  * Undefined when bash does something the tools do not.
  */
-export function equivalent(command: string, root: string): { tool: OwnTool; call: string } | undefined {
+export function equivalent(command: string, root: string, o: { suite?: string; scopes?: readonly TestScope[] } = {}): { tool: OwnTool; call: string } | undefined {
+  const whole = suiteCall(command, o.suite, root);
+  if (whole) return { tool: "run_tests", call: JSON.stringify(!o.scopes || o.scopes.includes("all") ? whole : { scope: "changed" }) };
   if (/\$\(|`|<<|\bfor\b|\bwhile\b/.test(command)) return;
   const kind = commandKind(command);
   const parsed = parseShell(command);
@@ -151,6 +156,7 @@ export function equivalent(command: string, root: string): { tool: OwnTool; call
   if (!isReadOnlyCommand(command)) return;
   const queries: unknown[] = [];
   const operations: unknown[] = [];
+  const counts: unknown[] = [];
   const plain = (w: string[]) => w.slice(1).filter((x) => !x.startsWith("-"));
   for (const pipeline of parsed) {
     for (const [i, words] of pipeline.entries()) {
@@ -163,19 +169,33 @@ export function equivalent(command: string, root: string): { tool: OwnTool; call
         while (args[0] === "--no-pager" || args[0] === "-C") args.splice(0, args[0] === "-C" ? 2 : 1);
         const op = args[0] ?? "";
         if (!GIT_READS.has(op)) return;
-        const ref = args.slice(1).find((x) => !x.startsWith("-"));
-        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(args.includes("--stat") ? { stat: true } : {}) });
+        const cut = args.indexOf("--");
+        const ref = args.slice(1, cut < 0 ? undefined : cut).find((x) => !x.startsWith("-"));
+        const paths = cut < 0 ? [] : args.slice(cut + 1).filter((x) => x !== ".");
+        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(paths.length ? { paths } : {}), ...(args.some((x) => /^--(stat|name-only|name-status)\b/.test(x)) ? { stat: true } : {}) });
       } else if (!LOOK.has(name)) return;
       else if (i > 0) continue; // what cuts or filters the first command's output
+      else if (/^(cat|head|tail|nl|wc)$/.test(name) && files.some(isPattern)) return;
       else if (/^(cat|head|tail|nl)$/.test(name)) queries.push(...files.filter((f) => !/^\d+$/.test(f)).map((file) => ({ file })));
       else if (name === "sed") {
         const lines = /^(\d+),(\d+)p$/.exec(files[0] ?? "");
         queries.push(...files.slice(1).map((file) => ({ file, ...(lines ? { lines: `${lines[1]}-${lines[2]}` } : {}) })));
       } else if (/^([ef]?grep|rg)$/.test(name) && files.length) queries.push({ text: files[0], ...(files[1] ? { in: files[1] } : {}) });
-      else if (/^(ls|tree|find)$/.test(name)) queries.push({ folder: files[0] ?? "." });
-      else if (name === "wc") return;
+      else if (/^(ls|tree|find)$/.test(name)) {
+        const byName = name === "find" ? words[words.findIndex((w) => /^-i?name$/.test(w)) + 1] : undefined;
+        if (name === "find" && words.some((w) => /^-i?name$/.test(w))) queries.push({ folder: files[0] === byName ? "." : files[0], files: `**/${byName}` });
+        else if (name === "find") queries.push({ folder: files[0] ?? "." });
+        else for (const f of files.length ? files : ["."]) {
+          const at = f.lastIndexOf("/");
+          queries.push(isPattern(f) ? { folder: at < 0 ? "." : f.slice(0, at), files: f.slice(at + 1) } : { folder: f });
+        }
+      }
+      // One line of a file comes with how many it has.
+      else if (name === "wc" && files.length) counts.push(...files.map((file) => ({ file, lines: "1-1" })));
     }
   }
+  // Next to other questions, the size of a file was only a help to cut the answer.
+  if (!queries.length && !operations.length) queries.push(...counts);
   const inspect = queries.length ? JSON.stringify({ queries: queries.slice(0, 20) }) : "";
   const git = operations.length ? JSON.stringify({ operations: operations.slice(0, 20) }) : "";
   if (inspect && git) return { tool: "inspect", call: `${inspect} and git: ${git}` };
@@ -257,7 +277,13 @@ export function ownTools(
       const r = await basic("glob", { pattern: q.files, path: q.folder });
       return !r.isError && said(r) === "Nenhum arquivo encontrado." ? text(`No file matches ${q.files} in ${q.folder}.`) : r;
     }
-    const r = await m.call("list_dir", { path: abs(q.folder) }, { signal });
+    const r = await m.call("list_dir", { path: abs(q.folder) }, { signal }).catch((e: Error) => {
+      // Asking whether something is there is a question like the others.
+      if (/not a folder/.test(e.message)) return `${q.folder} is a file.`;
+      if (/no such file|cannot find/i.test(e.message)) return `There is no ${q.folder}.`;
+      throw e;
+    });
+    if (typeof r === "string") return text(r);
     if (!r.entries.length) return text("Empty folder.");
     return text(r.entries.map((e) => (e.type === "dir" ? `${e.name}/` : e.size !== undefined ? `${e.name}  ${e.size}` : e.name)).join("\n") + (r.truncated ? "\n(list cut: use files with a pattern)" : ""));
   };
@@ -463,7 +489,7 @@ export function ownTools(
             const bad = names.find(([k]) => !/^[A-Za-z_]\w*$/.test(k));
             if (bad) return fail(`Not a variable name: ${bad[0]}`);
             const asked = command;
-            const set = names.map(([k, v]) => (v === null ? `unset ${k}` : `export ${k}=${shellQuote(v)}`));
+            const set = names.map(([k, v]) => (v === null ? `unset ${k}` : `export ${k}=${v.startsWith("~/") ? `"$HOME"/${shellQuote(v.slice(2))}` : shellQuote(v)}`));
             command = [...set, asked].join("\n");
             // A person's yes to the command holds with its variables.
             if (state.approved.has(asked)) state.approved.add(command);
@@ -586,7 +612,7 @@ export function ownTools(
         guard(async () => {
           if (killsItself(a.command)) return fail("Não executado: pkill -f also ends the command that calls it. To stop what you started, use process: list, then stop.");
           if (ctx.follow && waitsBySleeping(a.command)) return fail(NO_SLEEP);
-          const same = equivalent(a.command, root);
+          const same = equivalent(a.command, root, { suite: o.commands?.test?.trim() || ((await findTestCommand(read)) ?? undefined), scopes });
           if (same && names.includes(same.tool)) {
             ctx.emit("log", `bash com equivalente: ${same.tool}`);
             if (strict) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);
