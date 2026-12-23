@@ -1,0 +1,314 @@
+/** Auto Pilot's own tools: what each does on a real agent, what they refuse, and what Claude is told of them. */
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, posix } from "node:path";
+import { describe, expect, it } from "vitest";
+import { AUDITORS, auditorPrompt } from "../src/runner/auditors.js";
+import { changeEvents } from "../src/runner/change-event.js";
+import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.js";
+import type { StepContext } from "../src/runner/executor.js";
+import { commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
+import { makeCanUseTool } from "../src/runner/permissions.js";
+import { findCheck, findTestCommand, moduleWord, narrowTests, readTests } from "../src/runner/project-commands.js";
+import { RunState, remoteName, remoteTools } from "../src/runner/remote-tools.js";
+import { ownWords, REWORDED, toolRule, type OwnTool } from "../src/runner/tool-texts.js";
+import { timingOf } from "../src/step-timing.js";
+import { agentBuilt, localMachine } from "./agent.js";
+
+const ALL = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"];
+const sh = (cwd: string, ...args: string[]) => execFileSync(args[0]!, args.slice(1), { cwd, encoding: "utf8" });
+
+function setup(files: Record<string, string> = {}, over: Partial<StepContext> = {}, opts: OwnToolOptions = {}, names = ALL) {
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-own-")));
+  const put = (f: string, t: string) => (mkdirSync(dirname(join(ws, f)), { recursive: true }), writeFileSync(join(ws, f), t));
+  for (const [f, t] of Object.entries(files)) put(f, t);
+  const log: string[] = [];
+  const ctx = {
+    step: { stepId: "s", attempt: 1, projectId: "p", type: "implement_task", input: {}, limits: { maxTurns: 5, timeoutSec: 60 } },
+    machine: localMachine([ws]), path: posix, cwd: ws, signal: new AbortController().signal, follow: true, codeSearch: true, ownTools: "guide",
+    emit: (k: string, t: string) => log.push(`${k} ${t}`), askQuestions: async () => ({ answers: {} }), askPermission: async () => false, ...over,
+  } as StepContext;
+  const state = new RunState(ws);
+  const { own } = remoteTools(ctx, state, names, opts);
+  const call = async (name: OwnTool, args: Record<string, unknown>) => {
+    const r = (await (own![name] as any).handler(args, {})) as { content: { type: string; text?: string }[]; isError?: boolean };
+    return { text: r.content.map((c) => c.text ?? `[${c.type}]`).join(""), isError: r.isError === true };
+  };
+  return { ws, ctx, state, call, put, log, own: own! };
+}
+function repo(ws: string) {
+  sh(ws, "git", "init", "-q", "-b", "main");
+  sh(ws, "git", "add", "-A");
+  sh(ws, "git", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "primeiro");
+}
+
+describe.skipIf(!agentBuilt())("own tools on the machine", () => {
+  it("inspect answers names, text, files and folders in one call", async () => {
+    const { call } = setup({ "app/trip.py": "class Trip:\n    def close(self):\n        return 'viagem encerrada'\n", "docs/a.md": "1\n2\n3\n4\n" });
+    const r = await call("inspect", {
+      queries: [{ symbol: "Trip.close" }, { text: "viagem encerrada", in: "app" }, { file: "docs/a.md", lines: "2-3" }, { folder: "." }, { folder: ".", files: "**/*.md" }, { text: "nada disso" }, { file: "não-existe" }],
+    });
+    expect(r.isError).toBe(false);
+    expect(r.text).toMatch(/## symbol Trip\.close\n[\s\S]*def close/);
+    expect(r.text).toMatch(/## text "viagem encerrada" in app\n.*trip\.py.*3/);
+    expect(r.text).toMatch(/## file docs\/a\.md 2-3\n {5}2\t2\n {5}3\t3/);
+    expect(r.text).toMatch(/## folder \.\napp\/\ndocs\//);
+    expect(r.text).toContain('Nothing found for "nada disso".');
+    expect(r.text).toMatch(/## file não-existe\n.*no such file/);
+    expect((await call("inspect", { queries: [{ file: "a", text: "b" }] })).text).toMatch(/exactly one/);
+  });
+
+  it("inspect finds a name without the code index", async () => {
+    const { call } = setup({ "a.rb": "def close\nend\n" }, { codeSearch: false });
+    expect((await call("inspect", { queries: [{ symbol: "Trip.close" }] })).text).toContain("def close");
+    expect((await call("inspect", { queries: [{ symbol: "outro" }] })).text).toBe("Nothing found for outro.");
+  });
+
+  it("git reads the repository, and nothing gets in as an option", async () => {
+    const { ws, call, put } = setup({ "a.txt": "um\n" });
+    repo(ws);
+    sh(ws, "git", "remote", "add", "origin", "https://eu:segredo@example.com/x.git");
+    put("a.txt", "dois\n");
+    const r = await call("git", { operations: [{ op: "status" }, { op: "log" }, { op: "diff" }, { op: "diff", stat: true }, { op: "show", ref: "HEAD", paths: ["a.txt"] }, { op: "blame", paths: ["a.txt"], lines: "1-1" }, { op: "branches" }, { op: "remotes" }] });
+    expect(r.text).toMatch(/## status\n## main\n M a\.txt/);
+    expect(r.text).toMatch(/## log\n\w+ \d{4}-\d\d-\d\d a: primeiro/);
+    expect(r.text).toContain("-um\n+dois");
+    expect(r.text).toMatch(/a\.txt \| 2 \+-/);
+    expect(r.text).toMatch(/## show HEAD a\.txt\num/);
+    expect(r.text).toContain("https://example.com/x.git");
+    expect(r.text).not.toContain("segredo");
+    for (const ref of ["--output=/tmp/x", "-O", "a b"]) expect((await call("git", { operations: [{ op: "diff", ref }] })).isError).toBe(true);
+    expect((await call("git", { operations: [{ op: "diff", paths: ["../x"] }] })).text).toMatch(/inside the project/);
+  });
+
+  it("edit applies a list whole or not at all, and shows the changed lines", async () => {
+    const { ws, call } = setup({ "a.py": "x = 1\ny = 2\n", "b.py": "x = 1\n", "velho/c.py": "c\n" });
+    const at = (f: string) => readFileSync(join(ws, f), "utf8");
+    const ok = await call("edit", {
+      changes: [
+        { action: "replace", path: "a.py", old_text: "x = 1", new_text: "x = 10" },
+        { action: "replace", path: "b.py", old_text: "x", new_text: "z", all: true },
+        { action: "create", path: "novo/d.py", content: "d\n" },
+        { action: "move", path: "velho/c.py", to: "novo/c.py" },
+      ],
+    });
+    expect(ok.text).toContain("Edited a.py\n     1\tx = 10\n     2\ty = 2");
+    expect(ok.text).toContain("Created novo/d.py\nMoved velho/c.py to novo/c.py");
+    expect([at("a.py"), at("b.py"), at("novo/d.py"), at("novo/c.py")]).toEqual(["x = 10\ny = 2\n", "z = 1\n", "d\n", "c\n"]);
+    const bad = await call("edit", { changes: [{ action: "delete", path: "b.py" }, { action: "replace", path: "a.py", old_text: "x = 11", new_text: "" }] });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toMatch(/change 2 of 2[\s\S]*Closest, lines 1-1:\nx = 10[\s\S]*Nothing was changed/);
+    expect(existsSync(join(ws, "b.py"))).toBe(true);
+    // Overwriting needs the file seen first; what this run wrote whole counts as seen.
+    expect((await call("edit", { changes: [{ action: "overwrite", path: "a.py", content: "" }] })).text).toMatch(/not seen a\.py/);
+    await call("inspect", { queries: [{ file: "a.py" }] });
+    expect((await call("edit", { changes: [{ action: "overwrite", path: "a.py", content: "a\n" }, { action: "overwrite", path: "novo/d.py", content: "D\n" }] })).isError).toBe(false);
+    expect((await call("edit", { changes: [{ action: "replace", path: "a.py" }] })).text).toMatch(/lacks old_text or new_text/);
+  });
+
+  it("run_tests picks the tests of what changed, and says what failed", async () => {
+    // Stands for pytest: runs the files it is given, and fails the ones that say so.
+    const fake = `#!/bin/sh\nf=0; p=0\nfor a in "$@"; do case "$a" in *.py) if grep -q quebra "$a"; then f=$((f+1)); echo "FAILED $a::test_x - assert 1 == 2"; else p=$((p+1)); fi;; esac; done\necho "=== $f failed, $p passed in 0.1s ==="\n[ $f = 0 ]\n`;
+    const files = { "bin/pytest": fake, "app/trip.py": "a = 1\n", "app/other.py": "b\n", "tests/test_trip.py": "from app import trip\n", "tests/test_other.py": "from app import other\n" };
+    const { ws, call, put, own } = setup(files, {}, { commands: { test: "bin/pytest tests" }, testScopes: ["changed", "paths"] });
+    sh(ws, "chmod", "+x", "bin/pytest");
+    repo(ws);
+    expect((await call("run_tests", { scope: "changed" })).text).toMatch(/No code changed/);
+    put("app/trip.py", "a = 2\n");
+    const ok = await call("run_tests", { scope: "changed" });
+    expect(ok.text).toBe("Passed: 1 passed. Command: bin/pytest tests/test_trip.py");
+    put("tests/test_new.py", "quebra\n");
+    const bad = await call("run_tests", { scope: "changed" });
+    expect(bad.isError).toBe(false); // a result, not an error of the tool
+    expect(bad.text).toMatch(/^Failed: 1 failed, 1 passed\. .*\n\n- tests\/test_new\.py::test_x: assert 1 == 2/);
+    expect((await call("run_tests", { scope: "paths", paths: ["tests/test_other.py"] })).text).toMatch(/^Passed: 1 passed/);
+    // The whole suite is not offered to a task, by the scope or by the command.
+    expect((own.run_tests as any).inputSchema.scope.safeParse("all").success).toBe(false);
+    expect((await call("run_tests", { scope: "paths", command: "bin/pytest tests" })).text).toMatch(/whole suite/);
+  });
+
+  it("run_check runs the project's own checks, and says which it does not know", async () => {
+    const { call } = setup({ Makefile: "lint:\n\t@echo ruim.py:3 erro; exit 1\nbuild:\n\t@echo ok\n" });
+    const r = await call("run_check", { checks: ["lint", "build", "types"] });
+    expect(r.text).toMatch(/build: passed \(make build\)[\s\S]*types: the project's files do not say how[\s\S]*lint: failed with 2 \(make lint\)\n[\s\S]*ruim\.py:3 erro/);
+    expect((await call("run_check", { checks: ["types"], command: "true" })).text).toBe("types: passed (true)");
+  });
+
+  it("start_service answers when the port opens, or with why it did not", async () => {
+    const { call } = setup();
+    const up = await call("start_service", { command: "exec python3 -m http.server {port} --bind 127.0.0.1" });
+    const [, job, url] = /^Rodando em segundo plano: (\w+)\. Ready at (\S+)/.exec(up.text)!;
+    const seen = await call("http_request", { requests: [{ url: `${url}/` }, { url: `${url}/nada` }] });
+    expect(seen.text).toMatch(/GET \S+\/\n200 [\s\S]*GET \S+\/nada\n404/);
+    expect((await call("start_service", { command: "true", port: Number(url!.split(":").pop()) })).text).toMatch(/in use already/);
+    expect((await call("process", { action: "stop", job_id: job })).text).toBe("Parado.");
+    const down = await call("start_service", { command: "echo sem banco; exit 3" });
+    expect(down.isError).toBe(true);
+    expect(down.text).toMatch(/ended with 3[\s\S]*sem banco/);
+  });
+
+  it("run_script runs code whatever is in it, and files of the project", async () => {
+    const { call } = setup({ "s.sh": 'echo "arg $1"\n' });
+    const code = "import sys\nprint('''a\nFIM\n$HOME `x`''')\nsys.exit(4)";
+    const r = await call("run_script", { purpose: "Testar", code });
+    expect(r.text).toBe("a\nFIM\n$HOME `x`\n\n(saída 4)");
+    expect(r.isError).toBe(true);
+    expect((await call("run_script", { purpose: "x", file: "s.sh", args: ["um dois"] })).text).toBe("arg um dois\n");
+    expect((await call("run_script", { purpose: "x" })).isError).toBe(true);
+  });
+
+  it("bash points to the tool that covers it, and refuses only when strict", async () => {
+    const guide = setup({ "a.txt": "oi\n" });
+    const r = await guide.call("bash", { command: "cat a.txt", reason: "x" });
+    expect(r.text).toBe('(next time: inspect with {"queries":[{"file":"a.txt"}]})\noi\n');
+    expect(guide.log).toContain("log bash com equivalente: inspect");
+    const strict = setup({ "a.txt": "oi\n" }, { ownTools: "strict" });
+    const no = await strict.call("bash", { command: "cat a.txt", reason: "x" });
+    expect(no).toEqual({ isError: true, text: 'Não executado: inspect covers this. Call inspect with: {"queries":[{"file":"a.txt"}]}' });
+    expect((await strict.call("bash", { command: "for i in 1 2; do echo $i; done", reason: "x" })).text).toBe("1\n2\n");
+  });
+
+  it("the machine refuses a write outside without a person's yes, and takes it with one", async () => {
+    const srv = createServer((_, res) => res.end("{}")).listen(0, "127.0.0.1");
+    await new Promise((r) => srv.once("listening", r));
+    try {
+      const asked: string[] = [];
+      const { ctx, state, call } = setup({}, { askPermission: async (_t, d) => (asked.push(d), true) });
+      const can = makeCanUseTool(ctx, state, { allowBash: true });
+      const input = { requests: [{ method: "POST", url: "http://nao-existe.invalid/x?token=1", body: "{}" }] };
+      expect((await call("http_request", input)).text).toMatch(/Recusado pela política/);
+      expect((await can(remoteName("http_request"), input, {} as never))!.behavior).toBe("allow");
+      expect(asked).toEqual(["POST http://nao-existe.invalid/x"]);
+      expect((await call("http_request", input)).text).not.toMatch(/Recusado/);
+      const local = { requests: [{ method: "POST", url: `http://127.0.0.1:${(srv.address() as any).port}/` }] };
+      await can(remoteName("http_request"), local, {} as never);
+      expect(asked).toHaveLength(1);
+      expect((await call("http_request", local)).text).toContain("200");
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+describe("own tools: rules", () => {
+  it("reaches Claude with a schema and a description for every tool", async () => {
+    const { ctx, state } = { ctx: { path: posix, cwd: "/w", ownTools: "strict", emit() {} } as unknown as StepContext, state: new RunState("/w") };
+    const { server } = remoteTools(ctx, state, ALL, { testScopes: ["paths"] });
+    const list = (server.instance as any).server._requestHandlers.get("tools/list");
+    const { tools } = await list({ method: "tools/list", params: {} }, {});
+    expect(tools.map((t: any) => t.name)).toEqual(ownToolNames(ALL));
+    for (const t of tools) expect([t.name, Object.keys(t.inputSchema.properties).length > 0, t.description.length > 200]).toEqual([t.name, true, true]);
+    expect(tools[0].inputSchema.properties.queries.items.properties.symbol).toMatchObject({ type: "string" });
+    expect(tools.find((t: any) => t.name === "bash").inputSchema.required).toEqual(["command", "reason"]);
+    expect(tools.find((t: any) => t.name === "run_tests").description).not.toMatch(/changed:|- all/);
+  });
+
+  it("each kind of step gets its tools, and nothing about the others", () => {
+    expect(ownToolNames(["Read", "Glob", "Grep"])).toEqual(["inspect", "git"]);
+    expect(ownToolNames(["Read", "Glob", "Grep", "Bash"])).not.toContain("edit");
+    const reader = toolRule(ownToolNames(["Read"]));
+    expect(reader).not.toMatch(/bash|run_|edit|process/);
+    expect(reader).toContain("inspect and git take lists");
+    const own = systemPrompt("/w", "posix", "", true, { tools: ownToolNames(ALL), role: "Comece pelo inspect." });
+    expect(own).toContain("bash is the exception");
+    expect(own).toContain("Comece pelo inspect.");
+    expect(own).not.toMatch(/explore|read tool/);
+    expect(systemPrompt("/w", "posix", "", true)).toContain("explore tool first");
+  });
+
+  it("leaves no instruction in the prompts that disagrees with the tools", () => {
+    const input = { round: 1, scope: "milestone", dimensions: [], previousFindings: [], tasks: [], sources: [], language: "pt-BR", commands: { test: "pytest" }, milestone: { label: "M1", title: "t", goal: "", exit_check: "" } } as never;
+    const prompts = AUDITORS.map((a) => auditorPrompt(a, input, "abc", { log: "x", files: "y", diff: "z" }));
+    const files = ["construction-executors", "lifecycle-executors"].map((f) => readFileSync(new URL(`../src/runner/${f}.ts`, import.meta.url), "utf8"));
+    const before = [...prompts, ...files].join("\n").replaceAll("\\n", "\n");
+    // Every rewording still finds its sentence: a changed prompt must change here too.
+    for (const [from] of REWORDED) expect(new RegExp(from.source).test(before) || /base|\$1|`git/.test(from.source), String(from)).toBe(true);
+    const after = prompts.map(ownWords).join("\n");
+    expect(after).not.toMatch(/`git (diff|log)|with Read\b|Glob|pick a free port|run these|do not run git/);
+    expect(after).toContain("the range abc..HEAD (see it with git: diff, log).");
+    expect(ownWords("(`git log --oneline r..HEAD`, `git diff r...HEAD`)")).toBe("(`git log --oneline r..HEAD`, `git diff r...HEAD`)");
+    expect(ownWords("look at it first (`git log --oneline r..HEAD`, `git diff r...HEAD`), keep")).toBe("look at it first (git: log and diff of r..HEAD), keep");
+  });
+
+  it("knows which commands a tool covers whole", () => {
+    const eq = (c: string) => equivalent(c, "/w");
+    expect(eq("sed -n '10,20p' src/a.py")).toEqual({ tool: "inspect", call: '{"queries":[{"file":"src/a.py","lines":"10-20"}]}' });
+    expect(eq('grep -rn "foo bar" src | head -5')?.call).toBe('{"queries":[{"text":"foo bar","in":"src"}]}');
+    expect(eq("cd /w && git log --oneline main..HEAD && git diff --stat")).toEqual({ tool: "git", call: '{"operations":[{"op":"log","ref":"main..HEAD"},{"op":"diff","stat":true}]}' });
+    expect(eq("git status; cat a.py")?.call).toContain("and git:");
+    expect(eq("python -m pytest tests/test_a.py 2>&1 | tail -20")?.tool).toBe("run_tests");
+    for (const c of ["cat a | sort | uniq -c", "cat /etc/hosts", "ls ~", "git commit -m x", "cat a > b", "pytest && ./deploy.sh", "for f in *; do cat $f; done", "wc -l a.py", "npm run build", "git stash list", "cat $(ls)"]) expect(eq(c), c).toBeUndefined();
+  });
+
+  it("asks a person for what is risky in any tool that runs a command", async () => {
+    const asked: string[][] = [];
+    const { ctx, state } = { ctx: { path: posix, cwd: "/w", emit() {}, askPermission: async (t: string, d: string) => (asked.push([t, d]), false) } as unknown as StepContext, state: new RunState("/w") };
+    const can = async (name: string, input: Record<string, unknown>, allowBash = true) => (await makeCanUseTool(ctx, state, { allowBash })(remoteName(name), input, {} as never))!.behavior;
+    for (const [n, i] of [
+      ["inspect", { queries: [] }], ["git", { operations: [] }], ["edit", { changes: [{ path: "a" }, { path: "/w/b", to: "c" }] }], ["run_tests", { scope: "changed" }], ["run_check", { checks: ["lint"] }],
+      ["start_service", { command: "npm run dev" }], ["run_script", { code: "print(1)" }], ["http_request", { requests: [{ url: "https://example.com" }] }],
+    ] as const) expect(await can(n, i as never), n).toBe("allow");
+    expect(asked).toEqual([]);
+    expect(await can("edit", { changes: [{ path: "a" }, { action: "move", path: "b", to: "../fora" }] })).toBe("deny");
+    expect(await can("run_script", { code: "sudo reboot", language: "sh" })).toBe("deny");
+    expect(await can("run_check", { checks: ["build"], command: "git push origin main" })).toBe("deny");
+    expect(asked).toEqual([["edit", "a\nb\n../fora"], ["run_script", "sudo reboot"], ["run_check", "git push origin main"]]);
+    expect(outsideWrites({ requests: [{ method: "POST", url: "http://localhost:3/x" }, { method: "PUT", url: "http://127.0.0.1.evil.com/" }, { method: "post", url: "http://localhost@evil.com/" }] })).toEqual(["PUT http://127.0.0.1.evil.com/", "POST http://localhost@evil.com/"]);
+    expect(commandOf("run_tests", { scope: "all" })).toBeNull();
+    expect(scriptCommand({ file: "a b.py", args: ["x;y"], runner: "uv run python" })).toBe("uv run python './a b.py' 'x;y'");
+  });
+
+  it("finds and narrows the project's commands", async () => {
+    const of = (files: Record<string, string>) => async (f: string) => files[f] ?? null;
+    expect(await findTestCommand(of({ "pyproject.toml": "[tool.pytest.ini_options]", "uv.lock": "" }))).toBe("uv run pytest");
+    expect(await findTestCommand(of({ "package.json": '{"scripts":{"test":"vitest run"}}', "pnpm-lock.yaml": "x" }))).toBe("pnpm test");
+    expect(await findTestCommand(of({}))).toBeNull();
+    expect(await findCheck("lint", of({ "pyproject.toml": "[tool.ruff]" }))).toBe("ruff check .");
+    expect(await findCheck("types", of({ "package.json": "{}", "tsconfig.json": "" }))).toBe("npx tsc --noEmit");
+    expect(await findCheck("install", of({ "pyproject.toml": "", "poetry.lock": "" }))).toBe("poetry install");
+    const n = (c: string, w: Parameters<typeof narrowTests>[1], files = {}) => narrowTests(c, w, of(files), posix);
+    expect(await n("uv run pytest -q tests/", { files: ["tests/test_a.py"], name: "x y" })).toBe("uv run pytest -q tests/test_a.py -k 'x y'");
+    expect(await n("pytest -p no:cacheprovider -c tests/p.ini tests", { files: ["t/test_a.py"] })).toBe("pytest -p no:cacheprovider -c tests/p.ini t/test_a.py");
+    expect(await n("docker compose run --rm app pytest", { files: ["tests/test_a.py"] })).toBe("docker compose run --rm app pytest tests/test_a.py");
+    expect(await n("cd web && npx vitest run", { related: ["web/src/a.ts"] })).toBe("cd web && npx vitest related --run src/a.ts");
+    expect(await n("npm test", { related: ["a.js"] }, { "package.json": '{"scripts":{"test":"jest"}}' })).toBe("npm test -- --findRelatedTests a.js");
+    expect(await n("go test ./...", { files: ["x/a.go", "b.go"] })).toBe("go test ./x .");
+    for (const c of ["make test", "pytest && npx vitest run", "sh -c 'pytest'", "pytest\nruff check"]) expect(await n(c, { files: ["tests/test_a.py"] }), c).toBeNull();
+    expect(await n("cd web && npx vitest run", { files: ["api/a.test.ts"] })).toBeNull();
+    expect([moduleWord("app/trip/__init__.py"), moduleWord("src/a.service.ts")]).toEqual(["trip", "a.service"]);
+  });
+
+  it("reads what the test runners print", () => {
+    expect(readTests("FAILED tests/a.py::t - assert x\nERROR tests/b.py\n==== 1 failed, 5 passed, 2 skipped, 1 error in 3.21s ====")).toEqual({ passed: 5, failed: 2, skipped: 2, failures: [{ name: "tests/a.py::t", message: "assert x" }, { name: "tests/b.py" }] });
+    expect(readTests("12 passed in 0.5s")).toMatchObject({ passed: 12, failed: 0 });
+    expect(readTests(" FAIL  src/a.test.ts > soma > dois\n\x1b[2m      Tests \x1b[22m 1 failed | 3 passed (4)")).toMatchObject({ passed: 3, failed: 1, failures: [{ name: "src/a.test.ts > soma > dois" }] });
+    expect(readTests("  ● soma › dois\nTests:       1 failed, 1 skipped, 2 passed, 4 total")).toMatchObject({ passed: 2, failed: 1, skipped: 1, failures: [{ name: "soma › dois" }] });
+    expect(readTests("--- FAIL: TestA (0.00s)\nFAIL\tx/y\t0.01s\nok  \tx/z\t(cached)")).toMatchObject({ failed: 1, failures: [{ name: "TestA" }] });
+    expect(readTests("bash: pytest: command not found")).toBeNull();
+  });
+
+  it("shows each call and each changed file in the step's log", () => {
+    expect(toolSummary("inspect", { queries: [{ symbol: "A.b" }, { text: "oi" }, { file: "c", lines: "1-2" }] })).toBe('inspect: A.b, "oi", c (1-2)');
+    expect(toolSummary("git", { operations: [{ op: "diff", ref: "a..b" }] })).toBe("git: diff a..b");
+    expect(toolSummary("run_script", { purpose: "Contar linhas", code: "print(1)" })).toMatch(/^run_script\[Contar linhas\]: python3 - <<'FIM'/);
+    expect(toolSummary("http_request", { requests: [{ url: "http://x/?token=1" }] })).toBe("http_request: GET http://x/");
+    expect(resultSummary("start_service", "Rodando em segundo plano: job_1. Ready at http://x\nlog", false)).toBe("Rodando em segundo plano: job_1. Ready at http://x");
+    const input = { changes: [{ action: "replace", path: "a.py", old_text: "1", new_text: "2" }, { action: "delete", path: "z" }, { action: "replace", path: "a.py", old_text: "x", new_text: "y\nz", all: true }, { action: "create", path: "/w/b.py", content: "b\n" }] };
+    expect(changeEvents("edit", input, "Edited a.py\n 1\t2\nDeleted z\nEdited a.py (2 times)\nCreated b.py", "/w", posix)).toEqual([
+      { p: "a.py", k: "edit", o: "1\n⋯\nx", n: "2\n⋯\ny\nz", a: 5, d: 3 },
+      { p: "b.py", k: "new", n: "b\n", a: 1, d: 0 },
+    ]);
+  });
+
+  it("counts run_tests, and waiting for it, as tests", () => {
+    const at = (s: number) => new Date(s * 1000);
+    const t = timingOf({ createdAt: at(0), finishedAt: at(100) }, [
+      { kind: "tool_use", text: "run_tests: changed", at: at(0) }, { kind: "tool_result", text: "(o comando continua como job_a e está trabalhando: x)", at: at(20) },
+      { kind: "tool_use", text: "process: wait job_a", at: at(20) }, { kind: "tool_result", text: "terminou (saída 0)", at: at(50) },
+      { kind: "tool_use", text: "process: wait job_b", at: at(50) }, { kind: "tool_result", text: "terminou (saída 0)", at: at(60) },
+    ], []);
+    expect([t.testsMs, t.toolsMs, t.aiMs]).toEqual([50_000, 10_000, 40_000]);
+  });
+});

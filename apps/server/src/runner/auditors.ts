@@ -13,6 +13,7 @@ import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./execu
 import { BALANCED_STRATEGY, type ModelStrategy } from "../tuning.js";
 import { LANGUAGE, docsBlock, findingsBlock } from "./lifecycle-executors.js";
 import type { ClaudeRunOptions, runClaude } from "./claude.js";
+import { ROLE_TEXT } from "./tool-texts.js";
 
 type Runner = typeof runClaude;
 export type Tier = "deep" | "standard" | "light";
@@ -362,7 +363,8 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   const results = await pool(team, AUDIT_PARALLEL, async (a) => {
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
-    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy) };
+    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy),
+      commands: input.commands, testScopes: a.floor ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
     try {
       const r = await claude(actx, auditorPrompt(a, input, base, changes), a.floor ? FloorOutput : AuditOutput, opts);
       ctx.emit("tool_result", `agent#${a.id} ok`);

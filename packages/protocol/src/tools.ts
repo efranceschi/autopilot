@@ -146,6 +146,64 @@ export const EditFileArgs = z.object({
 });
 export const EditFileResult = z.object({ sha256: z.string(), replacements: z.number().int() });
 
+/** Changes to files, applied all or none (agents whose hello says `tools`). */
+export const EditChange = z.object({
+  kind: z.enum(["replace", "create", "overwrite", "move", "delete"]),
+  path: Path,
+  old: z.string().optional(),
+  new: z.string().optional(),
+  all: z.boolean().optional(),
+  content: z.string().max(50 * 1024 * 1024).optional(),
+  /** overwrite: the hash the file had when it was seen. */
+  expectedSha256: z.string().optional(),
+  to: Path.optional(),
+});
+export const EditFilesArgs = z.object({ changes: z.array(EditChange).min(1).max(200) });
+export const EditFilesResult = z.object({
+  changes: z.array(
+    z.object({
+      kind: z.string(),
+      path: z.string(),
+      replacements: z.number().int().optional(),
+      sha256: z.string().optional(),
+      /** The changed lines, as the file ended up. */
+      excerpts: z.array(z.object({ line: z.number().int(), text: z.string() })).optional(),
+    }),
+  ),
+});
+
+/** Port 0: a free one. */
+export const PortArgs = z.object({ port: z.number().int().min(0).max(65535).default(0) });
+export const PortResult = z.object({ port: z.number().int(), free: z.boolean() });
+/** Waits for a background command to accept connections, to end or to go idle. */
+export const PortWaitArgs = z.object({ jobId: z.string().min(1).max(128), port: z.number().int().min(1).max(65535), idleMs: FollowMs, remindMs: FollowMs });
+
+export const HttpArgs = z.object({
+  requests: z
+    .array(z.object({ url: z.string().min(1).max(8000), method: z.string().max(20).optional(), headers: z.record(z.string(), z.string()).optional(), body: z.string().max(5_000_000).optional() }))
+    .min(1)
+    .max(50),
+  /** A person approved it (needed to change something outside the machine). */
+  approved: z.boolean().default(false),
+  timeoutMs: z.number().int().min(100).max(3_600_000).optional(),
+  maxBody: z.number().int().min(100).max(1_000_000).optional(),
+});
+export const HttpResult = z.object({
+  answers: z.array(
+    z.object({
+      method: z.string(),
+      url: z.string(),
+      status: z.number().int(),
+      headers: z.record(z.string(), z.string()),
+      body: z.string(),
+      bytes: z.number(),
+      truncated: z.boolean(),
+      error: z.string().optional(),
+      ms: z.number(),
+    }),
+  ),
+});
+
 /** Bytes a glob or grep answer may have (the machine stops there; default 100 KB). */
 const SearchBytes = z.number().int().min(1000).max(50_000_000).optional();
 export const GlobArgs = z.object({
@@ -325,6 +383,10 @@ export const TOOL_OPS = {
   read_file: { args: ReadFileArgs, result: ReadFileResult },
   write_file: { args: WriteFileArgs, result: WriteFileResult },
   edit_file: { args: EditFileArgs, result: EditFileResult },
+  edit_files: { args: EditFilesArgs, result: EditFilesResult },
+  port: { args: PortArgs, result: PortResult },
+  port_wait: { args: PortWaitArgs, result: JobOutputResult.extend({ ready: z.boolean() }) },
+  http: { args: HttpArgs, result: HttpResult },
   glob: { args: GlobArgs, result: GlobResult },
   grep: { args: GrepArgs, result: GrepResult },
   stat: { args: StatArgs, result: StatResult },
@@ -363,7 +425,7 @@ export const ToolCallPayload = z.object({
 });
 export type ToolCallPayload = z.infer<typeof ToolCallPayload>;
 
-export { commandRisk, isRiskyCommand, type CommandRisk } from "./risk.js";
+export { commandRisk, isRiskyCommand, parseShell, type CommandRisk } from "./risk.js";
 export { isReadOnlyCommand, programs } from "./reads.js";
 
 /** `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file. */

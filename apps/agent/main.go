@@ -31,7 +31,7 @@ const usage = `autopilot-agent <comando>
                              e se o servidor pode atualizar este agente
   run                        conecta ao servidor e executa o que ele pede, dentro da política desta máquina
   update [--check] [--force]  baixa do servidor a versão atual do agente, confere o hash, instala e reinicia o serviço
-  explore <nome|arquivo>...  mostra onde um nome do código é definido e usado (o comando explore)
+  explore <nome|arquivo>...  mostra onde um nome do código é definido e usado
   status                     mostra a configuração desta máquina
   version                    mostra a versão`
 
@@ -238,12 +238,7 @@ func run(args []string) error {
 				return err
 			},
 		})
-		if exe, err := os.Executable(); err == nil {
-			// The explore command for the tasks' shells; without it the server's tool still works.
-			if err := t.Ops.InstallExploreCommand(exe); err != nil {
-				fmt.Fprintf(os.Stderr, "[agent] comando explore indisponível: %v\n", err)
-			}
-		}
+		t.Ops.DropExploreCommand()
 		err = t.Run(ctx)
 		if t.Restarting() && next == "" {
 			// Asked to restart (not an update): the same binary again.
@@ -260,7 +255,7 @@ func run(args []string) error {
 		return err
 	case "explore":
 		if len(args) == 0 {
-			return errors.New("uso: explore <nome | Classe.método | arquivo | pasta>...")
+			return errors.New("uso: autopilot-agent explore <nome | Classe.método | arquivo | pasta>...")
 		}
 		cfg, err := mustConfig()
 		if err != nil {

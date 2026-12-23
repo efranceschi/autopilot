@@ -193,7 +193,7 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = withCommandDir(commandEnv(a.Env), o.commandDir)
+	cmd.Env = commandEnv(a.Env)
 	setProcessGroup(cmd)
 	keep := a.MaxOutput * 4
 	liveCut := false

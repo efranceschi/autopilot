@@ -1,0 +1,141 @@
+/**
+ * What Claude is told about Auto Pilot's own tools: the general rule, what each
+ * tool is for, and the prompts' words that change with them. Claude chooses by
+ * these texts more than by anything else, so they all live here: change one
+ * only with its effect measured (the Tempo tab shows the calls per tool).
+ */
+export type OwnTool = "inspect" | "git" | "edit" | "run_tests" | "run_check" | "start_service" | "process" | "http_request" | "run_script" | "bash";
+export type TestScope = "changed" | "paths" | "all";
+
+/** One line per thing Claude may want to do. Only the tools a run has are listed: a text about a missing one makes Claude call it. */
+const INTENT: Record<OwnTool, string> = {
+  inspect: "See files, find code, list folders: inspect",
+  git: "See status, history or changes in the repository: git",
+  edit: "Change, create, move or delete files: edit",
+  run_tests: "Run tests: run_tests",
+  run_check: "Lint, check types, build, install dependencies: run_check",
+  start_service: "Start an app or a database: start_service",
+  process: "See, wait for or stop something that is running: process",
+  http_request: "Call an HTTP address: http_request",
+  run_script: "Run a project script, or short code that computes or reproduces something: run_script",
+  bash: "None of the above fits: bash, saying why",
+};
+
+export function toolRule(tools: readonly OwnTool[]) {
+  const has = (t: OwnTool) => tools.includes(t);
+  const lists = (["inspect", "git", "edit"] as const).filter(has);
+  const rules = [
+    `Ask for everything you already know you need in one call. ${lists.length > 1 ? `${lists.slice(0, -1).join(", ")} and ${lists.at(-1)} take` : `${lists[0]} takes`} lists. Call different tools in the same turn when neither needs the other's result.`,
+    `Do not ask again for what you already have.${has("edit") ? " edit returns the changed lines, so do not read the file again." : ""}${has("run_tests") ? " Tests that passed stay passed until a file changes." : ""}`,
+    has("process") ? "Never guess how long something takes. A command ends when its process ends. While it runs, do other work, or wait with process." : "",
+    "An empty search is an answer: the text is not there. Change the question, not the tool.",
+    `When a tool refuses, read the reason. It gives the call to make instead.${has("bash") ? " Never reach a refused effect through bash or run_script." : ""}`,
+    has("bash") ? "When the project's instructions name a shell command, use the tool that does the same. If they forbid something, that still holds." : "",
+  ].filter(Boolean);
+  return [
+    "## Tools",
+    has("bash") ? "Your tools are the normal way to work on this machine. bash is the exception.\nChoose by what you want to do:" : "Choose by what you want to do:",
+    tools.map((t) => `- ${INTENT[t]}`).join("\n"),
+    "Work like this:",
+    rules.map((r, i) => `${i + 1}. ${r}`).join("\n"),
+  ].join("\n\n");
+}
+
+const SCOPES: Record<TestScope, string> = {
+  changed: "- changed: the tests that cover the files changed in this step. The usual choice.",
+  paths: "- paths: the test files or folders you give in paths, or the tests whose name matches name.",
+  all: "- all: the whole suite.",
+};
+
+export const TOOL_TEXT = {
+  inspect: `Looks at the project's files and code. Takes a list of queries and answers all of them in one call, so send every question you already have. Each query is one of:
+- symbol: a function, class, method (Class.method) or variable. Returns its whole definition with line numbers, who uses it and the tests that cover it.
+- text: a regular expression over file contents, for messages, strings and configuration. Returns matching lines with file and line number. Narrow it with in (a file or folder) and files (a pattern such as *.py).
+- file: a file, or a range of its lines (lines: "160-190"). Images come back as images.
+- folder: what is in a folder, or with files the ones under it that match a pattern (**/*.ts).
+Use symbol before text when you look for code: it saves the search, the read and the search for callers. Before renaming something everywhere, also use text, because symbol may not list every use.
+Do not use it for repository history or changes (git), nor to run anything.
+Long results are cut and say how to get the rest. "Nothing found" is a complete answer.
+Example: {"queries": [{"symbol": "TripService.close"}, {"text": "trip closed", "in": "app/"}, {"file": "docs/tests.md", "lines": "160-190"}]}`,
+  git: `Reads the repository: status, log, diff, show, blame, branches and remotes. Takes a list of operations and answers all of them in one call.
+Use it to see what changed, when and why. For a large diff, ask for the summary first (stat: true), then for the files that matter. diff without ref shows what is not committed yet; ref takes a commit, a branch or a range (main..HEAD).
+It only reads. Auto Pilot commits, merges and pushes your work when the step ends, so you never need to do it.
+To see a file as it is now, use inspect; to see it at another commit, use show with ref and one path.
+Example: {"operations": [{"op": "log", "ref": "main..HEAD"}, {"op": "diff", "ref": "main..HEAD", "stat": true}]}`,
+  edit: `Changes files. Takes a list of changes, in one or many files, and applies all of them, in order, or none.
+Actions:
+- replace: exact old_text to new_text. The old text must appear exactly once; include a neighbouring line to make it unique, or set all: true.
+- create: a new file with its content.
+- overwrite: the whole content of a file you have already seen in full.
+- move (with to) and delete: a file or folder of the project.
+Use it for every change to a file, including the same change across many files. Do not write a script to change text.
+Returns the changed lines with their numbers, so there is no need to read the file again. If one change does not match, nothing is written and the answer shows the closest text found: correct that change and send the list again.
+Example: {"changes": [{"action": "replace", "path": "app/a.py", "old_text": "x = 1", "new_text": "x = 2"}, {"action": "create", "path": "tests/test_a.py", "content": "..."}]}`,
+  run_tests: (scopes: readonly TestScope[]) => `Runs the project's tests with the command the project already uses.
+scope:
+${scopes.map((s) => SCOPES[s]).join("\n")}
+Returns how many passed, failed and were skipped, and for each failure its name and message, then the end of the output. Do not filter or shorten the output yourself.
+There is no time limit to set. If the tests are still running, the answer brings a process id; wait for it with process instead of running them again.
+After a failure, fix the cause and run only what failed${scopes.includes("changed") ? "; then run changed once before you finish" : ""}. If a test fails and passes with no change in between, report it as unstable instead of running it until it passes.
+Give command only when the answer says it could not work out the project's own.`,
+  run_check: `Runs one or more of the project's checks: lint, types, build, or install for dependencies. Uses the commands the project already has.
+Run lint and types once, when your change is complete, not after every edit. Run install only when a dependency is missing or you changed the manifest.
+Returns pass or fail for each check, with the output of the ones that fail.
+Give command (with a single check) only for a check the answer says it could not find, or to run it on fewer files.
+Do not use it for tests (run_tests).`,
+  start_service: `Starts something that keeps running: the project's app, a database, a worker. Returns when it accepts connections, with its address and process id, or when it exits, with the end of its output. So there is no need to sleep or poll.
+Auto Pilot picks a free port, gives it to the command as $PORT and in place of {port}, and stops the service when the step ends. Give port only when the service has a fixed one.
+Do not use it for commands that finish by themselves.
+Example: {"command": "uvicorn app.main:app --port {port}"}`,
+  process: `Follows what is running in this step.
+- list: every process, and whether it is working, idle or finished.
+- wait: returns when it finishes or goes idle, with new output.
+- output: what it printed since you last looked.
+- stop: ends it and everything it started.
+Idle means alive but doing nothing. Read its output before you decide: it may wait for input, a lock or the network. A process that is working is not stuck; let it finish. Do not start a second copy of something that is still running.
+To end a process, always use stop, never kill or pkill.`,
+  http_request: `Calls HTTP addresses and returns status, headers and body. JSON comes formatted. Use it to check a service you started.
+Takes a list of requests, made in order, and keeps cookies between them, so a login and the pages after it fit in one call. A redirect is shown, not followed.
+Requests that change data outside this machine need a person's approval.
+Example: {"requests": [{"method": "POST", "url": "http://127.0.0.1:8000/login", "body": "{\\"user\\": \\"a\\"}"}, {"url": "http://127.0.0.1:8000/me"}]}`,
+  run_script: `Runs a script of the project (file, with args), or short code you write (code, in python, node or sh).
+Use it to compute, to reproduce a bug or to try an idea against the project's code. It runs in the project's folder; when the project has its own interpreter, name it in runner ("uv run python", ".venv/bin/python").
+Do not use it to change project files (edit), to search or read them (inspect), or to run tests (run_tests): those tools return better results and are followed by Auto Pilot.
+Say in purpose what you want to learn, in 2 to 6 words in the language of the task: the person follows your work by it. If you need the same code twice, write it as a test.`,
+  bash: (strict: boolean) => `The exception. Runs a shell command that no other tool covers, such as a loop over system commands or a rare program.
+Before you use it, check the list of tools: reading, searching, repository history, editing, tests, checks, services and HTTP all have their own.
+reason is required: say what you need and why no other tool does it. The reasons are read to decide which tool to build next.
+description is for the person who follows your work: 2 to 5 words in the language of the task, verb first, no path or flag.
+There is no time limit: the answer comes when the command ends, or brings a process id when it goes on. The folder carries over between calls; environment variables do not.${strict ? "\nA command that another tool covers entirely is refused, and the refusal brings the equivalent call." : ""}`,
+};
+
+/** What each kind of work is told to start and end with. */
+export const ROLE_TEXT = {
+  implement: "Start with inspect on the names in the task. Finish with run_tests scope changed and run_check, once each.",
+  audit: "The changes are already below. Go straight to the code they touch with inspect. A finding needs evidence: a file and line, or the result of a call.",
+  fix: "Reproduce the finding first. If it no longer happens, say so and change nothing.",
+};
+
+/**
+ * The prompts were written for Claude Code's tools. Instructions that disagree
+ * with the new ones would cancel them, so these words change with the tools.
+ */
+export const REWORDED: readonly [from: RegExp, to: string][] = [
+  [/with Read, Glob and Grep/g, "with inspect"],
+  [/\(Read, Glob, Grep, read-only commands\)/g, "(inspect, git)"],
+  [/look at each one with Read\b/g, "look at each one with inspect"],
+  [/Start the app \(in the background, on a free port; use the commands of the README or the manifests\)/g, "Start the app with start_service (use the commands of the README or the manifests)"],
+  [/ Stop the app before you answer\./g, ""],
+  [/Targeted commands are fine; if you start a server, pick a free port and stop it before you answer\./g, "Targeted tests are fine."],
+  [/Run only the tests of what you changed: the test files you wrote and the ones that cover the files you touched \(narrow the project's test command to them\)\. Do not run the whole suite: the milestone's gate runs it\. The exception is a task to make the build or the test suite pass\./g, "The milestone's gate runs the whole suite: test what you changed."],
+  [/: `git diff ([^`\s]+)` \(and `git log [^`]+`\)\./g, ": the range $1 (see it with git: diff, log)."],
+  [/\(already collected: do not run git to list them again\)/g, "(already collected: do not list them again)"],
+  [/look at it first \(`git log --oneline ([^`\s]+)`, `git diff [^`]+`\)/g, "look at it first (git: log and diff of $1)"],
+  [/Read the code, the history \(`git log ([^`\s]+)`\) and the tests/g, "Read the code, the history (git: log of $1) and the tests"],
+  [/Commands the project uses \(run these\):/g, "Commands the project uses (run_tests and run_check already run them):"],
+  [/## Project commands\n/g, "## Project commands (run_tests and run_check already run them)\n"],
+];
+
+export function ownWords(prompt: string) {
+  return REWORDED.reduce((p, [from, to]) => p.replace(from, to), prompt);
+}

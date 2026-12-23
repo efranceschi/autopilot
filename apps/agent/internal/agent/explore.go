@@ -2,13 +2,12 @@ package agent
 
 // The code index: Claude asks for a name, a file or a folder of the project and
 // gets the code, who uses it and the tests, in one answer. The server calls it
-// as the "explore" operation; the shell has it as the explore command.
+// as the "explore" operation; a person can use it as autopilot-agent explore.
 
 import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -99,37 +98,13 @@ func (o *Ops) ExploreHere(ctx context.Context, dir string, queries []string) (st
 	return r.Output, nil
 }
 
-// InstallExploreCommand writes the explore command for this binary and puts it
-// on the PATH of the commands this machine runs.
-func (o *Ops) InstallExploreCommand(binary string) error {
+// DropExploreCommand removes the explore shortcut earlier versions wrote for the
+// tasks' shells: the agent is one file, and Claude has the index as a tool.
+func (o *Ops) DropExploreCommand() {
 	dir := filepath.Join(Home(), "bin")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	for _, name := range []string{"explore", "explore.cmd"} {
+		_ = os.Remove(filepath.Join(dir, name))
 	}
-	name, body := "explore", "#!/bin/sh\nAUTOPILOT_AGENT_HOME="+shQuote(Home())+" exec "+shQuote(binary)+" explore \"$@\"\n"
-	if runtime.GOOS == "windows" {
-		name, body = "explore.cmd", "@echo off\r\nset \"AUTOPILOT_AGENT_HOME="+Home()+"\"\r\n\""+binary+"\" explore %*\r\n"
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
-		return err
-	}
-	o.commandDir = dir
+	_ = os.Remove(dir) // only when empty
 	o.indexes.PruneCache(30 * 24 * time.Hour)
-	return nil
-}
-
-func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-// withCommandDir puts dir first on the PATH of an environment.
-func withCommandDir(env []string, dir string) []string {
-	if dir == "" {
-		return env
-	}
-	for i, kv := range env {
-		if k, v, _ := strings.Cut(kv, "="); strings.EqualFold(k, "PATH") {
-			env[i] = k + "=" + dir + string(os.PathListSeparator) + v
-			return env
-		}
-	}
-	return append(env, "PATH="+dir)
 }

@@ -50,6 +50,43 @@ export function changeEvent(tool: string, input: unknown, result: string, root: 
   return null;
 }
 
+/** One line per file change of a call: several for a list of changes (moves and deletes have no text to show). */
+export function changeEvents(tool: string, input: unknown, result: string, root: string, path: typeof posix): ChangeLine[] {
+  const list = (input as { changes?: unknown } | null)?.changes;
+  if (!Array.isArray(list)) {
+    const one = changeEvent(tool, input, result, root, path);
+    return one ? [one] : [];
+  }
+  // The answer has one line per change that starts with what was done, in the order they were asked for.
+  const said = result.split("\n").filter((l) => /^(Edited|Created|Overwrote|Moved|Deleted) /.test(l));
+  const files = new Map<string, ChangeLine>();
+  list.forEach((c: any, i) => {
+    const times = / \((\d+) times\)$/.exec(said[i] ?? "")?.[1];
+    const one =
+      c?.action === "replace"
+        ? changeEvent("edit", { file_path: c.path, old_string: c.old_text, new_string: c.new_text }, times ? `(${times} substitui` : "", root, path)
+        : c?.action === "create" || c?.action === "overwrite"
+          ? changeEvent("write", { file_path: c.path, content: c.content }, c.action === "create" ? "Criado x" : "", root, path)
+          : null;
+    if (!one) return;
+    const had = files.get(one.p);
+    if (!had) return void files.set(one.p, one);
+    // Several changes of one file are one line of the story, with each piece apart.
+    had.a += one.a;
+    had.d += one.d;
+    if (had.k !== "edit" || one.k !== "edit") return;
+    const join = (x = "", y = "") => (x + SPLIT + y).slice(0, SIDE_MAX);
+    if (had.o!.length + one.o!.length + SPLIT.length > SIDE_MAX || had.n!.length + one.n!.length + SPLIT.length > SIDE_MAX || one.cut) had.cut = true;
+    had.o = join(had.o, one.o);
+    had.n = join(had.n, one.n);
+    delete had.x;
+  });
+  return [...files.values()];
+}
+
+/** Between two pieces of one file in a change line. */
+const SPLIT = "\n⋯\n";
+
 const countLines = (t: string) => (t ? t.replace(/\n$/, "").split("\n").length : 0);
 
 /** Lines added and removed going from `a` to `b`: what is not in their longest common run of lines. */

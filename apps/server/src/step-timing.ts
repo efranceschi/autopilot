@@ -60,12 +60,13 @@ export function errorCause(tool: string, kind: CommandKind | null, command: stri
   if (/tempo esgotado|interrompido após|no answer from the machine/i.test(text)) return "cut";
   if (/Recusado pela política|Denied by the project owner|Não executado:/i.test(text)) return "refused";
   if (tool === "StructuredOutput") return "output";
-  if (tool === "bash") {
+  if (tool === "bash" || tool === "run_script") {
     if (kind === "tests") return null;
     if (/\(saída 1\)/.test(text) && /^([ef]?grep|rg|diff|test|\[)$/.test(programs(command)?.at(-1) ?? "")) return null;
     return "command";
   }
   if (tool === "edit" || tool === "write") return "edit";
+  if (tool === "start_service") return "command";
   if (/no such file|not exist|not found|não existe|is a directory/i.test(text)) return "missing";
   return "other";
 }
@@ -105,6 +106,8 @@ export function timingOf(step: { createdAt: Date; finishedAt: Date }, log: LogLi
   const wait = asks.map((a) => clip(a.from.getTime(), a.to?.getTime() ?? end));
   const tests: [number, number][] = [];
   const tools: [number, number][] = [];
+  /** Background commands that run tests. */
+  const testing = new Set<string>();
   /** Calls without an answer yet, per agent (a subagent's lines are tagged "#id "): answers come in order. */
   const open = new Map<string, { tool: string; arg: string; at: number }[]>();
   const close = (c: { tool: string; arg: string; at: number }, at: number, text: string) => {
@@ -120,7 +123,11 @@ export function timingOf(step: { createdAt: Date; finishedAt: Date }, log: LogLi
       k.n++;
       k.ms += ms;
     }
-    (kind === "tests" ? tests : tools).push(span);
+    // Tests that went on in the background are still tests while Claude waits for them.
+    const on = /comando continua como (\w+)/.exec(text)?.[1];
+    const test = kind === "tests" || c.tool === "run_tests" || (c.tool === "process" && /^wait /.test(c.arg) && testing.has(c.arg.slice(5)));
+    if (test && on) testing.add(on);
+    (test ? tests : tools).push(span);
     if (!/^falhou/.test(text)) return;
     const cause = errorCause(c.tool, kind, c.arg, text);
     if (!cause) return;

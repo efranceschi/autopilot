@@ -81,6 +81,8 @@ export const AgentHello = z.object({
     explore: z.boolean().optional(),
     /** The agent follows commands without a time limit (exec follow, job_wait, job_list). */
     follow: z.boolean().optional(),
+    /** The agent has the operations of Auto Pilot's own tools (edit_files, port, port_wait, http). */
+    tools: z.boolean().optional(),
     maxParallelSteps: z.number().int().min(1).max(16),
   }),
 });
