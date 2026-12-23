@@ -78,6 +78,8 @@ describe.skipIf(!pgUp)("calibration in a project", () => {
 
   it("goes down, comes back after a failure and does not try that level again", async () => {
     const id = (await admin.post("/api/projects", { key: "cal", name: "Cal" })).body.id as string;
+    // With the automatic adjustment off, the project only proposes.
+    await admin.put(`/api/projects/${id}/course`, { on: false });
     await close(id, [true, true, true, true]);
     await close(id, [true, true, true, true, true], "quality");
     expect(await offer(id)).toBeNull();
@@ -98,6 +100,8 @@ describe.skipIf(!pgUp)("calibration in a project", () => {
 
   it("turned down, it comes back only after as many new milestones", async () => {
     const id = (await admin.post("/api/projects", { key: "cal2", name: "Cal2" })).body.id as string;
+    // With the automatic adjustment off, the project only proposes.
+    await admin.put(`/api/projects/${id}/course`, { on: false });
     await close(id, [true, true, true, true, true]);
     expect((await answer(id, "down:effort:low", false)).status).toBe(200);
     expect(await env.db.tx(id, (c) => projectStrategy(c, id))).toEqual(STRATEGIES.standard);

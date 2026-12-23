@@ -14,6 +14,7 @@
  * cycle) since the strategy last changed or the proposal was turned down, with
  * most of them failing. One or two failures never make a proposal.
  */
+import { loadCourse } from "./course.js";
 import { EFFORTS, projectStrategy, type ModelStrategy } from "./tuning.js";
 
 type Queryable = { query: (sql: string, values?: unknown[]) => Promise<{ rows: any[] }> };
@@ -171,7 +172,8 @@ export async function strategyAdvice(c: Queryable, projectId: string): Promise<A
   const settings = (await c.query("SELECT settings FROM projects WHERE id = $1", [projectId])).rows[0]?.settings ?? {};
   const strategy = await projectStrategy(c, projectId);
   const out: Advice[] = [];
-  const build = adviseWork("build", await gateTries(c, projectId, sinceOf(settings, "build")), strategy);
+  // The code of a project with the automatic adjustment on moves by itself (course.ts).
+  const build = (await loadCourse(c, projectId)).config.on ? null : adviseWork("build", await gateTries(c, projectId, sinceOf(settings, "build")), strategy);
   if (build) out.push(build);
   const docs = adviseWork("docs", await reviewTries(c, projectId, sinceOf(settings, "docs")), strategy);
   // Both may ask for more effort: one proposal is enough.

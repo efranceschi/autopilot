@@ -175,6 +175,26 @@ export function isCorrection(step: Pick<StepEnvelope, "type" | "attempt" | "inpu
 
 type StepLike = Pick<StepEnvelope, "type" | "attempt" | "input">;
 
+/** The steps of the automatic course correction of code (course.ts), from 1: the model and how hard it thinks. */
+export const LADDER: readonly { model: "medium" | "strong"; effort: "low" | "medium" | "high" }[] = Object.freeze([
+  { model: "medium", effort: "low" },
+  { model: "medium", effort: "medium" },
+  { model: "medium", effort: "high" },
+  { model: "strong", effort: "medium" },
+  { model: "strong", effort: "high" },
+]);
+
+/** The model and effort of a code step that carries its place on the ladder (input.course), or null. */
+function ladderStep(step: StepLike) {
+  if (step.type !== "implement_task") return null;
+  const input = step.input as Record<string, any> | null | undefined;
+  const at = LADDER[(input?.course?.level ?? 0) - 1];
+  const base = LADDER[(input?.course?.base ?? 0) - 1];
+  if (!at || !base) return null;
+  // A level a person raised for this milestone before the adjustment still counts.
+  return { base: base.model, model: higherModel(input?.raised?.model, at.model), effort: higherEffort(input?.raised?.effort, at.effort) };
+}
+
 /**
  * Why a step runs with the model it does, for the pages (task card, execution): the kind of work, the level
  * chosen for it and, for a correction with a stronger model, the level it came from.
@@ -183,8 +203,10 @@ type StepLike = Pick<StepEnvelope, "type" | "attempt" | "input">;
 export function modelChoice(step: StepLike, strategy: ModelStrategy = BALANCED_STRATEGY) {
   const correction = isCorrection(step);
   const work = DOC_STEPS.has(step.type) ? "docs" : REVIEW_STEPS.has(step.type) ? "review" : "build";
+  const ladder = ladderStep(step);
+  if (ladder) return { work, level: ladder.model as string, from: ladder.model === ladder.base ? null : (ladder.base as string), correction };
   const base = strategy.models[work];
-  // Code goes up only when a person chose it for the milestone (lifecycle/raise.ts); the rest, by itself.
+  // With the adjustment off, code goes up only when a person chose it for the milestone (lifecycle/raise.ts); the rest, by itself.
   const up = work === "build" ? higherModel((step.input as Record<string, any>).raised?.model, base) : strategy.escalation.model;
   const escalated = correction && !!up && up !== base;
   return { work, level: (escalated ? up : base) as string, from: escalated ? (base as string) : null, correction };
@@ -213,5 +235,7 @@ export function nextModel(level: string): "medium" | "strong" | null {
 
 /** The effort a step's Claude runs with: its project's strategy, or what a person chose for the milestone's corrections. */
 export function effortForStep(strategy: ModelStrategy = BALANCED_STRATEGY, step?: StepLike): (typeof EFFORTS)[number] {
+  const ladder = step && ladderStep(step);
+  if (ladder) return ladder.effort;
   return higherEffort((step?.input as Record<string, any> | undefined)?.raised?.effort, strategy.effort);
 }
