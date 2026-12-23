@@ -108,7 +108,7 @@ function listSummary(name: string, o: Record<string, unknown>): string | undefin
   else if (name === "edit" && Array.isArray(o.changes)) said = [...new Set(list("changes").map((c) => words(c.path)))];
   else if (name === "http_request") said = list("requests").map((r) => words(r.method ?? "GET", String(r.url ?? "").split("?")[0]));
   else if (name === "run_check") said = [words(Array.isArray(o.checks) ? o.checks.join(", ") : "", o.command)];
-  else if (name === "run_tests") said = [words(o.scope, o.paths, o.name, o.command)];
+  else if (name === "run_tests") said = [words(o.scope, o.paths, o.name, Object.keys((o.env as object | undefined) ?? {}).map((k) => `${k}=…`), o.command)];
   else return undefined;
   return [...new Set(said.filter(Boolean))].join(", ") || undefined;
 }

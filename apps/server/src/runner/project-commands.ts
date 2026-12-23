@@ -213,9 +213,30 @@ export interface TestReport {
 }
 
 /** Reads what a test run printed; null when it is not a runner known here. */
+// eslint-disable-next-line no-control-regex
+export const plainText = (output: string) => output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\r/g, "");
+
+/** What a line about a skipped test looks like, whatever the runner; also a grep pattern, to look in a long log. */
+export const SKIP_WORDS = "skip|ignored|disabled|pending|↓|○";
+const SKIPPED = /\bskip(ped)?\b|\b(ignored|disabled|pending)\b|^\s*[↓○]\s/i;
+/** Totals ("3 skipped, 10 passed"), and tests that ran and only have the word in their name. */
+const NOT_ONE = /\d+ (passed|failed|passing|failing)\b|^\s*(Tests?|Test Files|Test Suites|Suites)\b.*\d|^\s*#?\s*(skip(ped)?|ignored|disabled|pending)\W*\d+\s*$|^[=\s]*\d+ (skipped|pending|ignored|disabled)\b[^:]*$|^\s*[✓✔√×✗✘]|^\s*PASS|\bPASSED\b/i;
+
+/** The lines of a test run's output that name a skipped test, with the reason when the runner prints it. */
+export function skippedTests(output: string): string[] {
+  const lines = plainText(output).split("\n");
+  const seen = new Set<string>();
+  for (const [i, line] of lines.entries()) {
+    if (!SKIPPED.test(line) || NOT_ONE.test(line)) continue;
+    // go: the reason comes in the next line, further in.
+    const why = /^\s*--- SKIP/.test(line) && /^\s+\S+:\d+: /.test(lines[i + 1] ?? "") ? ` ${lines[i + 1]!.trim()}` : "";
+    seen.add(`${line.trim()}${why}`.slice(0, 300));
+  }
+  return [...seen];
+}
+
 export function readTests(output: string): TestReport | null {
-  // eslint-disable-next-line no-control-regex
-  const t = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\r/g, "");
+  const t = plainText(output);
   const r: TestReport = { passed: 0, failed: 0, skipped: 0, failures: [] };
   let known = false;
   const count = (line: string) => {

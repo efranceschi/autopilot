@@ -74,10 +74,12 @@ Example: {"changes": [{"action": "replace", "path": "app/a.py", "old_text": "x =
   run_tests: (scopes: readonly TestScope[]) => `Runs the project's tests with the command the project already uses.
 scope:
 ${scopes.map((s) => SCOPES[s]).join("\n")}
-Returns how many passed, failed and were skipped, and for each failure its name and message, then the end of the output. Do not filter or shorten the output yourself.
+Returns how many passed, failed and were skipped, the name and message of each failure, the skipped tests with the reason the project prints, the exit code, how long it took, when it finished, and the file with the whole output. So never redirect the output, time the run or read the log by hand.
+When the run needs variables set or cleared, give env. When the suite writes its verdict or a report in a file, give result_file. The project's own test script is a test run too: call it here (command), not through bash.
 There is no time limit to set. If the tests are still running, the answer brings a process id; wait for it with process instead of running them again.
 After a failure, fix the cause and run only what failed${scopes.includes("changed") ? "; then run changed once before you finish" : ""}. If a test fails and passes with no change in between, report it as unstable instead of running it until it passes.
-Give command only when the answer says it could not work out the project's own.`,
+Give command only when the project's own is not the one you need, or the answer says it could not work it out.
+Example: {"scope": "paths", "paths": ["tests/test_trips.py"], "env": {"PORT": "8917", "DEBUG": null}}`,
   run_check: `Runs one or more of the project's checks: lint, types, build, or install for dependencies. Uses the commands the project already has.
 Run lint and types once, when your change is complete, not after every edit. Run install only when a dependency is missing or you changed the manifest.
 Returns pass or fail for each check, with the output of the ones that fail.

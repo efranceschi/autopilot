@@ -61,7 +61,7 @@ export const killsItself = (cmd: string) => /\bpkill\b/.test(cmd) && /\bpkill\s+
 /** grep and rg answer 1 when nothing matched: an answer, not a failure. */
 const foundNothing = (cmd: string, code: number | null, stderr: string) => code === 1 && !stderr.trim() && /^([ef]?grep|rg)$/.test(programs(cmd)?.at(-1) ?? "");
 
-const howLong = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
+export const howLong = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
 
 /** What Claude is told about a command that goes on, with what to do next. */
 export function goesOn(jobId: string, state: "idle" | "working" | "done" | undefined) {
