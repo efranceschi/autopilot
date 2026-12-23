@@ -5624,8 +5624,17 @@ function testWords(arg) {
   if (n > 1) return { done: _t("Rodou {0} arquivos de teste", n), doing: _t("Rodando {0} arquivos de teste", n) };
   return { done: _t("Rodou os testes"), doing: _t("Rodando os testes") };
 }
+/** The tool a line of the run went through, before its words; Bash in grey, so what went around the other tools stands out. */
+function toolBadges(it) {
+  const names = [...new Set((it.type === "group" ? it.actions : [it]).map((a) => a.tool).filter(Boolean))];
+  return names.flatMap((n) => [h("span", { class: `badge tl-tool mono${n === "bash" ? "" : " badge-accent"}`, text: n }), " "]);
+}
 /** One tool call, in words. `group` merges neighbours of the same kind. */
 function describeTool(text) {
+  const tool = /^[^[\s:]+/.exec(text)?.[0].split("__").pop();
+  return { ...toolWords(text), tool: /^askuserquestion$/i.test(tool || "") ? null : tool };
+}
+function toolWords(text) {
   const i = text.indexOf(": ");
   const head = i > 0 ? text.slice(0, i) : text, arg = i > 0 ? text.slice(i + 2) : "";
   // "bash[Roda os testes]: npm test": the command's own description, written by Claude as it calls it.
@@ -6026,7 +6035,7 @@ function timelineItem(it, live) {
   if (it.status === "fail" && (it.stderr || it.detail)) meta.push(h("p", { class: "tl-meta tl-fail-detail mono", text: it.stderr || it.detail }));
   return h("li", { class: `tl-item tl-${status}` },
     h("span", { class: "tl-dot", "aria-hidden": "true" }, status === "running" ? h("span", { class: "spinner" }) : icon(it.icon, "icon-sm")),
-    h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, itemTitle(it),
+    h("div", { class: "tl-body" }, h("p", { class: "tl-title" }, ...toolBadges(it), itemTitle(it),
       status === "ok" ? h("span", { class: "visually-hidden", text: _t(" (concluído)") }) : null, status === "stopped" ? h("span", { class: "tl-stopped", text: _t("interrompido") }) : null,
       it.type !== "group" && it.change ? changeToggle(it) : null), ...meta),
     h("span", { class: "tl-side" }, status === "running" ? null : tmWhen(itemEnd(it)),

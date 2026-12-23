@@ -436,6 +436,7 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .tl-dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-sunken); border: 1px solid var(--border); color: var(--text-muted); position: relative; z-index: 1; }
 .tl-body { min-width: 0; padding-top: 3px; display: flex; flex-direction: column; gap: var(--space-1); }
 .tl-title { font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-medium); color: var(--text); }
+.tl-tool { height: 20px; margin-right: var(--space-1); vertical-align: 1px; }
 .tl-meta { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-fail-detail { white-space: pre-wrap; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-control); padding: var(--space-1) var(--space-2); }
 .tl-status { padding-top: 5px; }
