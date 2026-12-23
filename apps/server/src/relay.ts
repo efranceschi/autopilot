@@ -1,4 +1,5 @@
 import { allowedByRule } from "./allow-rules.js";
+import { storeTiming } from "./step-timing.js";
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { effortForStep, modelForStep, projectStrategy } from "./tuning.js";
 import type { WebSocket } from "ws";
@@ -1127,7 +1128,10 @@ export class Relay {
       ]);
       await audit(c, projectId, `step.${r.status}`, { machineId, target: stepId });
     });
-    if (step) this.opts.onFinal?.(projectId, stepId);
+    if (!step) return;
+    // Where its time went, while its whole log is still here. The report counts it later if this fails.
+    await this.db.tx(projectId, (c) => storeTiming(c, stepId)).catch(() => null);
+    this.opts.onFinal?.(projectId, stepId);
   }
 
   /** Records an answer and hands it to the running step. Returns false if already answered, unknown, or not running. */
