@@ -18,7 +18,7 @@ const events: string[] = [];
 let askOn: string | null = null;
 const asked = new Map<string, string>();
 const prompts: string[] = [];
-let gateScript: (label: string, round: number) => { findings?: object[]; tests_ok?: boolean; exit?: boolean } = () => ({});
+let gateScript: (label: string, round: number) => { findings?: object[]; tests_ok?: boolean; exit?: boolean; more?: object } = () => ({});
 
 const ok = (o: object) => ({ output: o });
 const fakes: Record<string, Executor> = {
@@ -70,6 +70,7 @@ const fakes: Record<string, Executor> = {
       findings: (s.findings ?? []).map((f, n) => ({ id: `F-${n + 1}`, dimension: "spec", severity: "high", artifact: "code", title: "falta", ...f })),
       summary: "",
       commands: { test: "npm test", run: "npm start" },
+      ...s.more,
     });
   },
   release_review: async (c) => {
@@ -390,5 +391,38 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     const audit = (await owner.get(`/api/audit`)).body.map((e: { action: string }) => e.action);
     expect(audit).toEqual(expect.arrayContaining(["checkpoint.decided_by_policy", "release.approved"]));
     askOn = null;
+  });
+
+  it("a gate that stops at the tests does not use up a round, and its decisions and repeated findings reach the next tasks", async () => {
+    const id = (await owner.post(`/api/projects`, { key: "cedo", name: "Cedo" })).body.id as string;
+    const base = `/api/projects/${id}`;
+    const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids;
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    await owner.put(`${base}/course`, { on: false });
+    const decision = { question: "Cobra frete?", answer: "Sim" };
+    gateScript = (label, round) =>
+      label !== "M1.1"
+        ? { findings: round === 1 ? [{ title: "README desatualizado", dimension: "docs", severity: "medium" }, { title: "README desatualizado", dimension: "docs", severity: "high" }] : [] }
+        : round <= 2
+          ? { tests_ok: false, more: { deferred: ["spec", "docs"], carried: round === 2 ? [{ id: "SPC-9", dimension: "spec", severity: "high", artifact: "code", title: "guardado" }] : [], decisions: [decision] } }
+          : { findings: round < 5 ? [{ title: "CHANGELOG sem a tarefa", dimension: "docs" }] : [] };
+    // Level 3: the engine approves the documents, and a gate's open decisions take the recommended option.
+    await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que falha cedo", autonomy: 3 });
+    const l = await until(async () => {
+      const v = await projectView(owner, base);
+      return v.gates.some((g: any) => g.label === "M1.2" && g.round === 2) && v;
+    }, 20000);
+    // Three rounds of the strategy, plus the two that stopped before the auditors.
+    expect(l.gates.filter((g: any) => g.label === "M1.1").map((g: any) => [g.round, g.passed])).toEqual([[1, false], [2, false], [3, false], [4, false], [5, true]]);
+    expect(l.gates[0].reasons).toContain("os testes falharam");
+    const inputs = async (type: string) => (await env.db.tx(id, (c) => c.query("SELECT input FROM steps WHERE project_id = $1 AND type = $2 ORDER BY created_at", [id, type]))).rows.map((r: any) => r.input);
+    const gates = await inputs("qa_gate");
+    expect(gates[1]).toMatchObject({ previousDeferred: ["spec", "docs"], decisions: [decision], askDecisions: false });
+    expect(gates[2].previousFindings.map((f: any) => f.title)).toEqual(["guardado"]);
+    const tasks = await inputs("implement_task");
+    expect(tasks[0]).toMatchObject({ decisions: [], recurring: [] });
+    expect(tasks.find((t: any) => t.task.title === "Fazer o build e os testes passarem").task.suite).toBe(true);
+    // Documentation came back in two milestones in a row: from then on it is a rule.
+    expect(tasks.find((t: any) => t.milestone.label === "M1.2" && t.task.kind === "fix")).toMatchObject({ decisions: [decision], recurring: [{ dimension: "docs", titles: ["README desatualizado", "CHANGELOG sem a tarefa"] }] });
   });
 });

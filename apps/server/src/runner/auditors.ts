@@ -2,17 +2,20 @@
  * The QA gate as a team of auditors, as dev-kit's qa skill: each auditor is its
  * own Claude session with one focus, its own dimensions and a model of its tier,
  * and they run side by side on the same read-only worktree. The floor auditor
- * always runs: it builds, runs the whole suite, looks for secrets and checks the
- * milestone's exit condition. The others run when the gate asks for one of their
- * dimensions. From round 2 on only the floor and the auditors that had found
- * something medium or worse run again. Their answers become one GateOutput.
+ * always runs, and first: build, whole suite, secrets and the milestone's exit
+ * condition. When it fails, the round ends there and the fixes come before anyone
+ * else spends time on code that will change. The others run when the gate asks for
+ * one of their dimensions. From round 2 on only the floor, the auditors that had
+ * found something medium or worse and those still waiting for their turn run.
+ * Their answers become one GateOutput.
  */
-import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines } from "@auto-pilot/protocol";
+import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines, type Decision, type Question } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./executor.js";
 import { BALANCED_STRATEGY, type ModelStrategy } from "../tuning.js";
 import { LANGUAGE, docsBlock, findingsBlock } from "./lifecycle-executors.js";
 import type { ClaudeRunOptions, runClaude } from "./claude.js";
+import { suiteBlock, type SuiteCheck } from "./suite.js";
 import { ROLE_TEXT } from "./tool-texts.js";
 
 type Runner = typeof runClaude;
@@ -230,7 +233,14 @@ export const UI_DIMENSIONS = AUDITORS.filter((a) => a.ui).flatMap((a) => a.dimen
 /** What one auditor answers. The floor auditor also fills hard_floor, exit_check and commands. */
 export const AuditOutput = z.object({
   applicable: z.boolean().default(true),
-  findings: z.array(Finding.omit({ artifact: true })).max(100),
+  findings: z
+    .array(
+      Finding.omit({ artifact: true }).extend({
+        /** Only when a person must decide before anyone can fix it. */
+        decision: z.object({ question: z.string().min(1).max(500), options: z.array(z.string().min(1).max(200)).min(2).max(4) }).optional(),
+      }),
+    )
+    .max(100),
   summary: z.string().max(1000).default(""),
   hard_floor: HardFloor.optional(),
   exit_check: z.object({ passed: z.boolean(), evidence: z.string().max(4000).default("") }).optional(),
@@ -247,11 +257,13 @@ export function auditorsFor(dimensions: readonly string[]) {
  * Who runs in this round. A first round runs the whole team. A later one runs
  * the floor and whoever found something medium or worse the round before; with
  * nothing that serious (the gate failed on its score), whoever found anything.
+ * Whoever the round before did not reach runs too.
  */
-export function teamOfRound(team: readonly Auditor[], input: Pick<z.infer<typeof GateInput>, "round" | "previousFindings">) {
+export function teamOfRound(team: readonly Auditor[], input: Pick<z.infer<typeof GateInput>, "round" | "previousFindings"> & { previousDeferred?: string[] }) {
   if (input.round < 2) return [...team];
   const serious = input.previousFindings.filter((f) => f.severity !== "low");
-  const dims = new Set((serious.length ? serious : input.previousFindings).map((f) => f.dimension));
+  const waiting = input.previousDeferred ?? [];
+  const dims = new Set([...(serious.length || waiting.length ? serious : input.previousFindings).map((f) => f.dimension), ...waiting]);
   return team.filter((a) => a.floor || a.dimensions.some((d) => dims.has(d)));
 }
 
@@ -281,7 +293,7 @@ export function auditorModel(a: Auditor, base: string | undefined, attempt: numb
   return tiered || base;
 }
 
-export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string, changes?: GateChanges) {
+export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string, changes?: GateChanges, suite?: SuiteCheck) {
   const previous = input.previousFindings.filter((f) => a.dimensions.includes(f.dimension));
   const release = input.scope === "release";
   const unit = release ? "release" : "milestone";
@@ -298,18 +310,27 @@ export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base
     `Report findings only for your dimension(s): ${a.dimensions.join(", ")}. Each finding names its dimension, the file (with line when you can), a short title, what is wrong (detail) and a concrete suggestion. Ids are ${a.prefix}-1, ${a.prefix}-2...`,
     "Severity: critical = unsafe, loses data or breaks a core flow; high = wrong or missing behaviour of an acceptance criterion, or a real risk; medium = should fix; low = polish.",
     "Do not invent problems: good work gets few or no findings.",
-    input.round > 1 ? "From round 2, report the previous findings that are still there (keep their ids) and only new findings of medium or worse." : "",
+    "decision: only when the documents leave open a product choice that nobody but the product owner can make, so no fix is possible before it. Give the question and 2 to 4 options, the recommended one first. Never use it for a technical choice, or for something decided below.",
+    // The round before stopped at the floor: this auditor has not seen the milestone yet.
+    input.round > 1 && !(input.previousDeferred ?? []).some((d) => a.dimensions.includes(d) && !previous.length) ? "From round 2, report the previous findings that are still there (keep their ids) and only new findings of medium or worse." : "",
     "summary is one sentence for the person who follows the project: what you checked and the verdict.",
     a.floor ? commandsBlock(input.commands) : "",
     LANGUAGE(input.language),
     `## ${release ? "Release" : "Milestone"}\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || `the ${unit} goal is met`}`,
     `## Tasks of the ${unit}\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n") || "-"}`,
     previous.length ? findingsBlock(previous).replace("Findings to address", "Findings of the previous round") : "",
+    a.floor && suite ? suiteBlock(suite) : "",
+    decisionsBlock(input.decisions ?? []),
     changes ? changesBlock(changes) : "",
     docsBlock("Project documents", input.sources),
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** What was already decided, for auditors and tasks alike. */
+export function decisionsBlock(decisions: readonly Decision[]) {
+  return decisions.length ? `## Decisions already taken (they hold over the documents)\n${decisions.map((d) => `- ${d.question}\n  Decided: ${d.answer}`).join("\n")}` : "";
 }
 
 function commandsBlock(c: { build?: string; test?: string }) {
@@ -353,37 +374,47 @@ export const AUDIT_PARALLEL = 4;
  * failing becomes a high finding of its dimension, so the gate cannot pass
  * without that review.
  */
-export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges) {
+export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges, suite?: SuiteCheck) {
   const asked = auditorsFor(input.dimensions);
   const team = teamOfRound(asked, input);
   const idle = asked.filter((a) => !team.includes(a));
   const lang = input.language.toLowerCase().startsWith("pt") ? "pt" : "en";
   const baseModel = ctx.claudeModel?.();
   if (idle.length) ctx.emit("log", `Rodada ${input.round}: rodam ${team.length} de ${asked.length} auditores; os outros não tinham achado médio ou pior`);
-  const results = await pool(team, AUDIT_PARALLEL, async (a) => {
+  const suitePassed = !!suite?.suite?.ok;
+  const audit = async (a: Auditor) => {
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
     const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy),
-      commands: input.commands, testScopes: a.floor ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
+      commands: input.commands, testScopes: a.floor && !suitePassed ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
     try {
-      const r = await claude(actx, auditorPrompt(a, input, base, changes), a.floor ? FloorOutput : AuditOutput, opts);
+      const r = await claude(actx, auditorPrompt(a, input, base, changes, suite), a.floor ? FloorOutput : AuditOutput, opts);
       ctx.emit("tool_result", `agent#${a.id} ok`);
       return { output: AuditOutput.parse(r.output), usage: r.usage };
     } catch (e) {
       ctx.emit("tool_result", `agent#${a.id} falhou: ${(e as Error).message.slice(0, 500)}`);
       throw e;
     }
-  });
+  };
+  // The floor comes first: code that does not build, pass its tests or meet the exit check changes before the others look at it.
+  const [first] = await pool(team.filter((a) => a.floor), 1, audit);
+  if (first!.status === "rejected") throw first!.reason;
+  const f = first!.value.output;
+  const holds = !!f.hard_floor?.build_ok && f.hard_floor.tests_ok && !f.hard_floor.secrets_found && !!f.exit_check?.passed;
+  const others = team.filter((a) => !a.floor);
+  const later = holds ? [] : others;
+  if (later.length) ctx.emit("log", `Build, testes ou critério de saída reprovaram: ${later.length} auditores ficam para depois da correção`);
+  const results = [first!, ...(holds ? await pool(others, AUDIT_PARALLEL, audit) : [])];
+  const ran = team.filter((a) => !later.includes(a)).sort((a, b) => Number(!!b.floor) - Number(!!a.floor));
 
-  const findings: Finding[] = [];
+  const findings: (Finding & { decision?: { question: string; options: string[] } })[] = [];
   const skipped: string[] = [];
   const summary: string[] = [];
   let floor: z.infer<typeof FloorOutput> | undefined;
   const usage: StepUsage = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
   results.forEach((r, i) => {
-    const a = team[i]!;
+    const a = ran[i]!;
     if (r.status === "rejected") {
-      if (a.floor) throw r.reason;
       const why = (r.reason as Error)?.message?.split("\n")[0]?.slice(0, 300) ?? "";
       findings.push({
         id: `${a.prefix}-0`,
@@ -413,17 +444,54 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   });
   // Who did not run again keeps what it had left open (lows) and what it could not judge, so the score stays honest.
   const idleDims = new Set(idle.flatMap((a) => a.dimensions));
+  const deferred = later.flatMap((a) => a.dimensions);
+  // What the ones left for later had found is theirs to look at again, not something to fix twice.
+  const carried = input.previousFindings.filter((x) => deferred.includes(x.dimension));
   findings.push(...input.previousFindings.filter((f) => idleDims.has(f.dimension)));
   skipped.push(...input.previousSkipped.filter((d) => idleDims.has(d)));
   if (idle.length) summary.push(`- **${lang === "pt" ? "Não rodaram de novo" : "Did not run again"}:** ${idle.map((a) => a.label[lang]).join(", ")}`);
+  if (later.length) summary.push(`- **${lang === "pt" ? "Ficam para a próxima rodada" : "Left for the next round"}:** ${later.map((a) => a.label[lang]).join(", ")}`);
+  const decisions = await decide(ctx, findings, input.askDecisions ?? false, lang);
   if (!floor?.hard_floor || !floor.exit_check) throw new Error("the floor auditor did not report the build, the tests and the exit check");
   const output: z.infer<typeof GateOutput> = GateOutput.parse({
     hard_floor: floor.hard_floor,
     exit_check: floor.exit_check,
-    findings,
+    findings: findings.slice(0, 200),
     summary: summary.join("\n").slice(0, 4000),
     commands: floor.commands ?? {},
     skipped,
+    deferred,
+    carried,
+    decisions,
   });
   return { output: output as Record<string, unknown>, usage };
+}
+
+/**
+ * Findings that wait for the product owner: asked once, all together, or settled
+ * by the recommended option when the project decides alone. The answer goes into
+ * the finding, so its fix is something a task can finish.
+ */
+async function decide(ctx: StepContext, findings: (Finding & { decision?: { question: string; options: string[] } })[], ask: boolean, lang: "pt" | "en"): Promise<Decision[]> {
+  const open = findings.filter((f) => f.decision);
+  if (!open.length) return [];
+  const byQuestion = new Map<string, Question>();
+  for (const f of open) {
+    const { question, options } = f.decision!;
+    if (!byQuestion.has(question)) {
+      byQuestion.set(question, { question, header: lang === "pt" ? "Decisão" : "Decision", multiSelect: false, options: options.map((label) => ({ label, description: "" })) });
+    }
+  }
+  const questions = [...byQuestion.values()];
+  const answers: Record<string, string> = {};
+  // A card takes a few questions at a time.
+  for (let i = 0; ask && i < questions.length; i += 4) Object.assign(answers, (await ctx.askQuestions(questions.slice(i, i + 4))).answers);
+  for (const f of open) {
+    const { question, options } = f.decision!;
+    const answer = (answers[question] ||= options[0]!);
+    f.detail = `${f.detail}\n\n${lang === "pt" ? "Decidido" : "Decided"}: ${question} ${answer}`.trim().slice(-4000);
+    delete f.decision;
+  }
+  if (!ask) ctx.emit("log", `decidido pela política: ${questions.map((q) => `${q.question} ${answers[q.question]}`).join("; ")}`);
+  return questions.slice(0, 20).map((q) => ({ question: q.question, answer: answers[q.question]!.slice(0, 2000) }));
 }
