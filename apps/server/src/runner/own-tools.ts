@@ -4,15 +4,15 @@
  * of the project it runs), never files put on the machine. What Claude reads
  * about them is in tool-texts.ts.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { isReadOnlyCommand, parseShell, type OpArgs, type OpResult } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
-import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowable, narrowTests, readTests, shellQuote, testRunner, type Check } from "./project-commands.js";
-import { fail, goesOn, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
+import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
 import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
@@ -209,8 +209,8 @@ export function ownTools(
   const root = state.root;
   const strict = ctx.ownTools === "strict";
   const scopes: readonly TestScope[] = o.testScopes ?? ["changed", "paths", "all"];
-  /** Test runs that went on in the background: their end is read as a test run. */
-  const testing = new Map<string, (code: number | null, out: string) => Promise<void>>();
+  /** Test runs that went on in the background: what each printed so far, and how its end is told. */
+  const testing = new Map<string, { out: string; log?: string; end: (code: number | null, out: string, log?: string, late?: boolean) => Promise<ToolAnswer> }>();
 
   const read = async (rel: string) => {
     try {
@@ -294,13 +294,48 @@ export function ownTools(
   const project = (command: string) => shell(command, { cwd: root });
   const output = (r: OpResult<"exec"> | { stdout: string; stderr: string }) => [r.stdout, r.stderr].filter(Boolean).join("\n");
 
-  const testAnswer = (out: string, code: number | null, command: string, note = "") => {
+  /** A file of this step in the folder for saved outputs, which the agent empties by itself. */
+  const saved = (ext: string) => ctx.path.join(root, ".autopilot", "saidas", `${randomUUID()}.${ext}`);
+
+  /** The whole output of a test run as a file: the one the agent kept when it had to cut the answer, or one written now. */
+  const keepLog = async (out: string, cut?: string) => {
+    if (cut || !out.trim()) return cut;
+    const path = saved("log");
+    return m.call("write_file", { path, content: plainText(out) }, { signal }).then(() => path, () => undefined);
+  };
+
+  /** A look at the machine that is no part of what Claude ran: not shown on the step's page. */
+  const look = (command: string) => m.call("exec", { command, cwd: root, timeoutMs: 60_000 }, { signal });
+
+  /** The skipped tests of a run; from the whole log when the answer was cut. */
+  const skipsOf = async (out: string, cut?: string) => {
+    if (!cut || ctx.path.sep === "\\") return skippedTests(out);
+    const r = await look(`grep -aiE ${shellQuote(SKIP_WORDS)} ${shellQuote(cut)} | head -n 1000`).catch(() => null);
+    return skippedTests(r?.stdout || out);
+  };
+
+  /** What a run wrote in the file it was said to write; what was there before does not count. */
+  const resultFile = async (name: string) => {
+    const file = shellQuote(ctx.path.isAbsolute(name) ? abs(name) : ctx.path.join(root, name));
+    const path = saved("mark");
+    await m.call("write_file", { path, content: "" }, { signal });
+    const mark = shellQuote(path);
+    return async () => {
+      const r = await look(`if [ ${file} -nt ${mark} ]; then head -c 8000 ${file}; else rm -f ${mark}; exit 9; fi; rm -f ${mark}`);
+      return r.code === 9 ? `${name}: this run did not write it.` : `${name}:\n${output(r).trimEnd() || "(empty)"}`;
+    };
+  };
+
+  const testAnswer = (out: string, code: number | null, command: string, note = "", skips: string[] = skippedTests(out)) => {
     const r = readTests(out);
+    const skipped = r && !r.skipped ? "" : skips.length
+      ? `Skipped:\n${skips.slice(0, 40).map((l) => `- ${l}`).join("\n")}${skips.length > 40 ? `\n(and ${skips.length - 40} more in the log)` : ""}`
+      : r?.skipped ? "Skipped: this output does not name them." : "";
     const counts = r ? [r.failed ? `${r.failed} failed` : "", r.passed ? `${r.passed} passed` : "", r.skipped ? `${r.skipped} skipped` : ""].filter(Boolean).join(", ") : "";
     const head = `${code === 0 ? "Passed" : r?.failures.length || r?.failed ? "Failed" : `Ended with ${code} before any result`}${counts ? `: ${counts}` : ""}. Command: ${command}${note}`;
-    if (code === 0) return text(head + (r ? "" : `\n\n${tailOf(out, 2_000)}`));
+    if (code === 0) return text([head, skipped, r ? "" : tailOf(out, 2_000)].filter(Boolean).join("\n\n"));
     const failures = (r?.failures ?? []).slice(0, 50).map((f) => `- ${f.name}${f.message ? `: ${f.message.slice(0, 500)}` : ""}`);
-    return text([head, failures.join("\n"), `End of the output:\n${tailOf(out, 14_000)}`].filter(Boolean).join("\n\n"));
+    return text([head, failures.join("\n"), skipped, `End of the output:\n${tailOf(out, 14_000)}`].filter(Boolean).join("\n\n"));
   };
 
   /** The files changed in this run, and the tests that cover them. */
@@ -391,6 +426,8 @@ export function ownTools(
         paths: z.array(z.string()).optional(),
         name: z.string().optional().describe("Only the tests whose name matches"),
         command: z.string().optional(),
+        env: z.record(z.string(), z.string().nullable()).optional().describe('Variables for this run: {"PORT": "8917", "DEBUG": null}; null clears one that is set'),
+        result_file: z.string().optional().describe("A file the suite writes at the end (a verdict, a report): its content comes in the answer"),
         ...(ctx.suites && scopes.includes("all") ? { again: z.boolean().optional().describe("With all: run it even when its result for these files is known") } : {}),
       },
       async (a) =>
@@ -420,23 +457,41 @@ export function ownTools(
           } else if (a.scope !== "all" && !scopes.includes("all") && command === o.commands?.test?.trim()) {
             return fail("That is the whole suite, which the milestone's gate runs. Give the command for the tests of what you changed.");
           }
-          // The whole suite on content already tested: its result is the answer.
-          const tree = ctx.suites && a.scope === "all" && !a.name ? await treeOf(ctx, root) : null;
-          const kept = tree && !(a as { again?: boolean }).again ? await ctx.suites!.find(tree, command).catch(() => null) : null;
-          if (kept) {
-            return testAnswer(kept.output, kept.code, command, `\nNot run again: this is the result of ${ago(kept.at)} ago, with these same files. Use again: true if you suspect an unstable test or changed something outside the files.`);
+          if (a.env || a.result_file) {
+            if (ctx.path.sep === "\\") return fail("env and result_file do not work on Windows yet.");
+            const names = Object.entries(a.env ?? {});
+            const bad = names.find(([k]) => !/^[A-Za-z_]\w*$/.test(k));
+            if (bad) return fail(`Not a variable name: ${bad[0]}`);
+            const asked = command;
+            const set = names.map(([k, v]) => (v === null ? `unset ${k}` : `export ${k}=${shellQuote(v)}`));
+            command = [...set, asked].join("\n");
+            // A person's yes to the command holds with its variables.
+            if (state.approved.has(asked)) state.approved.add(command);
           }
           const suite = command;
-          const keep = (code: number | null, out: string) => remember(ctx, tree, { command: suite, ok: code === 0, code, output: out.slice(-20_000), tests: readTests(out) });
+          // The whole suite on content already tested: its result is the answer.
+          const tree = ctx.suites && a.scope === "all" && !a.name ? await treeOf(ctx, root) : null;
+          const kept = tree && !(a as { again?: boolean }).again && !a.result_file ? await ctx.suites!.find(tree, command).catch(() => null) : null;
+          if (kept) {
+            return testAnswer(kept.output, kept.code, suite, `\nNot run again: this is the result of ${ago(kept.at)} ago, with these same files. Use again: true if you suspect an unstable test or changed something outside the files.`);
+          }
+          const written = a.result_file ? await resultFile(a.result_file) : undefined;
+          const started = Date.now();
+          const end = async (code: number | null, out: string, cut?: string, late = false) => {
+            const now = new Date();
+            const skips = await skipsOf(out, cut);
+            await remember(ctx, tree, { command: suite, ok: code === 0, code, output: out.slice(-20_000), tests: readTests(out), skips: skips.slice(0, 100) });
+            const log = await keepLog(out, cut);
+            if (code === 5 && /no tests ran|collected 0 items|deselected/.test(out)) note = "\nNo test matched.";
+            const facts = `\nExit code ${code ?? "none"}, ${late ? "up to " : ""}${howLong(now.getTime() - started)}, finished ${now.toISOString().slice(0, 19)}Z.${log ? ` Whole output: ${log} (search it with inspect).` : ""}`;
+            return testAnswer(out, code, suite, `${note}${facts}${written ? `\n${await written()}` : ""}`, skips);
+          };
           const r = await project(command);
           if (r.jobId && !r.left) {
-            const before = output(r);
-            testing.set(r.jobId, (code, out) => keep(code, `${before}\n${out}`));
+            testing.set(r.jobId, { out: output(r), log: r.fullOutput, end });
             return text(`${tailOf(output(r), 2_000)}\n${goesOn(r.jobId, r.state)}`);
           }
-          if (r.code === 5 && /no tests ran|collected 0 items|deselected/.test(output(r))) note = "\nNo test matched.";
-          await keep(r.code, output(r));
-          return testAnswer(output(r), r.code, command, note);
+          return end(r.code, output(r), r.fullOutput);
         }) as never,
     ),
     run_check: tool("run_check", TOOL_TEXT.run_check, { checks: z.array(z.enum(CHECKS)).min(1), command: z.string().optional() }, async (a) =>
@@ -484,14 +539,20 @@ export function ownTools(
         }) as never,
     ),
     process: tool("process", TOOL_TEXT.process, PROCESS_SHAPE, async (a) => {
+      const asked = Date.now();
       const r = await basic("process", a);
-      const first = /^terminou \(saída (-?\d+|null)\)\n/.exec(said(r));
-      const keep = first && a.job_id ? testing.get(a.job_id) : undefined;
-      if (!first || !a.job_id || !keep) return r as never;
-      testing.delete(a.job_id);
-      await keep(first[1] === "null" ? null : Number(first[1]), said(r).slice(first[0].length));
+      const run = a.job_id && (a.action === "wait" || a.action === "output") ? testing.get(a.job_id) : undefined;
+      if (!run || r.isError) return r as never;
+      // Each answer brings only what is new: the run is read from all of it.
+      run.log ??= /\(saída longa cortada no meio; completa na máquina em (.+?): use grep/.exec(said(r))?.[1];
+      const [head, ...rest] = said(r).split("\n");
+      run.out += `\n${rest.filter((l) => l !== "(sem saída nova)").join("\n")}`;
+      const code = /^terminou \(saída (-?\d+|null)\)$/.exec(head!)?.[1];
+      if (code === undefined) return r as never;
+      testing.delete(a.job_id!);
+      const answered = await guard(() => run.end(code === "null" ? null : Number(code), run.out, run.log, Date.now() - asked < 1000));
       // The first line stays: the step's page reads the end of a background command from it.
-      return text(`${first[0]}${said(testAnswer(said(r).slice(first[0].length), first[1] === "null" ? null : Number(first[1]), a.job_id))}`) as never;
+      return text(`${head}\n${said(answered)}`) as never;
     }),
     http_request: tool("http_request", TOOL_TEXT.http_request, { requests: z.array(HttpItem).min(1).max(50) }, async (a) =>
       guard(async () => {

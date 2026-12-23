@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { OpResult } from "@auto-pilot/protocol";
 import type { StepContext } from "./executor.js";
 import { git, trustFolder } from "./git.js";
-import { findTestCommand, readTests, type TestReport } from "./project-commands.js";
+import { findTestCommand, readTests, skippedTests, type TestReport } from "./project-commands.js";
 import { IDLE_MS, REMIND_MS } from "./remote-tools.js";
 
 export interface CommandRun {
@@ -19,6 +19,8 @@ export interface CommandRun {
   /** The end of what it printed. */
   output: string;
   tests: TestReport | null;
+  /** The lines that name skipped tests (absent in runs kept from before). */
+  skips?: string[];
 }
 
 /** Whole test runs remembered by the content they tested (suite-runs.ts). */
@@ -103,7 +105,7 @@ export async function runToEnd(ctx: StepContext, dir: string, command: string, l
     }
     const ok = code === 0;
     ctx.emit("tool_result", ok ? "ok" : code === null ? "falhou: parou de responder e foi encerrado" : `falhou: (saída ${code})`);
-    return { command, ok, code, output: out.slice(-KEEP), tests: readTests(out) };
+    return { command, ok, code, output: out.slice(-KEEP), tests: readTests(out), skips: skippedTests(out).slice(0, 100) };
   } catch (e) {
     ctx.emit("tool_result", `falhou: ${(e as Error).message.slice(0, 500)}`);
     throw e;
@@ -161,14 +163,17 @@ export function suiteBlock(c: SuiteCheck): string {
   const runs = [c.build, c.suite].filter((r): r is CommandRun => !!r);
   const bad = runs.find((r) => !r.ok);
   const lines = runs.map((r) => `- \`${r.command.replace(/\s*\n\s*/g, "; ")}\`: ${r.ok ? "passed" : r.code === null ? "stopped, it did nothing for minutes" : `ended with ${r.code}`}${counts(r.tests)}`);
+  const skipped = c.suite?.tests?.skipped === 0 ? [] : (c.suite?.skips ?? []);
+  const skips = skipped.length ? `Skipped tests:\n${skipped.slice(0, 30).map((l) => `- ${l}`).join("\n")}${skipped.length > 30 ? `\n(and ${skipped.length - 30} more)` : ""}` : "";
   if (!bad) {
     return [
       `## Build and tests (Auto Pilot ran them on this exact code${c.suite?.at ? `; the suite, ${ago(c.suite.at)} ago` : ""})`,
       lines.join("\n"),
+      skips,
       c.build
         ? "Do not run the build or the whole suite again: report build_ok and tests_ok from this result, and go on with your other items."
         : "Do not run the whole suite again: report tests_ok from this result. The project's build command is not known yet: find it, run it if there is one, and go on with your other items.",
-    ].join("\n\n");
+    ].filter(Boolean).join("\n\n");
   }
   const failures = (bad.tests?.failures ?? []).slice(0, 50).map((f) => `- ${f.name}${f.message ? `: ${f.message.slice(0, 300)}` : ""}`);
   return [

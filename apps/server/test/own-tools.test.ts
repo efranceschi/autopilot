@@ -11,7 +11,7 @@ import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.j
 import type { StepContext } from "../src/runner/executor.js";
 import { commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
 import { makeCanUseTool } from "../src/runner/permissions.js";
-import { findCheck, findTestCommand, moduleWord, narrowable, narrowTests, readTests } from "../src/runner/project-commands.js";
+import { findCheck, findTestCommand, moduleWord, narrowable, narrowTests, readTests, skippedTests } from "../src/runner/project-commands.js";
 import { RunState, remoteName, remoteTools } from "../src/runner/remote-tools.js";
 import { ownWords, REWORDED, toolRule, type OwnTool } from "../src/runner/tool-texts.js";
 import { timingOf } from "../src/step-timing.js";
@@ -118,15 +118,50 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect((await call("run_tests", { scope: "changed" })).text).toMatch(/No code changed/);
     put("app/trip.py", "a = 2\n");
     const ok = await call("run_tests", { scope: "changed" });
-    expect(ok.text).toBe("Passed: 1 passed. Command: bin/pytest tests/test_trip.py");
+    expect(ok.text).toMatch(/^Passed: 1 passed\. Command: bin\/pytest tests\/test_trip\.py\nExit code 0, \d+ s, finished 20\d\d-\S+Z\. Whole output: \S+\.log \(search it with inspect\)\.$/);
     put("tests/test_new.py", "quebra\n");
     const bad = await call("run_tests", { scope: "changed" });
     expect(bad.isError).toBe(false); // a result, not an error of the tool
-    expect(bad.text).toMatch(/^Failed: 1 failed, 1 passed\. .*\n\n- tests\/test_new\.py::test_x: assert 1 == 2/);
+    expect(bad.text).toMatch(/^Failed: 1 failed, 1 passed\. .*\nExit code 1, .*\n\n- tests\/test_new\.py::test_x: assert 1 == 2/);
     expect((await call("run_tests", { scope: "paths", paths: ["tests/test_other.py"] })).text).toMatch(/^Passed: 1 passed/);
     // The whole suite is not offered to a task, by the scope or by the command.
     expect((own.run_tests as any).inputSchema.scope.safeParse("all").success).toBe(false);
     expect((await call("run_tests", { scope: "paths", command: "bin/pytest tests" })).text).toMatch(/whole suite/);
+  });
+
+  it("run_tests sets the run up and reports it whole, so nothing is left to do by hand", async () => {
+    const script = `#!/bin/sh\necho "porta $PORT modo [$MODE]"\nprintf '\\033[33m ↓ src/a.test.ts > espera a rede [sem rede]\\033[0m\\n'\necho "verdict=ok" > "$RESULT"\necho "      Tests  1 skipped | 3 passed (4)"\n`;
+    const { ws, call } = setup({ "scripts/test-all.sh": script, "velho.txt": "de antes\n" });
+    process.env.MODE = "v3";
+    const r = await call("run_tests", { scope: "all", command: "sh scripts/test-all.sh", env: { PORT: "89 17", RESULT: "r.txt", MODE: null }, result_file: "r.txt" });
+    delete process.env.MODE;
+    expect(r.text).toMatch(/^Passed: 3 passed, 1 skipped\.[\s\S]*Exit code 0, \d+ s, finished[\s\S]*r\.txt:\nverdict=ok\n\nSkipped:\n- ↓ src\/a\.test\.ts > espera a rede \[sem rede\]$/);
+    const log = /Whole output: (\S+)/.exec(r.text)![1]!;
+    expect(readFileSync(log, "utf8")).toContain("porta 89 17 modo []");
+    expect((await call("inspect", { queries: [{ text: "porta", in: log }] })).text).toContain("porta 89 17");
+    // A file from before says nothing about this run.
+    expect((await call("run_tests", { scope: "all", command: "true", result_file: "velho.txt" })).text).toContain("velho.txt: this run did not write it.");
+    expect((await call("run_tests", { scope: "all", command: "true", env: { "A;reboot": "1" } })).text).toMatch(/Not a variable name/);
+    expect(existsSync(join(ws, "r.txt"))).toBe(true);
+  });
+
+  it("run_tests that went on in the background is told whole when it ends", async () => {
+    const real = localMachine([realpathSync(tmpdir())]);
+    const machine = { ...real, call: (op: string, args: any, x: any) => real.call(op as never, (args.idleMs ? { ...args, idleMs: 300 } : args) as never, x) } as StepContext["machine"];
+    const { call } = setup({ "t.sh": 'echo "SKIPPED [1] a.py:3: sem banco"\nsleep 1.2\necho "=== 5 passed, 1 skipped in 3s ==="\necho ok > r.txt\n' }, { machine });
+    const first = await call("run_tests", { scope: "all", command: "sh t.sh", result_file: "r.txt" });
+    const job = /o comando continua como (\w+)/.exec(first.text)![1]!;
+    let r = first;
+    while (!/^terminou/.test(r.text)) r = await call("process", { action: "wait", job_id: job });
+    expect(r.text).toMatch(/^terminou \(saída 0\)\nPassed: 5 passed, 1 skipped\.[\s\S]*r\.txt:\nok\n\nSkipped:\n- SKIPPED \[1\] a\.py:3: sem banco$/);
+    expect(readFileSync(/Whole output: (\S+)/.exec(r.text)![1]!, "utf8")).toMatch(/SKIPPED[\s\S]*5 passed/);
+  });
+
+  it("run_tests finds the skipped tests in the middle of a long output", async () => {
+    const { call } = setup({ "t.sh": 'seq 1 60000\necho "SKIPPED [1] tests/a.py:3: sem banco"\nseq 1 60000\necho "=== 5 passed, 1 skipped in 3s ==="\n' });
+    const r = await call("run_tests", { scope: "all", command: "sh t.sh" });
+    expect(r.text).toMatch(/^Passed: 5 passed, 1 skipped\.[\s\S]*Skipped:\n- SKIPPED \[1\] tests\/a\.py:3: sem banco$/);
+    expect(readFileSync(/Whole output: (\S+)/.exec(r.text)![1]!, "utf8").length).toBeGreaterThan(600_000);
   });
 
   it("run_check runs the project's own checks, and says which it does not know", async () => {
@@ -296,6 +331,17 @@ describe("own tools: rules", () => {
     expect(readTests("  ● soma › dois\nTests:       1 failed, 1 skipped, 2 passed, 4 total")).toMatchObject({ passed: 2, failed: 1, skipped: 1, failures: [{ name: "soma › dois" }] });
     expect(readTests("--- FAIL: TestA (0.00s)\nFAIL\tx/y\t0.01s\nok  \tx/z\t(cached)")).toMatchObject({ failed: 1, failures: [{ name: "TestA" }] });
     expect(readTests("bash: pytest: command not found")).toBeNull();
+  });
+
+  it("names the skipped tests, whatever the language", () => {
+    const out = [
+      "SKIPPED [2] tests/a.py:10: sem rede", "--- SKIP: TestB (0.00s)", "    b_test.go:12: sem docker", "ok 3 - envia # SKIP sem conta", "test net::c ... ignored, lento", "  ○ skipped soma negativos",
+      "\x1b[2m   ↓ src/d.test.ts > d\x1b[22m", "[  SKIPPED ] Suite.E", "Skipped F.G [1 ms]",
+    ];
+    const not = ["=== 5 passed, 2 skipped in 3s ===", "      Tests  1 skipped | 3 passed (4)", "Tests:       1 skipped, 2 passed", "# skip 3", "Tests run: 5, Failures: 0, Skipped: 1", "✓ mostra os skipped", "tests/a.py::test_skipped PASSED", "skipping rows"];
+    expect(skippedTests([...out, ...out, ...not].join("\n"))).toEqual([
+      "SKIPPED [2] tests/a.py:10: sem rede", "--- SKIP: TestB (0.00s) b_test.go:12: sem docker", "ok 3 - envia # SKIP sem conta", "test net::c ... ignored, lento", "○ skipped soma negativos", "↓ src/d.test.ts > d", "[  SKIPPED ] Suite.E", "Skipped F.G [1 ms]",
+    ]);
   });
 
   it("shows each call and each changed file in the step's log", () => {
