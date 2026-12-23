@@ -9,7 +9,7 @@ import { AUDITORS, auditorPrompt, gateContext } from "../src/runner/auditors.js"
 import { changeEvents } from "../src/runner/change-event.js";
 import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
-import { commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
+import { asList, commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
 import { makeCanUseTool } from "../src/runner/permissions.js";
 import { findCheck, findSetup, findTestCommand, moduleWord, narrowable, narrowTests, readTests, skippedTests } from "../src/runner/project-commands.js";
 import { RunState, remoteName, remoteTools } from "../src/runner/remote-tools.js";
@@ -561,5 +561,40 @@ describe("own tools: rules", () => {
       { kind: "tool_use", text: "process: wait job_b", at: at(50) }, { kind: "tool_result", text: "terminou (saída 0)", at: at(60) },
     ], []);
     expect([t.testsMs, t.toolsMs, t.aiMs]).toEqual([50_000, 10_000, 40_000]);
+  });
+});
+
+describe("calls in another shape", () => {
+  it("puts the list where it belongs when there is only one meaning", () => {
+    const q = { text: "x", in: "app" };
+    expect(asList("inspect", { queries: JSON.stringify([q]) })).toEqual({ queries: [q] });
+    expect(asList("inspect", { queries: q })).toEqual({ queries: [q] });
+    expect(asList("inspect", q)).toEqual({ queries: [q] });
+    expect(asList("git", { op: "status" })).toEqual({ operations: [{ op: "status" }] });
+    for (const same of [{}, { queries: "[{" }, { queries: [q] }]) expect(asList("inspect", same)).toBe(same);
+    expect(asList("bash", { command: "ls" })).toEqual({ command: "ls" });
+  });
+
+  it("judges an edit by the paths it will really change", async () => {
+    const { ctx, state } = setup({}, { ownTools: "guide" });
+    const can = makeCanUseTool(ctx, state, { allowBash: true });
+    const edit = (path: string) => can(remoteName("edit"), { changes: JSON.stringify([{ action: "create", path, content: "" }]) }, {} as never);
+    expect(await edit("a.txt")).toMatchObject({ behavior: "allow", updatedInput: { changes: [{ path: "a.txt" }] } });
+    expect(await edit("/etc/a.txt")).toMatchObject({ behavior: "deny" });
+  });
+});
+
+describe.skipIf(!agentBuilt())("tests that did not pass", () => {
+  it("an error exit is a failure whatever the tool, and stays until those tests pass", async () => {
+    const { call, state } = setup({ "flow/a.check": "" }, {}, { commands: { test: "true" } });
+    const run = (command: string, paths = ["flow/a.check"]) => call("run_tests", { scope: "paths", paths, command });
+    expect((await run("echo quebrou; exit 1")).text).toMatch(/^Failed: the output does not say how many[\s\S]*Exit code 1/);
+    expect((await run("printf '  1 failed\\n  4 passed (30.1s)\\n'; exit 1")).text).toMatch(/^Failed: 1 failed, 4 passed\./);
+    expect([...state.failing.keys()]).toEqual(["flow/a.check"]);
+    // Another run that passes does not speak for them.
+    expect((await run("true", ["other.check"])).text).toMatch(/^Passed[\s\S]*Still not passing in this step: flow\/a\.check/);
+    expect((await call("run_tests", { scope: "all" })).text).toMatch(/Still not passing/);
+    expect((await run("true", ["flow"])).text).not.toMatch(/Still not passing/);
+    expect(state.failing.size).toBe(0);
   });
 });

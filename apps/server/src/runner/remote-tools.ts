@@ -85,6 +85,8 @@ export class RunState {
   readonly hashes = new Map<string, string>();
   /** Commands a person approved in this run (risky commands need it on the machine too). */
   readonly approved = new Set<string>();
+  /** Test files whose last run in this step failed; own: the project's own command is known to run them. */
+  readonly failing = new Map<string, { own: boolean }>();
   /**
    * The person's checkout, when the run works in one of Auto Pilot's worktrees
    * inside it. Claude often learns the checkout's paths (from the project's

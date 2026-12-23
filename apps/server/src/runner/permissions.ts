@@ -11,7 +11,7 @@
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { commandRisk, isReadOnlyCommand, isRiskyCommand, type Question } from "@auto-pilot/protocol";
 import type { PermissionRisk, StepContext } from "./executor.js";
-import { commandOf, httpKey, outsideWrites } from "./own-tools.js";
+import { asList, commandOf, httpKey, outsideWrites } from "./own-tools.js";
 import { shortName, type RunState } from "./remote-tools.js";
 
 export { isRiskyCommand };
@@ -59,7 +59,7 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
     ctx.emit("log", `não executado, sem esperar por permissão: ${detail.split("\n")[0]!.slice(0, 300)}`);
     return { behavior: "deny", message: refused(risk) };
   };
-  return async (toolName, input): Promise<PermissionResult> => {
+  const decide = async (toolName: string, input: Record<string, unknown>): Promise<PermissionResult> => {
     if (toolName === "AskUserQuestion") {
       const questions = toQuestions(input);
       if (opts.autoAnswer) {
@@ -98,6 +98,12 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
     const r = await permit(name ?? toolName, permissionDetail(name, input), risk);
     if (r.behavior === "allow" && command !== null) state.approved.add(command);
     return r;
+  };
+  return async (toolName, given) => {
+    // Judged in the shape it will run in.
+    const input = ctx.ownTools ? asList(shortName(toolName), given) : given;
+    const r = await decide(toolName, input);
+    return r.behavior === "allow" && input !== given ? { ...r, updatedInput: input } : r;
   };
 }
 

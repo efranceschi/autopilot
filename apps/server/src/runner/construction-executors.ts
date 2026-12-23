@@ -210,6 +210,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         commands: input.commands,
         testScopes: taskScopes(task, asked),
         changedSince: start,
+        testsMustPass: true,
         installed: (command) => worked.add(command),
         context: documents,
         role: [ROLE_TEXT.implement, task.kind === "fix" ? ROLE_TEXT.fix : ""].filter(Boolean).join(" "),
@@ -258,6 +259,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
           commands: input.commands,
           testScopes: taskScopes(task, asked),
           changedSince: step.release,
+          testsMustPass: true,
         });
         usage = addUsage(usage, fix.usage);
         const left = await filesWithMarkers(ctx, dir, step.conflicted);

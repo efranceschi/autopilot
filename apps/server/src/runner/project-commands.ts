@@ -282,5 +282,7 @@ export function readTests(output: string): TestReport | null {
       else r.skipped++;
     } else if (/^ok\s+\S+\s+([\d.]+s|\(cached\))/.test(line) || /^FAIL\s+\S+\s+(\[|[\d.]+s)/.test(line)) known = true;
   }
+  // Any other tool: lines that are only a count ("  2 failed", "  12 passed (30.1s)").
+  if (!known) for (const line of t.split("\n")) if (/^\s*\d+ (passed|failed|skipped|errors?)(\s*\(.*\)|\s+in\s.*|\s*,.*)?\s*$/.test(line)) count(line);
   return known ? r : null;
 }
