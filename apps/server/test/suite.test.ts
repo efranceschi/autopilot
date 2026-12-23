@@ -1,0 +1,75 @@
+/** The build and the suite as Auto Pilot runs them itself, on a real agent. */
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { StepContext } from "../src/runner/executor.js";
+import { checkSuite, runToEnd, suiteBlock } from "../src/runner/suite.js";
+import { timingOf } from "../src/step-timing.js";
+import { agentBuilt, localMachine } from "./agent.js";
+
+function setup(files: Record<string, string> = {}, over: Partial<StepContext> = {}) {
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-suite-")));
+  for (const [f, t] of Object.entries(files)) writeFileSync(join(ws, f), t);
+  const log: { kind: string; text: string; at: Date }[] = [];
+  const ctx = {
+    step: { stepId: "s", attempt: 1, projectId: "p", type: "qa_gate", input: {}, limits: {} },
+    machine: localMachine([ws]), path: posix, cwd: ws, signal: new AbortController().signal, follow: true,
+    emit: (kind: string, text: string) => log.push({ kind, text, at: new Date() }), ...over,
+  } as unknown as StepContext;
+  return { ws, ctx, log };
+}
+
+describe.skipIf(!agentBuilt())("the suite run by Auto Pilot", () => {
+  it("runs the build and then the tests, and counts as test time", async () => {
+    const { ws, ctx, log } = setup();
+    const r = await checkSuite(ctx, ws, { build: "echo pronto", test: "sleep 0.2; echo '=== 4 passed, 1 skipped in 0.20s ===' # pytest" });
+    expect(r?.build).toMatchObject({ ok: true, code: 0 });
+    expect(r?.suite).toMatchObject({ ok: true, tests: { passed: 4, failed: 0, skipped: 1 } });
+    expect(suiteBlock(r!)).toContain("passed (4 passed, 1 skipped)");
+    expect(suiteBlock(r!)).toContain("Do not run the build or the whole suite again");
+    expect(log.filter((l) => l.kind === "tool_use").map((l) => l.text.split(":")[0])).toEqual(["bash[Roda o build]", "bash[Roda a suíte de testes]"]);
+    const t = timingOf({ createdAt: log[0]!.at, finishedAt: new Date() }, log, []);
+    expect(t.testsMs).toBeGreaterThanOrEqual(150);
+  });
+
+  it("does not test what does not build, and reports each failing test", async () => {
+    const { ws, ctx } = setup();
+    const broken = await checkSuite(ctx, ws, { build: "echo erro de sintaxe >&2; exit 2", test: "echo não devia rodar" });
+    expect(broken?.suite).toBeUndefined();
+    expect(broken?.build).toMatchObject({ ok: false, code: 2 });
+    expect(suiteBlock(broken!)).toContain("erro de sintaxe");
+    const failed = await checkSuite(ctx, ws, { test: "echo 'FAILED test_a.py::test_soma - assert 3 == 4'; echo '=== 1 failed, 2 passed in 0.1s ==='; exit 1" });
+    expect(suiteBlock(failed!)).toContain("- test_a.py::test_soma: assert 3 == 4");
+    expect(suiteBlock(failed!)).toContain("ended with 1 (1 failed, 2 passed)");
+  });
+
+  it("finds the command by itself, and leaves it to the auditor when it cannot run it", async () => {
+    const found = setup({ "package.json": JSON.stringify({ scripts: { test: "echo rodou" } }) });
+    expect((await checkSuite(found.ctx, found.ws, {}))?.suite).toMatchObject({ command: "npm test", ok: true });
+    const none = setup();
+    expect(await checkSuite(none.ctx, none.ws, {})).toBeUndefined();
+    expect(await checkSuite({ ...none.ctx, follow: false }, none.ws, { test: "true" })).toBeUndefined();
+    // A command the machine wants a person to allow is not run here.
+    expect(await checkSuite(none.ctx, none.ws, { test: "sudo pytest" })).toBeUndefined();
+    expect(none.log.some((l) => l.text.startsWith("build e testes ficam com o auditor"))).toBe(true);
+  });
+
+  it("waits for a long command, and stops one that does nothing", async () => {
+    const calls: string[] = [];
+    let end = false;
+    const machine = {
+      call: async (op: string) => {
+        calls.push(op);
+        if (op === "exec") return { code: null, stdout: "a", stderr: "", jobId: "j1", state: "working" };
+        if (op === "job_kill") return { killed: true };
+        return end ? { running: false, code: 0, stdout: "b", stderr: "" } : { running: true, code: null, stdout: "", stderr: "", state: "idle" };
+      },
+    };
+    const { ctx, ws } = setup({}, { machine: machine as never });
+    expect(await runToEnd(ctx, ws, "pytest", "Roda")).toMatchObject({ ok: false, code: null });
+    expect(calls).toEqual(["exec", "job_wait", "job_wait", "job_wait", "job_wait", "job_wait", "job_kill"]);
+    end = true;
+    expect(await runToEnd(ctx, ws, "pytest", "Roda")).toMatchObject({ ok: true, output: "ab" });
+  });
+});

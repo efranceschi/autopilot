@@ -160,4 +160,71 @@ describe("QA gate auditors", () => {
     }) as never;
     await expect(runAudits(ctx([]), claude, input(["spec"]) as never, "/w", "abc")).rejects.toThrow("sem máquina");
   });
+
+  const floorSays = (over: object) => ({ findings: [], hard_floor: floor, exit_check: { passed: true, evidence: "" }, ...over });
+
+  it("ends the round at the floor when it fails, and the others go in the next one", async () => {
+    const ran: string[] = [];
+    const prompts: Record<string, string> = {};
+    let floorAnswer = floorSays({ exit_check: { passed: false, evidence: "não abre" } });
+    const claude = (async (_c: StepContext, prompt: string) => {
+      const p = prefixOf(prompt)!;
+      ran.push(p);
+      prompts[p] = prompt;
+      return { output: p === "TST" ? floorAnswer : { findings: [] } };
+    }) as never;
+    const dims = ["spec", "security", "docs"];
+    const events: string[] = [];
+    const first = (await runAudits(ctx(events), claude, GateInput.parse({ ...input(dims), round: 2, previousFindings: [finding("SEC-1", "security", "high")], previousDeferred: ["docs"] }), "/w", "abc")).output as any;
+    expect(ran).toEqual(["TST"]);
+    // What security had found waits for it: it is not a finding to fix again.
+    expect(first).toMatchObject({ findings: [], deferred: ["security", "docs"], carried: [{ id: "SEC-1" }] });
+    expect(first.summary).toContain("**Ficam para a próxima rodada:** Segurança, Documentação");
+    expect(events.some((e) => e.includes("2 auditores ficam para depois"))).toBe(true);
+
+    ran.length = 0;
+    floorAnswer = floorSays({});
+    const next = GateInput.parse({ ...input(dims), round: 3, previousFindings: first.carried, previousDeferred: first.deferred });
+    const second = (await runAudits(ctx([]), claude, next, "/w", "abc")).output as any;
+    expect(ran[0]).toBe("TST");
+    expect(ran.slice(1).sort()).toEqual(["DOC", "SEC"]);
+    expect(second.deferred).toEqual([]);
+    // Documentation looks for the first time; security checks what it had found.
+    expect(prompts.DOC).not.toContain("From round 2");
+    expect(prompts.SEC).toContain("From round 2");
+    expect(prompts.SEC).toContain("[SEC-1]");
+  });
+
+  it("asks a pending product decision once, or takes the recommended option, and writes it in the finding", async () => {
+    const decision = { question: "O prazo é em dias úteis?", options: ["Dias úteis", "Dias corridos"] };
+    const claude = (async (_c: StepContext, prompt: string) =>
+      prefixOf(prompt) === "TST" ? { output: floorSays({}) } : { output: { findings: [{ id: "SPC-1", dimension: "spec", severity: "medium", title: "a", detail: "Aberto.", decision }, { id: "SPC-2", dimension: "spec", severity: "medium", title: "b", decision }] } }) as never;
+    const asked: string[][] = [];
+    const c = { ...ctx([]), askQuestions: async (q: { question: string }[]) => (asked.push(q.map((x) => x.question)), { answers: { [decision.question]: "Dias corridos" } }) } as StepContext;
+    const out = (await runAudits(c, claude, GateInput.parse({ ...input(["spec"]), askDecisions: true }), "/w", "abc")).output as any;
+    expect(asked).toEqual([[decision.question]]);
+    expect(out.decisions).toEqual([{ question: decision.question, answer: "Dias corridos" }]);
+    expect(out.findings.map((f: any) => f.detail)).toEqual(["Aberto.\n\nDecidido: O prazo é em dias úteis? Dias corridos", "Decidido: O prazo é em dias úteis? Dias corridos"]);
+    expect(out.findings[0].decision).toBeUndefined();
+
+    const events: string[] = [];
+    const alone = (await runAudits(ctx(events), claude, GateInput.parse(input(["spec"])), "/w", "abc")).output as any;
+    expect(alone.decisions).toEqual([{ question: decision.question, answer: "Dias úteis" }]);
+    expect(events.some((e) => e.startsWith("log decidido pela política"))).toBe(true);
+    // The next gate knows it and does not ask again.
+    expect(auditorPrompt(AUDITORS[1]!, GateInput.parse({ ...input(["spec"]), decisions: alone.decisions }), "abc")).toContain("Decided: Dias úteis");
+  });
+
+  it("starts the floor auditor from the suite Auto Pilot ran", async () => {
+    const seen: { prompt: string; scopes?: readonly string[] }[] = [];
+    const claude = (async (_c: StepContext, prompt: string, _s: unknown, o: any) => (seen.push({ prompt, scopes: o.testScopes }), { output: floorSays({}) })) as never;
+    const run = (ok: boolean) => ({ command: "npm test", ok, code: ok ? 0 : 1, output: "fim", tests: { passed: 3, failed: ok ? 0 : 1, skipped: 0, failures: ok ? [] : [{ name: "soma > negativos", message: "3 != 4" }] } });
+    await runAudits(ctx([]), claude, GateInput.parse(input(["tests"])), "/w", "abc", undefined, { suite: run(true) });
+    expect(seen[0]!.prompt).toContain("`npm test`: passed (3 passed)");
+    expect(seen[0]!.prompt).toContain("Do not run the whole suite again");
+    expect(seen[0]!.scopes).toEqual(["paths"]);
+    await runAudits(ctx([]), claude, GateInput.parse(input(["tests"])), "/w", "abc", undefined, { suite: run(false) });
+    expect(seen[1]!.prompt).toContain("- soma > negativos: 3 != 4");
+    expect(seen[1]!.scopes).toEqual(["all", "paths"]);
+  });
 });

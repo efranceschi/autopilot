@@ -10,7 +10,7 @@
  * Everything here runs inside the engine's transaction, with the project row
  * locked; nothing is kept in memory.
  */
-import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, OrganizeOutput, ReleaseReviewOutput, type Finding } from "@auto-pilot/protocol";
+import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, OrganizeOutput, ReleaseReviewOutput, type Decision, type Finding } from "@auto-pilot/protocol";
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
@@ -205,7 +205,7 @@ export class Construction {
           : await c.query("SELECT key, title, description, acceptance, kind FROM tasks WHERE milestone_id = $1 ORDER BY seq", [ms.id])
       ).rows;
       const previous = (
-        await c.query("SELECT g.findings, s.output->'skipped' AS skipped FROM gates g LEFT JOIN steps s ON s.id = g.step_id WHERE g.milestone_id = $1 ORDER BY g.round DESC LIMIT 1", [ms.id])
+        await c.query("SELECT g.findings, s.output->'skipped' AS skipped, s.output->'deferred' AS deferred, s.output->'carried' AS carried FROM gates g LEFT JOIN steps s ON s.id = g.step_id WHERE g.milestone_id = $1 ORDER BY g.round DESC LIMIT 1", [ms.id])
       ).rows[0];
       const input = {
         language: p.language,
@@ -220,8 +220,11 @@ export class Construction {
         dimensions: await this.gateDimensions(c, p, floorOnly(p, release, ms)),
         tasks: tasks.map((t) => ({ key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind })),
         sources: await this.host.sources(c, p.id),
-        previousFindings: previous?.findings ?? [],
+        previousFindings: [...(previous?.findings ?? []), ...(previous?.carried ?? [])].slice(0, 200),
         previousSkipped: previous?.skipped ?? [],
+        previousDeferred: previous?.deferred ?? [],
+        decisions: await decisionsOf(c, p.id),
+        askDecisions: !autonomyPolicy(p.autonomy).interview,
         commands: p.settings.commands ?? {},
       };
       const gateId = await this.host.createStep(c, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round });
@@ -249,6 +252,8 @@ export class Construction {
     const runnable = tasks.filter((t) => t.status === "todo" && (t.depends_on as string[]).every((k) => doneKeys.has(k))).slice(0, slots);
     const dispatch: string[] = [];
     const sources = runnable.length ? await this.host.sources(c, p.id) : [];
+    const decisions = runnable.length ? await decisionsOf(c, p.id) : [];
+    const recurring = runnable.length ? await recurringFindings(c, p.id) : [];
     // The milestone's step on the ladder of model and effort (course.ts).
     const course = runnable.length ? await milestoneLevel(c, p.id, ms.id) : null;
     for (const t of runnable) {
@@ -259,8 +264,10 @@ export class Construction {
         ...baseOf(p),
         releaseBranch: branch,
         milestone,
-        task: { key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind, findings: t.origin?.findings ?? [] },
+        task: { key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind, findings: t.origin?.findings ?? [], ...(t.origin?.suite ? { suite: true } : {}) },
         sources,
+        decisions,
+        recurring,
         commands: p.settings.commands ?? {},
         // A stronger model or more effort a person chose for this milestone's corrections.
         ...(t.kind === "fix" && (ms.raised_model || ms.raised_effort) ? { raised: { model: ms.raised_model, effort: ms.raised_effort } } : {}),
@@ -701,7 +708,7 @@ export class Construction {
     const round = s.stage_meta.round ?? ms.fix_round + 1;
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
     // A dimension its auditor found nothing to judge in (no data layer, no app to open) stays out of the score.
-    const dims = (await this.gateDimensions(c, p, floorGate)).filter((d) => !o.skipped.includes(d));
+    const dims = (await this.gateDimensions(c, p, floorGate)).filter((d) => !o.skipped.includes(d) && !o.deferred.includes(d));
     const result = scoreReview(dims, findings, strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.gate);
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
@@ -740,7 +747,11 @@ export class Construction {
       return true;
     }
     const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
-    const outOfRounds = round >= strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + ms.extra_rounds;
+    // A round that stopped at the build, the tests or the exit check cost little and most auditors have not looked yet: the first ones do not count.
+    const early = (
+      await c.query("SELECT count(*)::int AS n FROM gates g JOIN steps s ON s.id = g.step_id WHERE g.milestone_id = $1 AND jsonb_array_length(coalesce(s.output->'deferred', '[]')) > 0", [msId])
+    ).rows[0].n as number;
+    const outOfRounds = round >= strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + ms.extra_rounds + Math.min(early, EARLY_ROUNDS);
     // The corrections go a step up; out of rounds, there may be one last attempt there.
     const lastTry = await afterFailedGate(c, p.id, msId, { round, outOfRounds });
     if (!outOfRounds || lastTry) {
@@ -766,18 +777,18 @@ export class Construction {
 
   /** Fix tasks for a failed gate: one per critical/high finding, the mediums together, and one per hard-floor failure. */
   private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number }) {
-    const fixes: { title: string; description: string; findings: Finding[] }[] = [];
+    const fixes: { title: string; description: string; findings: Finding[]; suite?: true }[] = [];
     for (const f of gate.findings.filter((x) => x.severity === "critical" || x.severity === "high")) {
       fixes.push({ title: `Corrigir ${f.id}: ${f.title}`.slice(0, 300), description: `${f.detail}\n\nSugestão: ${f.suggestion}`, findings: [f] });
     }
     const mediums = gate.findings.filter((x) => x.severity === "medium");
     if (mediums.length) fixes.push({ title: `Corrigir ${mediums.length} achado(s) médio(s) do gate`, description: mediums.map((m) => `- ${m.id}: ${m.title}`).join("\n"), findings: mediums });
     const hf = gate.hard_floor;
-    if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: "Fazer o build e os testes passarem", description: hf.evidence, findings: [] });
+    if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: "Fazer o build e os testes passarem", description: hf.evidence, findings: [], suite: true });
     if (hf.secrets_found) fixes.push({ title: "Remover segredos do código", description: hf.evidence, findings: [] });
     if (!gate.exit_check.passed) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
     if (!fixes.length) fixes.push({ title: "Subir a nota do gate", description: "O gate não passou no corte; veja os achados.", findings: gate.findings });
-    for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings } });
+    for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings, ...(f.suite ? { suite: true } : {}) } });
     await c.query("UPDATE milestones SET status = 'active', fix_round = $2 WHERE id = $1", [msId, gate.round]);
     await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
   }
@@ -1000,4 +1011,42 @@ async function queuedIssues(c: Client, projectId: string): Promise<IssueRow[]> {
   return (
     await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class IN ('standard', 'intangible', 'current') ORDER BY seq", [projectId])
   ).rows;
+}
+
+/** How many rounds that stopped before the auditors a milestone gets for free. */
+const EARLY_ROUNDS = 2;
+
+/** The product decisions taken in the project's gates, the latest answer to each question. */
+export async function decisionsOf(c: Client, projectId: string): Promise<Decision[]> {
+  const rows = (
+    await c.query(
+      `SELECT d.value AS d FROM steps s, jsonb_array_elements(coalesce(s.output->'decisions', '[]')) d
+        WHERE s.project_id = $1 AND s.stage = 'qa_gate' AND s.state = 'succeeded' ORDER BY s.created_at DESC LIMIT 100`,
+      [projectId],
+    )
+  ).rows;
+  const byQuestion = new Map<string, Decision>();
+  for (const { d } of rows as { d: Decision }[]) if (!byQuestion.has(d.question)) byQuestion.set(d.question, d);
+  return [...byQuestion.values()].slice(0, 30);
+}
+
+/** The dimensions with a finding of medium or worse in both of the last two milestones that went through a gate, with what was found last. */
+export async function recurringFindings(c: Client, projectId: string) {
+  const rows = (
+    await c.query(
+      `WITH last AS (SELECT milestone_id, max(created_at) AS at FROM gates WHERE project_id = $1 GROUP BY milestone_id ORDER BY at DESC LIMIT 2)
+       SELECT g.milestone_id, f.value->>'dimension' AS dimension, f.value->>'title' AS title
+         FROM gates g JOIN last USING (milestone_id), jsonb_array_elements(g.findings) f
+        WHERE f.value->>'severity' <> 'low' ORDER BY g.created_at DESC`,
+      [projectId],
+    )
+  ).rows as { milestone_id: string; dimension: string; title: string }[];
+  const seen = new Map<string, { milestones: Set<string>; titles: string[] }>();
+  for (const r of rows) {
+    const x = seen.get(r.dimension) ?? { milestones: new Set<string>(), titles: [] };
+    seen.set(r.dimension, x);
+    x.milestones.add(r.milestone_id);
+    if (x.titles.length < 3 && !x.titles.includes(r.title)) x.titles.push(r.title);
+  }
+  return [...seen].filter(([, x]) => x.milestones.size > 1).map(([dimension, x]) => ({ dimension, titles: x.titles })).slice(0, 20);
 }

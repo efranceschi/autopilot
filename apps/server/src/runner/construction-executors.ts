@@ -54,7 +54,8 @@ import { MAX_DIFF, commandLines } from "@auto-pilot/protocol";
 import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
-import { runAudits, type GateChanges } from "./auditors.js";
+import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
+import { checkSuite } from "./suite.js";
 
 type Runner = typeof runClaude;
 
@@ -67,9 +68,23 @@ function commandsBlock(c: { build?: string; test?: string }) {
 const TARGETED_TESTS =
   "Run only the tests of what you changed: the test files you wrote and the ones that cover the files you touched (narrow the project's test command to them). Do not run the whole suite: the milestone's gate runs it. The exception is a task to make the build or the test suite pass.";
 
+/** What the gate sends back most often, checked while the task still has everything at hand. */
+const CHECK_BEFORE_DONE = [
+  "Before you finish, check what the gate sends back most often:",
+  "- each acceptance criterion has a test that would fail without your code;",
+  "- README and CHANGELOG say what the code does now: the same commands, variables, routes and names;",
+  "- the same thing has the same name on every screen, message and document. Use the word the project already uses.",
+].join("\n");
+
+/** What two milestones in a row were sent back for becomes a rule of the project. */
+function recurringBlock(recurring: z.infer<typeof ImplementInput>["recurring"]) {
+  if (!recurring.length) return "";
+  return `## Rules of this project (its last milestones were sent back for these)\nDo not repeat them in what you change:\n${recurring.map((r) => `- ${r.dimension}: ${r.titles.join("; ")}`).join("\n")}`;
+}
+
 /** What a task may test: the whole suite only when making it pass is the task. */
 function taskScopes(task: z.infer<typeof ImplementInput>["task"]): TestScope[] {
-  const suite = task.kind === "fix" && task.findings.some((f) => f.dimension === "tests");
+  const suite = task.suite || (task.kind === "fix" && task.findings.some((f) => f.dimension === "tests"));
   return suite ? ["changed", "paths", "all"] : ["changed", "paths"];
 }
 
@@ -150,9 +165,12 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
               "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
               TARGETED_TESTS,
               "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
+              CHECK_BEFORE_DONE,
             ]),
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
         "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
+        recurringBlock(input.recurring),
+        decisionsBlock(input.decisions),
         commandsBlock(input.commands),
         LANGUAGE(input.language),
         docsBlock("Project documents", input.sources),
@@ -292,8 +310,8 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
       const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
       // A team of auditors, each with its own focus and model, side by side on the same worktree.
       const changes = await gateChanges(ctx, dir, base);
-      const r = await runAudits(ctx, claude, input, dir, base, changes);
-      return r;
+      const suite = await checkSuite(ctx, dir, input.commands);
+      return await runAudits(ctx, claude, input, dir, base, changes, suite);
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, `gate-${input.milestone.label}`)));
     }

@@ -274,7 +274,15 @@ export const TaskSpec = z.object({
   kind: z.enum(["feature", "fix"]).default("feature"),
   /** For fix tasks: the gate findings to fix. */
   findings: z.array(Finding).max(50).default([]),
+  /** The task is to make the build or the suite pass, so it may run the whole suite. */
+  suite: z.boolean().optional(),
 });
+
+/** A product decision a person (or the project's policy) already took: nobody asks for it again. */
+export const Decision = z.object({ question: z.string().max(500), answer: z.string().max(2000) });
+export type Decision = z.infer<typeof Decision>;
+/** What the last gates kept finding, one entry per dimension: the next tasks check it before they finish. */
+export const Recurring = z.object({ dimension: z.string().max(40), titles: z.array(z.string().max(300)).max(5) });
 
 export const ImplementInput = z.object({
   ...Common,
@@ -284,6 +292,8 @@ export const ImplementInput = z.object({
   task: TaskSpec,
   sources: z.array(SourceDoc).max(10),
   commands: Commands.default({}),
+  decisions: z.array(Decision).max(30).default([]),
+  recurring: z.array(Recurring).max(20).default([]),
 });
 /** How many changed files a task keeps in its record. */
 export const MAX_TASK_FILES = 500;
@@ -326,7 +336,12 @@ export const GateInput = z.object({
   previousFindings: z.array(Finding).max(200).default([]),
   /** Dimensions the previous round found nothing to judge in. */
   previousSkipped: z.array(z.string().max(40)).max(20).default([]),
+  /** Dimensions the previous round did not reach, because the build, the tests or the exit check failed first. */
+  previousDeferred: z.array(z.string().max(40)).max(40).default([]),
   commands: Commands.default({}),
+  decisions: z.array(Decision).max(30).default([]),
+  /** A decision only a person can take is asked; otherwise the recommended option is taken. */
+  askDecisions: z.boolean().default(false),
 });
 export const GateOutput = z.object({
   hard_floor: HardFloor,
@@ -337,6 +352,12 @@ export const GateOutput = z.object({
   commands: Commands.default({}),
   /** Dimensions whose auditor found nothing to judge (no data layer, no app to open...): left out of the score. */
   skipped: z.array(z.string().max(40)).max(20).default([]),
+  /** Dimensions left for the next round: the build, the tests or the exit check failed first. */
+  deferred: z.array(z.string().max(40)).max(40).default([]),
+  /** Findings of the deferred dimensions from the round before, for their auditors to look at again. */
+  carried: z.array(Finding).max(200).default([]),
+  /** The decisions taken in this gate. */
+  decisions: z.array(Decision).max(20).default([]),
 });
 
 export const ReleaseReviewInput = z.object({
