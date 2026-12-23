@@ -55,6 +55,8 @@ const fakes: Record<string, Executor> = {
       const allowed = await c.askPermission("bash", "git push origin main", { title: "Envia código para o repositório remoto", command: "git push origin main" });
       events.push(`${allowed ? "allowed" : "denied"} ${t.key}`);
     }
+    // Holds until its neighbour starts, however slow the machine is: the test sees them run together.
+    if (t.key === "T-001") await until(() => events.includes("start T-003"), 3000).catch(() => {});
     await new Promise((r) => setTimeout(r, 30));
     events.push(`done ${t.key}`);
     return ok({ summary: `fez ${t.title}`, commit: `c-${t.key}`, files: [] });
