@@ -57,6 +57,7 @@ import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
 import { ASK_SETUP, guessSetup, prepareFolder } from "./setup.js";
 import { checkSuite } from "./suite.js";
+import { repositoryNow } from "./repository-now.js";
 
 type Runner = typeof runClaude;
 
@@ -65,9 +66,12 @@ function commandsBlock(c: { build?: string; test?: string }) {
   return lines.length ? `## Project commands\n${lines.join("\n")}` : "No build/test commands are known yet: find them from the project files.";
 }
 
-/** A task tests what it touched; the whole suite runs once, at the milestone's gate. */
+/** A task tests what it touched, with the fast tests; the whole suite, with the slow ones, runs once, at the milestone's gate. */
 const TARGETED_TESTS =
-  "Run only the tests of what you changed: the test files you wrote and the ones that cover the files you touched (narrow the project's test command to them). Do not run the whole suite: the milestone's gate runs it. The exception is a task to make the build or the test suite pass.";
+  "Run only the unit tests of what you changed: the test files you wrote and the ones that cover the files you touched (narrow the project's test command to them). The whole suite and the slow tests (end-to-end, integration, browser) run at the milestone's gate, not here: of those, run only a file that you wrote or changed. When a criterion asks for the result of the whole suite or pipeline, do everything else and say in your summary that the gate runs it.";
+/** For the task that exists because the suite fails. */
+const SUITE_TESTS =
+  "This task is to make the build or the test suite pass. Run what failed first, alone, and fix it; run the whole suite once, at the end, to confirm.";
 
 /** What the gate sends back most often, checked while the task still has everything at hand. */
 const CHECK_BEFORE_DONE = [
@@ -85,8 +89,7 @@ function recurringBlock(recurring: z.infer<typeof ImplementInput>["recurring"]) 
 
 /** What a task may test: the whole suite only when making it pass is the task. */
 function taskScopes(task: z.infer<typeof ImplementInput>["task"]): TestScope[] {
-  const suite = task.suite || (task.kind === "fix" && task.findings.some((f) => f.dimension === "tests"));
-  return suite ? ["changed", "paths", "all"] : ["changed", "paths"];
+  return task.suite ? ["changed", "paths", "all"] : ["changed", "paths"];
 }
 
 function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T> {
@@ -150,6 +153,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       const ready = await prepareFolder(ctx, dir, known || guess);
       /** Without a command of the project: the ones that worked in this copy, in order. */
       const worked = new Set(!known && ready && guess ? [guess] : []);
+      const now = await repositoryNow(ctx, dir, { branch, release: input.releaseBranch, start, kept });
       const prompt = [
         `You are the implementer of Auto Pilot. Build task ${task.key} of milestone ${input.milestone.label} (${input.milestone.title}).`,
         input.milestone.goal ? `Milestone goal: ${input.milestone.goal}` : "",
@@ -158,9 +162,10 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         task.acceptance.length ? `Acceptance criteria:\n${task.acceptance.map((a) => `- ${a}`).join("\n")}` : "",
         task.kind === "fix" ? findingsBlock(task.findings) : "",
         kept
-          ? `An earlier attempt at this task was interrupted and its work is already in this folder, committed: look at it first (\`git log --oneline ${input.releaseBranch}..HEAD\`, \`git diff ${input.releaseBranch}...HEAD\`), keep what is right, fix what is not and do only what is missing.`
+          ? `An earlier attempt at this task was interrupted and its work is already in this folder, committed (see "The repository now"): keep what is right, fix what is not and do only what is missing.`
           : "",
         "Work only in the current folder (a git worktree of the project). Follow the architecture and the existing code style.",
+        now,
         ready ? "The project's setup command already ran in this folder, so its dependencies are in place: run it again only if you change them." : "",
         ...(input.preset === "prototype"
           ? [
@@ -170,7 +175,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             ]
           : [
               "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
-              TARGETED_TESTS,
+              task.suite ? SUITE_TESTS : TARGETED_TESTS,
               "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
               CHECK_BEFORE_DONE,
             ]),

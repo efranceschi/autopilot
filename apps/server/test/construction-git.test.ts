@@ -142,6 +142,13 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     })).output as any;
     expect(prompts[0]).not.toMatch(/earlier attempt/);
     expect(prompts[1]).toMatch(/earlier attempt/);
+    // The state of the repository comes written, so nobody asks git for it first.
+    expect(prompts[0]).toMatch(/## The repository now\n\n.*Branch task\/T-009, from release\/R1\. Nothing uncommitted\./);
+    expect(prompts[0]).not.toContain("What it changed");
+    expect(prompts[1]).toMatch(/Commits of the earlier attempt:[\s\S]*What it changed:\n```\ndiff --git a\/metade\.txt/);
+    expect(prompts[1]).not.toContain("b/outra.txt");
+    // A task runs the fast tests of what it changed; only one about the suite runs it.
+    expect(prompts[0]).toMatch(/Run only the unit tests of what you changed/);
     // Reviewed as this task's: both halves, and not the other task's file.
     expect(out.files.sort()).toEqual(["metade.txt", "resto.txt"]);
     expect(sh(ws, "branch", "--list", "task/T-009")).toBe("");

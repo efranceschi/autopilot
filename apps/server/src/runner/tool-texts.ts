@@ -28,6 +28,7 @@ export function toolRule(tools: readonly OwnTool[]) {
     `Ask for everything you already know you need in one call. ${lists.length > 1 ? `${lists.slice(0, -1).join(", ")} and ${lists.at(-1)} take` : `${lists[0]} takes`} lists. Call different tools in the same turn when neither needs the other's result.`,
     `Do not ask again for what you already have.${has("edit") ? " edit returns the changed lines, so do not read the file again." : ""}${has("run_tests") ? " Tests that passed stay passed until a file changes." : ""}`,
     has("process") ? "Never guess how long something takes. A command ends when its process ends. While it runs, do other work, or wait with process. Never wait with sleep, and never detach a command (nohup, &, a script made to detach) to read its log later: run it directly." : "",
+    has("bash") || has("run_script") ? "Commands already run with the PATH of the person's own terminal on this machine, so do not set PATH even when the project's instructions do; only when a program is not found." : "",
     "An empty search is an answer: the text is not there. Change the question, not the tool.",
     `When a tool refuses, read the reason. It gives the call to make instead.${has("bash") ? " Never reach a refused effect through bash or run_script." : ""}`,
     has("bash") ? "When the project's instructions name a shell command, use the tool that does the same. If they forbid something, that still holds." : "",
@@ -42,7 +43,7 @@ export function toolRule(tools: readonly OwnTool[]) {
 }
 
 const SCOPES: Record<TestScope, string> = {
-  changed: "- changed: the tests that cover the files changed in this step. The usual choice.",
+  changed: "- changed: the unit tests that cover the files changed in this step. The usual choice.",
   paths: "- paths: the test files or folders you give in paths, or the tests whose name matches name.",
   all: "- all: the whole suite.",
 };
@@ -135,10 +136,9 @@ export const REWORDED: readonly [from: RegExp, to: string][] = [
   [/Start the app \(in the background, on a free port; use the commands of the README or the manifests\)/g, "Start the app with start_service (use the commands of the README or the manifests)"],
   [/ Stop the app before you answer\./g, ""],
   [/Targeted commands are fine; if you start a server, pick a free port and stop it before you answer\./g, "Targeted tests are fine."],
-  [/Run only the tests of what you changed: the test files you wrote and the ones that cover the files you touched \(narrow the project's test command to them\)\. Do not run the whole suite: the milestone's gate runs it\. The exception is a task to make the build or the test suite pass\./g, "The milestone's gate runs the whole suite: test what you changed."],
+  [/ \(narrow the project's test command to them\)/g, " (run_tests, scope changed)"],
   [/: `git diff ([^`\s]+)` \(and `git log [^`]+`\)\./g, ": the range $1 (see it with git: diff, log)."],
   [/\(already collected: do not run git to list them again\)/g, "(already collected: do not list them again)"],
-  [/look at it first \(`git log --oneline ([^`\s]+)`, `git diff [^`]+`\)/g, "look at it first (git: log and diff of $1)"],
   [/Read the code, the history \(`git log ([^`\s]+)`\) and the tests/g, "Read the code, the history (git: log of $1) and the tests"],
   [/Commands the project uses \(run these\):/g, "Commands the project uses (run_tests and run_check already run them):"],
   [/## Project commands\n/g, "## Project commands (run_tests and run_check already run them)\n"],

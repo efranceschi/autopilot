@@ -11,11 +11,11 @@ import { z } from "zod";
 import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
-import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
+import { findCheck, findTestCommand, isCode, isSlowTest, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
 import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
 import { machineAsk, machineState, type MachineAsk } from "./machine-state.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
-import { checkCall, runsSuite, suiteCall } from "./suite-command.js";
+import { checkCall, runsSuite, runsWholeSuite, suiteCall } from "./suite-command.js";
 import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
@@ -237,6 +237,16 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
   if (!calls.length) return;
   const [[tool, call], ...more] = calls as [[OwnTool, string], ...[OwnTool, string][]];
   return { tool, call: [call, ...more.map(([t, c]) => `${t}: ${c}`)].join(" and ") };
+}
+
+/** As `equivalent`, and also the tool to prefer when the code does more than one call says: then without the call. */
+function covers(command: string, o: { suite?: string; scopes?: readonly TestScope[] }, root: string): { tool: OwnTool; call?: string } | undefined {
+  const same = equivalent(command, root, o);
+  if (same) return same;
+  // What a loop repeats is what counts.
+  const kind = commandKind(command.replace(/\bfor \w+ in [^;\n]*[;\n]\s*do\b|\bwhile [^;\n]*[;\n]\s*do\b|\bdone\b/g, "\n"), o.suite);
+  const tool = ({ tests: "run_tests", files: "inspect", git: "git" } as Partial<Record<typeof kind, OwnTool>>)[kind];
+  return tool && { tool };
 }
 
 // ---- the tools --------------------------------------------------------------------
@@ -488,7 +498,7 @@ export function ownTools(
       const r = await m.call("grep", { pattern: `\\b(${words.map((w) => w.replace(/[^\w-]/g, ".")).join("|")})\\b`, path: root, mode: "files", limit: 2000 }, { signal });
       for (const line of r.output.split("\n")) {
         const f = ctx.path.isAbsolute(line) ? ctx.path.relative(root, line) : line.replace(/^\.\//, "");
-        if (f && !f.startsWith("..") && !f.startsWith(".autopilot") && isTestFile(f) && !tests.includes(f)) tests.push(f);
+        if (f && !f.startsWith("..") && !f.startsWith(".autopilot") && isTestFile(f) && !isSlowTest(f) && !tests.includes(f)) tests.push(f);
       }
     }
     return { files, tests, narrowed: tests.length ? await narrowTests(command, { files: tests }, read, ctx.path) : null };
@@ -580,8 +590,8 @@ export function ownTools(
               if (!command) return fail(`Could not narrow the project's test command. The tests of what changed: ${c.tests.slice(0, 40).join(", ")}. ${byHand}`);
             }
             if (!command) return fail(`Could not narrow the project's test command. ${byHand}`);
-          } else if (a.scope !== "all" && !scopes.includes("all") && command === o.commands?.test?.trim()) {
-            return fail("That is the whole suite, which the milestone's gate runs. Give the command for the tests of what you changed.");
+          } else if (!scopes.includes("all") && runsWholeSuite(command, o.commands?.test?.trim() || ((await findTestCommand(read)) ?? undefined))) {
+            return fail("Não executado: that is the whole suite, which the milestone's gate runs. Give the tests of what you changed. If a criterion asks for the suite's result, say in your summary that the gate runs it.");
           }
           if (a.result_file && ctx.path.sep === "\\") return fail("result_file does not work on Windows yet.");
           const set = withEnv(command, a.env);
@@ -720,7 +730,13 @@ export function ownTools(
         if (ctx.follow && a.code && command && a.language === "sh" && waitsBySleeping(a.code)) return fail(NO_SLEEP);
         if (!command) return fail("Give the project's script in file, or the code in code.");
         if (a.code && ctx.path.sep === "\\") return fail("This machine runs Windows: write the code to a file with edit and give it in file.");
-        return answer(command, await project(command));
+        // Shell code and scripts of the project may be what another tool does.
+        const same = a.code && a.language !== "sh" ? undefined : covers(command, { suite: o.commands?.test?.trim() || ((await findTestCommand(read)) ?? undefined), scopes }, root);
+        const other = same && names.includes(same.tool) ? same : undefined;
+        if (other) ctx.emit("log", `run_script com equivalente: ${other.tool}`);
+        if (other?.call && strict) return fail(`Não executado: ${other.tool} covers this. Call ${other.tool} with: ${other.call}`);
+        const r = answer(command, await project(command));
+        return other ? { ...r, content: [{ type: "text", text: `(next time: ${other.tool}${other.call ? ` with ${other.call}` : ""})\n${said(r)}` }] } : r;
       }) as never,
     ),
     bash: tool(
