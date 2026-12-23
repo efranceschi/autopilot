@@ -65,6 +65,8 @@ export interface StepContext {
   askQuestions(questions: Question[]): Promise<AskAnswer>;
   /** Asks a person to allow a tool call; risk says, in plain words, what could happen. */
   askPermission(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
+  /** Whether the project's people already allowed this kind of call ("Permitir sempre"), without asking anyone. */
+  allowedAlways?(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
   /** The Claude credential for a run: its payer's subscription; null or `missing` when they have none. Absent: the server's own environment. */
   claudeCredential?: () => Promise<RunCredentialOrMissing | null>;
   /**

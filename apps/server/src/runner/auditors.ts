@@ -385,7 +385,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   const audit = async (a: Auditor) => {
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
-    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy),
+    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, neverAsk: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy),
       commands: input.commands, testScopes: a.floor && !suitePassed ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
     try {
       const r = await claude(actx, auditorPrompt(a, input, base, changes, suite), a.floor ? FloorOutput : AuditOutput, opts);

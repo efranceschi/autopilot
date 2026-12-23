@@ -94,4 +94,22 @@ describe("canUseTool bridge", () => {
     expect(toQuestions({ questions: [{ question: 1, options: "x" }] })).toEqual([{ question: "1", header: "", multiSelect: false, options: [] }]);
     expect(toQuestions({})).toEqual([]);
   });
+
+  it("in a gate refuses what would need a person, with the reason, unless a standing rule allows it", async () => {
+    const events: string[] = [];
+    const state = new RunState("/work/p");
+    const asked = async () => { throw new Error("should not ask"); };
+    const can = makeCanUseTool(ctx({ askPermission: asked, emit: (k, t) => events.push(`${k} ${t}`), allowedAlways: async (_t, d) => d === "ssh ci uptime" }), state, { allowBash: true, neverAsk: true });
+    expect(await can(R("bash"), { command: "git remote -v && npm test" }, opts)).toEqual({ behavior: "allow" });
+    const r = await can(R("bash"), { command: "git push origin main" }, opts);
+    expect(r).toMatchObject({ behavior: "deny" });
+    expect((r as { message: string }).message).toMatch(/^Not run: .+ \(git push origin main\)\. Nobody is asked/);
+    expect(events).toEqual(["log não executado, sem esperar por permissão: git push origin main"]);
+    expect((await can(R("write"), { file_path: "/etc/hosts", content: "x" }, opts))?.behavior).toBe("deny");
+    expect((await can(R("http_request"), { requests: [{ method: "POST", url: "https://api.example.com/x" }] }, opts))?.behavior).toBe("deny");
+    expect(state.approved.size).toBe(0);
+    // What the project always allows still runs, and the machine knows it was allowed.
+    expect(await can(R("bash"), { command: "ssh ci uptime" }, opts)).toEqual({ behavior: "allow" });
+    expect([...state.approved]).toEqual(["ssh ci uptime"]);
+  });
 });

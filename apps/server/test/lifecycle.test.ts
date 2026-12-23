@@ -201,6 +201,8 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     const row = dash.projects.find((x: any) => x.id === id);
     expect(row).toMatchObject({ phase: "conception", engine: "waiting", decision: { stage: "prd_checkpoint", mine: true } });
     expect(dash.needsYou.some((n: any) => n.projectId === id && n.kind === "decision")).toBe(true);
+    // Nothing runs until it is taken: it comes first in the list, marked as holding the project.
+    expect(dash.needsYou[0]).toMatchObject({ projectId: id, stopped: true });
     expect(dash.totals.projects).toBeGreaterThanOrEqual(1);
     const devDash = (await dev.get("/api/dashboard")).body;
     expect(devDash.projects.some((x: any) => x.id === id)).toBe(false);

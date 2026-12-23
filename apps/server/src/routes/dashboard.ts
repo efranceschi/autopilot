@@ -53,9 +53,12 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       // Only what this person may act on: questions need answer_questions, tool permissions need authorize_sensitive.
       const policy = policyOf(r.head.settings);
       const may = (a: { kind: string }) => canProject(admin, p.my_roles, a.kind === "permission" ? "authorize_sensitive" : "answer_questions", policy);
+      const ahead = needsYou.length;
       for (const a of r.asks) if (may(a)) needsYou.push({ ...ref, kind: a.kind === "permission" ? "permission" : "question", stepId: a.stepId, stepType: a.type, createdAt: a.createdAt });
       // A step waiting for a person is not the agent working: it shows in "Precisa de você", not here.
       const waitingOn = new Set(x.asks.map((a: { stepId: string }) => a.stepId));
+      // Nothing else runs in the project: it stands still until someone answers.
+      if (!r.active.some((s) => !waitingOn.has(s.stepId as string))) for (const n of needsYou.slice(mayDecide ? ahead - 1 : ahead)) n.stopped = true;
       for (const s of r.active) if (!waitingOn.has(s.stepId as string)) inFlight.push({ ...ref, ...s });
       for (const f of r.failed) failures.push({ ...ref, ...f });
       projects.push({
@@ -65,7 +68,8 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
         questions: r.asks.length, openIssues: r.issues, paused: r.head.paused, ...r.counts,
       });
     }
-    needsYou.sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
+    // What holds a whole project first, then the longest wait.
+    needsYou.sort((a, b) => Number(!!b.stopped) - Number(!!a.stopped) || +new Date(a.createdAt) - +new Date(b.createdAt));
     inFlight.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
     failures.sort((a, b) => +new Date(b.finishedAt) - +new Date(a.finishedAt));
     // Administrators see how many agents are connected and which ones are away (not every agent).

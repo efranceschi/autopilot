@@ -21,6 +21,9 @@ const WRITE_TOOLS = new Set(["write", "edit"]);
 const ALWAYS = new Set(["process"]);
 const PROJECT_TOOLS = new Set(["run_tests", "run_check", "start_service", "run_script"]);
 const DENIED = "Denied by the project owner in Auto Pilot.";
+/** An auditor judges; waiting for a person would hold the whole gate for something it can do without. */
+const refused = (risk: PermissionRisk) =>
+  `Not run: ${risk.title}${risk.command ? ` (${risk.command})` : ""}. Nobody is asked for permission in this step, so do not try it in another form. Get the evidence without that effect: read the code or the configuration, or use a scratch copy inside this folder. If it cannot be checked that way, say so in summary.`;
 
 /** Every path a write names: one file, or each change of a list (and where it moves to). */
 function changedPaths(input: Record<string, unknown>, root: string): string[] {
@@ -42,12 +45,19 @@ export function toQuestions(input: Record<string, unknown>): Question[] {
   }));
 }
 
-export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAnswer?: boolean; allowBash?: boolean } = {}): CanUseTool {
+export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAnswer?: boolean; allowBash?: boolean; neverAsk?: boolean } = {}): CanUseTool {
   const root = state.root;
   const inside = (p: string) => {
     const full = ctx.path.isAbsolute(p) ? ctx.path.normalize(p) : ctx.path.join(root, p);
     const rel = ctx.path.relative(root, full);
     return rel === "" || (!rel.startsWith("..") && !ctx.path.isAbsolute(rel));
+  };
+  /** Asks a person, or (neverAsk) only the project's standing rules. */
+  const permit = async (tool: string, detail: string, risk: PermissionRisk): Promise<PermissionResult> => {
+    if (!opts.neverAsk) return (await ctx.askPermission(tool, detail, risk)) ? { behavior: "allow" } : { behavior: "deny", message: DENIED };
+    if (await ctx.allowedAlways?.(tool, detail, risk)) return { behavior: "allow" };
+    ctx.emit("log", `não executado, sem esperar por permissão: ${detail.split("\n")[0]!.slice(0, 300)}`);
+    return { behavior: "deny", message: refused(risk) };
   };
   return async (toolName, input): Promise<PermissionResult> => {
     if (toolName === "AskUserQuestion") {
@@ -69,9 +79,9 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
     if (name === "http_request" && opts.allowBash) {
       const outside = outsideWrites(input);
       if (!outside.length) return { behavior: "allow" };
-      const ok = await ctx.askPermission(name, outside.join("\n").slice(0, 2000), { title: "Altera dados em um endereço fora desta máquina", command: outside[0]!.slice(0, 300), level: "medium" });
-      if (ok) state.approved.add(httpKey(input));
-      return ok ? { behavior: "allow" } : { behavior: "deny", message: DENIED };
+      const r = await permit(name, outside.join("\n").slice(0, 2000), { title: "Altera dados em um endereço fora desta máquina", command: outside[0]!.slice(0, 300), level: "medium" });
+      if (r.behavior === "allow") state.approved.add(httpKey(input));
+      return r;
     }
     const command = commandOf(name, input);
     // Without a command of its own the call runs the project's, which the machine checks too.
@@ -85,9 +95,9 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
         : name && WRITE_TOOLS.has(name)
           ? { title: "Altera um arquivo fora da pasta do projeto", level: "medium" }
           : { title: "Usa uma ferramenta fora do previsto para esta etapa", level: "low" };
-    const ok = await ctx.askPermission(name ?? toolName, permissionDetail(name, input), risk);
-    if (ok && command !== null) state.approved.add(command);
-    return ok ? { behavior: "allow" } : { behavior: "deny", message: DENIED };
+    const r = await permit(name ?? toolName, permissionDetail(name, input), risk);
+    if (r.behavior === "allow" && command !== null) state.approved.add(command);
+    return r;
   };
 }
 

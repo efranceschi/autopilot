@@ -1283,7 +1283,7 @@ function drawDashboard() {
     const list = h("ul", { class: "dash-list inbox-list", "aria-label": _t("Precisa de você") }, ...d.needsYou.map((n) => {
       const x = NEED[n.kind](n), on = needKey(n) === dash.sel;
       return h("li", {}, h("a", { class: "dash-row", href: needHref(n), "aria-current": on ? "true" : null },
-        icon(x.ic), dashRowMain(n.projectName, ago(n.createdAt), x.title)));
+        icon(x.ic), dashRowMain(n.projectName, n.stopped ? _t("projeto parado {0}", ago(n.createdAt)) : ago(n.createdAt), x.title)));
     }));
     const pane = h("div", { class: "inbox-pane", "aria-live": "polite" });
     const fresh = inbox.key === needKey(current) && inbox.node;
