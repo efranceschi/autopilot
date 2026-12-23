@@ -58,7 +58,7 @@ export function commandKind(cmd: string): CommandKind {
 /** Why a tool call failed; null when what it says is a result (a failing test, a search with no match). */
 export function errorCause(tool: string, kind: CommandKind | null, command: string, text: string): ErrorCause | null {
   if (/tempo esgotado|interrompido após|no answer from the machine/i.test(text)) return "cut";
-  if (/Recusado pela política|Denied by the project owner|Não executado:/i.test(text)) return "refused";
+  if (/Recusado pela política|Denied by the project owner|Não executado:|Not run: /i.test(text)) return "refused";
   if (tool === "StructuredOutput") return "output";
   if (tool === "bash" || tool === "run_script") {
     if (kind === "tests") return null;

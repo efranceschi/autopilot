@@ -1455,6 +1455,8 @@ window.I18N_EN = {
   "decidido pela política: {0}": "decided by the policy: {0}",
   "falhou: parou de responder e foi encerrado": "failed: it stopped responding and was ended",
   "Roda o build": "Run the build",
+  "projeto parado {0}": "project stopped {0}",
+  "não executado, sem esperar por permissão: {0}": "not run, without waiting for permission: {0}",
   "Suíte não repetida: passou há {0} neste mesmo código": "Suite not repeated: it passed {0} ago on this same code",
   "Roda a suíte de testes": "Run the test suite",
   "A IA usou {0} passos ({1} rodadas de {2}) e não terminou. Divida a tarefa em partes menores ou tente de novo com uma nota. (Claude run ended with error_max_turns)": "The AI used {0} steps ({1} rounds of {2}) and did not finish. Split the task into smaller parts or try again with a higher score. (Claude run ended with error_max_turns)",

@@ -28,6 +28,8 @@ export interface ClaudeRunOptions extends OwnToolOptions {
   cwd?: string;
   /** Lets Bash run without asking, except risky commands. */
   allowBash?: boolean;
+  /** Nobody is asked for a permission: what needs one is refused with the reason, and the run goes on another way. */
+  neverAsk?: boolean;
   /** Model for this run, over the step's own (an auditor's tier). */
   model?: string;
   /** What this kind of work is told on top of the rule, when it has Auto Pilot's own tools. */
@@ -273,7 +275,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).filter(([, short]) => !ctx.ownTools || short === "bash" || short === "process").map(([native, short]) => [native, remoteName(short)])),
           mcpServers: { [server.name]: server },
           strictMcpConfig: true,
-          canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
+          canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash, neverAsk: o.neverAsk }),
           outputFormat: { type: "json_schema", schema: outputSchema(output) },
           stderr,
           env: claudeEnv(env),

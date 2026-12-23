@@ -1,7 +1,7 @@
 /**
  * Notices on the phone (Web Push). When something starts needing a person (a decision, a question,
  * a command to authorize, a blocked project...), each device where they turned notices on gets one,
- * once per item. The items are the bell's own (notifications.ts): nothing new is derived here.
+ * once per item, and again while it still waits (REMIND_AFTER_MIN). The items are the bell's own (notifications.ts): nothing new is derived here.
  *
  * The server's VAPID key pair is made on first use and kept in server_settings.
  */
@@ -34,6 +34,12 @@ const realSender: PushSender = async (sub, payload, vapid) => {
 };
 
 type Lang = "en" | "pt-BR";
+
+/** Minutes after the first notice when what still waits is told again. Then it stops: the app has it. */
+export const REMIND_AFTER_MIN = [30, 120, 480];
+/** What stops work until a person answers. */
+const REMINDED = new Set(["decision", "question", "permission", "blocked"]);
+const reminderKey = (key: string, i: number) => `${key}|lembrete${i + 1}`;
 const TEXT: Record<string, Record<Lang, string>> = {
   decision: { "pt-BR": "Uma decisão espera por você", en: "A decision is waiting for you" },
   release: { "pt-BR": "Uma release espera a sua aprovação", en: "A release is waiting for your approval" },
@@ -46,15 +52,19 @@ const TEXT: Record<string, Record<Lang, string>> = {
   machines_offline: { "pt-BR": "Nenhum agente online", en: "No agent online" },
   hello: { "pt-BR": "Avisos ligados", en: "Notices are on" },
   helloBody: { "pt-BR": "Você será avisado aqui quando algo precisar de você.", en: "You'll be told here when something needs you." },
+  still: { "pt-BR": "Ainda espera: {0}", en: "Still waiting: {0}" },
+  stopped: { "pt-BR": "o projeto está parado", en: "the project is stopped" },
+  stepStopped: { "pt-BR": "um passo está parado", en: "a step is stopped" },
   other: { "pt-BR": "Algo precisa de você", en: "Something needs you" },
 };
 
 /** The notice for one of the bell's items, in the device's language. */
-export function pushMessage(n: Omit<Notification, "read">, lang: string, count: number): PushMessage {
+export function pushMessage(n: Omit<Notification, "read">, lang: string, count: number, reminder = false): PushMessage {
   const l: Lang = lang === "pt-BR" ? "pt-BR" : "en";
   const d = n.data as Record<string, string | undefined>;
   const kind = n.type === "decision" && d.checkpointKind === "release" ? "release" : n.type;
-  const title = (TEXT[kind] ?? TEXT.other!)[l];
+  const what = (TEXT[kind] ?? TEXT.other!)[l];
+  const title = reminder ? TEXT.still![l].replace("{0}", () => what) : what;
   const pid = n.projectId ?? "";
   const url =
     n.type === "decision" ? `/#/inbox/${pid}/decision/`
@@ -64,7 +74,8 @@ export function pushMessage(n: Omit<Notification, "read">, lang: string, count: 
     : n.type.startsWith("credential") || n.type === "provider_paused" ? "/#/claude"
     : "/#/";
   const note = n.type === "blocked" && typeof d.note === "string" ? d.note.split("\n")[0]!.slice(0, 140) : "";
-  const body = [n.projectName, note].filter(Boolean).join(" · ");
+  const stopped = !reminder ? "" : (n.type === "decision" ? TEXT.stopped! : n.type === "blocked" ? null : TEXT.stepStopped!)?.[l];
+  const body = [n.projectName, stopped, note].filter(Boolean).join(" · ");
   return { title, body, url, tag: n.key, count };
 }
 
@@ -156,13 +167,22 @@ export class PushNotifier {
     for (const user of users) {
       const needs = await needsFor(this.src, user);
       if (!needs.length) continue;
-      const sent = new Set(
-        (await this.db.pool.query("SELECT key FROM push_sent WHERE user_id = $1 AND key = ANY($2)", [user.id, needs.map((n) => n.key)])).rows.map((r) => r.key as string),
+      const keys = needs.flatMap((n) => [n.key, ...REMIND_AFTER_MIN.map((_, i) => reminderKey(n.key, i))]);
+      const sent = new Map(
+        (await this.db.pool.query("SELECT key, sent_at FROM push_sent WHERE user_id = $1 AND key = ANY($2)", [user.id, keys])).rows.map((r) => [r.key as string, +new Date(r.sent_at)]),
       );
       const fresh = needs.filter((n) => !sent.has(n.key));
-      if (!fresh.length) continue;
+      // What was told a while ago and still waits. A server that was off sends one reminder, not each one it missed.
+      const late = needs.flatMap((n) => {
+        const first = sent.get(n.key);
+        if (first === undefined || !REMINDED.has(n.type)) return [];
+        const due = REMIND_AFTER_MIN.map((min, i) => ({ min, key: reminderKey(n.key, i) })).filter((r) => Date.now() - first >= r.min * 60_000);
+        return due.length && !sent.has(due.at(-1)!.key) ? [{ n, keys: due.map((r) => r.key) }] : [];
+      });
+      if (!fresh.length && !late.length) continue;
       // Marked first: a slow push service never makes the same notice go twice.
-      await this.markSent(user.id, fresh.map((n) => n.key));
+      await this.markSent(user.id, [...fresh.map((n) => n.key), ...late.flatMap((x) => x.keys)]);
+      for (const { n } of late.slice(-3)) await this.sendToUser(user.id, (lang) => pushMessage(n, lang, needs.length, true));
       // At most three notices at once; the rest are in the app.
       for (const n of fresh.slice(0, 3).reverse()) await this.sendToUser(user.id, (lang) => pushMessage(n, lang, needs.length));
     }

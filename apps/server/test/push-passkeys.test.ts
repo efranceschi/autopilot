@@ -153,6 +153,34 @@ describe.skipIf(!pgUp)("installed app: notices and passkeys", () => {
     expect(sent.length).toBe(4);
   });
 
+  it("tells again what still waits after 30 min, 2 h and 8 h, and then stops", async () => {
+    const { forgetNotifications } = await import("../src/notifications.js");
+    const look = async () => {
+      sent.length = 0;
+      forgetNotifications();
+      await new Promise((r) => setTimeout(r, 250));
+      return sent.filter((s) => s.endpoint === sub(1).endpoint).map((s) => [s.message.title, s.message.body]);
+    };
+    // The first notice as if it had gone out this many minutes ago.
+    const age = (min: number) => env.db.pool.query("UPDATE push_sent SET sent_at = now() - make_interval(mins => $1) WHERE key NOT LIKE '%|lembrete%'", [min]);
+    await age(29);
+    expect(await look()).toEqual([]);
+    await age(31);
+    // Only what a person answers comes back: not the agent that is offline.
+    expect(await look()).toEqual([["Ainda espera: Responder perguntas", "Avisos · um passo está parado"]]);
+    expect(await look()).toEqual([]);
+    // The server was off at 2 h: at 9 h it sends one reminder, not two.
+    await age(540);
+    expect(await look()).toHaveLength(1);
+    expect(sent.find((s) => s.endpoint === sub(2).endpoint)?.message).toMatchObject({ title: "Still waiting: Answer questions", body: "Avisos · a step is stopped" });
+    await age(3000);
+    expect(await look()).toEqual([]);
+    // Answered: nothing more to say.
+    await env.db.pool.query("DELETE FROM push_sent WHERE key LIKE '%|lembrete%'");
+    await env.db.tx(projectId, (c) => c.query("UPDATE step_asks SET answered_at = now() WHERE ask_id = 'q1'"));
+    expect(await look()).toEqual([]);
+  });
+
   it("forgets a device whose push service says the subscription is gone", async () => {
     gone.add(sub(2).endpoint);
     await env.db.tx(projectId, async (c) => {

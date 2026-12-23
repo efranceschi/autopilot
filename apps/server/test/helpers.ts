@@ -197,6 +197,8 @@ async function readView(c: Client, base: string): Promise<any> {
     const rel = (await c.get(`${base}/backlog/releases/${r.seq}`)).body;
     for (const m of rel.milestones) {
       const items = m.items ?? (await c.get(`${base}/backlog/releases/${r.seq}?milestone=${m.seq}`)).body.tasks;
+      // The Quality milestone moved to the end of the release between the two calls: the next read gets it whole.
+      if (!items) continue;
       plan.push(...items);
     }
   }

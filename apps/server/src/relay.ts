@@ -953,6 +953,13 @@ export class Relay {
       );
       const follow = (await this.db.pool.query("SELECT info->>'follow' = 'true' AS on FROM machines WHERE id = $1", [s.machineId])).rows[0]?.on === true;
       const ownTools = await this.db.tx(projectId, (c) => toolMode(c, projectId, s.machineId));
+      // A rule the project's people left ("Permitir sempre") answers it, never for a high risk.
+      const allowedAlways = async (tool: string, detail: string, risk?: PermissionRisk) => {
+        const rules = await this.db.tx(projectId, async (c) => (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1", [projectId])).rows[0]?.r);
+        const rule = allowedByRule(rules, tool, detail, risk?.level);
+        if (rule) put("log", `permitido pela regra do projeto: ${rule.match === "prefix" ? `${rule.text} …` : rule.text}`);
+        return !!rule;
+      };
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
         machine,
@@ -969,16 +976,8 @@ export class Relay {
           put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
-        askPermission: async (tool, detail, risk) => {
-          // A rule the project's people left ("Permitir sempre") answers it, never for a high risk.
-          const rules = await this.db.tx(projectId, async (c) => (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1", [projectId])).rows[0]?.r);
-          const rule = allowedByRule(rules, tool, detail, risk?.level);
-          if (rule) {
-            put("log", `permitido pela regra do projeto: ${rule.match === "prefix" ? `${rule.text} …` : rule.text}`);
-            return true;
-          }
-          return (await ask("permission", { tool, detail, risk })).allow === true;
-        },
+        allowedAlways,
+        askPermission: async (tool, detail, risk) => (await allowedAlways(tool, detail, risk)) || (await ask("permission", { tool, detail, risk })).allow === true,
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId, s.stepId)),
         // Waiting for the plan's limit to reset: no clock, no place, back in line after.
         idle: async (ms) => {
