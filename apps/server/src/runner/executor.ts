@@ -51,6 +51,8 @@ export interface StepContext {
   codeSearch?: boolean;
   /** The machine follows commands without a time limit (it tells when one ends or goes idle). */
   follow?: boolean;
+  /** Claude works with Auto Pilot's own tools and bash is the exception; strict refuses in bash what a tool covers. */
+  ownTools?: "guide" | "strict";
   /** The project's workspace folder on the machine. */
   cwd: string;
   /** Path functions for the machine's platform. */

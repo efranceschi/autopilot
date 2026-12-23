@@ -3,9 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -35,29 +33,21 @@ func TestExploreOperation(t *testing.T) {
 	}
 }
 
-func TestExploreCommandOnPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("sh script")
-	}
+func TestDropExploreCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AUTOPILOT_AGENT_HOME", home)
 	o := NewOps(&Config{AllowedRoots: []string{home}}, "")
-	// "echo" stands for the agent's binary: it shows what the script passes on.
-	echo, err := exec.LookPath("echo")
-	if err != nil {
-		t.Skip(err)
+	bin := filepath.Join(home, "bin")
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "explore"), []byte("x"), 0o755)
+	o.DropExploreCommand()
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatal("the shortcut and its folder must be gone", err)
 	}
-	if err := o.InstallExploreCommand(echo); err != nil {
-		t.Fatal(err)
-	}
-	cmd := "explore 'um nome' outro"
-	raw, _ := json.Marshal(map[string]any{"command": cmd, "cwd": home})
-	r, err := run(t, o, "exec", json.RawMessage(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(r)
-	if !strings.Contains(string(b), "explore um nome outro") {
-		t.Fatal(string(b))
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "other"), []byte("x"), 0o755)
+	o.DropExploreCommand()
+	if _, err := os.Stat(filepath.Join(bin, "other")); err != nil {
+		t.Fatal("what is not ours stays", err)
 	}
 }

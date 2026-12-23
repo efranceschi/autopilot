@@ -14,11 +14,13 @@ import { claudeEnv } from "./claude-env.js";
 import { makeCanUseTool } from "./permissions.js";
 import { OAUTH_EXPIRED } from "../databricks-oauth.js";
 import { KINDS, MissingCredentialError, modelFor, providerRefused, refusalNote, REJECTED_CREDENTIAL, type ProviderPause, type ProviderSession } from "../model-provider.js";
-import { CHANGE_TOOLS, changeEvent } from "./change-event.js";
+import { CHANGE_TOOLS, changeEvents } from "./change-event.js";
 import { addSpend, roundSpend, spendOf, spendTotals, type ModelSpend, type RunModelUsage } from "../usage-cost.js";
+import { ownToolNames, scriptCommand, type OwnToolOptions } from "./own-tools.js";
+import { ownWords, toolRule, type OwnTool } from "./tool-texts.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
-export interface ClaudeRunOptions {
+export interface ClaudeRunOptions extends OwnToolOptions {
   /** Claude Code tool names: Read, Write, Edit, Glob, Grep, Bash, AskUserQuestion. */
   tools: string[];
   autoAnswer: boolean;
@@ -28,6 +30,8 @@ export interface ClaudeRunOptions {
   allowBash?: boolean;
   /** Model for this run, over the step's own (an auditor's tier). */
   model?: string;
+  /** What this kind of work is told on top of the rule, when it has Auto Pilot's own tools. */
+  role?: string;
 }
 
 /** Built-in tools that touch the local disk or shell: never offered. */
@@ -45,14 +49,14 @@ async function projectInstructions(ctx: StepContext, root: string) {
 
 /** How Claude is told to use the code index. */
 const EXPLORE_INSTRUCTIONS =
-  "## Finding code\nTo understand code, call the explore tool first (in the shell: `explore NAME...`), before grep, find, cat or read: one call returns a definition with its line numbers, who uses it and its tests; a file or folder returns its outline. Ask for several names at once. You can edit straight from what it shows. Use grep only for free text (messages, strings) and read for what explore did not show.";
+  "## Finding code\nTo understand code, call the explore tool first, before grep, find, cat or read: one call returns a definition with its line numbers, who uses it and its tests; a file or folder returns its outline. Ask for several names at once. You can edit straight from what it shows. Use grep only for free text (messages, strings) and read for what explore did not show.";
 
-export function systemPrompt(root: string, platform: string, instructions: string, explore = false) {
+export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }) {
   return [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
     `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
-    "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
-    explore ? EXPLORE_INSTRUCTIONS : "",
+    own ? "Do not use git to commit, push or change branches unless the task says so." : "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
+    own ? [toolRule(own.tools), own.role].filter(Boolean).join("\n\n") : explore ? EXPLORE_INSTRUCTIONS : "",
     instructions ? `## Project instructions (CLAUDE.md)\n${instructions}` : "",
   ]
     .filter(Boolean)
@@ -82,13 +86,29 @@ export function toolSummary(name: string, input: unknown) {
   if (!input || typeof input !== "object") return name;
   const o = input as Record<string, unknown>;
   if (name === "process") return `process: ${[o.action, o.job_id].filter((x) => typeof x === "string").join(" ")}`;
-  const asked = Array.isArray(o.queries) ? o.queries.join(", ") : undefined;
-  const main = asked ?? o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
+  const listed = listSummary(name, o);
+  const asked = listed ?? (Array.isArray(o.queries) ? o.queries.join(", ") : undefined);
+  const main = asked ?? (name === "run_script" ? scriptCommand(o) : undefined) ?? o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
   if (typeof main !== "string") return name;
-  const shell = typeof o.command === "string" && isShell(name);
+  const shell = (typeof o.command === "string" && isShell(name)) || name === "run_script";
   const line = shell ? main.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim() : main.replace(/\s+/g, " ").trim();
-  const max = shell ? COMMAND_MAX : 200;
+  const max = shell ? COMMAND_MAX : name === "edit" ? 4000 : 200;
   return `${name}${commandTitle(name, o)}: ${line.length > max ? `${line.slice(0, max)}…` : line}`;
+}
+
+/** What a call to one of Auto Pilot's own tools asks for, in one line; undefined for the others. */
+function listSummary(name: string, o: Record<string, unknown>): string | undefined {
+  const list = (k: string) => (Array.isArray(o[k]) ? (o[k] as Record<string, unknown>[]).filter((x) => x && typeof x === "object") : []);
+  const words = (...x: unknown[]) => x.flat().filter((w) => typeof w === "string" && w).join(" ");
+  let said: string[] = [];
+  if (name === "inspect") said = list("queries").map((q) => (q.text ? `"${q.text}"` : words(q.symbol, q.file, q.folder, q.lines && `(${q.lines})`)));
+  else if (name === "git") said = list("operations").map((g) => words(g.op, g.ref, g.paths));
+  else if (name === "edit" && Array.isArray(o.changes)) said = [...new Set(list("changes").map((c) => words(c.path)))];
+  else if (name === "http_request") said = list("requests").map((r) => words(r.method ?? "GET", String(r.url ?? "").split("?")[0]));
+  else if (name === "run_check") said = [words(Array.isArray(o.checks) ? o.checks.join(", ") : "", o.command)];
+  else if (name === "run_tests") said = [words(o.scope, o.paths, o.name, o.command)];
+  else return undefined;
+  return said.filter(Boolean).join(", ") || undefined;
 }
 
 const isShell = (name: string) => /(^|__)bash$/i.test(name);
@@ -98,8 +118,9 @@ const isShell = (name: string) => /(^|__)bash$/i.test(name);
  * so every screen can say what it does without a model call of its own. Empty when there is none.
  */
 function commandTitle(name: string, o: Record<string, unknown>) {
-  if (name !== "bash" && name !== "Bash") return "";
-  const d = typeof o.description === "string" ? o.description.replace(/[\[\]\s]+/g, " ").trim() : "";
+  if (name !== "bash" && name !== "Bash" && name !== "run_script") return "";
+  const said = name === "run_script" ? o.purpose : o.description;
+  const d = typeof said === "string" ? said.replace(/[\[\]\s]+/g, " ").trim() : "";
   if (!d || d === o.command) return "";
   return `[${d.length > 60 ? `${d.slice(0, 60)}…` : d}]`;
 }
@@ -125,7 +146,12 @@ export function agentSummary(id: string, input: unknown) {
  */
 export function resultSummary(tool: string, content: string, isError: boolean) {
   const t = content.trim();
-  if (tool === "bash") {
+  if (tool === "start_service" && /^Rodando em segundo plano/.test(t)) return t.split("\n")[0]!;
+  if (tool === "run_tests" || tool === "run_check") {
+    const goesOn = t.match(/^\(o comando continua.*$/m);
+    if (goesOn) return goesOn[0];
+  }
+  if (tool === "bash" || tool === "run_script") {
     const end = t.split("\n").at(-1) ?? "";
     if (/^Rodando em segundo plano/.test(t)) return t;
     const goesOn = t.match(/^\(o comando continua.*$/m);
@@ -159,7 +185,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const state = new RunState(root);
   // A worktree of Auto Pilot inside the person's checkout: their files stay out of reach.
   if (root !== ctx.cwd && root.startsWith(ctx.cwd + ctx.path.sep)) state.checkout = ctx.cwd;
-  const { server } = remoteTools(ctx, state, o.tools);
+  const { server } = remoteTools(ctx, state, o.tools, o);
+  if (ctx.ownTools) prompt = ownWords(prompt);
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
@@ -191,7 +218,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   }
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
-    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch);
+    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined);
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
@@ -242,7 +269,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           permissionMode: "default",
           tools: builtins,
           disallowedTools: LOCAL_TOOLS,
-          toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).map(([native, short]) => [native, remoteName(short)])),
+          // With its own tools the arguments differ from Claude Code's: only the shell's names still fit.
+          toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).filter(([, short]) => !ctx.ownTools || short === "bash" || short === "process").map(([native, short]) => [native, remoteName(short)])),
           mcpServers: { [server.name]: server },
           strictMcpConfig: true,
           canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
@@ -326,8 +354,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               const input = changeInputs.get(block.tool_use_id);
               if (input !== undefined) {
                 changeInputs.delete(block.tool_use_id);
-                const change = isError ? null : changeEvent(name, input, resultText(block.content), root, ctx.path);
-                if (change) ctx.emit("change", sub + JSON.stringify(change));
+                for (const change of isError ? [] : changeEvents(name, input, resultText(block.content), root, ctx.path)) ctx.emit("change", sub + JSON.stringify(change));
               }
             }
           } else if (msg.type === "result") {

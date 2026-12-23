@@ -24,6 +24,7 @@ import { MachineError, type CallOptions, type Machine } from "./runner/machine.j
 import type { RunCredentialOrMissing } from "./model-provider.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
 import { NO_FOLDER } from "./project-folder.js";
+import { toolMode } from "./tool-mode.js";
 
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -484,7 +485,7 @@ export class Relay {
             const m = await this.db.one<{ max_parallel: number | null }>(
               "UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1 RETURNING max_parallel",
               // An agent from before a capability says nothing about it: it does not have it.
-              [machineId, JSON.stringify({ explore: false, follow: false, ...info })],
+              [machineId, JSON.stringify({ explore: false, follow: false, tools: false, ...info })],
             );
             this.setMachineMax(machineId, machineParallel(m?.max_parallel, info?.maxParallelSteps));
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
@@ -700,7 +701,7 @@ export class Relay {
     const meter = meterOf(Buffer.byteLength(frame));
     const a = args as { timeoutMs?: number; follow?: boolean };
     // A followed command lasts as long as it lasts: the machine tells when it ends, and its heartbeats that it is there.
-    const endless = op === "job_wait" || (op === "exec" && a.follow === true);
+    const endless = op === "job_wait" || op === "port_wait" || (op === "exec" && a.follow === true);
     // Following an app's output lasts as long as the app (the caller cancels it).
     const limit = (op === "exec" ? (a.timeoutMs ?? 120_000) : op === "deploy" ? 2 * 3600_000 : op === "app_attach" ? 7 * 24 * 3600_000 : 300_000) + this.graceOf(stepId);
     const result = await new Promise<OpResult<O>>((resolve, reject) => {
@@ -950,11 +951,13 @@ export class Relay {
         ).rows[0]?.on === true,
       );
       const follow = (await this.db.pool.query("SELECT info->>'follow' = 'true' AS on FROM machines WHERE id = $1", [s.machineId])).rows[0]?.on === true;
+      const ownTools = await this.db.tx(projectId, (c) => toolMode(c, projectId, s.machineId));
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
         machine,
         codeSearch,
         follow,
+        ownTools,
         cwd: ws.path,
         path: pathFor(ws.platform),
         signal: r.abort.signal,

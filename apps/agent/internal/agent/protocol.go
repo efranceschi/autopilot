@@ -38,6 +38,8 @@ type helloInfo struct {
 	Explore bool `json:"explore"`
 	// This agent follows commands without a time limit (exec follow, job_wait, job_list).
 	Follow bool `json:"follow"`
+	// This agent has the operations behind Auto Pilot's own tools (edit_files, port, port_wait, http).
+	Tools bool `json:"tools"`
 }
 
 type helloMsg struct {

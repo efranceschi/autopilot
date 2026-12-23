@@ -54,8 +54,6 @@ type Ops struct {
 	apps map[string]*app
 
 	indexes *codeindex.Manager
-	// commandDir holds the explore command, when this process installed it.
-	commandDir string
 }
 
 // NewOps prepares the operations for a configuration. auditFile "" turns the audit log off.
@@ -189,6 +187,35 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 		}
 		what = a.Path
 		return o.editFile(&a)
+	case "edit_files":
+		var a EditFilesArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = fmt.Sprintf("%s (%d)", a.Changes[0].Path, len(a.Changes))
+		return o.editFiles(&a)
+	case "port":
+		var a PortArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		return o.port(&a)
+	case "port_wait":
+		var a PortWaitArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = fmt.Sprintf("%s %d", a.JobID, a.Port)
+		return o.portWait(ctx, &a, stepID)
+	case "http":
+		var a HTTPArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		// Without the query: it may carry a secret.
+		u, _, _ := strings.Cut(a.Requests[0].URL, "?")
+		what = fmt.Sprintf("%s %s (%d)", a.Requests[0].Method, u, len(a.Requests))
+		return o.http(ctx, &a)
 	case "glob":
 		var a GlobArgs
 		if err = parse(&a); err != nil {

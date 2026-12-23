@@ -53,6 +53,7 @@ import {
 import { MAX_DIFF, commandLines } from "@auto-pilot/protocol";
 import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
+import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { runAudits, type GateChanges } from "./auditors.js";
 
 type Runner = typeof runClaude;
@@ -65,6 +66,12 @@ function commandsBlock(c: { build?: string; test?: string }) {
 /** A task tests what it touched; the whole suite runs once, at the milestone's gate. */
 const TARGETED_TESTS =
   "Run only the tests of what you changed: the test files you wrote and the ones that cover the files you touched (narrow the project's test command to them). Do not run the whole suite: the milestone's gate runs it. The exception is a task to make the build or the test suite pass.";
+
+/** What a task may test: the whole suite only when making it pass is the task. */
+function taskScopes(task: z.infer<typeof ImplementInput>["task"]): TestScope[] {
+  const suite = task.kind === "fix" && task.findings.some((f) => f.dimension === "tests");
+  return suite ? ["changed", "paths", "all"] : ["changed", "paths"];
+}
 
 function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T> {
   const r = schema.safeParse(ctx.step.input);
@@ -157,6 +164,10 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         autoAnswer: input.autoAnswer,
         cwd: dir,
         allowBash: true,
+        commands: input.commands,
+        testScopes: taskScopes(task),
+        changedSince: start,
+        role: [ROLE_TEXT.implement, task.kind === "fix" ? ROLE_TEXT.fix : ""].filter(Boolean).join(" "),
       });
       const out = r.output as z.infer<typeof ImplementClaudeOutput>;
       // The task works in its worktree; a change that still reached the person's checkout would block the release later.
@@ -198,6 +209,9 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
           autoAnswer: input.autoAnswer,
           cwd: dir,
           allowBash: true,
+          commands: input.commands,
+          testScopes: taskScopes(task),
+          changedSince: step.release,
         });
         usage = addUsage(usage, fix.usage);
         const left = await filesWithMarkers(ctx, dir, step.conflicted);

@@ -11,6 +11,7 @@ import { programs, type OpResult } from "@auto-pilot/protocol";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { MachineError } from "./machine.js";
+import { ownToolNames, ownTools, type BasicTools, type OwnToolOptions } from "./own-tools.js";
 
 export const REMOTE_SERVER = "maquina";
 const PREFIX = `mcp__${REMOTE_SERVER}__`;
@@ -42,18 +43,18 @@ const IMAGE_EDGE = 1568;
 const IMAGE_BYTES = 3_750_000;
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
-const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
-const fail = (t: string) => ({ content: [{ type: "text" as const, text: t }], isError: true });
+export const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
+export const fail = (t: string) => ({ content: [{ type: "text" as const, text: t }], isError: true });
 
 /** A command that did nothing for this long is shown to Claude as idle (it is not stopped). */
-const IDLE_MS = 60_000;
+export const IDLE_MS = 60_000;
 /** A command still working after this long comes back to Claude, to decide with what it printed so far. */
-const REMIND_MS = 10 * 60_000;
+export const REMIND_MS = 10 * 60_000;
 /** Agents that do not follow commands need a limit: the longest they take. */
 const LONGEST_MS = 2 * 3600_000;
 
 /** `pkill -f x` also matches the shell that runs it ("bash -c '… x …'"), and dies with exit 143. */
-const killsItself = (cmd: string) => /\bpkill\b/.test(cmd) && /\bpkill\s+(-\S+\s+)*-\w*f/.test(cmd) && programs(cmd)?.includes("pkill") !== false;
+export const killsItself = (cmd: string) => /\bpkill\b/.test(cmd) && /\bpkill\s+(-\S+\s+)*-\w*f/.test(cmd) && programs(cmd)?.includes("pkill") !== false;
 
 /** grep and rg answer 1 when nothing matched: an answer, not a failure. */
 const foundNothing = (cmd: string, code: number | null, stderr: string) => code === 1 && !stderr.trim() && /^([ef]?grep|rg)$/.test(programs(cmd)?.at(-1) ?? "");
@@ -61,7 +62,7 @@ const foundNothing = (cmd: string, code: number | null, stderr: string) => code 
 const howLong = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
 
 /** What Claude is told about a command that goes on, with what to do next. */
-function goesOn(jobId: string, state: "idle" | "working" | "done" | undefined) {
+export function goesOn(jobId: string, state: "idle" | "working" | "done" | undefined) {
   return state === "idle"
     ? `(o comando continua como ${jobId}, sem fazer nada há ${howLong(IDLE_MS)}: se ele espera algo que ainda vem, use process com action wait; se travou ou pede uma resposta, use action stop e rode de outro jeito)`
     : `(o comando continua como ${jobId} e está trabalhando: use process com action wait para esperar o fim, ou siga com outra coisa e volte depois; não rode de novo)`;
@@ -113,7 +114,7 @@ function numbered(content: string, firstLine: number) {
 }
 
 /** Builds the tools for one run. `names` are Claude Code names (Read, Bash...). */
-export function remoteTools(ctx: StepContext, state: RunState, names: string[]) {
+export function remoteTools(ctx: StepContext, state: RunState, names: string[], opts: OwnToolOptions = {}) {
   const abs = (p: string | undefined) =>
     p ? intoWorktree(state, ctx.path.isAbsolute(p) ? ctx.path.normalize(p) : ctx.path.join(state.root, p), ctx.path.sep) : state.root;
   const guard = async <T>(fn: () => Promise<T>) => {
@@ -126,6 +127,48 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
   };
   const m = ctx.machine;
   const signal = ctx.signal;
+
+  /** Runs a command on the machine and follows it; with cwd, the shell's own folder stays as it is. */
+  const shell = async (command: string, x: { background?: boolean; cwd?: string; env?: Record<string, string> } = {}) => {
+    const background = x.background ?? false;
+    const r = await m.call(
+      "exec",
+      {
+        command: commandIntoWorktree(state, command),
+        cwd: x.cwd ?? state.shellCwd,
+        // git works in the project even when its folder belongs to another user.
+        env: { ...trustFolder(state.root), ...x.env },
+        trackCwd: !x.cwd,
+        background,
+        approved: state.approved.has(command),
+        // Long output is cut in the answer, but stays whole on the machine to be read in parts.
+        saveFullTo: ctx.path.join(state.root, ".autopilot", "saidas", `${randomUUID()}.log`),
+        ...(ctx.follow && !background
+          ? // What the person asked Capt. Tom to start stays after his answer.
+            { follow: true, idleMs: IDLE_MS, remindMs: REMIND_MS, trackLeft: ctx.step.type !== "pilot_chat" }
+          : { timeoutMs: LONGEST_MS }),
+      },
+      {
+        signal,
+        // Shown live on the step's page while the command runs.
+        onOutput: (stream, c) => ctx.emit(stream, c),
+      },
+    );
+    // A `cd` into the checkout carries on in the worktree.
+    if (!x.cwd && !background && r.cwd) state.shellCwd = intoWorktree(state, r.cwd, ctx.path.sep);
+    return r;
+  };
+  /** What Claude is told of a command: what it printed and how it ended, or that it goes on. */
+  const answer = (command: string, r: OpResult<"exec">, background = false) => {
+    if (background && r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Acompanhe com process.`);
+    const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean);
+    const full = r.fullOutput ? `\n(saída longa cortada no meio; completa na máquina em ${r.fullOutput}: ${ctx.ownTools ? "leia ou busque nela com inspect" : "use grep, ou read com offset"})` : "";
+    if (r.jobId && !r.left) return text(`${parts.join("\n") || "(sem saída até agora)"}${full}\n${goesOn(r.jobId, r.state)}`);
+    const left = r.left ? `\n(o comando terminou e deixou algo rodando: ${r.jobId}, que para no fim deste passo ou com process stop)` : "";
+    if (foundNothing(command, r.code, r.stderr)) return text((parts.join("\n") || "Nada encontrado.") + full + left);
+    const tail = full + left + (r.timedOut ? `\n(interrompido após ${howLong(LONGEST_MS)})` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");
+    return { content: [{ type: "text" as const, text: (parts.join("\n") || "(sem saída)") + tail }], isError: r.code !== 0 };
+  };
 
   const all = {
     explore: tool(
@@ -250,40 +293,8 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
           if (killsItself(a.command)) {
             return fail("Não executado: pkill -f também encerra o próprio comando que o chama. Para parar o que você iniciou, use process com action list e depois stop.");
           }
-          const background = a.run_in_background ?? false;
-          const r = await m.call(
-            "exec",
-            {
-              command: commandIntoWorktree(state, a.command),
-              cwd: state.shellCwd,
-              // git works in the project even when its folder belongs to another user.
-              env: trustFolder(state.root),
-              trackCwd: true,
-              background,
-              approved: state.approved.has(a.command),
-              // Long output is cut in the answer, but stays whole on the machine to be read in parts.
-              saveFullTo: ctx.path.join(state.root, ".autopilot", "saidas", `${randomUUID()}.log`),
-              ...(ctx.follow && !background
-                ? // What the person asked Capt. Tom to start stays after his answer.
-                  { follow: true, idleMs: IDLE_MS, remindMs: REMIND_MS, trackLeft: ctx.step.type !== "pilot_chat" }
-                : { timeoutMs: LONGEST_MS }),
-            },
-            {
-              signal,
-              // Shown live on the step's page while the command runs.
-              onOutput: (stream, c) => ctx.emit(stream, c),
-            },
-          );
-          if (background && r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Acompanhe com process.`);
-          // A `cd` into the checkout carries on in the worktree.
-          if (r.cwd) state.shellCwd = intoWorktree(state, r.cwd, ctx.path.sep);
-          const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean);
-          const full = r.fullOutput ? `\n(saída longa cortada no meio; completa na máquina em ${r.fullOutput}: use grep, ou read com offset)` : "";
-          if (r.jobId && !r.left) return text(`${parts.join("\n") || "(sem saída até agora)"}${full}\n${goesOn(r.jobId, r.state)}`);
-          const left = r.left ? `\n(o comando terminou e deixou algo rodando: ${r.jobId}, que para no fim deste passo ou com process stop)` : "";
-          if (foundNothing(a.command, r.code, r.stderr)) return text((parts.join("\n") || "Nada encontrado.") + full + left);
-          const tail = full + left + (r.timedOut ? `\n(interrompido após ${howLong(LONGEST_MS)})` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");
-          return { content: [{ type: "text" as const, text: (parts.join("\n") || "(sem saída)") + tail }], isError: r.code !== 0 };
+          const r = await shell(a.command, { background: a.run_in_background });
+          return answer(a.command, r, a.run_in_background);
         }),
     ),
     process: tool(
@@ -312,11 +323,16 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
     ),
   };
 
+  if (ctx.ownTools) {
+    const own = ownTools({ ctx, state, basic: all as unknown as BasicTools, shell, answer, abs, guard }, ownToolNames(names), opts);
+    const tools = Object.values(own);
+    return { server: createSdkMcpServer({ name: REMOTE_SERVER, version: "1.0.0", tools }), tools, all, own };
+  }
   const wanted = new Set(names.map((n) => REMOTE_TOOL_NAMES[n]).filter(Boolean) as string[]);
   if (wanted.has("bash")) wanted.add("process");
   if (ctx.codeSearch && wanted.has("read")) wanted.add("explore");
   const tools = Object.entries(all)
     .filter(([k]) => wanted.has(k))
     .map(([, t]) => t);
-  return { server: createSdkMcpServer({ name: REMOTE_SERVER, version: "1.0.0", tools }), tools, all };
+  return { server: createSdkMcpServer({ name: REMOTE_SERVER, version: "1.0.0", tools }), tools, all, own: undefined };
 }

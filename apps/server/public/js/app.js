@@ -3195,12 +3195,12 @@ function renderAsk(step, ask) {
     }
   }, _t("Resposta enviada."));
   if (ask.kind === "permission") {
-    const what = (ask.tool === "bash" || ask.tool === "write" || ask.tool === "edit" ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`).trim();
+    const what = (/^(bash|write|edit|run_\w+|start_service|http_request)$/.test(ask.tool) ? ask.detail || "" : `${ask.tool}${ask.detail ? " " + ask.detail : ""}`).trim();
     const risk = ask.risk;
     // Red only where the worst case cannot be undone; an older request without a level is treated as high.
     const high = Boolean(risk) && (risk.level || "high") === "high";
     // The title says what can happen, in plain words; without a flagged risk it asks the plain question.
-    const title = risk ? risk.title : ask.tool === "bash" ? _t("Rodar este comando?") : ask.tool === "write" || ask.tool === "edit" ? _t("Alterar um arquivo fora do projeto?") : _t("Permitir esta ação?");
+    const title = risk ? risk.title : /^(bash|run_\w+|start_service)$/.test(ask.tool) ? _t("Rodar este comando?") : ask.tool === "write" || ask.tool === "edit" ? _t("Alterar um arquivo fora do projeto?") : _t("Permitir esta ação?");
     // Only the part of the command that triggered the request is marked: that is what a person must not miss.
     const code = codeBlock(what, { copy: false });
     const at = risk && risk.command ? what.indexOf(risk.command) : -1;
@@ -5606,6 +5606,7 @@ function describeCommand(cmd) {
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: _t("Rodou um comando"), doing: _t("Rodando um comando"), icon: "play" };
 }
+const cutText = (t) => (t.length > 80 ? `${t.slice(0, 80)}…` : t);
 /** One tool call, in words. `group` merges neighbours of the same kind. */
 function describeTool(text) {
   const i = text.indexOf(": ");
@@ -5621,6 +5622,13 @@ function describeTool(text) {
     case "explore": return { group: "search", icon: "list", done: _t("Buscou “{0}”", arg), doing: _t("Buscando “{0}”", arg), target: `“${arg}”`, arg };
     case "glob": return { group: "search", icon: "list", done: _t("Procurou {0}", arg), doing: _t("Procurando {0}", arg), target: arg, arg };
     case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
+    case "inspect": return { group: "search", icon: "list", done: _t("Consultou {0}", cutText(arg)), doing: _t("Consultando {0}", cutText(arg)), target: cutText(arg), arg };
+    case "git": return { group: null, icon: "branch", done: _t("Consultou o git"), doing: _t("Consultando o git"), arg };
+    case "run_tests": return { group: null, icon: "gauge", done: _t("Rodou os testes"), doing: _t("Rodando os testes"), arg, command: true };
+    case "run_check": return { group: null, icon: "check", done: _t("Conferiu o projeto"), doing: _t("Conferindo o projeto"), arg, command: true };
+    case "start_service": return { group: null, icon: "server", done: _t("Subiu um serviço"), doing: _t("Subindo um serviço"), arg, command: true };
+    case "http_request": return { group: null, icon: "activity", done: _t("Acessou a rede"), doing: _t("Acessando a rede"), arg };
+    case "run_script": return { group: null, icon: "play", done: title || _t("Rodou um script"), doing: title || _t("Rodando um script"), arg, command: true };
     case "bash_output": return { group: "follow", icon: "clock", done: _t("Acompanhou um comando em segundo plano"), doing: _t("Acompanhando um comando em segundo plano"), arg };
     case "process": {
       const [action, job] = arg.split(" ");
@@ -5650,6 +5658,8 @@ function summarizeEvents(events, stepId = null) {
   };
   const closeAction = (a, text, at) => {
     a.end = at;
+    // The other files of the same edit end with it.
+    if (a.rest) { const rest = a.rest; delete a.rest; for (const x of rest) closeAction(x, /^falhou/.test(text) ? "ok" : text, at), /^falhou/.test(text) && (x.status = "fail"); }
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;
@@ -5665,6 +5675,8 @@ function summarizeEvents(events, stepId = null) {
   for (const e of events) {
     let text = e.text || "", owner = null, m;
     if ((m = /^#([A-Za-z0-9]{1,8}) /.exec(text))) { owner = m[1]; text = text.slice(m[0].length); }
+    let files = null;
+    if (e.kind === "tool_use" && /^edit: .*, /.test(text)) { files = text.slice(6).split(", "); text = `edit: ${files.shift()}`; }
     const ag = owner ? agentFor(owner) : null;
     // When the start of a subagent is not among the lines loaded, its first line seen stands for it.
     if (ag) { if (!ag.start) ag.start = e.at; ag.last = e.at; }
@@ -5677,17 +5689,20 @@ function summarizeEvents(events, stepId = null) {
       const d = describeTool(text);
       const a = { type: "action", ...d, status: "running", at: e.at, owner, step: stepId, seq: e.seq };
       if (d.group === "change") changers.push(a);
+      // One edit of several files: a line for each.
+      if (files) a.rest = files.map((f) => ({ type: "action", ...describeTool(`edit: ${f}`), status: "running", at: e.at, owner, step: stepId, seq: e.seq }));
+      if (a.rest) { changers.push(...a.rest); for (const x of a.rest) stats.changed.add(x.arg); }
       // bash_output and kill_shell: steps from before the process tool.
       if (/^(bash_output|process: (wait|output)\b)/.test(text)) a.followJob = d.arg;
       if (/^(kill_shell|process: stop\b)/.test(text)) a.killJob = d.arg;
-      if (ag) { ag.actions.push(a); ag.open.push(a); if (d.command) stats.commands++; continue; }
+      if (ag) { ag.actions.push(a, ...(a.rest || [])); ag.open.push(a); if (d.command) stats.commands++; continue; }
       if (d.command) stats.commands++; if (d.group === "read") stats.read++; if (d.group === "change") stats.changed.add(d.arg); if (d.group === "search") stats.searches++;
       // Following a background command is shown on the command itself, not as a step of its own.
       if (a.followJob) { open.push(a); continue; }
       const last = items[items.length - 1];
-      if (d.group && last && last.type === "group" && last.group === d.group) { last.actions.push(a); }
-      else if (d.group && last && last.type === "action" && last.group === d.group) { items[items.length - 1] = { type: "group", group: d.group, icon: d.icon, actions: [last, a] }; }
-      else items.push(a);
+      if (d.group && last && last.type === "group" && last.group === d.group) { last.actions.push(a, ...(a.rest || [])); }
+      else if (d.group && last && last.type === "action" && last.group === d.group) { items[items.length - 1] = { type: "group", group: d.group, icon: d.icon, actions: [last, a, ...(a.rest || [])] }; }
+      else items.push(a.rest ? { type: "group", group: d.group, icon: d.icon, actions: [a, ...a.rest] } : a);
       open.push(a);
     } else if (e.kind === "tool_result") {
       if ((m = /^agent#([A-Za-z0-9]{1,8}) (ok|falhou)(?::\s*(.*))?/s.exec(text))) {
@@ -6920,8 +6935,12 @@ function settingsGeneral(l) {
   const out = [nameCard(pid), agentCard(pid, branches)];
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   const ex = onChange(h("input", { type: "checkbox", checked: !(st.codeSearch && st.codeSearch.enabled === false) }), (v) => patch({ codeSearch: { enabled: v } }, refreshLifecycle));
+  const modes = [["off", _t("Bash")], ["guide", _t("Ferramentas próprias")], ["strict", _t("Próprias e Bash restrito")]];
+  const mode = (st.tools && st.tools.mode) || "off";
+  const tools = onChange(h("select", { class: "select", id: "toolMode" }, modes.map(([v, t]) => h("option", { value: v, text: t, selected: v === mode }))), (v) => patch({ tools: { mode: v } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
-    h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox)),
+    h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox),
+      h("div", { class: "field" }, h("label", { for: "toolMode", text: _t("Ferramentas da IA") }), tools)),
     h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)")),
     h("label", { class: "check" }, ex, _t("Índice de código para o Claude (explore)"))));
   return out;

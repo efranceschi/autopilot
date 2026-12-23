@@ -1,0 +1,523 @@
+/**
+ * Auto Pilot's own tools: one per thing Claude wants to do, so a run rarely
+ * needs the shell. They are operations of the agent's one binary (or commands
+ * of the project it runs), never files put on the machine. What Claude reads
+ * about them is in tool-texts.ts.
+ */
+import { randomBytes } from "node:crypto";
+import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
+import { isReadOnlyCommand, parseShell, type OpArgs, type OpResult } from "@auto-pilot/protocol";
+import { z } from "zod";
+import { commandKind } from "../step-timing.js";
+import type { StepContext } from "./executor.js";
+import { trustFolder } from "./git.js";
+import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowTests, readTests, shellQuote, testRunner, type Check } from "./project-commands.js";
+import { fail, goesOn, IDLE_MS, killsItself, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
+
+export interface OwnToolOptions {
+  /** The project's commands, when known. */
+  commands?: { build?: string; test?: string; run?: string };
+  /** What this run may test; the whole suite only where it is needed. */
+  testScopes?: readonly TestScope[];
+  /** The commit this run's changes are counted from (default: what is not committed). */
+  changedSince?: string;
+}
+
+export type ToolAnswer = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
+type Basic = { handler: (args: never, extra: unknown) => Promise<ToolAnswer> };
+export type BasicTools = Record<"explore" | "read" | "glob" | "grep" | "process", Basic>;
+type Shell = (command: string, x?: { background?: boolean; cwd?: string; env?: Record<string, string> }) => Promise<OpResult<"exec">>;
+
+/** The own tools a run gets for the Claude Code tools its step asked for. */
+export function ownToolNames(names: readonly string[]): OwnTool[] {
+  const has = (n: string) => names.includes(n);
+  return [
+    ...(has("Read") ? (["inspect", "git"] as const) : []),
+    ...(has("Edit") || has("Write") ? (["edit"] as const) : []),
+    ...(has("Bash") ? (["run_tests", "run_check", "start_service", "process", "http_request", "run_script", "bash"] as const) : []),
+  ];
+}
+
+// ---- shapes -----------------------------------------------------------------------
+
+const Query = z.object({
+  symbol: z.string().optional(),
+  text: z.string().optional(),
+  file: z.string().optional(),
+  folder: z.string().optional(),
+  lines: z.string().optional().describe('With file: "160-190", "160-" or "160"'),
+  in: z.string().optional().describe("With text: the file or folder to search"),
+  files: z.string().optional().describe("With text or folder: a file pattern, such as *.py or **/*.ts"),
+  ignore_case: z.boolean().optional(),
+  context: z.number().int().min(0).max(20).optional().describe("With text: lines to show around each match"),
+});
+const GitOp = z.object({
+  op: z.enum(["status", "log", "diff", "show", "blame", "branches", "remotes"]),
+  ref: z.string().optional().describe("A commit, a branch or a range (main..HEAD)"),
+  paths: z.array(z.string()).optional(),
+  stat: z.boolean().optional().describe("Only the files and how many lines changed"),
+  limit: z.number().int().min(1).max(500).optional().describe("With log: how many commits (default 30)"),
+  lines: z.string().optional().describe('With blame: "10-40"'),
+});
+export const EditItem = z.object({
+  action: z.enum(["replace", "create", "overwrite", "move", "delete"]),
+  path: z.string(),
+  old_text: z.string().optional(),
+  new_text: z.string().optional(),
+  all: z.boolean().optional(),
+  content: z.string().optional(),
+  to: z.string().optional(),
+});
+const HttpItem = z.object({ method: z.string().optional(), url: z.string(), headers: z.record(z.string(), z.string()).optional(), body: z.string().optional() });
+const ScriptShape = {
+  purpose: z.string(),
+  file: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  code: z.string().optional(),
+  language: z.enum(["python", "node", "sh"]).optional(),
+  runner: z.string().optional().describe("The project's own interpreter, when it has one"),
+};
+
+const range = (s: string | undefined) => {
+  const m = /^\s*(\d+)\s*(?:(-|:|\.\.)\s*(\d+)?)?\s*$/.exec(s ?? "");
+  if (!m) return null;
+  const from = Math.max(1, Number(m[1]));
+  return { from, to: m[2] ? (m[3] ? Math.max(from, Number(m[3])) : undefined) : from };
+};
+
+// ---- the shell command behind a call -----------------------------------------------
+
+const BY_EXT: Record<string, string> = { py: "python3", js: "node", mjs: "node", cjs: "node", ts: "npx tsx", sh: "bash", rb: "ruby", php: "php" };
+
+/** The command a run_script call runs; null when the call does not say one. */
+export function scriptCommand(a: Record<string, unknown>): string | null {
+  const args = (Array.isArray(a.args) ? a.args : []).map((x) => shellQuote(String(x))).join(" ");
+  const runner = typeof a.runner === "string" && a.runner.trim() ? a.runner.trim() : null;
+  if (typeof a.file === "string" && a.file) {
+    const run = runner ?? BY_EXT[a.file.split(".").pop()!.toLowerCase()];
+    const file = shellQuote(/^[./]/.test(a.file) ? a.file : `./${a.file}`);
+    return [run, file, args].filter(Boolean).join(" ");
+  }
+  if (typeof a.code !== "string" || !a.code.trim()) return null;
+  if (a.language === "sh") return a.code;
+  // The end mark must not be a line of the code.
+  let end = "FIM";
+  while (new RegExp(`^${end}$`, "m").test(a.code)) end += randomBytes(2).toString("hex");
+  return `${runner ?? (a.language === "node" ? "node" : "python3")} - ${args}<<'${end}'\n${a.code.replace(/\n$/, "")}\n${end}`;
+}
+
+/** The shell command a call names itself, which is what a person allows; null for calls without one. */
+export function commandOf(name: string | null, input: Record<string, unknown>): string | null {
+  if (name === "run_script") return scriptCommand(input);
+  if (name === "bash" || name === "run_tests" || name === "run_check" || name === "start_service") return typeof input.command === "string" && input.command ? input.command : null;
+  return null;
+}
+
+const LOCAL = /^https?:\/\/(localhost|[\w-]+(\.[\w-]+)*\.localhost|127(\.\d+){3}|\[::1\])(:\d+)?([/?#]|$)/i;
+/** The requests of a call that change something outside the machine. */
+export function outsideWrites(input: Record<string, unknown>): string[] {
+  const list = Array.isArray(input.requests) ? (input.requests as { method?: unknown; url?: unknown }[]) : [];
+  return list
+    .map((r) => ({ method: String(r?.method ?? "GET").toUpperCase(), url: String(r?.url ?? "") }))
+    .filter((r) => !["GET", "HEAD", "OPTIONS"].includes(r.method) && !LOCAL.test(r.url))
+    .map((r) => `${r.method} ${r.url.split("?")[0]}`);
+}
+/** How an allowed http_request is remembered. */
+export const httpKey = (input: Record<string, unknown>) => `http ${JSON.stringify(input.requests ?? [])}`;
+
+// ---- what bash is asked that a tool covers -------------------------------------------
+
+const LOOK = new Set("cat head tail nl sed grep egrep fgrep rg ls find tree wc cd pwd echo printf true".split(" "));
+const GIT_READS = new Set(["status", "log", "diff", "show", "blame", "branch", "remote"]);
+
+/**
+ * The tool that does the whole of a shell command, with the call to make.
+ * Undefined when bash does something the tools do not.
+ */
+export function equivalent(command: string, root: string): { tool: OwnTool; call: string } | undefined {
+  if (/\$\(|`|<<|\bfor\b|\bwhile\b/.test(command)) return;
+  const kind = commandKind(command);
+  const parsed = parseShell(command);
+  if (!parsed?.length) return;
+  if (kind === "tests") {
+    // The suite alone, or cut short by head, tail or grep.
+    const main = parsed.filter((p) => p[0]?.[0] !== "cd" && p[0]?.[0] !== "echo");
+    if (main.length !== 1 || !main[0]!.slice(1).every((w) => /^(head|tail|grep|egrep|tee|cat)$/.test(w[0] ?? ""))) return;
+    return { tool: "run_tests", call: '{"scope": "paths", "paths": ["..."]}' };
+  }
+  if (!isReadOnlyCommand(command)) return;
+  const queries: unknown[] = [];
+  const operations: unknown[] = [];
+  const plain = (w: string[]) => w.slice(1).filter((x) => !x.startsWith("-"));
+  for (const pipeline of parsed) {
+    for (const [i, words] of pipeline.entries()) {
+      const name = words[0]!.split("/").pop()!;
+      const files = plain(words);
+      // Outside the project the tools do not look.
+      if (files.some((f) => (f.startsWith("/") && f !== "/dev/null" && f !== root && !f.startsWith(`${root}/`)) || f.startsWith("~") || f.startsWith(".."))) return;
+      if (name === "git") {
+        const args = words.slice(1);
+        while (args[0] === "--no-pager" || args[0] === "-C") args.splice(0, args[0] === "-C" ? 2 : 1);
+        const op = args[0] ?? "";
+        if (!GIT_READS.has(op)) return;
+        const ref = args.slice(1).find((x) => !x.startsWith("-"));
+        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(args.includes("--stat") ? { stat: true } : {}) });
+      } else if (!LOOK.has(name)) return;
+      else if (i > 0) continue; // what cuts or filters the first command's output
+      else if (/^(cat|head|tail|nl)$/.test(name)) queries.push(...files.filter((f) => !/^\d+$/.test(f)).map((file) => ({ file })));
+      else if (name === "sed") {
+        const lines = /^(\d+),(\d+)p$/.exec(files[0] ?? "");
+        queries.push(...files.slice(1).map((file) => ({ file, ...(lines ? { lines: `${lines[1]}-${lines[2]}` } : {}) })));
+      } else if (/^([ef]?grep|rg)$/.test(name) && files.length) queries.push({ text: files[0], ...(files[1] ? { in: files[1] } : {}) });
+      else if (/^(ls|tree|find)$/.test(name)) queries.push({ folder: files[0] ?? "." });
+      else if (name === "wc") return;
+    }
+  }
+  const inspect = queries.length ? JSON.stringify({ queries: queries.slice(0, 20) }) : "";
+  const git = operations.length ? JSON.stringify({ operations: operations.slice(0, 20) }) : "";
+  if (inspect && git) return { tool: "inspect", call: `${inspect} and git: ${git}` };
+  if (git) return { tool: "git", call: git };
+  if (inspect) return { tool: "inspect", call: inspect };
+}
+
+// ---- the tools --------------------------------------------------------------------
+
+/** The most text one answer brings. */
+const ANSWER_CHARS = 90_000;
+const tailOf = (s: string, n: number) => (s.length > n ? `…\n${s.slice(-n)}` : s);
+
+export function ownTools(
+  t: {
+    ctx: StepContext;
+    state: RunState;
+    basic: BasicTools;
+    shell: Shell;
+    answer: (command: string, r: OpResult<"exec">, background?: boolean) => ToolAnswer;
+    abs: (p: string | undefined) => string;
+    guard: (fn: () => Promise<ToolAnswer>) => Promise<ToolAnswer>;
+  },
+  names: readonly OwnTool[],
+  o: OwnToolOptions,
+) {
+  const { ctx, state, shell, answer, abs, guard } = t;
+  const basic = (name: keyof BasicTools, args: object) => t.basic[name].handler(args as never, {});
+  const m = ctx.machine;
+  const signal = ctx.signal;
+  const root = state.root;
+  const strict = ctx.ownTools === "strict";
+  const scopes: readonly TestScope[] = o.testScopes ?? ["changed", "paths", "all"];
+  /** Test runs that went on in the background: their end is read as a test run. */
+  const testing = new Set<string>();
+
+  const read = async (rel: string) => {
+    try {
+      return (await m.call("read_file", { path: ctx.path.join(root, rel), maxBytes: 5_000_000 }, { signal })).content;
+    } catch {
+      return null;
+    }
+  };
+  const said = (a: ToolAnswer) => a.content.map((c) => c.text ?? "").join("");
+
+  /** Several answers in one, each under its question; one that fails does not take the others with it. */
+  async function each<T>(list: readonly T[], title: (x: T) => string, run: (x: T) => Promise<ToolAnswer>): Promise<ToolAnswer> {
+    const all = await Promise.all(list.map((x) => guard(() => run(x))));
+    if (all.length === 1) return all[0]!;
+    const share = Math.max(8_000, Math.floor(ANSWER_CHARS / all.length));
+    const content = all.flatMap((a, i) => [
+      { type: "text", text: `${i ? "\n\n" : ""}## ${title(list[i]!)}\n` },
+      ...a.content.map((c) => (c.text !== undefined && c.text.length > share ? { ...c, text: `${c.text.slice(0, share)}\n(cut: ask for this one alone to see the rest)` } : c)),
+    ]);
+    return { content, isError: all.every((a) => a.isError) };
+  }
+
+  const inspectOne = async (q: z.infer<typeof Query>): Promise<ToolAnswer> => {
+    const kinds = [q.symbol, q.text, q.file, q.folder].filter((x) => x !== undefined && x !== "");
+    if (kinds.length !== 1) return fail("Each query has exactly one of symbol, text, file or folder.");
+    if (q.symbol) {
+      if (ctx.codeSearch) return basic("explore", { queries: [q.symbol] });
+      const word = q.symbol.split(".").pop()!.replace(/[^\w$]/g, "");
+      if (!word) return fail(`Not a name: ${q.symbol}`);
+      const r = await basic("grep", { pattern: `\\b${word.replace(/\$/g, "\\$")}\\b`, output_mode: "content", head_limit: 200 });
+      return said(r) === "Nada encontrado." ? text(`Nothing found for ${q.symbol}.`) : r;
+    }
+    if (q.text) {
+      const r = await basic("grep", { pattern: q.text, path: q.in, glob: q.files, output_mode: "content", case_insensitive: q.ignore_case, context: q.context, head_limit: 300 });
+      return !r.isError && said(r) === "Nada encontrado." ? text(`Nothing found for "${q.text}"${q.in ? ` in ${q.in}` : ""}${q.files ? ` (${q.files})` : ""}.`) : r;
+    }
+    if (q.file) {
+      if (!q.lines) return basic("read", { file_path: q.file });
+      const l = range(q.lines);
+      if (!l) return fail(`lines must be like "160-190": ${q.lines}`);
+      return basic("read", { file_path: q.file, offset: l.from, ...(l.to ? { limit: l.to - l.from + 1 } : {}) });
+    }
+    if (q.files) {
+      const r = await basic("glob", { pattern: q.files, path: q.folder });
+      return !r.isError && said(r) === "Nenhum arquivo encontrado." ? text(`No file matches ${q.files} in ${q.folder}.`) : r;
+    }
+    const r = await m.call("list_dir", { path: abs(q.folder) }, { signal });
+    if (!r.entries.length) return text("Empty folder.");
+    return text(r.entries.map((e) => (e.type === "dir" ? `${e.name}/` : e.size !== undefined ? `${e.name}  ${e.size}` : e.name)).join("\n") + (r.truncated ? "\n(list cut: use files with a pattern)" : ""));
+  };
+
+  const gitOne = async (g: z.infer<typeof GitOp>): Promise<ToolAnswer> => {
+    const ref = g.ref?.trim();
+    if (ref && !/^[A-Za-z0-9@][\w./@^~{}:+-]*$/.test(ref)) return fail(`Not a commit, branch or range: ${ref}`);
+    const paths = (g.paths ?? []).map((p) => ctx.path.relative(root, abs(p)) || ".");
+    if (paths.some((p) => p.startsWith(".."))) return fail("The paths must be inside the project.");
+    const files = paths.length ? ["--", ...paths] : [];
+    const refs = ref ? [ref] : [];
+    let args: string[];
+    if (g.op === "status") args = ["status", "--short", "--branch", ...files];
+    else if (g.op === "log") args = ["log", "--no-color", "--date=short", g.stat ? "--stat" : "--pretty=format:%h %ad %an: %s", "-n", String(g.limit ?? 30), ...refs, ...files];
+    else if (g.op === "diff") args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...(g.stat ? ["--stat=200"] : []), ...(ref ? refs : ["HEAD"]), ...files];
+    else if (g.op === "show") {
+      // With one path and no stat: the file as it was there.
+      args = paths.length === 1 && !g.stat ? ["show", "--no-color", `${ref ?? "HEAD"}:${paths[0]!.split(ctx.path.sep).join("/")}`] : ["show", "--no-color", "--no-ext-diff", "--no-textconv", ...(g.stat ? ["--stat=200"] : []), ref ?? "HEAD", ...files];
+    } else if (g.op === "blame") {
+      if (paths.length !== 1) return fail("blame takes one path.");
+      const l = range(g.lines);
+      args = ["blame", "--date=short", ...(l ? ["-L", `${l.from},${l.to ?? ""}`] : []), ...refs, ...files];
+    } else if (g.op === "branches") args = ["branch", "--no-color", "-a", "-vv"];
+    else args = ["remote", "-v"];
+    const r = await m.call("exec", { argv: ["git", "--no-pager", ...args], cwd: root, env: trustFolder(root), maxOutput: 60_000 } as OpArgs<"exec">, { signal });
+    if (r.code !== 0) return fail(r.stderr.trim() || `git ended with ${r.code}`);
+    // An address may carry a password.
+    const out = g.op === "remotes" ? r.stdout.replace(/(\/\/)[^/@\s]+@/g, "$1") : r.stdout;
+    const empty = { status: "Nothing to commit.", diff: "No differences.", log: "No commits." }[g.op as string] ?? "Nothing.";
+    return text((out.trimEnd() || empty) + (r.truncated ? "\n(cut in the middle: ask for stat, or for fewer paths)" : ""));
+  };
+
+  /** A command of the project: followed to its end, live on the step's page. */
+  const project = (command: string) => shell(command, { cwd: root });
+  const output = (r: OpResult<"exec"> | { stdout: string; stderr: string }) => [r.stdout, r.stderr].filter(Boolean).join("\n");
+
+  const testAnswer = (out: string, code: number | null, command: string, note = "") => {
+    const r = readTests(out);
+    const counts = r ? [r.failed ? `${r.failed} failed` : "", r.passed ? `${r.passed} passed` : "", r.skipped ? `${r.skipped} skipped` : ""].filter(Boolean).join(", ") : "";
+    const head = `${code === 0 ? "Passed" : r?.failures.length || r?.failed ? "Failed" : `Ended with ${code} before any result`}${counts ? `: ${counts}` : ""}. Command: ${command}${note}`;
+    if (code === 0) return text(head + (r ? "" : `\n\n${tailOf(out, 2_000)}`));
+    const failures = (r?.failures ?? []).slice(0, 50).map((f) => `- ${f.name}${f.message ? `: ${f.message.slice(0, 500)}` : ""}`);
+    return text([head, failures.join("\n"), `End of the output:\n${tailOf(out, 14_000)}`].filter(Boolean).join("\n\n"));
+  };
+
+  /** The files changed in this run, and the tests that cover them. */
+  const changedTests = async (command: string) => {
+    const git = async (...args: string[]) => {
+      const r = await m.call("exec", { argv: ["git", ...args], cwd: root, env: trustFolder(root), maxOutput: 1_000_000 } as OpArgs<"exec">, { signal });
+      return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+    };
+    const files = [
+      ...new Set([...(await git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", "--relative", o.changedSince ?? "HEAD")), ...(await git("ls-files", "-z", "--others", "--exclude-standard"))]),
+    ].filter(isCode);
+    const tests = files.filter(isTestFile);
+    const source = files.filter((f) => !isTestFile(f));
+    if (!files.length) return { files, narrowed: null, tests };
+    const runner = await testRunner(command, read);
+    if (runner === "go") return { files, tests: files.filter((f) => f.endsWith(".go")), narrowed: await narrowTests(command, { files: files.filter((f) => f.endsWith(".go")) }, read, ctx.path) };
+    if ((runner === "vitest" || runner === "jest") && source.length) {
+      const narrowed = await narrowTests(command, { related: source, files: tests }, read, ctx.path);
+      if (narrowed) return { files, tests, narrowed };
+    }
+    // The tests that name a changed module.
+    const words = [...new Set(source.map(moduleWord).filter((w): w is string => !!w && w.length > 2))].slice(0, 60);
+    if (words.length) {
+      const r = await m.call("grep", { pattern: `\\b(${words.map((w) => w.replace(/[^\w-]/g, ".")).join("|")})\\b`, path: root, mode: "files", limit: 2000 }, { signal });
+      for (const line of r.output.split("\n")) {
+        const f = ctx.path.isAbsolute(line) ? ctx.path.relative(root, line) : line.replace(/^\.\//, "");
+        if (f && !f.startsWith("..") && !f.startsWith(".autopilot") && isTestFile(f) && !tests.includes(f)) tests.push(f);
+      }
+    }
+    return { files, tests, narrowed: tests.length ? await narrowTests(command, { files: tests }, read, ctx.path) : null };
+  };
+
+  const CHECKS: readonly [Check, ...Check[]] = ["install", "build", "types", "lint"];
+
+  const all = {
+    inspect: tool("inspect", TOOL_TEXT.inspect, { queries: z.array(Query).min(1).max(20) }, async (a) =>
+      each(a.queries, (q) => (q.symbol ? `symbol ${q.symbol}` : q.text ? `text "${q.text}"${q.in ? ` in ${q.in}` : ""}` : q.file ? `file ${q.file}${q.lines ? ` ${q.lines}` : ""}` : `folder ${q.folder ?? ""}`), inspectOne) as never,
+    ),
+    git: tool("git", TOOL_TEXT.git, { operations: z.array(GitOp).min(1).max(20) }, async (a) =>
+      each(a.operations, (g) => [g.op, g.ref, ...(g.paths ?? [])].filter(Boolean).join(" "), gitOne) as never,
+    ),
+    edit: tool("edit", TOOL_TEXT.edit, { changes: z.array(EditItem).min(1).max(200) }, async (a) =>
+      guard(async () => {
+        const missing = a.changes.findIndex(
+          (c) => (c.action === "replace" && (!c.old_text || c.new_text === undefined)) || ((c.action === "create" || c.action === "overwrite") && c.content === undefined) || (c.action === "move" && !c.to),
+        );
+        if (missing >= 0) {
+          const c = a.changes[missing]!;
+          return fail(`Change ${missing + 1} (${c.action} ${c.path}) lacks ${c.action === "replace" ? "old_text or new_text" : c.action === "move" ? "to" : "content"}. Nothing was changed.`);
+        }
+        const unseen = a.changes.find((c) => c.action === "overwrite" && !state.hashes.has(abs(c.path)));
+        if (unseen) return fail(`You have not seen ${unseen.path} in this run: look at it whole with inspect before overwriting it, or use replace. Nothing was changed.`);
+        const r = await m.call(
+          "edit_files",
+          {
+            changes: a.changes.map((c) => ({
+              kind: c.action, path: abs(c.path),
+              ...(c.action === "replace" ? { old: c.old_text, new: c.new_text, all: c.all ?? false } : {}),
+              ...(c.action === "create" || c.action === "overwrite" ? { content: c.content } : {}),
+              ...(c.action === "overwrite" ? { expectedSha256: state.hashes.get(abs(c.path)) } : {}),
+              ...(c.action === "move" ? { to: abs(c.to) } : {}),
+            })),
+          },
+          { signal },
+        );
+        const lines = r.changes.map((x, i) => {
+          const c = a.changes[i]!;
+          const path = abs(c.path);
+          if (c.action === "move" || c.action === "delete") {
+            // What was known of the old names, folders included, is gone.
+            for (const k of [...state.hashes.keys()]) if (k === path || k.startsWith(path + ctx.path.sep)) state.hashes.delete(k);
+            return c.action === "move" ? `Moved ${c.path} to ${c.to}` : `Deleted ${c.path}`;
+          }
+          // Written whole here, or seen whole before: it may be overwritten later.
+          if (x.sha256 && (c.action !== "replace" || state.hashes.has(path))) state.hashes.set(path, x.sha256);
+          if (c.action !== "replace") return `${c.action === "create" ? "Created" : "Overwrote"} ${c.path}`;
+          const shown = (x.excerpts ?? []).map((e) => e.text.split("\n").map((l, j) => `${String(e.line + j).padStart(6)}\t${l.slice(0, 500)}`).join("\n"));
+          return `Edited ${c.path}${(x.replacements ?? 1) > 1 ? ` (${x.replacements} times)` : ""}\n${shown.join("\n   ...\n")}`;
+        });
+        return text(lines.join("\n"));
+      }) as never,
+    ),
+    run_tests: tool(
+      "run_tests",
+      TOOL_TEXT.run_tests(scopes),
+      {
+        scope: z.enum(scopes as [TestScope, ...TestScope[]]),
+        paths: z.array(z.string()).optional(),
+        name: z.string().optional().describe("Only the tests whose name matches"),
+        command: z.string().optional(),
+      },
+      async (a) =>
+        guard(async () => {
+          let command = a.command?.trim();
+          let note = "";
+          if (!command) {
+            const suite = o.commands?.test?.trim() || (await findTestCommand(read));
+            if (!suite) return fail("The project's files do not say how its tests run. Find it (README, CI) and call again with command.");
+            const byHand = `Give the exact command for these tests in command; the whole suite is: ${suite}`;
+            if (a.scope === "all") command = a.name ? ((await narrowTests(suite, { name: a.name }, read, ctx.path)) ?? undefined) : suite;
+            else if (a.scope === "paths") {
+              if (!a.paths?.length && !a.name) return fail("scope paths needs paths or name.");
+              const files = (a.paths ?? []).map((p) => {
+                const [file, ...test] = p.split("::");
+                return [ctx.path.relative(root, abs(file)) || ".", ...test].join("::");
+              });
+              command = (await narrowTests(suite, { files, name: a.name }, read, ctx.path)) ?? undefined;
+            } else {
+              const c = await changedTests(suite);
+              if (!c.files.length) return text("No code changed in this step: there is nothing to test.");
+              if (!c.narrowed && !c.tests.length) return text(`No test names the files changed (${c.files.slice(0, 20).join(", ")}). Write one, or give the ones you know with scope paths.`);
+              command = c.narrowed ?? undefined;
+              if (!command) return fail(`Could not narrow the project's test command. The tests of what changed: ${c.tests.slice(0, 40).join(", ")}. ${byHand}`);
+            }
+            if (!command) return fail(`Could not narrow the project's test command. ${byHand}`);
+          } else if (a.scope !== "all" && !scopes.includes("all") && command === o.commands?.test?.trim()) {
+            return fail("That is the whole suite, which the milestone's gate runs. Give the command for the tests of what you changed.");
+          }
+          const r = await project(command);
+          if (r.jobId && !r.left) {
+            testing.add(r.jobId);
+            return text(`${tailOf(output(r), 2_000)}\n${goesOn(r.jobId, r.state)}`);
+          }
+          if (r.code === 5 && /no tests ran|collected 0 items|deselected/.test(output(r))) note = "\nNo test matched.";
+          return testAnswer(output(r), r.code, command, note);
+        }) as never,
+    ),
+    run_check: tool("run_check", TOOL_TEXT.run_check, { checks: z.array(z.enum(CHECKS)).min(1), command: z.string().optional() }, async (a) =>
+      guard(async () => {
+        if (a.command && a.checks.length !== 1) return fail("command goes with a single check.");
+        const out: string[] = [];
+        // Dependencies first, then what needs them.
+        for (const check of CHECKS.filter((c) => a.checks.includes(c))) {
+          const command = a.command?.trim() || (await findCheck(check, read, o.commands?.build));
+          if (!command) {
+            out.push(`${check}: the project's files do not say how. If it has one, call again with only this check and its command.`);
+            continue;
+          }
+          const r = await project(command);
+          if (r.jobId && !r.left) {
+            out.push(`${check}: still running (${command})\n${goesOn(r.jobId, r.state)}`);
+            break;
+          }
+          out.push(r.code === 0 ? `${check}: passed (${command})` : `${check}: failed with ${r.code ?? r.signal} (${command})\n${tailOf(output(r), 10_000)}`);
+          if (r.code !== 0 && check === "install") break;
+        }
+        return text(out.join("\n\n"));
+      }) as never,
+    ),
+    start_service: tool(
+      "start_service",
+      TOOL_TEXT.start_service,
+      { command: z.string().optional().describe("Default: the project's own command to run the app"), port: z.number().int().min(1).max(65535).optional(), env: z.record(z.string(), z.string()).optional() },
+      async (a) =>
+        guard(async () => {
+          const given = a.command?.trim() || o.commands?.run?.trim();
+          if (!given) return fail("The command that runs the app is not known yet: find it (README, manifests) and give it in command.");
+          const p = await m.call("port", { port: a.port ?? 0 }, { signal });
+          if (!p.free) return fail(`Port ${p.port} is in use already. See with process (list) whether you started it; if not, leave port out to get a free one.`);
+          const command = given.replaceAll("{port}", String(p.port));
+          // What was approved is the call's command, before the port went in.
+          if (state.approved.has(given)) state.approved.add(command);
+          const r = await shell(command, { background: true, cwd: root, env: { ...a.env, PORT: String(p.port) } });
+          if (!r.jobId) return answer(command, r);
+          const w = await m.call("port_wait", { jobId: r.jobId, port: p.port, idleMs: IDLE_MS, remindMs: REMIND_MS }, { signal });
+          const out = tailOf(output(w), 4_000);
+          if (w.ready) return text(`Rodando em segundo plano: ${r.jobId}. Ready at http://127.0.0.1:${p.port}\n${out}`);
+          if (!w.running) return { ...fail(`It ended with ${w.code} before accepting connections on port ${p.port}.\n${out}`) };
+          return text(`Rodando em segundo plano: ${r.jobId}. It is ${w.state === "idle" ? "alive but doing nothing" : "still working"}, and does not accept connections on port ${p.port}. If it listens on another port, stop it and use $PORT or {port} in the command.\n${out}`);
+        }) as never,
+    ),
+    process: tool("process", TOOL_TEXT.process, { action: z.enum(["list", "wait", "output", "stop"]), job_id: z.string().optional().describe("Needed for wait, output and stop") }, async (a) => {
+      const r = await basic("process", a);
+      const first = /^terminou \(saída (-?\d+|null)\)\n/.exec(said(r));
+      if (!first || !a.job_id || !testing.delete(a.job_id)) return r as never;
+      // The first line stays: the step's page reads the end of a background command from it.
+      return text(`${first[0]}${said(testAnswer(said(r).slice(first[0].length), first[1] === "null" ? null : Number(first[1]), a.job_id))}`) as never;
+    }),
+    http_request: tool("http_request", TOOL_TEXT.http_request, { requests: z.array(HttpItem).min(1).max(50) }, async (a) =>
+      guard(async () => {
+        const { answers } = await m.call("http", { requests: a.requests, approved: state.approved.has(httpKey(a)), maxBody: Math.max(4_000, Math.floor(60_000 / a.requests.length)) }, { signal });
+        const say = (x: (typeof answers)[number]) =>
+          x.error && !x.status
+            ? `${x.method} ${x.url}\n${x.error}`
+            : [
+                `${x.method} ${x.url}\n${x.status} (${x.ms} ms)`,
+                Object.entries(x.headers).filter(([k]) => !/^(date|connection|keep-alive|content-length)$/i.test(k)).map(([k, v]) => `${k}: ${v}`).join("\n"),
+                x.body ? `\n${x.body}${x.truncated ? "\n(cut)" : ""}` : x.bytes ? `\n(${x.bytes} bytes, not text)` : "",
+              ].filter(Boolean).join("\n");
+        return { ...text(answers.map(say).join("\n\n")), isError: answers.every((x) => !x.status) };
+      }) as never,
+    ),
+    run_script: tool("run_script", TOOL_TEXT.run_script, ScriptShape, async (a) =>
+      guard(async () => {
+        if (a.file && a.code) return fail("Give file or code, not both.");
+        const command = scriptCommand(a);
+        if (!command) return fail("Give the project's script in file, or the code in code.");
+        if (a.code && ctx.path.sep === "\\") return fail("This machine runs Windows: write the code to a file with edit and give it in file.");
+        return answer(command, await project(command));
+      }) as never,
+    ),
+    bash: tool(
+      "bash",
+      TOOL_TEXT.bash(strict),
+      { command: z.string(), reason: z.string(), description: z.string().optional(), run_in_background: z.boolean().optional() },
+      async (a) =>
+        guard(async () => {
+          if (killsItself(a.command)) return fail("Não executado: pkill -f also ends the command that calls it. To stop what you started, use process: list, then stop.");
+          const same = equivalent(a.command, root);
+          if (same && names.includes(same.tool)) {
+            ctx.emit("log", `bash com equivalente: ${same.tool}`);
+            if (strict) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);
+          }
+          const r = answer(a.command, await shell(a.command, { background: a.run_in_background }), a.run_in_background);
+          if (!same || !names.includes(same.tool)) return r;
+          // Before the last line: how the command ended is read from it.
+          return { ...r, content: [{ type: "text", text: said(r).startsWith("Rodando em") ? said(r) : `(next time: ${same.tool} with ${same.call})\n${said(r)}` }] };
+        }) as never,
+    ),
+  };
+  return Object.fromEntries(names.map((n) => [n, all[n]])) as unknown as Record<OwnTool, SdkMcpToolDefinition>;
+}
