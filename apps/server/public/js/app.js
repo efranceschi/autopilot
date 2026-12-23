@@ -5815,7 +5815,10 @@ function itemTitle(it) {
   if (it.status === "bg") return _t("{0} em segundo plano", it.done);
   if (it.type === "group") {
     const n = it.actions.length;
-    return it.status === "running" ? it.actions[n - 1].doing : GROUP_DONE[it.group](n);
+    if (it.status === "running") return it.actions[n - 1].doing;
+    // Several edits of one file are one file changed.
+    const files = it.group === "change" ? new Set(it.actions.map((a) => (a.change ? a.change.p : a.arg))).size : n;
+    return files === 1 ? it.actions[0].done : GROUP_DONE[it.group](files);
   }
   if (it.status === "running") return it.doing;
   return it.status === "fail" ? _t("{0}: falhou", it.done) : it.done;
@@ -6064,7 +6067,7 @@ function timelineItem(it, live) {
   const meta = [];
   if (it.type === "group") {
     meta.push(h("div", { class: "tl-chips" }, ...it.actions.slice(0, 8).map((a) => a.change ? changeChip(a)
-      : h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
+      : !(a.target || a.arg) ? null : h("span", { class: `chip${a.status === "fail" ? " chip-fail" : ""}`, title: a.arg, text: a.target || a.arg })),
       it.actions.length > 8 ? h("span", { class: "chip chip-more", text: `+${it.actions.length - 8}` }) : null));
     for (const a of it.actions.slice(0, 8)) if (a.change && openChanges.has(changeKey(a))) meta.push(changeBody(a));
   } else if (it.change) {
