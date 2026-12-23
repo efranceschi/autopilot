@@ -1057,6 +1057,8 @@ window.I18N_EN = {
   "estado": "status",
   "branches": "branches",
   "histórico": "history",
+  "o remoto": "the remote",
+  "Não rodou os testes": "Did not run the tests",
   "mudanças": "changes",
   "versão anterior": "earlier version",
   "autoria": "authorship",

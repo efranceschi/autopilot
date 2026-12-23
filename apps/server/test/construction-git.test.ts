@@ -149,6 +149,13 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(prompts[1]).not.toContain("b/outra.txt");
     // A task runs the fast tests of what it changed; only one about the suite runs it.
     expect(prompts[0]).toMatch(/Run only the unit tests of what you changed/);
+    // A task whose own words ask for the suite's result may run it, once.
+    let asked = { prompt: "", scopes: [] as string[] };
+    const run = constructionExecutors((async (_c: StepContext, prompt: string, _s: unknown, o: { testScopes: string[] }) => (asked = { prompt, scopes: o.testScopes }, { output: { summary: "ok", tests: "ok" } })) as any);
+    const record = implInput("T-011", "");
+    await run.implement_task(ctx(ws, "implement_task", { ...record, task: { ...record.task, acceptance: ["The result of the full suite is in docs/status.md"] } })).catch(() => {});
+    expect(asked.scopes).toEqual(["changed", "paths", "all"]);
+    expect(asked.prompt).toContain("asks for the result of the whole suite");
     // Reviewed as this task's: both halves, and not the other task's file.
     expect(out.files.sort()).toEqual(["metade.txt", "resto.txt"]);
     expect(sh(ws, "branch", "--list", "task/T-009")).toBe("");
