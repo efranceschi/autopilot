@@ -1,7 +1,7 @@
 // ── Project: Custos tab ──
 // What the project's steps spent, on every provider: per day (stacked by model),
 // per model (with the kinds of tokens), stage, task, release, person who paid and
-// provider, for 7, 30 or 90 days or since the start, against the period before.
+// provider (each row opens its tasks), for 7, 30 or 90 days or since the start, against the period before.
 // Money is an estimate (see usage.js). Uses app.js and usage.js helpers.
 const COST_PERIODS = [[7, _t("7 dias")], [30, _t("30 dias")], [90, _t("90 dias")], [0, _t("Tudo")]];
 /** One color per model family, the same in the chart, the legend and the table. */
@@ -24,7 +24,7 @@ function tabCosts(l) {
   if (wait) return [bar, wait];
   if (!d.total.steps) return [bar, card({}, empty("gauge", _t("Nada gasto neste período"), _t("Os custos aparecem aqui assim que um passo termina.")))];
   return [bar, costsKpis(l, d), costsChart(d), costsModels(d),
-    h("div", { class: "costs-grid" }, costsStages(l, d), costsTasks(d), costsReleases(pid, d), costsPayers(d), costsProviders(d))].filter(Boolean);
+    h("div", { class: "costs-grid" }, costsStages(l, d), costsReleases(pid, d), costsPayers(d), costsProviders(d))].filter(Boolean);
 }
 
 /** Total, tokens, per day and steps, with the period before beside the total. */
@@ -90,12 +90,13 @@ const minutes = (ms) => { const m = Math.round(Number(ms) / 60000); return m >= 
 
 function costsModels(d) {
   const measured = d.byModel.some((m) => m.label !== null || m.family !== null);
-  const rows = d.byModel.map((m) => h("tr", {},
+  const nameOf = (m) => m.label === null && m.family === null ? _t("Antes da medição") : m.label || _t("Outros");
+  const rows = d.byModel.map((m) => costsRow(d, "model", m, nameOf(m), [
     td(_t("Modelo"), h("span", { class: "row costs-model" }, h("span", { class: `costs-swatch ${familyClass(m.family)}` }),
-      h("strong", { text: m.label === null && m.family === null ? _t("Antes da medição") : m.label || _t("Outros") }))),
+      h("strong", { text: nameOf(m) }))),
     td(_t("Entrada"), m.input ? tokenCount(m.input) : "–", "num"), td(_t("Saída"), m.output ? tokenCount(m.output) : "–", "num"),
     td(_t("Cache lido"), m.cacheRead ? tokenCount(m.cacheRead) : "–", "num"), td(_t("Cache gravado"), m.cacheWrite ? tokenCount(m.cacheWrite) : "–", "num"),
-    td(_t("Passos"), String(m.steps), "num"), td(_t("Custo"), est(m.costUsd), "num"), td(_t("Parte"), shareCell(m.costUsd, d.total.costUsd))));
+    td(_t("Passos"), String(m.steps), "num"), td(_t("Custo"), est(m.costUsd), "num"), shareCell(m.costUsd, d.total.costUsd)]));
   const n = { num: true };
   return card({ class: "card-flush" }, cardHead(_t("Por modelo")),
     table([_t("Modelo"), { label: _t("Entrada"), ...n }, { label: _t("Saída"), ...n }, { label: _t("Cache lido"), ...n }, { label: _t("Cache gravado"), ...n },
@@ -103,37 +104,73 @@ function costsModels(d) {
     measured ? null : h("p", { class: "small muted costs-note", text: _t("Passos de antes da medição só têm o total, sem a divisão por modelo.") }));
 }
 
-/** A small table: name, steps, tokens, money and share. */
-function costsTable(title, col, items, name, { time = false, more = 0 } = {}) {
+/** A row that opens the tasks behind its number; one with no task in it stays a plain row. */
+function costsRow(d, by, x, name, cells, href) {
+  const open = x.tasks ? () => costsTasksDialog({ by, key: x.key, name, days: d.days, href }) : null;
+  const share = h("div", { class: "costs-open" }, cells.pop(), h("span", { class: "costs-chevron", "aria-hidden": "true" }, open ? icon("chevron-right", "icon-sm") : null));
+  return h("tr", open ? { class: "row-link", tabindex: "0", "aria-label": _t("{0}: ver tarefas", name), title: _t("Ver tarefas"), onclick: open,
+    onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); } } : {}, ...cells, td(_t("Parte"), share));
+}
+
+/** A small table: name, steps, tokens (or time), money and share. */
+function costsTable(d, by, title, col, items, { name, cell, href, time = false }) {
   if (!items.length) return null;
   const total = items.reduce((n, x) => n + x.costUsd, 0);
-  const rows = items.map((x) => h("tr", {}, td(col, name(x)), td(_t("Passos"), String(x.steps), "num"),
+  const rows = items.map((x) => costsRow(d, by, x, name(x), [td(col, cell ? cell(x) : h("span", { text: name(x) })), td(_t("Passos"), String(x.steps), "num"),
     time ? td(_t("Tempo"), minutes(x.durationMs), "num") : td("Tokens", tokenCount(x.tokens), "num"),
-    td(_t("Custo"), est(x.costUsd), "num"), td(_t("Parte"), shareCell(x.costUsd, total))));
+    td(_t("Custo"), est(x.costUsd), "num"), shareCell(x.costUsd, total)], href && href(x)));
   const n = { num: true };
   return card({ class: "card-flush" }, cardHead(title),
-    table([col, { label: _t("Passos"), ...n }, time ? { label: _t("Tempo"), ...n } : { label: "Tokens", ...n }, { label: _t("Custo"), ...n }, _t("Parte")], rows),
-    more ? h("p", { class: "small muted costs-note", text: more === 1 ? _t("Mais 1 tarefa com custo menor.") : _t("Mais {0} tarefas com custo menor.", more) }) : null);
+    table([col, { label: _t("Passos"), ...n }, time ? { label: _t("Tempo"), ...n } : { label: "Tokens", ...n }, { label: _t("Custo"), ...n }, _t("Parte")], rows));
 }
 function costsStages(l, d) {
-  return costsTable(_t("Por etapa"), _t("Etapa"), d.byStage, (x) => h("span", { text: stageName(l, x.stage) }), { time: true });
-}
-function costsTasks(d) {
-  return costsTable(_t("Por tarefa"), _t("Tarefa"), d.byTask, (x) => h("button", { type: "button", class: "link-btn costs-link", title: x.title || x.key, onclick: () => openRef(x.key) },
-    h("span", { class: "mono xs muted", text: x.key }), " ", h("span", { text: x.title || "" })), { more: d.moreTasks });
+  return costsTable(d, "stage", _t("Por etapa"), _t("Etapa"), d.byStage, { name: (x) => stageName(l, x.stage), time: true });
 }
 function costsReleases(pid, d) {
-  return costsTable(_t("Por release"), "Release", d.byRelease, (x) => x.seq ? h("a", { href: `#/p/${pid}/backlog/${x.seq}`, class: "costs-link", title: x.title || "" },
-    h("span", { class: "mono xs muted", text: x.version || `R${x.seq}` }), " ", h("span", { text: x.title || "" })) : h("span", { class: "muted", text: _t("Release removida") }));
+  const code = (x) => x.version || `R${x.seq}`;
+  return costsTable(d, "release", _t("Por release"), "Release", d.byRelease, {
+    name: (x) => x.seq ? `${code(x)} ${x.title || ""}`.trim() : _t("Release removida"),
+    cell: (x) => x.seq ? h("span", {}, h("span", { class: "mono xs muted", text: code(x) }), " ", h("span", { text: x.title || "" })) : h("span", { class: "muted", text: _t("Release removida") }),
+    href: (x) => x.seq ? `#/p/${pid}/backlog/${x.seq}` : null });
 }
 function costsPayers(d) {
   if (d.byPayer.length < 2) return null;
-  return costsTable(_t("Por pessoa"), _t("Pessoa"), d.byPayer, (x) => h("span", { text: x.name || _t("Pessoa removida") }));
+  return costsTable(d, "payer", _t("Por pessoa"), _t("Pessoa"), d.byPayer, { name: (x) => x.name || _t("Pessoa removida") });
 }
 function costsProviders(d) {
-  return costsTable(_t("Por provedor"), _t("Provedor"), d.byProvider, (x) => h("span", {
-    text: x.label ? _tx(x.label) : _t("Antes da medição"),
-    title: x.provider === "subscription" ? _t("A assinatura tem valor fixo; isto é quanto o mesmo trabalho custaria na API") : x.estimated ? _t("Estimativa pelo preço de tabela") : "" }));
+  const name = (x) => x.label ? _tx(x.label) : _t("Antes da medição");
+  return costsTable(d, "provider", _t("Por provedor"), _t("Provedor"), d.byProvider, { name, cell: (x) => h("span", { text: name(x),
+    title: x.provider === "subscription" ? _t("A assinatura tem valor fixo; isto é quanto o mesmo trabalho custaria na API") : x.estimated ? _t("Estimativa pelo preço de tabela") : null }) });
+}
+
+/** The tasks behind one row of the report, in the same period; a task opens its own window on top. */
+function costsTasksDialog({ by, key, name, days, href }) {
+  let d = $("costsTasksDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "costsTasksDialog", "aria-labelledby": "costsTasksTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: name, id: "costsTasksTitle" });
+  if (href) x.before(iconLink(href, "list", _t("Ver no backlog"), { onclick: () => d.close() }));
+  const body = h("div", { class: "dialog-body" }, skeleton(4));
+  d.replaceChildren(head, body);
+  const load = () => api("GET", `/api/projects/${state.project.id}/costs/tasks?${new URLSearchParams({ by, key, days: String(days), tz: TZ })}`)
+    .then((r) => { if (body.isConnected) body.replaceChildren(...costsTaskList(r)); })
+    .catch((e) => { if (body.isConnected) body.replaceChildren(errorCard(e, () => { body.replaceChildren(skeleton(4)); load(); })); });
+  load();
+  d.showModal(); x.focus();
+}
+function costsTaskList(r) {
+  if (!r.items.length) return [empty("list", _t("Nenhuma tarefa encontrada"))];
+  const total = [...r.items, r.rest || { costUsd: 0 }].reduce((n, x) => n + x.costUsd, r.moreCostUsd);
+  const cells = (x, name) => [td(_t("Tarefa"), name), td(_t("Passos"), String(x.steps), "num"), td(_t("Tempo"), minutes(x.durationMs), "num"),
+    td("Tokens", tokenCount(x.tokens), "num"), td(_t("Custo"), est(x.costUsd), "num"), td(_t("Parte"), shareCell(x.costUsd, total))];
+  const rows = r.items.map((x) => h("tr", { class: "row-link", tabindex: "0", "aria-label": _t("{0}: ver detalhes", x.title || x.key), onclick: () => openRef(x.key),
+    onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) openRef(x.key); } },
+    ...cells(x, h("span", {}, h("span", { class: "mono xs muted", text: x.key }), " ", h("span", { text: x.title || "" })))));
+  // What no task answers for closes the list, so it adds up to the row that was opened.
+  if (r.rest) rows.push(h("tr", {}, ...cells(r.rest, h("span", { class: "muted", text: _t("Fora de tarefas") }))));
+  const n = { num: true };
+  const list = table([_t("Tarefa"), { label: _t("Passos"), ...n }, { label: _t("Tempo"), ...n }, { label: "Tokens", ...n }, { label: _t("Custo"), ...n }, _t("Parte")], rows);
+  return [listFilter(list, { placeholder: _t("Buscar tarefa") }), list,
+    r.more ? h("p", { class: "small muted", text: r.more === 1 ? _t("Mais 1 tarefa com custo menor.") : _t("Mais {0} tarefas com custo menor.", r.more) }) : null].filter(Boolean);
 }
 
 /** The period as a spreadsheet: one line per day (or month) and model family, then the totals per model. */

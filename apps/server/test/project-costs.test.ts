@@ -85,10 +85,10 @@ describe.skipIf(!pgUp)("the Custos tab", () => {
     expect(r.byModel.map((m: { label: string }) => m.label)).toEqual(["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
     expect(r.byModel[0]).toMatchObject({ family: "Opus", input: 1000, output: 500, cacheRead: 8000, cacheWrite: 500, costUsd: 2.5, steps: 1 });
     expect(r.byStage).toEqual([
-      { stage: "build", costUsd: 3, tokens: 11_000, steps: 1, durationMs: 60_000 },
-      { stage: "review", costUsd: 1, tokens: 200, steps: 1, durationMs: 30_000 },
+      { key: "build", stage: "build", costUsd: 3, tokens: 11_000, steps: 1, tasks: 1, durationMs: 60_000 },
+      { key: "review", stage: "review", costUsd: 1, tokens: 200, steps: 1, tasks: 0, durationMs: 30_000 },
     ]);
-    expect(r.byTask).toEqual([{ key: "T-001", title: "Carrinho de compras", costUsd: 3, tokens: 11_000, steps: 1, durationMs: 60_000 }]);
+    expect(r.byTask).toEqual([{ key: "T-001", title: "Carrinho de compras", costUsd: 3, tokens: 11_000, steps: 1, tasks: 1, durationMs: 60_000 }]);
     expect(r.byRelease[0]).toMatchObject({ id: releaseId, seq: 1, title: "MVP", costUsd: 3 });
     // A release id that is not one leaves no name, and the query does not break.
     expect(r.byRelease[1]).toMatchObject({ id: "x", seq: null, title: null });
@@ -104,9 +104,26 @@ describe.skipIf(!pgUp)("the Custos tab", () => {
     expect(all.series.length).toBeGreaterThanOrEqual(20);
   });
 
+  it("opens a row into its tasks, adding up to the row", async () => {
+    const open = async (by: string, key: string, days = 7) => (await admin.get(`/api/projects/${pid}/costs/tasks?${new URLSearchParams({ by, key, days: String(days), tz: "UTC" })}`)).body;
+    const task = { key: "T-001", title: "Carrinho de compras", steps: 1 };
+    // Only what this model spent on the task, not the whole step.
+    expect(await open("model", "Haiku 5.5")).toMatchObject({ items: [{ ...task, costUsd: 0.5 }], more: 0, rest: null });
+    expect(await open("stage", "build")).toMatchObject({ items: [{ ...task, costUsd: 3 }], rest: null });
+    expect(await open("release", releaseId)).toMatchObject({ items: [{ ...task, costUsd: 3 }], rest: null });
+    expect(await open("payer", memberId)).toMatchObject({ items: [], rest: { costUsd: 1, steps: 1 } });
+    // The step from 20 days ago had no task: it closes the list of a longer period.
+    expect(await open("provider", "databricks")).toMatchObject({ items: [task], rest: null });
+    expect(await open("provider", "databricks", 30)).toMatchObject({ items: [task], rest: { costUsd: 2, steps: 1 } });
+    // Steps from before the measurement answer for the empty key.
+    expect(await open("model", "", 0)).toMatchObject({ items: [], rest: { costUsd: 4 } });
+    expect((await admin.get(`/api/projects/${pid}/costs/tasks?by=constructor`)).status).toBe(400);
+  });
+
   it("only people who see the project see its costs", async () => {
     expect((await member.get(`/api/projects/${pid}/costs`)).status).toBe(200);
     expect((await outsider.get(`/api/projects/${pid}/costs`)).status).toBe(404);
+    expect((await outsider.get(`/api/projects/${pid}/costs/tasks?by=stage&key=build`)).status).toBe(404);
     expect((await new Client(srv.base).raw("GET", `/api/projects/${pid}/costs`)).status).toBe(401);
   });
 
@@ -114,13 +131,18 @@ describe.skipIf(!pgUp)("the Custos tab", () => {
     const shots = process.env.SHOTS;
     if (!shots) return;
     mkdirSync(shots, { recursive: true });
-    // A fuller month for the pictures.
+    // A fuller month for the pictures, over many tasks.
+    await env.db.tx(pid, async (c) => {
+      const ms = (await c.query("SELECT id FROM milestones WHERE project_id = $1", [pid])).rows[0].id;
+      for (const [i, title] of ["Login com e-mail", "Busca de produtos", "Cálculo de frete por CEP", "Pagamento com Pix", "Página do pedido", "Avisos por e-mail", "Cupom de desconto", "Painel de vendas"].entries())
+        await c.query("INSERT INTO tasks(project_id, milestone_id, key, seq, title, status) VALUES ($1, $2, $3, $4, $5, 'done')", [pid, ms, `T-00${i + 2}`, i + 2, title]);
+    });
     for (let d = 0; d < 30; d++) {
       const k = 0.5 + Math.abs(Math.sin(d * 1.7)) * 1.5;
       await step(adminId, { durationMs: 400_000 * k, provider: "databricks", payer: adminId, byModel: {
         "databricks-claude-opus-5-5": spend(90_000 * k, 20_000 * k, 900_000 * k, 30_000 * k, 3.3 * k),
         "databricks-claude-haiku-5-5": spend(40_000 * k, 10_000 * k, 100_000 * k, 0, 0.15 * k),
-      } }, d * 24 + 2, d % 3 ? "implement" : "qa_gate", d % 3 ? { key: "T-001", releaseId } : {});
+      } }, d * 24 + 2, d % 3 ? "implement" : "qa_gate", d % 3 ? { key: `T-00${1 + (d % 9)}`, releaseId } : {});
       if (d % 2) await step(adminId, { durationMs: 200_000, provider: "subscription", payer: memberId, byModel: { "claude-sonnet-5-5": spend(120_000 * k, 30_000 * k, 600_000 * k, 0, 1.2 * k) } }, d * 24 + 5, "release_review");
     }
     await admin.post("/api/me/tips", { seen: ["welcome", "preflight", "tour"] });
@@ -142,6 +164,16 @@ describe.skipIf(!pgUp)("the Custos tab", () => {
       await page.locator(".costs-cols").waitFor();
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${shots}/${v.name}.png`, fullPage: true });
+      await page.locator("tr.row-link").first().click();
+      await page.locator("#costsTasksDialog tbody tr").first().waitFor();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${shots}/${v.name}-tarefas.png` });
+      // A task opens over the list, and closing it goes back there.
+      await page.locator("#costsTasksDialog tr.row-link").first().press("Enter");
+      await page.locator("#taskDialog[open]").waitFor();
+      await page.keyboard.press("Escape");
+      expect(await page.locator("#taskDialog[open]").count()).toBe(0);
+      expect(await page.locator("#costsTasksDialog[open]").count()).toBe(1);
       await ctx.close();
     }
     await browser.close();
