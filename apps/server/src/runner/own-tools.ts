@@ -562,6 +562,16 @@ export function ownTools(
 
   const CHECKS: readonly ["install", "build", "types", "lint"] = ["install", "build", "types", "lint"];
 
+  /** A look or a check runs as it was asked: refusing it would cost a turn to get the same answer. Tests do not: run_tests picks which ones. */
+  const runsAsIs = (tool: OwnTool) => tool !== "run_tests";
+  /** The tool to prefer, with the whole call only the first time. */
+  const told = new Set<OwnTool>();
+  const nextTime = (tool: OwnTool, call?: string) => {
+    const whole = call && !told.has(tool);
+    if (whole) told.add(tool);
+    return `(next time: ${tool}${whole ? ` with ${call}` : ""})`;
+  };
+
   const all = {
     inspect: tool("inspect", TOOL_TEXT.inspect, { queries: z.array(Query).min(1).max(20) }, async (a) =>
       each(a.queries, (q) => (q.symbol ? `symbol ${q.symbol}` : q.text ? `text "${q.text}"${q.in ? ` in ${q.in}` : ""}` : q.file ? `file ${q.file}${q.lines ? ` ${q.lines}` : ""}` : `folder ${q.folder ?? ""}`), inspectOne) as never,
@@ -806,9 +816,9 @@ export function ownTools(
         const same = a.code && a.language !== "sh" ? undefined : covers(command, { suite: o.commands?.test?.trim(), own: mine, scopes }, root);
         const other = same && names.includes(same.tool) ? same : undefined;
         if (other) ctx.emit("log", `run_script com equivalente: ${other.tool}`);
-        if (other?.call && strict) return fail(`Não executado: ${other.tool} covers this. Call ${other.tool} with: ${other.call}`);
+        if (other?.call && strict && !runsAsIs(other.tool)) return fail(`Não executado: ${other.tool} covers this. Call ${other.tool} with: ${other.call}`);
         const r = answer(command, await project(command));
-        return other ? { ...r, content: [{ type: "text", text: `(next time: ${other.tool}${other.call ? ` with ${other.call}` : ""})\n${said(r)}` }] } : r;
+        return other ? { ...r, content: [{ type: "text", text: `${nextTime(other.tool, other.call)}\n${said(r)}` }] } : r;
       }) as never,
     ),
     bash: tool(
@@ -822,12 +832,12 @@ export function ownTools(
           const same = equivalent(a.command, root, { suite: o.commands?.test?.trim(), own: mine, scopes });
           if (same && names.includes(same.tool)) {
             ctx.emit("log", `bash com equivalente: ${same.tool}`);
-            if (strict) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);
+            if (strict && !runsAsIs(same.tool)) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);
           }
           const r = answer(a.command, await shell(a.command, { background: a.run_in_background, max: BASH_OUTPUT }), a.run_in_background);
           if (!same || !names.includes(same.tool)) return r;
           // Before the last line: how the command ended is read from it.
-          return { ...r, content: [{ type: "text", text: said(r).startsWith("Rodando em") ? said(r) : `(next time: ${same.tool} with ${same.call})\n${said(r)}` }] };
+          return { ...r, content: [{ type: "text", text: said(r).startsWith("Rodando em") ? said(r) : `${nextTime(same.tool, same.call)}\n${said(r)}` }] };
         }) as never,
     ),
   };

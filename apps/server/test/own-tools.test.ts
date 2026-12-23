@@ -230,7 +230,7 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     const guide = setup(files, {}, o);
     expect((await guide.call("run_script", { purpose: "x", language: "sh", code: "cat a.txt" })).text).toMatch(/^\(next time: inspect with \{.*\)\noi\n/);
     const strict = setup(files, { ownTools: "strict" }, o);
-    expect((await strict.call("run_script", { purpose: "x", language: "sh", code: "cat a.txt" })).text).toMatch(/^Não executado: inspect covers this\. Call inspect with/);
+    expect((await strict.call("run_script", { purpose: "x", language: "sh", code: "cat a.txt" })).text).toMatch(/^\(next time: inspect with \{.*\)\noi\n/);
     expect((await strict.call("run_script", { purpose: "x", file: "test-all.sh" })).text).toMatch(/run_tests covers this/);
     // More than one call can say: it runs, with the tool to prefer.
     expect((await strict.call("run_script", { purpose: "x", language: "sh", code: "for f in a.txt; do cat $f; done" })).text).toBe("(next time: inspect)\noi\n");
@@ -347,14 +347,16 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect((await call("run_script", { purpose: "x" })).isError).toBe(true);
   });
 
-  it("bash points to the tool that covers it, and refuses only when strict", async () => {
+  it("bash points to the tool that covers it, and refuses only tests when strict", async () => {
     const guide = setup({ "a.txt": "oi\n" });
     const r = await guide.call("bash", { command: "cat a.txt", reason: "x" });
     expect(r.text).toBe('(next time: inspect with {"queries":[{"file":"a.txt"}]})\noi\n');
     expect(guide.log).toContain("log bash com equivalente: inspect");
-    const strict = setup({ "a.txt": "oi\n" }, { ownTools: "strict" });
-    const no = await strict.call("bash", { command: "cat a.txt", reason: "x" });
-    expect(no).toEqual({ isError: true, text: 'Não executado: inspect covers this. Call inspect with: {"queries":[{"file":"a.txt"}]}' });
+    // The whole call is said once.
+    expect((await guide.call("bash", { command: "cat a.txt", reason: "x" })).text).toBe("(next time: inspect)\noi\n");
+    const strict = setup({ "a.txt": "oi\n" }, { ownTools: "strict" }, { commands: { test: "./all.sh" } });
+    expect(await strict.call("bash", { command: "cat a.txt", reason: "x" })).toEqual({ isError: false, text: '(next time: inspect with {"queries":[{"file":"a.txt"}]})\noi\n' });
+    expect(await strict.call("bash", { command: "./all.sh", reason: "x" })).toMatchObject({ isError: true, text: expect.stringMatching(/^Não executado: run_tests covers this/) });
     expect((await strict.call("bash", { command: "for i in 1 2; do echo $i; done", reason: "x" })).text).toBe("1\n2\n");
   });
 
