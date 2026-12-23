@@ -55,11 +55,11 @@ import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
-import { ASK_SETUP, guessSetup, prepareFolder } from "./setup.js";
-import { checkSuite, reader } from "./suite.js";
+import { ASK_SETUP, prepareFolder } from "./setup.js";
+import { checkSuite } from "./suite.js";
 import { cited, documentsBlock, onDemand } from "./doc-index.js";
 import { asksForSuite } from "./suite-command.js";
-import { findTestCommand } from "./project-commands.js";
+import { matches, projectMap } from "./project-map.js";
 import { repositoryNow } from "./repository-now.js";
 
 type Runner = typeof runClaude;
@@ -155,13 +155,15 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     });
     let integrated = false;
     try {
+      const found = await projectMap(ctx, claude, dir, input.commands);
+      const { map, commands } = found;
       const known = input.commands.setup?.trim();
-      const guess = known ? undefined : ((await guessSetup(ctx, dir)) ?? undefined);
+      const guess = known ? undefined : map.install || undefined;
       const ready = await prepareFolder(ctx, dir, known || guess);
       /** Without a command of the project: the ones that worked in this copy, in order. */
       const worked = new Set(!known && ready && guess ? [guess] : []);
       const now = await repositoryNow(ctx, dir, { branch, release: input.releaseBranch, start, kept });
-      const suite = input.commands.test?.trim() || (await findTestCommand(reader(ctx, dir))) || undefined;
+      const suite = commands.test;
       const asked = !task.suite && asksForSuite([task.title, task.description, ...task.acceptance].join("\n"), suite);
       const named = [task.title, task.description, ...task.acceptance, findingsBlock(task.findings)].join("\n");
       // The same for every task of the milestone, apart from the items each one names.
@@ -197,7 +199,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         recurringBlock(input.recurring),
         onDemand(input.sources) ? cited(input.sources, named) : "",
         decisionsBlock(input.decisions),
-        commandsBlock(input.commands),
+        commandsBlock(commands),
         LANGUAGE(input.language),
       ]
         .filter(Boolean)
@@ -207,7 +209,8 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         autoAnswer: input.autoAnswer,
         cwd: dir,
         allowBash: true,
-        commands: input.commands,
+        commands,
+        map,
         testScopes: taskScopes(task, asked),
         changedSince: start,
         testsMustPass: true,
@@ -221,7 +224,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       const escaped = (await dirtyFiles(ctx, ws).catch(() => [])).filter((f) => !dirtyBefore.has(f));
       if (escaped.length) ctx.emit("log", `aviso: a pasta do projeto ganhou alterações fora de commit durante ${task.key}: ${escaped.slice(0, 10).join(", ")}`);
       await withLock(ctx, ws, () => commitWorktree(ctx, dir, `${task.key}: ${task.title}`));
-      let usage: StepUsage | undefined = r.usage;
+      let usage: StepUsage | undefined = addUsage(found.usage, r.usage);
       // Tasks run side by side: when the release moved on and touched the same
       // lines, the task brings the release into its own worktree and Claude, who
       // knows what the task is for, resolves the conflict there. Only what it
@@ -256,7 +259,8 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
           autoAnswer: input.autoAnswer,
           cwd: dir,
           allowBash: true,
-          commands: input.commands,
+          commands,
+        map,
           testScopes: taskScopes(task, asked),
           changedSince: step.release,
           testsMustPass: true,
@@ -307,29 +311,26 @@ const INLINE_DIFF = 30_000;
 /** The most of a diff that is saved for the auditors. */
 const GATE_DIFF = 1_500_000;
 
-/** Files that declare or lock third-party packages, in the ecosystems we know of. */
-export const MANIFEST =
-  /(^|\/)(package\.json|[^/]*\.lock|[^/]*-lock\.(json|ya?ml)|go\.(mod|sum)|requirements[^/]*\.(txt|in)|pyproject\.toml|Pipfile|setup\.(py|cfg)|environment\.ya?ml|Cargo\.toml|Gemfile|pom\.xml|build\.gradle(\.kts)?|libs\.versions\.toml|[^/]*\.(csproj|fsproj|vbproj|gemspec)|packages\.config|Directory\.Packages\.props|composer\.json|mix\.exs|pubspec\.yaml|Package\.(swift|resolved)|Podfile|conanfile\.(txt|py)|vcpkg\.json|deno\.jsonc?|bun\.lockb|[^/]*\.tf|[^/]*[Dd]ockerfile[^/]*)$/;
-
-/** True only when it can be told: the project declares dependencies somewhere we know and the changes touched none. */
-async function dependenciesUntouched(ctx: StepContext, dir: string, range: string) {
+/** No dependency changed: the project's own files that say them (its map) are as they were. Unknown counts as changed. */
+async function dependenciesUntouched(ctx: StepContext, dir: string, range: string, globs: readonly string[]) {
+  if (!globs.length) return false;
   try {
     const names = async (...args: string[]) => (await git(ctx, dir, ...args)).split("\n");
-    if ((await names("diff", "--name-only", "--no-renames", range)).some((n) => MANIFEST.test(n))) return false;
-    return (await names("ls-files")).some((n) => MANIFEST.test(n));
+    if ((await names("diff", "--name-only", "--no-renames", range)).some((n) => matches(globs, n))) return false;
+    return (await names("ls-files")).some((n) => matches(globs, n));
   } catch {
     return false;
   }
 }
 
 /** The milestone's commits, files and diff, collected once for the whole team. Without them the auditors use git themselves. */
-async function gateChanges(ctx: StepContext, dir: string, base: string): Promise<GateChanges | undefined> {
+async function gateChanges(ctx: StepContext, dir: string, base: string, dependencies: readonly string[]): Promise<GateChanges | undefined> {
   try {
     const range = `${base}..HEAD`;
     const log = await git(ctx, dir, "log", "--no-color", "--oneline", "-n", "200", range);
     const files = await git(ctx, dir, "diff", "--no-color", "--stat=200", "--stat-count=400", range);
     const patch = await diff(ctx, dir, range, GATE_DIFF);
-    const depsUntouched = await dependenciesUntouched(ctx, dir, range);
+    const depsUntouched = await dependenciesUntouched(ctx, dir, range, dependencies);
     if (patch.length <= INLINE_DIFF) return { log, files, diff: patch, depsUntouched };
     // Inside the worktree, so it goes away with it; .autopilot/ never shows in git.
     const folder = ctx.path.join(dir, ".autopilot");
@@ -355,11 +356,14 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
     try {
       const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
       // A team of auditors, each with its own focus and model, side by side on the same worktree.
-      await prepareFolder(ctx, dir, input.commands.setup?.trim() || ((await guessSetup(ctx, dir)) ?? undefined));
-      const changes = await gateChanges(ctx, dir, base);
-      const suite = await checkSuite(ctx, dir, input.commands);
+      const found = await projectMap(ctx, claude, dir, input.commands);
+      const { map, commands } = found;
+      await prepareFolder(ctx, dir, commands.setup);
+      const changes = await gateChanges(ctx, dir, base, map.dependencies);
+      const suite = await checkSuite(ctx, dir, commands);
       const documents = await documentsBlock(ctx, dir, "Project documents", input.sources);
-      return await runAudits(ctx, claude, input, dir, base, changes, suite, documents);
+      const audited = await runAudits(ctx, claude, { ...input, commands }, dir, base, changes, suite, documents, map);
+      return { ...audited, usage: addUsage(audited.usage, found.usage) };
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, `gate-${input.milestone.label}`)));
     }
@@ -382,7 +386,7 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
         `The current folder is the release branch. Read the code, the history (\`git log ${baseBranch}..HEAD\`) and the tests; do not edit files.`,
         "Sections: what the release delivers against the PRD (story by story: delivered, partial, missing); quality (the gates below);",
         "risks and known issues; how to try it (commands); how to roll back.",
-        "Under risks, also list known vulnerabilities of the dependencies: run the ecosystem's audit tool if it is installed (npm audit, pnpm audit, pip-audit, govulncheck...) and say which one you ran, or that none was available.",
+        "Under risks, also list known vulnerabilities of the dependencies: run the ecosystem's audit tool if it is installed and say which one you ran, or that none was available.",
         `review_markdown: ${MARKDOWN_DOC} summary is 3-6 Markdown bullet points.`,
         input.previousVersion
           ? `The previous version is ${input.previousVersion}: propose the next semantic version (minor for new features, patch for fixes only).`

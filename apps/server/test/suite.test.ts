@@ -49,9 +49,7 @@ describe.skipIf(!agentBuilt())("the suite run by Auto Pilot", () => {
     expect(suiteBlock(failed!)).toContain("ended with 1 (1 failed, 2 passed)");
   });
 
-  it("finds the command by itself, and leaves it to the auditor when it cannot run it", async () => {
-    const found = setup({ "package.json": JSON.stringify({ scripts: { test: "echo rodou" } }) });
-    expect((await checkSuite(found.ctx, found.ws, {}))?.suite).toMatchObject({ command: "npm test", ok: true });
+  it("leaves it to the auditor when it cannot run it", async () => {
     const none = setup();
     expect(await checkSuite(none.ctx, none.ws, {})).toBeUndefined();
     expect(await checkSuite({ ...none.ctx, follow: false }, none.ws, { test: "true" })).toBeUndefined();

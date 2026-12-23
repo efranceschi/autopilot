@@ -1443,6 +1443,7 @@ window.I18N_EN = {
   "{0} atualizada com o remoto ({1})": "{0} updated with the remote ({1})",
   "{0} não foi atualizada com o remoto: {1}": "{0} was not updated with the remote: {1}",
   "aviso: a pasta do projeto ganhou alterações fora de commit durante {0}: {1}": "warning: the project folder gained uncommitted changes during {0}: {1}",
+  "Analisa como o projeto é construído e testado": "Learns how the project is built and tested",
   "aviso: a tarefa terminou com testes que não passaram: {0}": "warning: the task ended with tests that did not pass: {0}",
   "{0}\n\n---\n_Aberto pelo Auto Pilot. A aprovação da release no Auto Pilot faz o merge deste PR._": "{0}\n\n---\n_Opened by Auto Pilot. Approving the release in Auto Pilot merges this PR._",
   "Não foi possível abrir o PR no GitHub. {0}": "Could not open the PR on GitHub. {0}",

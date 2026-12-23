@@ -6949,7 +6949,7 @@ function settingsExecution(l) {
   const build = onChange(scriptBox((st.commands && st.commands.build) || "", _t("Descobre sozinho")), () => patch(cmds()));
   const test = onChange(scriptBox((st.commands && st.commands.test) || "", _t("Descobre sozinho")), () => patch(cmds()));
   // Iniciar / Parar at the bottom of the project's pages show once there is a command.
-  const run = onChange(scriptBox((st.commands && st.commands.run) || "", "npm run dev"), () => patch(cmds(), refreshLifecycle));
+  const run = onChange(scriptBox((st.commands && st.commands.run) || "", _t("Descobre sozinho")), () => patch(cmds(), refreshLifecycle));
   run.id = "appRunCmd";
   // Detectar: reads the project's files on its agent (and asks Pilot when they say nothing); the pick saves like a typed one.
   const detect = btn("", async () => {

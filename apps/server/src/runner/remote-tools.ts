@@ -86,6 +86,8 @@ export class RunState {
   /** Commands a person approved in this run (risky commands need it on the machine too). */
   readonly approved = new Set<string>();
   /** Test files whose last run in this step failed; own: the project's own command is known to run them. */
+  /** Tests the project map's command did not run. */
+  readonly wrongMap = new Set<string>();
   readonly failing = new Map<string, { own: boolean }>();
   /**
    * The person's checkout, when the run works in one of Auto Pilot's worktrees

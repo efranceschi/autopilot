@@ -11,7 +11,8 @@ import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.j
 import type { StepContext } from "../src/runner/executor.js";
 import { asList, commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
 import { makeCanUseTool } from "../src/runner/permissions.js";
-import { findCheck, findSetup, findTestCommand, moduleWord, narrowable, narrowTests, readTests, skippedTests } from "../src/runner/project-commands.js";
+import { moduleWord, readTests, skippedTests } from "../src/runner/project-commands.js";
+import { globRe, ProjectMap, testCommand, testStarts } from "../src/runner/project-map.js";
 import { RunState, remoteName, remoteTools } from "../src/runner/remote-tools.js";
 import { ownWords, REWORDED, toolRule, type OwnTool } from "../src/runner/tool-texts.js";
 import { timingOf } from "../src/step-timing.js";
@@ -194,7 +195,10 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     // Stands for pytest: runs the files it is given, and fails the ones that say so.
     const fake = `#!/bin/sh\nf=0; p=0\nfor a in "$@"; do case "$a" in *.py) if grep -q quebra "$a"; then f=$((f+1)); echo "FAILED $a::test_x - assert 1 == 2"; else p=$((p+1)); fi;; esac; done\necho "=== $f failed, $p passed in 0.1s ==="\n[ $f = 0 ]\n`;
     const files = { "bin/pytest": fake, "app/trip.py": "a = 1\n", "app/other.py": "b\n", "tests/test_trip.py": "from app import trip\n", "tests/test_other.py": "from app import other\n" };
-    const { ws, call, put, own } = setup(files, {}, { commands: { test: "bin/pytest tests" }, testScopes: ["changed", "paths"] });
+    const { ws, call, put, own } = setup(files, {}, {
+      commands: { test: "bin/pytest tests" }, testScopes: ["changed", "paths"],
+      map: ProjectMap.parse({ code: ["**/*.py"], tests: [{ files: ["tests/e2e/**"], slow: true, command: "bin/pytest --e2e {files}" }, { files: ["tests/**/test_*.py"], command: "bin/pytest {files}" }] }),
+    });
     sh(ws, "chmod", "+x", "bin/pytest");
     repo(ws);
     expect((await call("run_tests", { scope: "changed" })).text).toMatch(/No code changed/);
@@ -217,7 +221,7 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     put("app/trip.py", "a = 3\n");
     expect((await call("run_tests", { scope: "changed" })).text).toMatch(/Command: bin\/pytest tests\/test_trip\.py\n/);
     put("tests/e2e/test_flow.py", "from app import trip # 2\n");
-    expect((await call("run_tests", { scope: "changed" })).text).toMatch(/Command: .*tests\/e2e\/test_flow\.py/);
+    expect((await call("run_tests", { scope: "changed" })).text).toMatch(/Command: bin\/pytest --e2e tests\/e2e\/test_flow\.py && bin\/pytest tests\/test_trip\.py/);
   });
 
   it("run_script points to the tool that covers it, and refuses only when strict", async () => {
@@ -270,9 +274,9 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
   });
 
   it("run_check runs the project's own checks, and says which it does not know", async () => {
-    const { call } = setup({ Makefile: "lint:\n\t@echo ruim.py:3 erro; exit 1\nbuild:\n\t@echo ok\n" });
+    const { call } = setup({ Makefile: "lint:\n\t@echo ruim.py:3 erro; exit 1\nbuild:\n\t@echo ok\n" }, {}, { commands: { build: "make build" }, map: ProjectMap.parse({ lint: "make lint" }) });
     const r = await call("run_check", { checks: ["lint", "build", "types"] });
-    expect(r.text).toMatch(/build: passed \(make build\)[\s\S]*types: the project's files do not say how[\s\S]*lint: failed with 2 \(make lint\)\n[\s\S]*ruim\.py:3 erro/);
+    expect(r.text).toMatch(/build: passed \(make build\)[\s\S]*types: how this project does it is not known[\s\S]*lint: failed with 2 \(make lint\)\n[\s\S]*ruim\.py:3 erro/);
     expect((await call("run_check", { checks: ["types"], command: "true" })).text).toBe("types: passed (true)");
   });
 
@@ -484,39 +488,26 @@ describe("own tools: rules", () => {
     expect(scriptCommand({ file: "a b.py", args: ["x;y"], runner: "uv run python" })).toBe("uv run python './a b.py' 'x;y'");
   });
 
-  it("finds and narrows the project's commands", async () => {
-    const of = (files: Record<string, string>) => async (f: string) => files[f] ?? null;
-    expect(await findTestCommand(of({ "pyproject.toml": "[tool.pytest.ini_options]", "uv.lock": "" }))).toBe("uv run pytest");
-    expect(await findTestCommand(of({ "package.json": '{"scripts":{"test":"vitest run"}}', "pnpm-lock.yaml": "x" }))).toBe("pnpm test");
-    expect(await findTestCommand(of({}))).toBeNull();
-    expect(await findCheck("lint", of({ "pyproject.toml": "[tool.ruff]" }))).toBe("ruff check .");
-    expect(await findCheck("types", of({ "package.json": "{}", "tsconfig.json": "" }))).toBe("npx tsc --noEmit");
-    expect(await findCheck("install", of({ "pyproject.toml": "", "poetry.lock": "" }))).toBe("poetry install");
-    // Before a fresh copy: as locked, and only what stays in the copy.
-    expect(await findSetup(of({ "package.json": "{}", "package-lock.json": "{}" }))).toBe("npm ci");
-    expect(await findSetup(of({ "package.json": "{}", "pnpm-lock.yaml": "x" }))).toBe("pnpm install --frozen-lockfile");
-    expect(await findSetup(of({ "uv.lock": "", "pyproject.toml": "" }))).toBe("uv sync");
-    expect(await findSetup(of({ "go.mod": "" }))).toBe("go mod download");
-    for (const f of [{ "requirements.txt": "x" }, { Makefile: "install:\n\tcp a /usr/bin" }, { "mix.exs": "" }]) expect(await findSetup(of(f as unknown as Record<string, string>))).toBeNull();
-    const n = (c: string, w: Parameters<typeof narrowTests>[1], files = {}) => narrowTests(c, w, of(files), posix);
-    expect(await n("uv run pytest -q tests/", { files: ["tests/test_a.py"], name: "x y" })).toBe("uv run pytest -q tests/test_a.py -k 'x y'");
-    expect(await n("pytest -p no:cacheprovider -c tests/p.ini tests", { files: ["t/test_a.py"] })).toBe("pytest -p no:cacheprovider -c tests/p.ini t/test_a.py");
-    expect(await n("docker compose run --rm app pytest", { files: ["tests/test_a.py"] })).toBe("docker compose run --rm app pytest tests/test_a.py");
-    expect(await n("cd web && npx vitest run", { related: ["web/src/a.ts"] })).toBe("cd web && npx vitest related --run src/a.ts");
-    expect(await n("npm test", { related: ["a.js"] }, { "package.json": '{"scripts":{"test":"jest"}}' })).toBe("npm test -- --findRelatedTests a.js");
-    expect(await n("go test ./...", { files: ["x/a.go", "b.go"] })).toBe("go test ./x .");
-    for (const c of ["make test", "pytest && npx vitest run", "sh -c 'pytest'", "pytest\nruff check"]) expect(await n(c, { files: ["tests/test_a.py"] }), c).toBeNull();
-    expect(await n("cd web && npx vitest run", { files: ["api/a.test.ts"] })).toBeNull();
-    expect([moduleWord("app/trip/__init__.py"), moduleWord("src/a.service.ts")]).toEqual(["trip", "a.service"]);
-  });
-
-  it("narrows by the unit runner when the project's command is a script of its own", async () => {
-    const of = (files: Record<string, string>) => async (f: string) => files[f] ?? null;
-    const vitest = of({ "package.json": '{"scripts":{"test":"npm run a && npm run b"},"devDependencies":{"vitest":"4"}}' });
-    expect(await narrowable("export PATH=/opt/bin:$PATH && PORT=1 ./scripts/test-all.sh", vitest)).toBe("export PATH=/opt/bin:$PATH && npx vitest run");
-    expect(await narrowable("make check", of({ "pyproject.toml": "[tool.pytest.ini_options]", "uv.lock": "" }))).toBe("uv run pytest");
-    for (const c of ["npx vitest run", "docker compose run app make test", "./custom"]) expect(await narrowable(c, vitest), c).toBe(c);
-    expect(await narrowable("make check", of({}))).toBe("make check");
+  it("fills the commands the project map gives, in any language", () => {
+    const map = ProjectMap.parse({
+      tests: [
+        { files: ["web/e2e/**"], slow: true, folder: "web", command: "tool e2e {files}", by_name: "tool e2e {files} --grep '{name}'" },
+        { files: ["web/**/*.{spec,test}.x"], folder: "web", command: "tool unit {files}", by_name: "tool unit {files} --name={name}" },
+        { files: ["*_check.y"], command: "y check {dirs}" },
+      ],
+    });
+    const all = ["web/e2e/a.x", "web/src/b.spec.x", "web/src/c.x", "lib/k_check.y", "lib/m_check.y"];
+    const cmd = (paths: string[], name?: string) => testCommand(map, paths, name, all);
+    expect(cmd(["web/src/b.spec.x"])).toBe("cd web && tool unit src/b.spec.x");
+    expect(cmd(["lib/k_check.y", "lib/m_check.y"])).toBe("y check ./lib");
+    expect(cmd(["web"])).toBe("(cd web && tool e2e e2e/a.x) && (cd web && tool unit src/b.spec.x)");
+    expect(cmd(["web/e2e/a.x"], "x y; rm")).toBe("cd web && tool e2e e2e/a.x --grep 'x y; rm'");
+    expect(cmd([], "soma")).toBe("cd web && tool unit  --name=soma");
+    // What it does not say is not guessed.
+    expect([cmd(["web/src/c.x"]), cmd(["lib/k_check.y"], "x"), testCommand(ProjectMap.parse({}), ["a"], undefined, ["a"])]).toEqual([null, null, null]);
+    expect(testStarts(map)).toEqual(["tool e2e", "tool unit", "y check"]);
+    expect([globRe("src/**/*.a").test("src/x.a"), globRe("src/*.a").test("src/b/x.a"), globRe("a.b").test("axb"), globRe("{a").test("a")]).toEqual([true, false, false, false]);
+    expect([moduleWord("app/trip/init.z", ["a/init.z", "b/init.z", "app/trip/init.z"]), moduleWord("src/a.service.ts")]).toEqual(["trip", "a.service"]);
   });
 
   it("reads what the test runners print", () => {
@@ -525,6 +516,13 @@ describe("own tools: rules", () => {
     expect(readTests(" FAIL  src/a.test.ts > soma > dois\n\x1b[2m      Tests \x1b[22m 1 failed | 3 passed (4)")).toMatchObject({ passed: 3, failed: 1, failures: [{ name: "src/a.test.ts > soma > dois" }] });
     expect(readTests("  ● soma › dois\nTests:       1 failed, 1 skipped, 2 passed, 4 total")).toMatchObject({ passed: 2, failed: 1, skipped: 1, failures: [{ name: "soma › dois" }] });
     expect(readTests("--- FAIL: TestA (0.00s)\nFAIL\tx/y\t0.01s\nok  \tx/z\t(cached)")).toMatchObject({ failed: 1, failures: [{ name: "TestA" }] });
+    expect(readTests("Test Files  1 failed | 2 passed (3)\n     Tests  1 failed | 9 passed (10)")).toMatchObject({ passed: 9, failed: 1 });
+    expect(readTests("  ✘ 1 a.x › abre (2.1s)\n\n  1 failed\n    a.x › abre\n  2 skipped\n  12 passed (30.1s)")).toMatchObject({ passed: 12, failed: 1, skipped: 2 });
+    expect(readTests("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored")).toMatchObject({ passed: 5, failed: 1, skipped: 1 });
+    expect(readTests("Tests run: 5, Failures: 1, Errors: 1, Skipped: 2")).toMatchObject({ failed: 2, skipped: 2 });
+    expect(readTests("12 examples, 2 failures, 1 pending")).toMatchObject({ failed: 2, skipped: 1 });
+    expect(readTests("ERROR: cannot connect to the database")).toBeNull();
+    expect(readTests("importou 3 failed logins do arquivo")).toBeNull();
     expect(readTests("bash: pytest: command not found")).toBeNull();
   });
 
@@ -581,6 +579,19 @@ describe("calls in another shape", () => {
     const edit = (path: string) => can(remoteName("edit"), { changes: JSON.stringify([{ action: "create", path, content: "" }]) }, {} as never);
     expect(await edit("a.txt")).toMatchObject({ behavior: "allow", updatedInput: { changes: [{ path: "a.txt" }] } });
     expect(await edit("/etc/a.txt")).toMatchObject({ behavior: "deny" });
+  });
+});
+
+describe.skipIf(!agentBuilt())("tests the project map did not know", () => {
+  it("keeps the command that worked for the next steps", async () => {
+    const learned: string[] = [];
+    const memory = { load: async () => null, save: async () => {}, learn: async (n: string) => void learned.push(n) };
+    const map = ProjectMap.parse({ tests: [{ files: ["*.check"], command: "false {files}" }] });
+    const { call } = setup({ "a.check": "", "b.other": "" }, { projectMap: memory }, { map });
+    expect((await call("run_tests", { scope: "paths", paths: ["b.other"] })).text).toMatch(/not known yet/);
+    expect((await call("run_tests", { scope: "paths", paths: ["a.check"] })).text).toMatch(/^Failed[\s\S]*another way/);
+    await call("run_tests", { scope: "paths", paths: ["a.check"], command: "true certo" });
+    expect(learned).toEqual(["These tests ran and passed with this command: a.check: true certo"]);
   });
 });
 

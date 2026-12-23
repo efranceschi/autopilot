@@ -9,6 +9,7 @@
  * found something medium or worse and those still waiting for their turn run.
  * Their answers become one GateOutput.
  */
+import type { ProjectMap } from "./project-map.js";
 import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines, type Decision, type Question } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./executor.js";
@@ -59,7 +60,7 @@ export const AUDITORS: readonly Auditor[] = [
       "4. Dimension tests: are the acceptance criteria covered by tests that would fail without the code; are there tests for errors and edges, not only the happy path;",
       "are tests deterministic (no sleeps, order or clock dependence); do they test behaviour rather than implementation details; flaky or skipped tests.",
       "Return the build and test commands you used in commands, and in commands.run the command that starts the app for development from the project's folder",
-      "(as the README or the manifests say, e.g. `npm run dev`), when the project has an app to run.",
+      "(as the README or the manifests say), when the project has an app to run.",
       "In commands.setup, the command a fresh copy of the repository needs before it builds (install the dependencies from the lock file, generate code...), exactly as it worked, or nothing when it needs none.",
     ].join(" "),
   },
@@ -159,7 +160,7 @@ export const AUDITORS: readonly Auditor[] = [
     label: { pt: "Dependências", en: "Dependencies" },
     brief: [
       "You are the dependency auditor. Check the third-party packages: every import is declared in the manifest and documented when it is new; the lockfile exists and matches the manifest;",
-      "known vulnerabilities, using the ecosystem's audit tool when it is installed (npm audit, pnpm audit, pip-audit, govulncheck, cargo audit, bundle audit...; say which you ran or that none was available);",
+      "known vulnerabilities, using the ecosystem's audit tool when it is installed (say which you ran or that none was available);",
       "abandoned or very outdated critical libraries; licences that conflict with the project's; and supply-chain hygiene (pinned versions, no install scripts from unknown sources).",
       "If the project has no third-party dependencies, set applicable to false.",
       NO_FULL_RUN,
@@ -422,7 +423,7 @@ export const AUDIT_PARALLEL = 4;
  * failing becomes a high finding of its dimension, so the gate cannot pass
  * without that review.
  */
-export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges, suite?: SuiteCheck, documents?: string) {
+export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges, suite?: SuiteCheck, documents?: string, map?: ProjectMap) {
   const asked = auditorsFor(input.dimensions);
   const due = teamOfRound(asked, input);
   const idle = asked.filter((a) => !due.includes(a));
@@ -440,7 +441,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
     const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, neverAsk: true, model: modelFor(a), context, onReply,
-      commands: input.commands, testScopes: a.floor && !suitePassed ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
+      commands: input.commands, map, testScopes: a.floor && !suitePassed ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
     try {
       const r = await claude(actx, auditorPrompt(a, input, suite), a.floor ? FloorOutput : AuditOutput, opts);
       ctx.emit("tool_result", `agent#${a.id} ok`);

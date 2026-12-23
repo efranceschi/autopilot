@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { OpResult } from "@auto-pilot/protocol";
 import type { StepContext } from "./executor.js";
 import { git, trustFolder } from "./git.js";
-import { findTestCommand, readTests, skippedTests, type TestReport } from "./project-commands.js";
+import { readTests, skippedTests, type TestReport } from "./project-commands.js";
 import { IDLE_MS, REMIND_MS } from "./remote-tools.js";
 import { BUILD_TITLE, SUITE_TITLE } from "./suite-command.js";
 
@@ -120,15 +120,6 @@ export interface SuiteCheck {
   suite?: CommandRun & { at?: Date };
 }
 
-/** Reads a file of the project in `dir`; null when it is not there. */
-export const reader = (ctx: StepContext, dir: string) => async (rel: string) => {
-  try {
-    return (await ctx.machine.call("read_file", { path: ctx.path.join(dir, rel), maxBytes: 5_000_000 }, { signal: ctx.signal })).content;
-  } catch {
-    return null;
-  }
-};
-
 /**
  * The build and the suite in `dir`. Undefined when Auto Pilot cannot run them by
  * itself (an old agent, no command known, a command the machine wants a person
@@ -136,9 +127,8 @@ export const reader = (ctx: StepContext, dir: string) => async (rel: string) => 
  */
 export async function checkSuite(ctx: StepContext, dir: string, commands: { build?: string; test?: string }): Promise<SuiteCheck | undefined> {
   if (!ctx.follow) return;
-  const read = reader(ctx, dir);
   try {
-    const test = commands.test?.trim() || (await findTestCommand(read));
+    const test = commands.test?.trim();
     if (!test) return;
     const build = commands.build?.trim();
     const built = build ? await runToEnd(ctx, dir, build, BUILD_TITLE) : undefined;
