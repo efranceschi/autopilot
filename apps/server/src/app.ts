@@ -461,9 +461,11 @@ export async function buildServer(opts: ServerOptions) {
     // A page that opens (or reconnects) while a restart is on its way shows it at once.
     if (updater?.restarting) socket.send(restartNotice());
     // {"type":"watch","projectId":"<id>"|null}: the project the page shows now.
+    // {"type":"ping"}: the page checks that the connection still works.
     socket.on("message", (raw: Buffer) => {
       try {
         const m = JSON.parse(String(raw).slice(0, 512));
+        if (m && m.type === "ping") socket.send('{"type":"pong"}');
         if (m && m.type === "watch") client.watching = typeof m.projectId === "string" && /^[0-9a-f-]{36}$/i.test(m.projectId) ? m.projectId : null;
       } catch {
         /* not ours */

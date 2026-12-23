@@ -5460,12 +5460,26 @@ function liveConsole(s, { tail, tall } = {}) {
   const box = h("div", { class: `console${tall ? " console-tall" : ""}`, role: "log", "aria-live": "off", "aria-label": _t("Execução de {0}", stepLabel(s)), "data-console": s.stepId, tabindex: "0" });
   const events = tail ? s.events.slice(-tail) : s.events;
   for (const e of events) appendToConsole(box, e);
-  if (!s.events.length) box.append(h("div", { class: "cl cl-status", text: isActive(s) ? _t("Esperando o agente começar…") : _t("Sem registro.") }));
+  if (!s.events.length) box.append(h("div", { class: "cl cl-status", "data-empty": "", text: isActive(s) ? _t("Esperando o agente começar…") : _t("Sem registro.") }));
   // Opens at the end; keeps following new lines while the reader stays at the end.
   box.dataset.follow = "1";
   box.addEventListener("scroll", () => { box.dataset.follow = nearBottom(box) ? "1" : "0"; });
-  requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  requestAnimationFrame(() => { if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight; });
   return box;
+}
+/**
+ * Draws the executions inside `root` again: a console the reader scrolled up stays where it was,
+ * and the "Detalhado" switch keeps the focus.
+ */
+function redrawRun(root, draw) {
+  const read = [...root.querySelectorAll('[data-console][data-follow="0"]')].map((box) => [box.dataset.console, box.scrollTop]);
+  const a = document.activeElement, onSwitch = !!a && root.contains(a) && a.matches(".switch[data-verbose]");
+  draw();
+  for (const [id, top] of read) {
+    const box = root.querySelector(`[data-console="${id}"]`);
+    if (box) { box.dataset.follow = "0"; box.scrollTop = top; }
+  }
+  if (onSwitch) root.querySelector(".switch[data-verbose]")?.focus({ preventScroll: true });
 }
 /** A new line from the server: into the step and into every console showing it. */
 function onStepEvent(stepId, e) {
@@ -5483,8 +5497,7 @@ function onStepEvent(stepId, e) {
   s.events.sort((a, b) => a.seq - b.seq);
   for (const box of document.querySelectorAll(`[data-console="${stepId}"]`)) {
     if (Number(box.dataset.seq || -1) > e.seq) continue;
-    const placeholder = box.querySelector(".cl-status:only-child");
-    if (placeholder && placeholder.textContent.startsWith("Esperando")) placeholder.remove();
+    box.querySelector("[data-empty]")?.remove();
     appendToConsole(box, e);
     if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight;
   }
@@ -5574,6 +5587,7 @@ function verboseSwitch() {
     localStorage.setItem("autopilot.verbose", state.verbose ? "1" : "0");
     for (const x of document.querySelectorAll(".switch[data-verbose]")) x.setAttribute("aria-checked", String(state.verbose));
     announce(state.verbose ? _t("Modo detalhado: log completo.") : _t("Modo visual: resumo das ações."));
+    refreshStepsDialog();
     if (state.route && state.route.page === "updates") renderUpdates(); else scheduleRender();
   });
   return b;
@@ -6336,12 +6350,17 @@ const STEPS_LIMIT = 20;
 // Lists bring each step with its last few log lines; an opened step loads its latest lines
 // (the server keeps the rest a page at a time). Old finished steps leave memory.
 const STEPS_KEPT = 150;
-/** A step from the server replaces the one in memory, keeping the older log lines already loaded. */
+/**
+ * A step from the server replaces the one in memory, keeping the older log lines already loaded. Lines missed
+ * in between (the page was offline) leave a hole: the older ones go, and come back by "Carregar linhas anteriores".
+ */
 function keepStep(s) {
   const before = state.steps.get(s.stepId);
   if (before && before.events.length) {
     const seen = new Set(s.events.map((e) => e.seq));
-    const older = before.events.filter((e) => !seen.has(e.seq));
+    // A pushed header brings one line only, which may come ahead of the lines before it: that is no hole.
+    const hole = s.events.length > 1 && s.events[0].seq > before.events[before.events.length - 1].seq + 1;
+    const older = hole ? [] : before.events.filter((e) => !seen.has(e.seq));
     if (older.length) s.events = [...older, ...s.events].sort((a, b) => a.seq - b.seq);
   }
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
@@ -6466,7 +6485,7 @@ function fillStepsDialog() {
   const scroller = d.querySelector(".dialog-body");
   const top = scroller ? scroller.scrollTop : 0;
   const hadFocus = d.contains(document.activeElement) && document.activeElement.classList.contains("dialog-x");
-  d.replaceChildren(head, h("div", { class: "dialog-body" }, body));
+  redrawRun(d, () => d.replaceChildren(head, h("div", { class: "dialog-body" }, body)));
   d.querySelector(".dialog-body").scrollTop = top;
   if (hadFocus || !scroller) x.focus();
 }
@@ -6532,7 +6551,7 @@ function fillTaskRun(v) {
   const scroller = d && v.host.isConnected ? d.querySelector(".dialog-body") : null;
   const top = scroller ? scroller.scrollTop : 0;
   v.filling = true;
-  v.host.replaceChildren(h("div", { class: "row" }, h("h3", { class: "grow", id: "taskRunTitle", text: _t("Execução") }), verboseSwitch()), stepsList(v));
+  redrawRun(v.host, () => v.host.replaceChildren(h("div", { class: "row" }, h("h3", { class: "grow", id: "taskRunTitle", text: _t("Execução") }), verboseSwitch()), stepsList(v)));
   if (scroller) scroller.scrollTop = top;
   followTaskRun(v);
   requestAnimationFrame(() => { followTaskRun(v); v.filling = false; });
@@ -6564,9 +6583,10 @@ async function moreSteps(v, button) {
   } catch (e) { fail(e); }
   finally { if (button) button.removeAttribute("aria-busy"); }
 }
+/** Draws the executions on screen again: in their own dialog, or inside the task's. */
 function refreshStepsDialog() {
-  const d = $("stepsDialog"), v = state.stepsDialog;
-  if (v && (v.host ? v.host.isConnected : d && d.open)) fillStepsDialog();
+  const v = state.stepsDialog, d = v && $(v.host ? "taskDialog" : "stepsDialog");
+  if (d && d.open) fillStepsDialog();
 }
 const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 
@@ -7104,6 +7124,37 @@ function sendWatch() {
   const projectId = r && r.page === "project" ? r.id : null;
   if (ws && ws.readyState === 1 && ws.watching !== projectId) { ws.send(JSON.stringify({ type: "watch", projectId })); ws.watching = projectId; }
 }
+/**
+ * What the page missed while it had no connection: nothing sent meanwhile comes again, so the
+ * project's steps, its state and the executions on screen load once more.
+ */
+async function catchUp() {
+  dashboardPoke();
+  const pid = state.route && state.route.page === "project" && state.project && state.project.id === state.route.id ? state.project.id : null;
+  if (!pid) return;
+  lifecyclePoke();
+  const v = state.stepsDialog;
+  const shown = ((v && v.ids) || []).map((id) => state.steps.get(id)).filter((s) => s && (isActive(s) || s.state === "queued"));
+  try {
+    const [page, ...open] = await Promise.all([api("GET", `/api/projects/${pid}/steps?limit=50`), ...shown.map((s) => api("GET", `/api/projects/${pid}/steps/${s.stepId}`))]);
+    if (!state.project || state.project.id !== pid) return;
+    // The ones on screen come with more lines, so they go first.
+    for (const s of [...open, ...page.items, ...page.active]) keepStep(s);
+    scheduleRender();
+  } catch { /* the next message or reconnection brings it */ }
+}
+// A connection can die without a word (the computer slept, the network changed): the page would wait forever
+// for lines that never come. It asks for a sign of life now and then, and connects again when none comes.
+const PULSE_MS = 20_000, PULSE_WAIT_MS = 8_000;
+function checkPulse() {
+  const ws = state.ws;
+  if (!ws || ws.readyState !== 1 || ws.pulse) return;
+  ws.send('{"type":"ping"}');
+  ws.pulse = setTimeout(() => { if (state.ws === ws) { setLive(false); connectWs(); } }, PULSE_WAIT_MS);
+}
+setInterval(checkPulse, PULSE_MS);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkPulse(); });
+window.addEventListener("online", checkPulse);
 /** A restart of the server on its way: a bar on top of every page until the new version answers. */
 function showRestart(r) {
   const bar = $("restartBar");
@@ -7116,12 +7167,15 @@ function showRestart(r) {
   bar.hidden = false;
 }
 function connectWs() {
-  if (state.ws) { state.ws.onclose = null; state.ws.close(); }
+  const again = !!state.ws;
+  if (state.ws) { clearTimeout(state.ws.pulse); state.ws.onclose = state.ws.onmessage = null; state.ws.close(); }
   const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/ui`);
   // The server says right away if a restart is still on its way; otherwise the one that ended is gone.
-  ws.onopen = () => { setLive(true); sendWatch(); showRestart(null); };
+  ws.onopen = () => { setLive(true); sendWatch(); showRestart(null); if (again) void catchUp(); };
   ws.onmessage = (ev) => {
+    clearTimeout(ws.pulse); ws.pulse = null;
     const m = JSON.parse(ev.data);
+    if (m.type === "pong") return;
     if (m.type === "step" || m.type === "lifecycle") { dashboardPoke(); livePoke(); }
     if (m.type === "step") machineActivityPoke();
     bellPoke(m);
@@ -7150,7 +7204,7 @@ function connectWs() {
       }
     }
   };
-  ws.onclose = () => { setLive(false); setTimeout(() => state.me && connectWs(), 2000); };
+  ws.onclose = () => { clearTimeout(ws.pulse); setLive(false); setTimeout(() => state.me && connectWs(), 2000); };
   state.ws = ws;
 }
 
