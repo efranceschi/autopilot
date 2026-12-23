@@ -25,6 +25,8 @@ export interface OwnToolOptions {
   testScopes?: readonly TestScope[];
   /** The commit this run's changes are counted from (default: what is not committed). */
   changedSince?: string;
+  /** Told of each install that worked and changed no file git keeps: what a fresh copy needs. */
+  installed?: (command: string) => void;
 }
 
 export type ToolAnswer = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
@@ -579,7 +581,9 @@ export function ownTools(
             out.push(`${check}: the project's files do not say how. If it has one, call again with only this check and its command.`);
             continue;
           }
+          const before = check === "install" && o.installed ? await treeOf(ctx, root) : null;
           const r = await project(command);
+          if (before && r.code === 0 && (await treeOf(ctx, root)) === before) o.installed!(command);
           if (r.jobId && !r.left) {
             out.push(`${check}: still running (${command})\n${goesOn(r.jobId, r.state)}`);
             break;
