@@ -5610,7 +5610,7 @@ function describeCommand(cmd) {
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: _t("Rodou um comando"), doing: _t("Rodando um comando"), icon: "play" };
 }
-const GIT_OPS = { status: _t("estado"), log: _t("histórico"), diff: _t("mudanças"), show: _t("versão anterior"), blame: _t("autoria"), branches: _t("branches"), remotes: _t("remotos") };
+const GIT_OPS = { status: _t("estado"), log: _t("histórico"), diff: _t("mudanças"), show: _t("versão anterior"), blame: _t("autoria"), branches: _t("branches"), remotes: _t("remotos"), fetch: _t("novidades do remoto") };
 /** What a call to the git tool looked at ("log main..HEAD, diff a.js"), in words. */
 const gitWords = (arg) => [...new Set(arg.split(", ").map((x) => GIT_OPS[x.split(" ")[0]]).filter(Boolean))].join(", ");
 const cutText = (t) => (t.length > 80 ? `${t.slice(0, 80)}…` : t);
@@ -5652,6 +5652,9 @@ function toolWords(text) {
     case "inspect": return { group: "search", icon: "list", done: _t("Consultou {0}", cutText(arg)), doing: _t("Consultando {0}", cutText(arg)), target: cutText(arg), arg };
     case "git": {
       const what = gitWords(arg);
+      const back = /(?:^|, )restore(?: ([^\s,]+))?/.exec(arg);
+      if (back) return { group: null, icon: "branch", done: _t("Trouxe arquivos de {0}", back[1] || "HEAD"), doing: _t("Trazendo arquivos de {0}", back[1] || "HEAD"), target: what, arg };
+      if (/^fetch\b[^,]*$/.test(arg)) return { group: null, icon: "branch", done: _t("Buscou novidades no remoto"), doing: _t("Buscando novidades no remoto"), target: what, arg };
       return { group: "git", icon: "branch", done: what ? _t("Consultou o git: {0}", what) : _t("Consultou o git"), doing: what ? _t("Consultando o git: {0}", what) : _t("Consultando o git"), target: what, arg };
     }
     case "run_tests": return { group: null, icon: "gauge", ...testWords(arg), arg: arg.replace(/^(changed|paths|all)(\s+|$)/, "").replace(/^(?:[^\s=]*[/.][^\s=]*\s+)+(?=\w+=|[^\s/.]+\s)/, ""), command: true };

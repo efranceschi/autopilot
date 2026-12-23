@@ -57,11 +57,14 @@ Use symbol before text when you look for code: it saves the search, the read and
 Do not use it for repository history or changes (git), nor to run anything.
 Long results are cut and say how to get the rest. "Nothing found" is a complete answer.
 Example: {"queries": [{"symbol": "TripService.close"}, {"text": "trip closed", "in": "app/"}, {"file": "docs/tests.md", "lines": "160-190"}]}`,
-  git: `Reads the repository: status, log, diff, show, blame, branches and remotes. Takes a list of operations and answers all of them in one call.
+  git: (can: { fetch: boolean; restore: boolean }) => `Reads the repository: status, log, diff, show, blame, branches and remotes. Takes a list of operations and answers all of them in one call.
 Use it to see what changed, when and why. For a large diff, ask for the summary first (stat: true), then for the files that matter. diff without ref shows what is not committed yet; ref takes a commit, a branch or a range (main..HEAD).
-It only reads. Auto Pilot commits, merges and pushes your work when the step ends, so you never need to do it.
+${[
+  can.fetch ? "fetch brings the remote's branches and tags up to date (ref: the remote's name, when there is more than one). It changes none of your files.\n" : "",
+  can.restore ? "restore makes files as they are in ref (default: the last commit): paths says which (\".\" for all), except which not. What you changed in them and is not committed is lost, and a file that ref does not have is deleted. The answer lists each one.\n" : "",
+].join("")}${can.restore ? "Nothing else here changes the repository." : "It changes no file."} Auto Pilot commits, merges and pushes your work when the step ends, so you never need to do it.
 To see a file as it is now, use inspect; to see it at another commit, use show with ref and one path.
-Example: {"operations": [{"op": "log", "ref": "main..HEAD"}, {"op": "diff", "ref": "main..HEAD", "stat": true}]}`,
+Example: {"operations": [{"op": "log", "ref": "main..HEAD"}, {"op": "diff", "ref": "main..HEAD", "stat": true}]}${can.restore ? `\nExample: {"operations": [{"op": "restore", "ref": "release/R1", "paths": ["."], "except": ["tests/trips.test.js"]}]}` : ""}`,
   edit: `Changes files. Takes a list of changes, in one or many files, and applies all of them, in order, or none.
 Actions:
 - replace: exact old_text to new_text. The old text must appear exactly once; include a neighbouring line to make it unique, or set all: true.

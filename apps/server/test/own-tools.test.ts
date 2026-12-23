@@ -93,6 +93,49 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect((await call("git", { operations: [{ op: "diff", paths: ["../x"] }] })).text).toMatch(/inside the project/);
   });
 
+  it("git restore takes files from another branch, only in a copy of the run's own", async () => {
+    const { ws, ctx, state, call, put, own } = setup({ "a.txt": "um\n", "b.txt": "um\n", "t/x.test.js": "um\n", "some.txt": "um\n" });
+    const ops = (o: any) => o.git.inputSchema.operations.element.shape.op.options;
+    expect(ops(own)).toContain("fetch");
+    expect(ops(own)).not.toContain("restore"); // the person's own checkout
+    repo(ws);
+    sh(ws, "git", "branch", "release/R1");
+    for (const f of ["a.txt", "b.txt", "t/x.test.js", "novo.txt"]) put(f, "dois\n");
+    sh(ws, "git", "rm", "-q", "some.txt");
+    sh(ws, "git", "add", "-A");
+    sh(ws, "git", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "segundo");
+    put("a.txt", "não commitado\n");
+    put("solto.txt", "meu\n");
+    state.checkout = "/outra/pasta";
+    const mine = remoteTools(ctx, state, ALL).own!;
+    expect(ops(mine)).toContain("restore");
+    // A reviewer reads: nothing here changes a file.
+    expect(ops(remoteTools(ctx, state, ["Read", "Bash"]).own!)).not.toContain("restore");
+    expect(ops(remoteTools(ctx, state, ["Read"]).own!)).not.toContain("fetch");
+    const git = async (o: object) => { const r = await (mine.git as any).handler({ operations: [{ op: "restore", ...o }] }, {}); return { text: r.content.map((c: any) => c.text).join(""), isError: !!r.isError }; };
+    expect((await git({ ref: "release/R1", paths: ["."], except: ["t/x.test.js"] })).text.split("\n").sort()).toEqual(["As in release/R1: a.txt", "As in release/R1: b.txt", "Brought back: some.txt", "Deleted (not in release/R1): novo.txt"]);
+    const at = (f: string) => existsSync(join(ws, f)) && readFileSync(join(ws, f), "utf8");
+    expect([at("a.txt"), at("b.txt"), at("some.txt"), at("novo.txt"), at("t/x.test.js"), at("solto.txt")]).toEqual(["um\n", "um\n", "um\n", false, "dois\n", "meu\n"]);
+    expect((await git({ paths: ["b.txt"] })).text).toBe("As in HEAD: b.txt");
+    expect((await git({ paths: ["b.txt"] })).text).toMatch(/Nothing to do/);
+    for (const bad of [{ ref: "release/R1" }, { ref: "a..b", paths: ["."] }, { paths: ["../x"] }, { ref: "nao-existe", paths: ["."] }, { ref: "--staged", paths: ["."] }]) expect((await git(bad)).isError, JSON.stringify(bad)).toBe(true);
+    expect((await call("git", { operations: [{ op: "status" }] })).text).toContain("solto.txt");
+  });
+
+  it("git fetch brings from the repository's own remotes only", async () => {
+    const from = setup({ "a.txt": "um\n" });
+    repo(from.ws);
+    const { ws, call } = setup({ "b.txt": "um\n" });
+    repo(ws);
+    expect((await call("git", { operations: [{ op: "fetch" }] })).text).toMatch(/no remote/);
+    sh(ws, "git", "remote", "add", "origin", from.ws);
+    sh(from.ws, "git", "tag", "v1");
+    expect((await call("git", { operations: [{ op: "fetch" }] })).text).toMatch(/v1/);
+    expect(sh(ws, "git", "tag")).toBe("v1\n");
+    expect((await call("git", { operations: [{ op: "fetch", ref: "origin" }] })).text).toBe("Nothing new in origin.");
+    expect((await call("git", { operations: [{ op: "fetch", ref: from.ws.slice(1) }] })).text).toMatch(/Not a remote/);
+  });
+
   it("edit applies a list whole or not at all, and shows the changed lines", async () => {
     const { ws, call } = setup({ "a.py": "x = 1\ny = 2\n", "b.py": "x = 1\n", "velho/c.py": "c\n" });
     const at = (f: string) => readFileSync(join(ws, f), "utf8");
@@ -300,6 +343,8 @@ describe("own tools: rules", () => {
     expect(call("ls CHANGELOG* docs/*.md 2>&1; find src -name '*.py'")).toBe('{"queries":[{"folder":".","files":"CHANGELOG*"},{"folder":"docs","files":"*.md"},{"folder":"src","files":"**/*.py"}]}');
     expect(call("git diff -- a.py")).toBe('{"operations":[{"op":"diff","paths":["a.py"]}]}');
     expect(call("cat docs/*.md")).toBeUndefined();
+    expect(call("cd /w && git fetch --tags -q origin && git log -1 v1")).toBe('{"operations":[{"op":"fetch","ref":"origin"},{"op":"log","ref":"v1"}]}');
+    for (const c of ["git fetch https://x/y.git", "git fetch origin main:main", "git fetch && git merge origin/main"]) expect(call(c), c).toBeUndefined();
   });
 
   it("knows which commands a tool covers whole", () => {

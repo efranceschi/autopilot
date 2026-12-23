@@ -56,13 +56,17 @@ const Query = z.object({
   context: z.number().int().min(0).max(20).optional().describe("With text: lines to show around each match"),
 });
 const GitOp = z.object({
-  op: z.enum(["status", "log", "diff", "show", "blame", "branches", "remotes"]),
+  op: z.enum(["status", "log", "diff", "show", "blame", "branches", "remotes", "fetch", "restore"]),
   ref: z.string().optional().describe("A commit, a branch or a range (main..HEAD)"),
   paths: z.array(z.string()).optional(),
   stat: z.boolean().optional().describe("Only the files and how many lines changed"),
   limit: z.number().int().min(1).max(500).optional().describe("With log: how many commits (default 30)"),
   lines: z.string().optional().describe('With blame: "10-40"'),
+  except: z.array(z.string()).optional().describe("With restore: files, folders or patterns to leave as they are"),
 });
+/** What a run may ask of git: it brings from the remote only where it runs commands, and changes files only in a copy of its own. */
+const gitOps = (can: { fetch: boolean; restore: boolean }) =>
+  GitOp.omit(can.restore ? {} : { except: true }).extend({ op: GitOp.shape.op.exclude([...(can.fetch ? [] : (["fetch"] as const)), ...(can.restore ? [] : (["restore"] as const))]) });
 export const EditItem = z.object({
   action: z.enum(["replace", "create", "overwrite", "move", "delete"]),
   path: z.string(),
@@ -153,7 +157,8 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
     if (main.length !== 1 || !main[0]!.slice(1).every((w) => /^(head|tail|grep|egrep|tee|cat)$/.test(w[0] ?? ""))) return;
     return { tool: "run_tests", call: '{"scope": "paths", "paths": ["..."]}' };
   }
-  if (!isReadOnlyCommand(command)) return;
+  // Bringing the remote up to date changes no file.
+  if (!isReadOnlyCommand(command.replace(/\bgit (--no-pager )?fetch\b[^;&|<>\n]*/g, "true "))) return;
   const queries: unknown[] = [];
   const operations: unknown[] = [];
   const counts: unknown[] = [];
@@ -168,6 +173,12 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
         const args = words.slice(1);
         while (args[0] === "--no-pager" || args[0] === "-C") args.splice(0, args[0] === "-C" ? 2 : 1);
         const op = args[0] ?? "";
+        if (op === "fetch") {
+          const more = args.slice(1).filter((x) => !/^(-q|-p|-t|--quiet|--tags|--prune)$/.test(x));
+          if (more.length > 1 || /^-|[:/]/.test(more[0] ?? "")) return;
+          operations.push({ op, ...(more[0] ? { ref: more[0] } : {}) });
+          continue;
+        }
         if (!GIT_READS.has(op)) return;
         const cut = args.indexOf("--");
         const ref = args.slice(1, cut < 0 ? undefined : cut).find((x) => !x.startsWith("-"));
@@ -288,6 +299,42 @@ export function ownTools(
     return text(r.entries.map((e) => (e.type === "dir" ? `${e.name}/` : e.size !== undefined ? `${e.name}  ${e.size}` : e.name)).join("\n") + (r.truncated ? "\n(list cut: use files with a pattern)" : ""));
   };
 
+  const can = { fetch: names.includes("bash"), restore: names.includes("edit") && !!state.checkout && state.checkout !== root };
+
+  const runGit = (args: string[], timeoutMs?: number) =>
+    m.call("exec", { argv: ["git", "--no-pager", ...args], cwd: root, env: { ...trustFolder(root), GIT_TERMINAL_PROMPT: "0" }, maxOutput: 60_000, ...(timeoutMs ? { timeoutMs } : {}) } as OpArgs<"exec">, { signal });
+  /** An address may carry a password. */
+  const noPassword = (s: string) => s.replace(/(\/\/)[^/@\s]+@/g, "$1");
+
+  const fetchRemote = async (name: string | undefined): Promise<ToolAnswer> => {
+    // Only a remote the repository already has: an address here could run a program.
+    const remotes = (await runGit(["remote"])).stdout.split("\n").filter(Boolean);
+    const remote = name ?? (remotes.includes("origin") ? "origin" : remotes[0]);
+    if (!remote) return fail("This repository has no remote.");
+    if (!remotes.includes(remote)) return fail(`Not a remote of this repository: ${remote}. It has: ${remotes.join(", ") || "none"}.`);
+    const r = await runGit(["fetch", "--tags", "--no-recurse-submodules", remote], 10 * 60_000);
+    const said = noPassword(r.stderr.trim());
+    return r.code === 0 ? text(said || `Nothing new in ${remote}.`) : fail(said || `git ended with ${r.code}`);
+  };
+
+  const restore = async (ref: string, paths: string[], except: string[]): Promise<ToolAnswer> => {
+    if (ref.includes("..")) return fail("restore takes one commit or branch, not a range.");
+    if (!paths.length) return fail('restore needs paths ("." for all).');
+    const spec = ["--", ...paths.map((p) => `:(literal)${p}`), ...except.map((p) => `:(exclude)${ctx.path.isAbsolute(p) ? ctx.path.relative(root, abs(p)) : p.replace(/^\.\//, "")}`)];
+    const before = await runGit(["diff", "--name-status", "--no-renames", "--no-ext-diff", "-z", ref, ...spec]);
+    if (before.code !== 0) return fail(before.stderr.trim() || `git ended with ${before.code}`);
+    if (before.truncated) return fail("Too many files at once: give the folders one by one.");
+    const list = before.stdout.split("\0").filter(Boolean);
+    const files = list.flatMap((x, i) => (i % 2 ? [] : [{ how: x, path: list[i + 1]! }]));
+    if (!files.length) return text(`Nothing to do: these files are already as in ${ref}.`);
+    const r = await runGit(["restore", `--source=${ref}`, "--worktree", ...spec]);
+    if (r.code !== 0) return fail(r.stderr.trim() || `git ended with ${r.code}`);
+    // What was known of them is gone.
+    for (const f of files) state.hashes.delete(ctx.path.join(root, f.path));
+    const say = { A: `Deleted (not in ${ref})`, D: "Brought back" } as Record<string, string>;
+    return text(files.slice(0, 200).map((f) => `${say[f.how] ?? `As in ${ref}`}: ${f.path}`).join("\n") + (files.length > 200 ? `\n(and ${files.length - 200} more)` : ""));
+  };
+
   const gitOne = async (g: z.infer<typeof GitOp>): Promise<ToolAnswer> => {
     const ref = g.ref?.trim();
     if (ref && !/^[A-Za-z0-9@][\w./@^~{}:+-]*$/.test(ref)) return fail(`Not a commit, branch or range: ${ref}`);
@@ -295,6 +342,8 @@ export function ownTools(
     if (paths.some((p) => p.startsWith(".."))) return fail("The paths must be inside the project.");
     const files = paths.length ? ["--", ...paths] : [];
     const refs = ref ? [ref] : [];
+    if (g.op === "fetch") return fetchRemote(ref);
+    if (g.op === "restore") return restore(ref ?? "HEAD", paths, g.except ?? []);
     let args: string[];
     if (g.op === "status") args = ["status", "--short", "--branch", ...files];
     else if (g.op === "log") args = ["log", "--no-color", "--date=short", g.stat ? "--stat" : "--pretty=format:%h %ad %an: %s", "-n", String(g.limit ?? 30), ...refs, ...files];
@@ -308,10 +357,9 @@ export function ownTools(
       args = ["blame", "--date=short", ...(l ? ["-L", `${l.from},${l.to ?? ""}`] : []), ...refs, ...files];
     } else if (g.op === "branches") args = ["branch", "--no-color", "-a", "-vv"];
     else args = ["remote", "-v"];
-    const r = await m.call("exec", { argv: ["git", "--no-pager", ...args], cwd: root, env: trustFolder(root), maxOutput: 60_000 } as OpArgs<"exec">, { signal });
+    const r = await runGit(args);
     if (r.code !== 0) return fail(r.stderr.trim() || `git ended with ${r.code}`);
-    // An address may carry a password.
-    const out = g.op === "remotes" ? r.stdout.replace(/(\/\/)[^/@\s]+@/g, "$1") : r.stdout;
+    const out = g.op === "remotes" ? noPassword(r.stdout) : r.stdout;
     const empty = { status: "Nothing to commit.", diff: "No differences.", log: "No commits." }[g.op as string] ?? "Nothing.";
     return text((out.trimEnd() || empty) + (r.truncated ? "\n(cut in the middle: ask for stat, or for fewer paths)" : ""));
   };
@@ -400,8 +448,8 @@ export function ownTools(
     inspect: tool("inspect", TOOL_TEXT.inspect, { queries: z.array(Query).min(1).max(20) }, async (a) =>
       each(a.queries, (q) => (q.symbol ? `symbol ${q.symbol}` : q.text ? `text "${q.text}"${q.in ? ` in ${q.in}` : ""}` : q.file ? `file ${q.file}${q.lines ? ` ${q.lines}` : ""}` : `folder ${q.folder ?? ""}`), inspectOne) as never,
     ),
-    git: tool("git", TOOL_TEXT.git, { operations: z.array(GitOp).min(1).max(20) }, async (a) =>
-      each(a.operations, (g) => [g.op, g.ref, ...(g.paths ?? [])].filter(Boolean).join(" "), gitOne) as never,
+    git: tool("git", TOOL_TEXT.git(can), { operations: z.array(gitOps(can)).min(1).max(20) }, async (a) =>
+      each(a.operations as z.infer<typeof GitOp>[], (g) => [g.op, g.ref, ...(g.paths ?? [])].filter(Boolean).join(" "), gitOne) as never,
     ),
     edit: tool("edit", TOOL_TEXT.edit, { changes: z.array(EditItem).min(1).max(200) }, async (a) =>
       guard(async () => {
