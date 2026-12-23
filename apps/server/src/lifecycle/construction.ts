@@ -23,6 +23,16 @@ import { announceAdvice } from "../strategy-advice.js";
 import { raiseOffer } from "./raise.js";
 import { afterFailedGate, afterMilestone, milestoneLevel } from "../course.js";
 
+/** Keeps the command that makes a fresh copy ready, the first time one is found; never over one that is set. */
+async function learnSetup(c: Client, projectId: string, command: string | undefined) {
+  if (!command?.trim()) return;
+  await c.query(
+    `UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || jsonb_build_object('setup', $2::text))
+      WHERE id = $1 AND COALESCE(settings->'commands'->>'setup', '') = ''`,
+    [projectId, command.trim()],
+  );
+}
+
 export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 
 export interface ConstructionProject {
@@ -35,7 +45,7 @@ export interface ConstructionProject {
 
 export interface ProjectSettings {
   parallel?: number;
-  commands?: { build?: string; test?: string; run?: string };
+  commands?: { setup?: string; build?: string; test?: string; run?: string };
   deploy?: { enabled?: boolean };
   /** The branch releases come from and merge into; learned from the repository on the first task. */
   baseBranch?: string;
@@ -315,6 +325,7 @@ export class Construction {
           return true;
         }
         const o = parse(ImplementOutput, s.output);
+        await learnSetup(c, p.id, o.setup_command);
         await c.query("UPDATE tasks SET status = 'done', commit = $2, summary = $3, files = $4, diff = $5, done_at = now() WHERE id = $1", [
           s.stage_meta.taskId, o.commit ?? null, o.summary, JSON.stringify(o.files ?? []), o.diff ?? null,
         ]);
@@ -726,7 +737,8 @@ export class Construction {
     );
     // The gate learns the build and test commands once; later tasks and rounds use them.
     // The command that starts the app, once, never over one a person set.
-    const { run, ...buildTest } = o.commands;
+    const { run, setup, ...buildTest } = o.commands;
+    await learnSetup(c, p.id, setup);
     if (!p.settings.commands?.test && (buildTest.test || buildTest.build)) {
       await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(buildTest)]);
     }

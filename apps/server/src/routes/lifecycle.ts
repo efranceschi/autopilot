@@ -416,7 +416,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         name: z.string().trim().min(1).max(120).optional(),
         parallel: z.number().int().min(1).max(MAX_PARALLEL_LIMIT).optional(),
         // run: starts the project's own app (Iniciar on the page).
-        commands: z.object({ build: Cmd, test: Cmd, run: Cmd }).optional(),
+        commands: z.object({ setup: Cmd, build: Cmd, test: Cmd, run: Cmd }).optional(),
         // Deploy after each approved release. The command itself lives on the machine (autopilot-agent deploy).
         deploy: z.object({ enabled: z.boolean() }).optional(),
         // The branch releases come from and merge into (learned from the repository when not set).

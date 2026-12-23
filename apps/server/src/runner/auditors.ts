@@ -56,6 +56,7 @@ export const AUDITORS: readonly Auditor[] = [
       "are tests deterministic (no sleeps, order or clock dependence); do they test behaviour rather than implementation details; flaky or skipped tests.",
       "Return the build and test commands you used in commands, and in commands.run the command that starts the app for development from the project's folder",
       "(as the README or the manifests say, e.g. `npm run dev`), when the project has an app to run.",
+      "In commands.setup, the command a fresh copy of the repository needs before it builds (install the dependencies from the lock file, generate code...), exactly as it worked, or nothing when it needs none.",
     ].join(" "),
   },
   {

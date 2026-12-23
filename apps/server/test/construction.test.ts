@@ -59,7 +59,7 @@ const fakes: Record<string, Executor> = {
     if (t.key === "T-001") await until(() => events.includes("start T-003"), 3000).catch(() => {});
     await new Promise((r) => setTimeout(r, 30));
     events.push(`done ${t.key}`);
-    return ok({ summary: `fez ${t.title}`, commit: `c-${t.key}`, files: [] });
+    return ok({ summary: `fez ${t.title}`, setup_command: ` make deps `, commit: `c-${t.key}`, files: [] });
   },
   qa_gate: async (c) => {
     const i = c.step.input as any;
@@ -191,7 +191,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(gates.total).toBe(5);
     expect((await owner.get(`${base}/steps?stage=avulso`)).body.total).toBe(0);
     expect((await owner.get(`${base}/steps?release=x`)).status).toBe(400);
-    expect(l.project.settings.commands).toEqual({ test: "npm test", run: "npm start" }); // learned by the gate
+    expect(l.project.settings.commands).toEqual({ setup: "make deps", test: "npm test", run: "npm start" }); // learned by the first task and the gate
 
     // Release approval belongs to approvers: not the product owner.
     const cp = l.openCheckpoint.id;

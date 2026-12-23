@@ -19,7 +19,7 @@ import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
 export interface OwnToolOptions {
   /** The project's commands, when known. */
-  commands?: { build?: string; test?: string; run?: string };
+  commands?: { setup?: string; build?: string; test?: string; run?: string };
   /** What this run may test; the whole suite only where it is needed. */
   testScopes?: readonly TestScope[];
   /** The commit this run's changes are counted from (default: what is not committed). */
@@ -445,7 +445,7 @@ export function ownTools(
         const out: string[] = [];
         // Dependencies first, then what needs them.
         for (const check of CHECKS.filter((c) => a.checks.includes(c))) {
-          const command = a.command?.trim() || (await findCheck(check, read, o.commands?.build));
+          const command = a.command?.trim() || (check === "install" && o.commands?.setup?.trim()) || (await findCheck(check, read, o.commands?.build));
           if (!command) {
             out.push(`${check}: the project's files do not say how. If it has one, call again with only this check and its command.`);
             continue;

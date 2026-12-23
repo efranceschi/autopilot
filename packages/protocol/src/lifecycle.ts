@@ -146,10 +146,10 @@ export const InterviewInput = z.object({
   /** idea: a new product; existing: take over the code in the folder. Absent: decided from the folder's contents. */
   mode: z.enum(["idea", "existing"]).optional(),
 });
-/** The project's commands: build, tests, and run (starts the app for development, Iniciar on the page). */
+/** The project's commands: setup (makes a fresh copy of the repository ready), build, tests, and run (starts the app for development, Iniciar on the page). */
 /** A command may be a script of several lines (preparing the environment, then the command itself). */
 export const MAX_COMMAND = 4000;
-export const Commands = z.object({ build: z.string().max(MAX_COMMAND).optional(), test: z.string().max(MAX_COMMAND).optional(), run: z.string().max(MAX_COMMAND).optional() });
+export const Commands = z.object({ setup: z.string().max(MAX_COMMAND).optional(), build: z.string().max(MAX_COMMAND).optional(), test: z.string().max(MAX_COMMAND).optional(), run: z.string().max(MAX_COMMAND).optional() });
 
 /** The build and test commands as Markdown lines for a prompt; a script of several lines goes in a code block. */
 export function commandLines(c: { build?: string; test?: string }) {
@@ -300,6 +300,8 @@ export const MAX_TASK_FILES = 500;
 export const ImplementOutput = z.object({
   summary: z.string().min(1).max(4000),
   tests: z.string().max(4000).default(""),
+  /** What a fresh copy of the repository needs before it builds, as the task found out. */
+  setup_command: z.string().max(MAX_COMMAND).default(""),
   /** Filled by the agent, not by Claude. */
   commit: z.string().max(64).optional(),
   /** The files the task changed, cut at MAX_TASK_FILES (a task that adds a whole dependency folder must not stop the project). */
@@ -313,7 +315,7 @@ export const ImplementOutput = z.object({
   baseBranch: GitRef.optional(),
 });
 /** What Claude itself returns for an implementation (the agent adds commit and files). */
-export const ImplementClaudeOutput = ImplementOutput.pick({ summary: true, tests: true });
+export const ImplementClaudeOutput = ImplementOutput.pick({ summary: true, tests: true, setup_command: true });
 
 export const HardFloor = z.object({
   build_ok: z.boolean(),
