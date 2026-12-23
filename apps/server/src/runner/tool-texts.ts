@@ -116,7 +116,7 @@ Say in purpose what you want to learn, in 2 to 6 words in the language of the ta
 Before you use it, check the list of tools: reading, searching, repository history, editing, tests, checks, services and HTTP all have their own.
 reason is required: say what you need and why no other tool does it. The reasons are read to decide which tool to build next.
 description is for the person who follows your work: 2 to 5 words in the language of the task, verb first, no path or flag.
-There is no time limit: the answer comes when the command ends, however long it takes, or brings a process id when it goes on. A sleep to wait for something is refused. The folder carries over between calls; environment variables do not.${strict ? "\nA command that another tool covers entirely is refused, and the refusal brings the equivalent call." : ""}`,
+There is no time limit: the answer comes when the command ends, however long it takes, or brings a process id when it goes on. A sleep to wait for something is refused. The folder carries over between calls; environment variables do not.${strict ? "\nA command that runs tests is refused, and the refusal brings the run_tests call. One that another tool covers runs, and its answer names the tool to use next time." : ""}`,
 };
 
 /** What each kind of work is told to start and end with. */
