@@ -13,6 +13,7 @@ import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowTests, readTests, shellQuote, testRunner, type Check } from "./project-commands.js";
 import { fail, goesOn, IDLE_MS, killsItself, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
 export interface OwnToolOptions {
@@ -208,7 +209,7 @@ export function ownTools(
   const strict = ctx.ownTools === "strict";
   const scopes: readonly TestScope[] = o.testScopes ?? ["changed", "paths", "all"];
   /** Test runs that went on in the background: their end is read as a test run. */
-  const testing = new Set<string>();
+  const testing = new Map<string, (code: number | null, out: string) => Promise<void>>();
 
   const read = async (rel: string) => {
     try {
@@ -389,6 +390,7 @@ export function ownTools(
         paths: z.array(z.string()).optional(),
         name: z.string().optional().describe("Only the tests whose name matches"),
         command: z.string().optional(),
+        ...(ctx.suites && scopes.includes("all") ? { again: z.boolean().optional().describe("With all: run it even when its result for these files is known") } : {}),
       },
       async (a) =>
         guard(async () => {
@@ -417,12 +419,22 @@ export function ownTools(
           } else if (a.scope !== "all" && !scopes.includes("all") && command === o.commands?.test?.trim()) {
             return fail("That is the whole suite, which the milestone's gate runs. Give the command for the tests of what you changed.");
           }
+          // The whole suite on content already tested: its result is the answer.
+          const tree = ctx.suites && a.scope === "all" && !a.name ? await treeOf(ctx, root) : null;
+          const kept = tree && !(a as { again?: boolean }).again ? await ctx.suites!.find(tree, command).catch(() => null) : null;
+          if (kept) {
+            return testAnswer(kept.output, kept.code, command, `\nNot run again: this is the result of ${ago(kept.at)} ago, with these same files. Use again: true if you suspect an unstable test or changed something outside the files.`);
+          }
+          const suite = command;
+          const keep = (code: number | null, out: string) => remember(ctx, tree, { command: suite, ok: code === 0, code, output: out.slice(-20_000), tests: readTests(out) });
           const r = await project(command);
           if (r.jobId && !r.left) {
-            testing.add(r.jobId);
+            const before = output(r);
+            testing.set(r.jobId, (code, out) => keep(code, `${before}\n${out}`));
             return text(`${tailOf(output(r), 2_000)}\n${goesOn(r.jobId, r.state)}`);
           }
           if (r.code === 5 && /no tests ran|collected 0 items|deselected/.test(output(r))) note = "\nNo test matched.";
+          await keep(r.code, output(r));
           return testAnswer(output(r), r.code, command, note);
         }) as never,
     ),
@@ -473,7 +485,10 @@ export function ownTools(
     process: tool("process", TOOL_TEXT.process, { action: z.enum(["list", "wait", "output", "stop"]), job_id: z.string().optional().describe("Needed for wait, output and stop") }, async (a) => {
       const r = await basic("process", a);
       const first = /^terminou \(saída (-?\d+|null)\)\n/.exec(said(r));
-      if (!first || !a.job_id || !testing.delete(a.job_id)) return r as never;
+      const keep = first && a.job_id ? testing.get(a.job_id) : undefined;
+      if (!first || !a.job_id || !keep) return r as never;
+      testing.delete(a.job_id);
+      await keep(first[1] === "null" ? null : Number(first[1]), said(r).slice(first[0].length));
       // The first line stays: the step's page reads the end of a background command from it.
       return text(`${first[0]}${said(testAnswer(said(r).slice(first[0].length), first[1] === "null" ? null : Number(first[1]), a.job_id))}`) as never;
     }),

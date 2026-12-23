@@ -24,6 +24,7 @@ import { MachineError, type CallOptions, type Machine } from "./runner/machine.j
 import type { RunCredentialOrMissing } from "./model-provider.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
 import { NO_FOLDER } from "./project-folder.js";
+import { suiteMemory } from "./suite-runs.js";
 import { toolMode } from "./tool-mode.js";
 
 export const HEARTBEAT_SEC = 15;
@@ -957,6 +958,7 @@ export class Relay {
         machine,
         codeSearch,
         follow,
+        suites: suiteMemory(this.db, projectId, s.machineId),
         ownTools,
         cwd: ws.path,
         path: pathFor(ws.platform),
