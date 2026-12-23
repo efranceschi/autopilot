@@ -1475,6 +1475,8 @@ window.I18N_EN = {
   "falhou: parou de responder e foi encerrado": "failed: it stopped responding and was ended",
   "Roda o build": "Run the build",
   "Prepara o ambiente": "Set up the environment",
+  "Não rodou: a IA foi orientada a usar {0}": "Not run: the AI was told to use {0}",
+  "Não rodou: a IA recebeu outro jeito de fazer": "Not run: the AI was given another way to do it",
   "projeto parado {0}": "project stopped {0}",
   "não executado, sem esperar por permissão: {0}": "not run, without waiting for permission: {0}",
   "Suíte não repetida: passou há {0} neste mesmo código": "Suite not repeated: it passed {0} ago on this same code",

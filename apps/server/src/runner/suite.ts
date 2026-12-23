@@ -10,6 +10,7 @@ import type { StepContext } from "./executor.js";
 import { git, trustFolder } from "./git.js";
 import { findTestCommand, readTests, skippedTests, type TestReport } from "./project-commands.js";
 import { IDLE_MS, REMIND_MS } from "./remote-tools.js";
+import { SUITE_TITLE } from "./suite-command.js";
 
 export interface CommandRun {
   command: string;
@@ -146,7 +147,7 @@ export async function checkSuite(ctx: StepContext, dir: string, commands: { buil
       ctx.emit("log", `Suíte não repetida: passou há ${ago(kept.at)} neste mesmo código`);
       return { ...(built ? { build: built } : {}), suite: kept };
     }
-    const suite = await runToEnd(ctx, dir, test, "Roda a suíte de testes");
+    const suite = await runToEnd(ctx, dir, test, SUITE_TITLE);
     await remember(ctx, tree, suite);
     return { ...(built ? { build: built } : {}), suite };
   } catch (e) {

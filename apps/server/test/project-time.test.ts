@@ -19,11 +19,23 @@ describe("a step's time", () => {
       ["python3 - <<'E'\nimport pytest\nE", "script"],
       ["curl -s localhost:8000/health", "other"],
       ["sleep 590; tail -5 /tmp/a.log", "wait"],
+      ["cd /w && git status --short; ls node_modules/.bin/vitest libs 2>&1 | head -3", "git"],
+      ["git diff --name-only | grep -v '^tests/a.test.js$'", "git"],
     ];
     for (const [c, k] of kinds) expect([c, commandKind(c)]).toEqual([c, k]);
   });
 
+  it("knows the project's own suite, in any language and with anything around it", () => {
+    const suite = "export PATH=/opt/bin:$PATH && ./scripts/checks-all.sh";
+    for (const c of ["cd /w && A=1 bash scripts/checks-all.sh > /tmp/x.log 2>&1; echo $?", "/w/scripts/checks-all.sh --fast", "for i in 1 2; do ./scripts/checks-all.sh; done"]) expect(commandKind(c, suite), c).toBe("tests");
+    for (const c of ["cat scripts/checks-all.sh", "./scripts/other.sh"]) expect(commandKind(c, suite), c).not.toBe("tests");
+    expect(commandKind("./gradlew check -q", "./gradlew check")).toBe("tests");
+  });
+
   it("tells an error of the tool from a result", () => {
+    expect(errorCause("bash", "files", "ls -la a | head -3; ls -d b c 2>&1", "falhou (saída 1)")).toBeNull();
+    expect(errorCause("bash", "files", "cat x", "falhou (saída 1)")).toBe("command");
+    expect(errorCause("bash", "files", "cat x", "falhou: Não executado: inspect covers this. Call inspect with: {}")).toBeNull();
     expect(errorCause("bash", "tests", "pytest", "falhou (saída 1)")).toBeNull();
     expect(errorCause("bash", "files", "ls | grep x", "falhou (saída 1)")).toBeNull();
     expect(errorCause("bash", "tests", "pytest", "falhou (tempo esgotado após 120000 ms)")).toBe("cut");
