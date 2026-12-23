@@ -5,6 +5,7 @@
  * explanation; the card works without it.
  */
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { claudeEnv } from "./claude-env.js";
 
 const TIMEOUT_MS = 60_000;
 
@@ -53,7 +54,7 @@ export const askHaiku: Haiku = async (env, prompt, observe, model, limits) => {
   try {
     for await (const m of query({
       prompt,
-      options: { env, model: model || undefined, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
+      options: { env: claudeEnv(env), model: model || undefined, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
     })) {
       observe?.(m);
       if (m.type === "system" && m.subtype === "api_retry" && m.error_status === 401) {

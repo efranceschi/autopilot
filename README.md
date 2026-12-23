@@ -90,6 +90,8 @@ pnpm test                                     # os testes de banco usam AUTOPILO
 
 export DATABASE_URL=postgres://autopilot_app:app@127.0.0.1/autopilot
 export DATABASE_OWNER_URL=postgres://autopilot_owner:owner@127.0.0.1/autopilot   # aplica as migrações ao subir
+# validade do cache de prompt do Claude: 5m (padrão) ou 1h, que só compensa com pausas longas frequentes
+# export AUTOPILOT_PROMPT_CACHE_TTL=1h
 # como as pessoas entram: AUTOPILOT_AUTH=oidc|password|none (sem OIDC configurado, o padrão é password;
 # none só em localhost: export AUTOPILOT_AUTH=none e pronto, sem tela de login)
 # provedor OIDC (Google, Entra ID, Keycloak, Authentik...): registre o redirect

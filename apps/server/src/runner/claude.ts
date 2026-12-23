@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext, StepUsage } from "./executor.js";
+import { claudeEnv } from "./claude-env.js";
 import { makeCanUseTool } from "./permissions.js";
 import { OAUTH_EXPIRED } from "../databricks-oauth.js";
 import { KINDS, MissingCredentialError, modelFor, providerRefused, refusalNote, REJECTED_CREDENTIAL, type ProviderPause, type ProviderSession } from "../model-provider.js";
@@ -241,7 +242,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           canUseTool: makeCanUseTool(ctx, state, { autoAnswer: o.autoAnswer, allowBash: o.allowBash }),
           outputFormat: { type: "json_schema", schema: outputSchema(output) },
           stderr,
-          env,
+          env: claudeEnv(env),
           ...(settings ? { settings } : {}),
           settingSources: [],
           model,

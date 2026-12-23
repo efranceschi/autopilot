@@ -18,6 +18,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { claudeEnv } from "./runner/claude-env.js";
 import { z } from "zod";
 import type { Db } from "./db/db.js";
 import { callbackPage, exchangeCode, OAuthError, PENDING_MS, readPasted, refreshTokens, startSignIn, workspaceOf } from "./databricks-oauth.js";
@@ -508,7 +509,7 @@ export const claudeCodeProbe: CredentialProbe = async (env, observe, model) => {
     for await (const m of query({
       prompt: "Isto é um teste de conexão. Responda com ok = true na resposta estruturada.",
       options: {
-        env,
+        env: claudeEnv(env),
         model,
         abortController,
         maxTurns: 3,
