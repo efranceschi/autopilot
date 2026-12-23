@@ -1,10 +1,12 @@
 /** The build and the suite as Auto Pilot runs them itself, on a real agent. */
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepContext } from "../src/runner/executor.js";
-import { checkSuite, runToEnd, suiteBlock } from "../src/runner/suite.js";
+import { remoteTools, RunState } from "../src/runner/remote-tools.js";
+import { checkSuite, runToEnd, suiteBlock, treeOf, type CommandRun, type SuiteMemory } from "../src/runner/suite.js";
 import { timingOf } from "../src/step-timing.js";
 import { agentBuilt, localMachine } from "./agent.js";
 
@@ -71,5 +73,73 @@ describe.skipIf(!agentBuilt())("the suite run by Auto Pilot", () => {
     expect(calls).toEqual(["exec", "job_wait", "job_wait", "job_wait", "job_wait", "job_wait", "job_kill"]);
     end = true;
     expect(await runToEnd(ctx, ws, "pytest", "Roda")).toMatchObject({ ok: true, output: "ab" });
+  });
+
+  const git = (ws: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...args], { cwd: ws, encoding: "utf8" }).trim();
+  const repo = (ws: string) => (git(ws, "init", "-q"), writeFileSync(join(ws, ".gitignore"), ".autopilot/\nnode_modules/\n"), git(ws, "add", "-A"), git(ws, "commit", "-qm", "um"));
+  function memory() {
+    const kept = new Map<string, CommandRun & { at: Date }>();
+    const suites: SuiteMemory = {
+      find: async (tree, command) => kept.get(`${tree} ${command}`) ?? null,
+      save: async (tree, run) => void kept.set(`${tree} ${run.command}`, { ...run, at: new Date() }),
+    };
+    return { kept, suites };
+  }
+  /** A suite that counts how many times it ran, outside what git sees. */
+  const COUNTING = "mkdir -p node_modules; echo x >> node_modules/vezes; grep -q bom a.txt && echo '=== 2 passed in 0.1s ==='";
+  const times = (ws: string) => (existsSync(join(ws, "node_modules/vezes")) ? readFileSync(join(ws, "node_modules/vezes"), "utf8").trim().split("\n").length : 0);
+
+  it("knows the exact content of the files, without touching the index", async () => {
+    const { ws, ctx } = setup({ "a.txt": "um\n" });
+    repo(ws);
+    const clean = await treeOf(ctx, ws);
+    expect(clean).toBe(git(ws, "rev-parse", "HEAD^{tree}"));
+    writeFileSync(join(ws, "a.txt"), "dois\n");
+    writeFileSync(join(ws, "novo.txt"), "n\n");
+    mkdirSync(join(ws, "node_modules"));
+    writeFileSync(join(ws, "node_modules", "x"), "ignorado");
+    const dirty = await treeOf(ctx, ws);
+    expect(dirty).toMatch(/^[0-9a-f]{40}$/);
+    expect(dirty).not.toBe(clean);
+    expect(git(ws, "status", "--short")).toBe("M a.txt\n?? novo.txt");
+    expect(readdirSync(join(ws, ".git")).filter((f) => f.startsWith("autopilot"))).toEqual([]);
+    // The same content committed is the same state.
+    git(ws, "add", "-A");
+    git(ws, "commit", "-qm", "dois");
+    expect(await treeOf(ctx, ws)).toBe(dirty);
+    expect(await treeOf(ctx, tmpdir())).toBeNull();
+  });
+
+  it("does not repeat a suite that passed on the same content, and repeats one that failed", async () => {
+    const { suites } = memory();
+    const { ws, ctx, log } = setup({ "a.txt": "ruim\n" }, { suites });
+    repo(ws);
+    const check = () => checkSuite(ctx, ws, { test: COUNTING });
+    expect((await check())?.suite?.ok).toBe(false);
+    expect((await check())?.suite?.ok).toBe(false);
+    expect(times(ws)).toBe(2);
+    writeFileSync(join(ws, "a.txt"), "bom\n");
+    expect((await check())?.suite).toMatchObject({ ok: true });
+    const again = await check();
+    expect(times(ws)).toBe(3);
+    expect(again?.suite).toMatchObject({ ok: true, tests: { passed: 2 } });
+    expect(suiteBlock(again!)).toMatch(/the suite, 1 min ago/);
+    expect(log.some((l) => l.text.startsWith("Suíte não repetida: passou há 1 min"))).toBe(true);
+  });
+
+  it("run_tests answers from memory, runs again when asked, and a changed file runs it", async () => {
+    const { suites } = memory();
+    const { ws, ctx } = setup({ "a.txt": "bom\n" }, { suites, ownTools: "guide" });
+    repo(ws);
+    const { own } = remoteTools(ctx, new RunState(ws), ["Read", "Bash"], { commands: { test: COUNTING }, testScopes: ["all"] });
+    const run = async (args = {}) => ((await (own!.run_tests as any).handler({ scope: "all", ...args }, {})).content[0].text as string);
+    expect(await run()).toMatch(/^Passed: 2 passed\. /);
+    expect(await run()).toContain("Not run again");
+    expect(times(ws)).toBe(1);
+    expect(await run({ again: true })).not.toContain("Not run again");
+    expect(times(ws)).toBe(2);
+    writeFileSync(join(ws, "a.txt"), "bom de novo\n");
+    await run();
+    expect(times(ws)).toBe(3);
   });
 });

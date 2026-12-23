@@ -1,11 +1,13 @@
 /**
  * The project's build and whole test suite, run by Auto Pilot itself: no
  * Claude chooses the command, a time limit or what to leave out. The gate runs
- * it before its auditors, so they start from the result.
+ * it before its auditors, so they start from the result. A result belongs to the
+ * exact content of the files, so the same content is not tested twice.
  */
+import { randomUUID } from "node:crypto";
 import type { OpResult } from "@auto-pilot/protocol";
 import type { StepContext } from "./executor.js";
-import { trustFolder } from "./git.js";
+import { git, trustFolder } from "./git.js";
 import { findTestCommand, readTests, type TestReport } from "./project-commands.js";
 import { IDLE_MS, REMIND_MS } from "./remote-tools.js";
 
@@ -18,6 +20,52 @@ export interface CommandRun {
   output: string;
   tests: TestReport | null;
 }
+
+/** Whole test runs remembered by the content they tested (suite-runs.ts). */
+export interface SuiteMemory {
+  find(tree: string, command: string): Promise<(CommandRun & { at: Date }) | null>;
+  save(tree: string, run: CommandRun): Promise<void>;
+}
+
+/**
+ * The git tree of the folder as it is now, uncommitted and new files included
+ * (ignored ones are not). Null when it cannot be known. The folder's own index
+ * is not touched.
+ */
+export async function treeOf(ctx: StepContext, dir: string): Promise<string | null> {
+  const m = ctx.machine;
+  const signal = ctx.signal;
+  try {
+    if (!(await git(ctx, dir, "status", "--porcelain", "--untracked-files=all"))) return await git(ctx, dir, "rev-parse", "HEAD^{tree}");
+    const index = ctx.path.join(await git(ctx, dir, "rev-parse", "--absolute-git-dir"), `autopilot-index-${randomUUID()}`);
+    const run = async (...args: string[]) => {
+      const r = await m.call("exec", { argv: ["git", ...args], cwd: dir, env: { ...trustFolder(dir), GIT_INDEX_FILE: index }, timeoutMs: 120_000 }, { signal });
+      if (r.code !== 0) throw new Error(r.stderr);
+      return r.stdout.trim();
+    };
+    try {
+      await run("read-tree", "HEAD");
+      await run("add", "-A");
+      return await run("write-tree");
+    } finally {
+      await m.call("remove", { path: index }, { signal }).catch(() => {});
+    }
+  } catch (e) {
+    if (signal.aborted) throw e;
+    return null;
+  }
+}
+
+/** Remembers a finished run; one stopped or that could not start says nothing about the code. */
+export async function remember(ctx: StepContext, tree: string | null, run: CommandRun) {
+  if (!tree || run.code === null || run.code >= 126) return;
+  await ctx.suites?.save(tree, run).catch(() => {});
+}
+
+export const ago = (at: Date) => {
+  const min = Math.max(1, Math.round((Date.now() - at.getTime()) / 60_000));
+  return min < 90 ? `${min} min` : `${Math.round(min / 60)} h`;
+};
 
 /** A command that does nothing for this many minutes in a row is stopped: nobody is here to look at it. */
 const IDLE_ROUNDS = 5;
@@ -65,8 +113,8 @@ export async function runToEnd(ctx: StepContext, dir: string, command: string, l
 export interface SuiteCheck {
   /** Absent when the project has no build command known. */
   build?: CommandRun;
-  /** Absent when the build failed. */
-  suite?: CommandRun;
+  /** Absent when the build failed. With `at`, a result kept from then for the same content. */
+  suite?: CommandRun & { at?: Date };
 }
 
 /**
@@ -89,7 +137,16 @@ export async function checkSuite(ctx: StepContext, dir: string, commands: { buil
     const build = commands.build?.trim();
     const built = build ? await runToEnd(ctx, dir, build, "Roda o build") : undefined;
     if (built && !built.ok) return { build: built };
-    return { ...(built ? { build: built } : {}), suite: await runToEnd(ctx, dir, test, "Roda a suíte de testes") };
+    const tree = ctx.suites ? await treeOf(ctx, dir) : null;
+    // Only a pass is taken as it is: a failure may have been this folder's, so it is seen again.
+    const kept = tree ? await ctx.suites!.find(tree, test).catch(() => null) : null;
+    if (kept?.ok) {
+      ctx.emit("log", `Suíte não repetida: passou há ${ago(kept.at)} neste mesmo código`);
+      return { ...(built ? { build: built } : {}), suite: kept };
+    }
+    const suite = await runToEnd(ctx, dir, test, "Roda a suíte de testes");
+    await remember(ctx, tree, suite);
+    return { ...(built ? { build: built } : {}), suite };
   } catch (e) {
     if (ctx.signal.aborted) throw e;
     ctx.emit("log", `build e testes ficam com o auditor: ${(e as Error).message.slice(0, 300)}`);
@@ -106,7 +163,7 @@ export function suiteBlock(c: SuiteCheck): string {
   const lines = runs.map((r) => `- \`${r.command.replace(/\s*\n\s*/g, "; ")}\`: ${r.ok ? "passed" : r.code === null ? "stopped, it did nothing for minutes" : `ended with ${r.code}`}${counts(r.tests)}`);
   if (!bad) {
     return [
-      "## Build and tests (Auto Pilot has just run them on this exact code)",
+      `## Build and tests (Auto Pilot ran them on this exact code${c.suite?.at ? `; the suite, ${ago(c.suite.at)} ago` : ""})`,
       lines.join("\n"),
       c.build
         ? "Do not run the build or the whole suite again: report build_ok and tests_ok from this result, and go on with your other items."
