@@ -103,14 +103,14 @@ function listSummary(name: string, o: Record<string, unknown>): string | undefin
   const list = (k: string) => (Array.isArray(o[k]) ? (o[k] as Record<string, unknown>[]).filter((x) => x && typeof x === "object") : []);
   const words = (...x: unknown[]) => x.flat().filter((w) => typeof w === "string" && w).join(" ");
   let said: string[] = [];
-  if (name === "inspect") said = list("queries").map((q) => (q.text ? `"${q.text}"` : words(q.symbol, q.file, q.folder, q.lines && `(${q.lines})`)));
+  if (name === "inspect") said = list("queries").map((q) => (q.text ? words(`"${q.text}"`, (q.in || q.files) && `(${words(q.in, q.files)})`) : words(q.symbol, q.file, q.folder, q.lines && `(${q.lines})`)));
   else if (name === "git") said = list("operations").map((g) => words(g.op, g.ref, g.paths));
   else if (name === "edit" && Array.isArray(o.changes)) said = [...new Set(list("changes").map((c) => words(c.path)))];
   else if (name === "http_request") said = list("requests").map((r) => words(r.method ?? "GET", String(r.url ?? "").split("?")[0]));
   else if (name === "run_check") said = [words(Array.isArray(o.checks) ? o.checks.join(", ") : "", o.command)];
   else if (name === "run_tests") said = [words(o.scope, o.paths, o.name, o.command)];
   else return undefined;
-  return said.filter(Boolean).join(", ") || undefined;
+  return [...new Set(said.filter(Boolean))].join(", ") || undefined;
 }
 
 const isShell = (name: string) => /(^|__)bash$/i.test(name);

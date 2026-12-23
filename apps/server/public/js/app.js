@@ -5609,6 +5609,9 @@ function describeCommand(cmd) {
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: _t("Rodou um comando"), doing: _t("Rodando um comando"), icon: "play" };
 }
+const GIT_OPS = { status: _t("estado"), log: _t("histórico"), diff: _t("mudanças"), show: _t("versão anterior"), blame: _t("autoria"), branches: _t("branches"), remotes: _t("remotos") };
+/** What a call to the git tool looked at ("log main..HEAD, diff a.js"), in words. */
+const gitWords = (arg) => [...new Set(arg.split(", ").map((x) => GIT_OPS[x.split(" ")[0]]).filter(Boolean))].join(", ");
 const cutText = (t) => (t.length > 80 ? `${t.slice(0, 80)}…` : t);
 /** One tool call, in words. `group` merges neighbours of the same kind. */
 function describeTool(text) {
@@ -5626,7 +5629,10 @@ function describeTool(text) {
     case "glob": return { group: "search", icon: "list", done: _t("Procurou {0}", arg), doing: _t("Procurando {0}", arg), target: arg, arg };
     case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "inspect": return { group: "search", icon: "list", done: _t("Consultou {0}", cutText(arg)), doing: _t("Consultando {0}", cutText(arg)), target: cutText(arg), arg };
-    case "git": return { group: null, icon: "branch", done: _t("Consultou o git"), doing: _t("Consultando o git"), arg };
+    case "git": {
+      const what = gitWords(arg);
+      return { group: "git", icon: "branch", done: what ? _t("Consultou o git: {0}", what) : _t("Consultou o git"), doing: what ? _t("Consultando o git: {0}", what) : _t("Consultando o git"), target: what, arg };
+    }
     case "run_tests": return { group: null, icon: "gauge", done: _t("Rodou os testes"), doing: _t("Rodando os testes"), arg, command: true };
     case "run_check": return { group: null, icon: "check", done: _t("Conferiu o projeto"), doing: _t("Conferindo o projeto"), arg, command: true };
     case "start_service": return { group: null, icon: "server", done: _t("Subiu um serviço"), doing: _t("Subindo um serviço"), arg, command: true };
@@ -5643,7 +5649,7 @@ function describeTool(text) {
     default: return { group: null, icon: "sparkle", done: _t("Usou uma ferramenta"), doing: _t("Trabalhando"), arg };
   }
 }
-const GROUP_DONE = { read: (n) => _t("Leu {0} arquivos", n), change: (n) => _t("Alterou {0} arquivos", n), search: (n) => _t("Fez {0} buscas", n), follow: (n) => _t("Acompanhou um comando {0} vezes", n) };
+const GROUP_DONE = { read: (n) => _t("Leu {0} arquivos", n), change: (n) => _t("Alterou {0} arquivos", n), search: (n) => _t("Fez {0} buscas", n), git: (n) => _t("Consultou o git {0} vezes", n), follow: (n) => _t("Acompanhou um comando {0} vezes", n) };
 
 /** Turns raw events into a short story: actions (grouped), Claude's notes, problems and the totals.
  * Also follows what runs beside the main line: subagents (their events carry "#<id> ") and commands in the background. */

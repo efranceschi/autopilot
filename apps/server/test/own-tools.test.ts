@@ -300,6 +300,7 @@ describe("own tools: rules", () => {
 
   it("shows each call and each changed file in the step's log", () => {
     expect(toolSummary("inspect", { queries: [{ symbol: "A.b" }, { text: "oi" }, { file: "c", lines: "1-2" }] })).toBe('inspect: A.b, "oi", c (1-2)');
+    expect(toolSummary("inspect", { queries: [{ text: "X", in: "docs" }, { text: "X", files: "*.md" }, { text: "X" }, { text: "X" }] })).toBe('inspect: "X" (docs), "X" (*.md), "X"');
     expect(toolSummary("git", { operations: [{ op: "diff", ref: "a..b" }] })).toBe("git: diff a..b");
     expect(toolSummary("run_script", { purpose: "Contar linhas", code: "print(1)" })).toMatch(/^run_script\[Contar linhas\]: python3 - <<'FIM'/);
     expect(toolSummary("http_request", { requests: [{ url: "http://x/?token=1" }] })).toBe("http_request: GET http://x/");
