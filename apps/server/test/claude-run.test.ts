@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { agentSummary, outputSchema, subTag, toolSummary } from "../src/runner/claude.js";
+import { agentSummary, outputSchema, resultSummary, subTag, toolSummary } from "../src/runner/claude.js";
 
 describe("Claude run helpers", () => {
   it("leaves out the $schema draft that Claude Code rejects", () => {
@@ -8,6 +8,16 @@ describe("Claude run helpers", () => {
     expect(schema.$schema).toBeUndefined();
     expect(schema.type).toBe("object");
     expect(schema.required).toEqual(["title"]);
+  });
+
+  it("does not ask Claude for a field that has a default", () => {
+    expect(outputSchema(z.object({ title: z.string(), applicable: z.boolean().default(true) })).required).toEqual(["title"]);
+  });
+
+  it("logs what a background command is asked, and a command that goes on by itself", () => {
+    expect(toolSummary("process", { action: "wait", job_id: "job_1" })).toBe("process: wait job_1");
+    expect(toolSummary("process", { action: "list" })).toBe("process: list");
+    expect(resultSummary("bash", "linha\n(o comando continua como job_1 e está trabalhando: x)", false)).toBe("(o comando continua como job_1 e está trabalhando: x)");
   });
 
   it("summarises a tool call in one short line", () => {

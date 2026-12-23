@@ -57,6 +57,15 @@ func TestAgentUpdateCall(t *testing.T) {
 			if tun.Restarting() != c.restart {
 				t.Fatalf("Restarting() = %v", tun.Restarting())
 			}
+			// Run may stop before the server's side has read the answer.
+			for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+				srv.mu.Lock()
+				n := len(srv.results)
+				srv.mu.Unlock()
+				if n > 0 {
+					break
+				}
+			}
 			srv.mu.Lock()
 			defer srv.mu.Unlock()
 			if len(srv.results) != 1 {

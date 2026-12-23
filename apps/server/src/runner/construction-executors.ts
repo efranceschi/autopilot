@@ -25,6 +25,8 @@ import type { z } from "zod";
 import { addUsage, type Executor, type StepContext, type StepUsage } from "./executor.js";
 import {
   addWorktree,
+  resumeWorktree,
+  keepWork,
   changedFiles,
   commitDocs,
   commitWorktree,
@@ -101,13 +103,22 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     if ((await git(ctx, ws, "rev-parse", "--verify", "-q", `refs/heads/${input.releaseBranch}`).catch(() => null)) === null) {
       await catchUpBase(ctx, ws, input.baseBranch, (m) => ctx.emit("log", m));
     }
-    const { dir, base, start, dirtyBefore } = await withLock(ctx, ws, async () => {
+    const { dir, base, start, dirtyBefore, kept } = await withLock(ctx, ws, async () => {
       const base = await ensureRepo(ctx, ws, input.baseBranch);
       await commitDocs(ctx, ws, base, "Documentos do projeto (Auto Pilot)");
       await ensureBranch(ctx, ws, input.releaseBranch, base);
-      const start = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
       const dirtyBefore = new Set(await dirtyFiles(ctx, ws));
-      return { dir: await addWorktree(ctx, ws, task.key, input.releaseBranch, branch), base, start, dirtyBefore };
+      const { dir, kept } = await resumeWorktree(ctx, ws, task.key, input.releaseBranch, branch);
+      let start = await head(ctx, ws, `refs/heads/${input.releaseBranch}`);
+      if (kept) {
+        ctx.emit("log", `${task.key}: continua do trabalho de uma tentativa anterior`);
+        // The release may have moved on since. A conflict is left for the end, when the task is integrated.
+        if ((await mergeIntoWorktree(ctx, dir, start, `${task.key}: traz ${input.releaseBranch}`)).length) {
+          await abortWorktreeMerge(ctx, dir);
+          start = await git(ctx, dir, "merge-base", start, "HEAD");
+        }
+      }
+      return { dir, base, start, dirtyBefore, kept };
     });
     let integrated = false;
     try {
@@ -118,6 +129,9 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         task.description,
         task.acceptance.length ? `Acceptance criteria:\n${task.acceptance.map((a) => `- ${a}`).join("\n")}` : "",
         task.kind === "fix" ? findingsBlock(task.findings) : "",
+        kept
+          ? `An earlier attempt at this task was interrupted and its work is already in this folder, committed: look at it first (\`git log --oneline ${input.releaseBranch}..HEAD\`, \`git diff ${input.releaseBranch}...HEAD\`), keep what is right, fix what is not and do only what is missing.`
+          : "",
         "Work only in the current folder (a git worktree of the project). Follow the architecture and the existing code style.",
         ...(input.preset === "prototype"
           ? [
@@ -195,10 +209,21 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         await withLock(ctx, ws, () => finishWorktreeMerge(ctx, dir, `${task.key}: traz ${input.releaseBranch}`));
       }
     } finally {
-      await withLock(ctx, ws, async () => {
-        await removeWorktree(ctx, ws, dir);
+      // Also after the step was stopped, when its signal refuses new calls.
+      const after = { machine: ctx.machine, path: ctx.path };
+      await withLock(after, ws, async () => {
+        if (!integrated) {
+          // The worktree goes only once its work is safe on the task's branch.
+          try {
+            if (await keepWork(after, dir, branch, `${task.key}: trabalho em andamento`)) ctx.emit("log", `${task.key}: trabalho guardado para a próxima tentativa`);
+          } catch (e) {
+            ctx.emit("log", `${task.key}: o trabalho ficou só na pasta ${dir}: ${(e as Error).message.slice(0, 300)}`);
+            return;
+          }
+        }
+        await removeWorktree(after, ws, dir);
         // Its work lives on in the release: the branch would only pile up. One waiting on a conflict stays.
-        if (integrated) await deleteBranches(ctx, ws, [branch]);
+        if (integrated) await deleteBranches(after, ws, [branch]);
       });
     }
   };

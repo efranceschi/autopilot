@@ -49,6 +49,8 @@ export interface StepContext {
   machine: Machine;
   /** The machine has the code index and the project uses it: Claude gets the explore tool and command. */
   codeSearch?: boolean;
+  /** The machine follows commands without a time limit (it tells when one ends or goes idle). */
+  follow?: boolean;
   /** The project's workspace folder on the machine. */
   cwd: string;
   /** Path functions for the machine's platform. */

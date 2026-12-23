@@ -1,14 +1,11 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,11 +28,11 @@ func (a *ExecArgs) commandOrArgv() string {
 // risk reads a shell command as the shell would. An argv runs without a
 // shell, so its words are taken as they are: text inside an argument (a tag
 // message with `sudo` in backticks, a PR title) is never read as a command.
-func (a *ExecArgs) risk() *CommandRisk {
+func (a *ExecArgs) risk(inside []string) *CommandRisk {
 	if a.Command != nil && *a.Command != "" {
-		return RiskOf(*a.Command)
+		return RiskOf(*a.Command, inside...)
 	}
-	return RiskOfArgv(a.Argv)
+	return RiskOfArgv(a.Argv, inside...)
 }
 
 // clip keeps the head and the tail of a long text.
@@ -58,6 +55,7 @@ type capture struct {
 	out    OutputFunc
 	carry  []byte // an incomplete UTF-8 sequence from the last write
 	full   *fullLog
+	total  int64
 }
 
 // fullLog keeps the whole output of a command in a file on the machine, so
@@ -84,12 +82,20 @@ func (l *fullLog) write(p []byte) {
 	l.size += int64(n)
 }
 
+func (l *fullLog) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.f.Close()
+	l.size = maxFullLog
+}
+
 func (c *capture) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.full != nil {
 		c.full.write(p)
 	}
+	c.total += int64(len(p))
 	c.buf = append(c.buf, p...)
 	if len(c.buf) > c.keep {
 		h := c.keep / 2
@@ -118,22 +124,26 @@ func (c *capture) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// quiet stops the live output: nobody waits for the call any more.
+func (c *capture) quiet() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.out = nil
+}
+
+// size is how much came so far.
+func (c *capture) size() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.total
+}
+
 func (c *capture) take() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := strings.ToValidUTF8(string(c.buf), "�")
 	c.buf = nil
 	return s
-}
-
-type job struct {
-	stepID  *string
-	cmd     *exec.Cmd
-	stdout  *capture
-	stderr  *capture
-	done    chan struct{}
-	code    *int
-	running bool
 }
 
 func newID(prefix string) string {
@@ -159,7 +169,7 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 	if err != nil {
 		return nil, err
 	}
-	if err := o.checkRisk(a.risk(), a.Approved); err != nil {
+	if err := o.checkRisk(a.risk(o.roots()), a.Approved); err != nil {
 		return nil, err
 	}
 	if a.Terminal && o.sandboxMode() != "bwrap" {
@@ -222,154 +232,72 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 			if f, err := os.OpenFile(real, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
 				full, fullPath = &fullLog{f: f}, real
 				stdout.full, stderr.full = full, full
-				defer f.Close()
 			}
 		}
 	}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if a.Stdin != nil {
 		cmd.Stdin = strings.NewReader(*a.Stdin)
 	}
-	var cwdR, cwdW *os.File
-	if track {
-		if cwdR, cwdW, err = os.Pipe(); err != nil {
-			return nil, err
-		}
-		cmd.ExtraFiles = []*os.File{cwdW}
+	j := &job{stepID: stepID, command: a.commandText(), cmd: cmd, stdout: stdout, stderr: stderr, full: full, fullPath: fullPath}
+	if a.Background {
+		stdout.out, stderr.out = nil, nil
 	}
-	started := time.Now()
-	if err := cmd.Start(); err != nil {
-		if cwdW != nil {
-			cwdW.Close()
-			cwdR.Close()
+	if err := j.start(track); err != nil {
+		if full != nil {
+			full.f.Close()
+			os.Remove(fullPath)
 		}
 		c := -1
-		return &ExecResult{Code: &c, Stderr: err.Error(), DurationMs: time.Since(started).Milliseconds()}, nil
+		return &ExecResult{Code: &c, Stderr: err.Error()}, nil
 	}
-	var finalCwd bytes.Buffer
-	cwdDone := make(chan struct{})
-	if track {
-		cwdW.Close()
-		go func() {
-			_, _ = io.Copy(&finalCwd, io.LimitReader(cwdR, maxPath))
-			cwdR.Close()
-			close(cwdDone)
-		}()
-	} else {
-		close(cwdDone)
-	}
-
 	if a.Background {
-		j := &job{stepID: stepID, cmd: cmd, stdout: stdout, stderr: stderr, done: make(chan struct{}), running: true}
-		stdout.out, stderr.out = nil, nil
-		go func() {
-			err := cmd.Wait()
-			code, _ := exitCode(err, cmd)
-			o.mu.Lock()
-			j.running, j.code = false, code
-			o.mu.Unlock()
-			close(j.done)
-		}()
-		id := newID("job_")
-		o.mu.Lock()
-		o.jobs[id] = j
-		o.mu.Unlock()
-		return &ExecResult{JobID: id}, nil
+		return &ExecResult{JobID: o.keepJob(j), State: StateWorking}, nil
 	}
 
-	waitErr := make(chan error, 1)
-	go func() { waitErr <- cmd.Wait() }()
-	timedOut := false
-	timer := time.NewTimer(time.Duration(a.TimeoutMs) * time.Millisecond)
-	defer timer.Stop()
-	var werr error
-	select {
-	case werr = <-waitErr:
-	case <-timer.C:
-		timedOut = true
-		killTree(cmd)
-		werr = <-waitErr
-	case <-ctx.Done():
-		killTree(cmd)
-		werr = <-waitErr
-	}
-	<-cwdDone
-	code, signal := exitCode(werr, cmd)
-	so, cut1 := clip(stdout.take(), a.MaxOutput)
-	se, cut2 := clip(stderr.take(), a.MaxOutput)
-	if full != nil {
-		full.f.Close()
-		if !cut1 && !cut2 {
-			os.Remove(fullPath) // nothing was left out: no file to keep
-			fullPath = ""
+	timedOut, state := false, StateDone
+	if a.Follow {
+		state = j.wait(ctx, time.Duration(a.IdleMs)*time.Millisecond, time.Duration(a.RemindMs)*time.Millisecond)
+	} else {
+		timer := time.NewTimer(time.Duration(a.TimeoutMs) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-j.done:
+		case <-timer.C:
+			timedOut = true
+			j.stop()
+		case <-ctx.Done():
+			j.stop()
 		}
 	}
-	r := &ExecResult{FullOutput: fullPath, Code: code, Signal: signal, Stdout: so, Stderr: se, Truncated: cut1 || cut2, DurationMs: time.Since(started).Milliseconds(), TimedOut: timedOut, liveCut: liveCut || onOutput == nil}
-	if finalCwd.Len() > 0 {
-		if real, err := o.checkPath(finalCwd.String()); err == nil {
+	so, cut1 := clip(stdout.take(), a.MaxOutput)
+	se, cut2 := clip(stderr.take(), a.MaxOutput)
+	r := &ExecResult{Stdout: so, Stderr: se, Truncated: cut1 || cut2, DurationMs: time.Since(j.started).Milliseconds(), TimedOut: timedOut, liveCut: liveCut || onOutput == nil}
+	if state != StateDone {
+		// It goes on in the background: what comes from here on is read with job_wait.
+		stdout.quiet()
+		stderr.quiet()
+		r.State, r.JobID = state, o.keepJob(j)
+		if cut1 || cut2 {
+			r.FullOutput = fullPath
+		}
+		return r, nil
+	}
+	r.Code, r.Signal = j.code, j.signal
+	if cut1 || cut2 {
+		r.FullOutput = fullPath
+	} else if full != nil {
+		os.Remove(fullPath) // nothing was left out: no file to keep
+	}
+	if a.TrackLeft && j.leftBehind() {
+		// The command ended and left something running: it is followed like a background command.
+		r.Left, r.JobID = true, o.keepJob(j)
+	}
+	if cwd := j.finalCwd(); cwd != "" {
+		if real, err := o.checkPath(cwd); err == nil {
 			r.Cwd = real // outside the allowed folders: the next command starts where it was
 		}
 	}
 	return r, nil
-}
-
-func (o *Ops) jobOutput(a *JobArgs) (*JobOutputResult, error) {
-	o.mu.Lock()
-	j, ok := o.jobs[a.JobID]
-	o.mu.Unlock()
-	if !ok {
-		return nil, errors.New("unknown job")
-	}
-	o.mu.Lock()
-	running, code := j.running, j.code
-	o.mu.Unlock()
-	if !running {
-		<-j.done
-	}
-	so, _ := clip(j.stdout.take(), 30_000)
-	se, _ := clip(j.stderr.take(), 30_000)
-	if !running {
-		o.mu.Lock()
-		delete(o.jobs, a.JobID)
-		o.mu.Unlock()
-	}
-	return &JobOutputResult{Running: running, Code: code, Stdout: so, Stderr: se}, nil
-}
-
-func (o *Ops) jobKill(a *JobArgs) map[string]bool {
-	o.mu.Lock()
-	j, ok := o.jobs[a.JobID]
-	delete(o.jobs, a.JobID)
-	o.mu.Unlock()
-	if !ok {
-		return map[string]bool{"killed": false}
-	}
-	killTree(j.cmd)
-	return map[string]bool{"killed": true}
-}
-
-// RunningJobs lists the background commands still running, with the step that started each.
-func (o *Ops) RunningJobs() []jobInfo {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	out := []jobInfo{}
-	for id, j := range o.jobs {
-		if j.running {
-			out = append(out, jobInfo{JobID: id, StepID: j.stepID})
-		}
-	}
-	return out
-}
-
-// KillJobs stops every background command and app (the agent is stopping).
-func (o *Ops) KillJobs() {
-	o.killApps()
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	for id, j := range o.jobs {
-		killTree(j.cmd)
-		delete(o.jobs, id)
-	}
 }
 
 // shellArgv runs a command line with this machine's shell.

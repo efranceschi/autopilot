@@ -23,7 +23,7 @@ var fallbackRisks = []struct {
 }{
 	{"sudo", regexp.MustCompile(`\b(sudo|doas)\b`)},
 	{"git_push", regexp.MustCompile(`\bgit\s+push\b`)},
-	{"git_remote", regexp.MustCompile(`\bgit\s+remote\b`)},
+	{"git_remote", regexp.MustCompile(`\bgit\s+remote\s+(add|set-url|set-head|set-branches|remove|rm|rename|prune|update)\b`)},
 	{"rm_root", regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$HOME)(\s|$)`)},
 	{"curl_sh", regexp.MustCompile(`\b(curl|wget)\b[^|]*\|\s*(ba|z|da)?sh\b`)},
 	{"remote_shell", regexp.MustCompile(`\b(ssh|scp|rsync)\b`)},
@@ -47,14 +47,23 @@ func IsRiskyCommand(cmd string) bool {
 }
 
 // RiskOf returns why a command needs a person, or nil.
-func RiskOf(cmd string) *CommandRisk {
-	return readRisk(withoutWrittenText(cmd), 0)
+// Only what leaves the project or cannot be undone needs one; looking (git
+// remote -v, sudo -n true, git push --dry-run) never does. inside are the
+// folders it may delete in.
+func RiskOf(cmd string, inside ...string) *CommandRisk {
+	return readRisk(withoutWrittenText(cmd), 0, inside)
 }
 
 // RiskOfArgv returns why a command given as argv (run without a shell) needs
 // a person, or nil. A shell in it (sh -c '...') still has its script read.
-func RiskOfArgv(argv []string) *CommandRisk {
-	return wordsRisk(argv, 0)
+// Only the server builds an argv: its own calls to gh (open or merge the
+// project's pull request) are what the project was set up to do.
+func RiskOfArgv(argv []string, inside ...string) *CommandRisk {
+	r := wordsRisk(argv, 0, inside)
+	if r != nil && r.ID == "forge_write" {
+		return nil
+	}
+	return r
 }
 
 func mkRisk(id string, words []string) *CommandRisk {
@@ -65,7 +74,7 @@ func mkRisk(id string, words []string) *CommandRisk {
 	return &CommandRisk{ID: id, Command: c}
 }
 
-func readRisk(src string, depth int) *CommandRisk {
+func readRisk(src string, depth int, inside []string) *CommandRisk {
 	if depth > 4 {
 		return mkRisk("sudo", []string{src})
 	}
@@ -80,7 +89,7 @@ func readRisk(src string, depth int) *CommandRisk {
 	}
 	for _, pipeline := range parsed {
 		for i, words := range pipeline {
-			if r := wordsRisk(words, depth); r != nil {
+			if r := wordsRisk(words, depth, inside); r != nil {
 				return r
 			}
 			if i > 0 && shells[commandName(words)] {
@@ -110,6 +119,10 @@ func stripWrappers(words []string) []string {
 		if !wrappers[name] {
 			return w
 		}
+		// `command -v sudo` only asks where a program is.
+		if name == "command" && len(w) > 1 && (w[1] == "-v" || w[1] == "-V") {
+			return nil
+		}
 		w = w[1:]
 		for len(w) > 0 && (strings.HasPrefix(w[0], "-") || (name == "timeout" && len(w[0]) > 0 && w[0][0] >= '0' && w[0][0] <= '9')) {
 			w = w[1:]
@@ -125,15 +138,220 @@ func commandName(words []string) string {
 	return baseName(w[0])
 }
 
-func gitSub(args []string) string {
+// gitWords is git's own command and what follows it, past git's options.
+func gitWords(args []string) []string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
 			i++
 		case !strings.HasPrefix(a, "-"):
-			return a
+			return args[i:]
 		}
+	}
+	return nil
+}
+
+func hasArg(args []string, any ...string) bool {
+	for _, a := range args {
+		for _, x := range any {
+			if a == x {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func plainArgs(args []string) []string {
+	var out []string
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func nth(w []string, i int) string {
+	if i < len(w) {
+		return w[i]
+	}
+	return ""
+}
+
+func gitRisk(args []string) string {
+	w := gitWords(args)
+	if len(w) == 0 {
+		return ""
+	}
+	rest := w[1:]
+	p := plainArgs(rest)
+	switch w[0] {
+	case "push":
+		if !hasArg(rest, "--dry-run", "-n") {
+			return "git_push"
+		}
+	case "remote":
+		if what := nth(p, 0); what != "" && what != "show" && what != "get-url" {
+			return "git_remote"
+		}
+	case "config":
+		if !hasArg(rest, "--global", "--system") {
+			return ""
+		}
+		reads := hasArg(rest, "--get", "--get-all", "--get-regexp", "--list", "-l") || nth(p, 0) == "get" || nth(p, 0) == "list" || len(p) < 2
+		if !reads || hasArg(rest, "--unset", "--unset-all", "--remove-section", "--rename-section", "--edit", "-e") {
+			return "git_global"
+		}
+	}
+	return ""
+}
+
+// sudoAsks: sudo that only asks whether it could (sudo -n true, sudo -l, sudo -V).
+func sudoAsks(args []string) bool {
+	if hasArg(args, "-V", "--version", "-l", "--list") {
+		return true
+	}
+	p := plainArgs(args)
+	return hasArg(args, "-n", "--non-interactive") && (len(p) == 0 || (len(p) == 1 && p[0] == "true"))
+}
+
+var (
+	homePathRe    = regexp.MustCompile(`^(~|\$HOME|\$\{HOME\})/`)
+	dotsRe        = regexp.MustCompile(`(^|/)\.\.(/|$)`)
+	tempRe        = regexp.MustCompile(`^(/tmp|/private/tmp|/var/tmp|/var/folders|/private/var/folders|\$TMPDIR|\$\{TMPDIR\})/.`)
+	remotePathRe  = regexp.MustCompile(`^(rsync|sftp|scp|ssh)://|^[^/\s:]+:`)
+	httpRe        = regexp.MustCompile(`(?i)^https?://`)
+	localHostRe   = regexp.MustCompile(`(?i)^https?://(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|[^/:?#@]+\.(localhost|test))([/:?#]|$)`)
+	dataFlagRe    = regexp.MustCompile(`^(-d.*|--data.*|--json(=.*)?|-F.*|--form.*|-T.*|--upload-file(=.*)?|--post-.*|--body-.*)$`)
+	writeMethodRe = regexp.MustCompile(`(?i)^(POST|PUT|PATCH|DELETE)$`)
+	httpMethodRe  = regexp.MustCompile(`^(?:-X|--request=|--method=)(.+)$`)
+	apiMethodRe   = regexp.MustCompile(`^(?:-X|--method=)(.+)$`)
+	apiFieldRe    = regexp.MustCompile(`^(-f|-F|--field|--raw-field|--input|--form)(=|$)`)
+	serviceReadRe = regexp.MustCompile(`^(is-|list-|get-)`)
+)
+
+// outside: an absolute path (or one in the home folder) that is neither temporary nor in the folders given.
+func outside(p string, inside []string) bool {
+	if homePathRe.MatchString(p) {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	if dotsRe.MatchString(p) {
+		return true
+	}
+	if tempRe.MatchString(p) {
+		return false
+	}
+	for _, d := range inside {
+		if d != "" && strings.HasPrefix(p, strings.TrimRight(d, "/")+"/") {
+			return false
+		}
+	}
+	return true
+}
+
+func httpWrites(args []string) bool {
+	away := false
+	for _, a := range args {
+		away = away || (httpRe.MatchString(a) && !localHostRe.MatchString(a))
+	}
+	if !away || hasArg(args, "-G", "--get") {
+		return false
+	}
+	for i, a := range args {
+		if dataFlagRe.MatchString(a) {
+			return true
+		}
+		if (a == "-X" || a == "--request" || a == "--method") && writeMethodRe.MatchString(nth(args, i+1)) {
+			return true
+		}
+		if m := httpMethodRe.FindStringSubmatch(a); m != nil && writeMethodRe.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func set(words string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		m[w] = true
+	}
+	return m
+}
+
+var (
+	forgeVerbs  = set("merge close create comment note delete edit update review reopen upload publish sync fork archive unarchive rename transfer lock unlock pin unpin ready approve revoke rebase run rerun cancel retry trigger enable disable set remove add import")
+	forgeLocal  = set("auth config alias extension completion")
+	serviceRead = set("status show cat help list print blame")
+	infraVerbs  = map[string]map[string]bool{
+		"terraform": set("apply destroy import taint"),
+		"tofu":      set("apply destroy import taint"),
+		"pulumi":    set("up destroy"),
+		"kubectl":   set("delete apply create replace patch scale drain edit set rollout"),
+		"helm":      set("install upgrade uninstall delete rollback"),
+	}
+	publishVerbs = map[string]map[string]bool{
+		"twine": set("upload"), "cargo": set("publish"), "gem": set("push"), "poetry": set("publish"), "uv": set("publish"), "flit": set("publish"), "bun": set("publish"),
+	}
+)
+
+// forgeWrites: the calls of gh and glab that change something on the site.
+func forgeWrites(args []string) bool {
+	if nth(args, 0) == "api" {
+		method := ""
+		for i, a := range args {
+			if a == "-X" || a == "--method" {
+				method = nth(args, i+1)
+				break
+			}
+		}
+		if method == "" {
+			for _, a := range args {
+				if m := apiMethodRe.FindStringSubmatch(a); m != nil {
+					method = m[1]
+					break
+				}
+			}
+		}
+		if method != "" {
+			return strings.ToUpper(method) != "GET"
+		}
+		for _, a := range args {
+			if apiFieldRe.MatchString(a) {
+				return true
+			}
+		}
+		return false
+	}
+	if hasArg(args, "--help", "-h") {
+		return false
+	}
+	p := plainArgs(args)
+	return len(p) > 0 && !forgeLocal[p[0]] && forgeVerbs[nth(p, 1)]
+}
+
+func dockerRisk(args []string) string {
+	w := plainArgs(args)
+	first, second := nth(w, 0), nth(w, 1)
+	if first == "push" || first == "login" || (first == "image" && second == "push") {
+		return "docker_publish"
+	}
+	if hasArg(args, "compose") {
+		if hasArg(w, "down") && hasArg(args, "-v", "--volumes") {
+			return "docker_data"
+		}
+		if hasArg(w, "push") {
+			return "docker_publish"
+		}
+		return ""
+	}
+	if (first == "volume" && (second == "rm" || second == "remove" || second == "prune")) || (first == "system" && second == "prune") {
+		return "docker_data"
 	}
 	return ""
 }
@@ -141,7 +359,7 @@ func gitSub(args []string) string {
 var recursiveRe = regexp.MustCompile(`^-[a-zA-Z]*[rR]`)
 var chmodRRe = regexp.MustCompile(`^-[a-zA-Z]*R`)
 
-func wordsRisk(words []string, depth int) *CommandRisk {
+func wordsRisk(words []string, depth int, inside []string) *CommandRisk {
 	w := stripWrappers(words)
 	if len(w) == 0 {
 		return nil
@@ -162,13 +380,13 @@ func wordsRisk(words []string, depth int) *CommandRisk {
 	}
 	switch name {
 	case "sudo", "doas":
+		if sudoAsks(args) {
+			return nil
+		}
 		return mkRisk("sudo", w)
 	case "git":
-		switch gitSub(args) {
-		case "push":
-			return mkRisk("git_push", w)
-		case "remote":
-			return mkRisk("git_remote", w)
+		if id := gitRisk(args); id != "" {
+			return mkRisk(id, w)
 		}
 		return nil
 	case "rm":
@@ -183,19 +401,61 @@ func wordsRisk(words []string, depth int) *CommandRisk {
 		if rec && target {
 			return mkRisk("rm_root", w)
 		}
+		if rec {
+			for _, a := range plainArgs(args) {
+				if outside(a, inside) {
+					return mkRisk("rm_outside", w)
+				}
+			}
+		}
 		return nil
-	case "ssh", "scp", "rsync", "sftp":
+	case "ssh", "sftp":
+		if hasArg(args, "-V") {
+			return nil
+		}
 		return mkRisk("remote_shell", w)
+	case "scp", "rsync":
+		for _, a := range plainArgs(args) {
+			if remotePathRe.MatchString(a) {
+				return mkRisk("remote_shell", w)
+			}
+		}
+		return nil
 	case "chmod":
 		if has(chmodRRe.MatchString) && has(func(a string) bool { return a == "777" }) {
 			return mkRisk("chmod_777", w)
 		}
 		return nil
 	case "docker", "podman":
-		if first == "push" || first == "login" {
-			return mkRisk("docker_publish", w)
+		if id := dockerRisk(args); id != "" {
+			return mkRisk(id, w)
 		}
 		return nil
+	case "docker-compose":
+		if hasArg(plainArgs(args), "down") && hasArg(args, "-v", "--volumes") {
+			return mkRisk("docker_data", w)
+		}
+		return nil
+	case "gh", "glab":
+		if forgeWrites(args) {
+			return mkRisk("forge_write", w)
+		}
+		return nil
+	case "curl", "wget":
+		if httpWrites(args) {
+			return mkRisk("http_write", w)
+		}
+		return nil
+	case "crontab":
+		if hasArg(args, "-l") {
+			return nil
+		}
+		return mkRisk("cron", w)
+	case "systemctl", "launchctl":
+		if verb := nth(plainArgs(args), 0); verb == "" || serviceRead[verb] || serviceReadRe.MatchString(verb) {
+			return nil
+		}
+		return mkRisk("service", w)
 	case "npm", "pnpm", "yarn":
 		if first == "publish" {
 			return mkRisk("npm_publish", w)
@@ -207,7 +467,20 @@ func wordsRisk(words []string, depth int) *CommandRisk {
 		}
 		return nil
 	case "eval":
-		return readRisk(strings.Join(args, " "), depth+1)
+		return readRisk(strings.Join(args, " "), depth+1, inside)
+	}
+	verb := nth(plainArgs(args), 0)
+	if infraVerbs[name][verb] {
+		if hasArg(args, "--dry-run", "--dry-run=client", "--dry-run=server") {
+			return nil
+		}
+		return mkRisk("infra", w)
+	}
+	if publishVerbs[name][verb] {
+		if hasArg(args, "--dry-run") {
+			return nil
+		}
+		return mkRisk("pkg_publish", w)
 	}
 	if strings.HasPrefix(name, "mkfs") {
 		return mkRisk("mkfs", w)
@@ -215,7 +488,7 @@ func wordsRisk(words []string, depth int) *CommandRisk {
 	if shells[name] {
 		for i, a := range args {
 			if a == "-c" && i+1 < len(args) {
-				return readRisk(args[i+1], depth+1)
+				return readRisk(args[i+1], depth+1, inside)
 			}
 		}
 	}

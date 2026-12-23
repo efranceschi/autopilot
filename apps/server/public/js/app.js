@@ -5622,6 +5622,11 @@ function describeTool(text) {
     case "glob": return { group: "search", icon: "list", done: _t("Procurou {0}", arg), doing: _t("Procurando {0}", arg), target: arg, arg };
     case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "bash_output": return { group: "follow", icon: "clock", done: _t("Acompanhou um comando em segundo plano"), doing: _t("Acompanhando um comando em segundo plano"), arg };
+    case "process": {
+      const [action, job] = arg.split(" ");
+      if (action === "stop") return { group: null, icon: "x", done: _t("Parou um comando em segundo plano"), doing: _t("Parando um comando em segundo plano"), arg: job || "" };
+      return { group: "follow", icon: "clock", done: _t("Acompanhou um comando em segundo plano"), doing: _t("Acompanhando um comando em segundo plano"), arg: job || "" };
+    }
     case "kill_shell": return { group: null, icon: "x", done: _t("Parou um comando em segundo plano"), doing: _t("Parando um comando em segundo plano"), arg };
     case "askuserquestion": return { group: null, icon: "hand", done: _t("Perguntou a você"), doing: _t("Perguntando a você"), arg };
     default: return { group: null, icon: "sparkle", done: _t("Usou uma ferramenta"), doing: _t("Trabalhando"), arg };
@@ -5648,7 +5653,7 @@ function summarizeEvents(events, stepId = null) {
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;
-    if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text))) {
+    if (a.command && (m = /^Rodando em segundo plano: (\S+)/.exec(text) || /^\(o comando continua como (\w+)/.exec(text))) {
       a.status = "bg"; a.job = m[1].replace(/\.$/, "");
       jobs.set(a.job, { id: a.job, cmd: a.arg, ref: a.step && a.seq != null ? `${a.step}/${a.seq}` : null, desc: { done: a.done, doing: a.doing }, status: "running", code: null, owner: a.owner || null, start: a.at, end: null, last: at });
     } else if (a.followJob && jobs.has(a.followJob)) {
@@ -5672,8 +5677,9 @@ function summarizeEvents(events, stepId = null) {
       const d = describeTool(text);
       const a = { type: "action", ...d, status: "running", at: e.at, owner, step: stepId, seq: e.seq };
       if (d.group === "change") changers.push(a);
-      if (/^bash_output: /.test(text)) a.followJob = d.arg;
-      if (/^kill_shell: /.test(text)) a.killJob = d.arg;
+      // bash_output and kill_shell: steps from before the process tool.
+      if (/^(bash_output|process: (wait|output)\b)/.test(text)) a.followJob = d.arg;
+      if (/^(kill_shell|process: stop\b)/.test(text)) a.killJob = d.arg;
       if (ag) { ag.actions.push(a); ag.open.push(a); if (d.command) stats.commands++; continue; }
       if (d.command) stats.commands++; if (d.group === "read") stats.read++; if (d.group === "change") stats.changed.add(d.arg); if (d.group === "search") stats.searches++;
       // Following a background command is shown on the command itself, not as a step of its own.

@@ -73,7 +73,21 @@ describe("canUseTool bridge", () => {
 
   it("asks before Bash when the step does not allow it", async () => {
     const can = makeCanUseTool(ctx({ askPermission: async () => false }), new RunState("/work/p"));
-    expect((await can(R("bash"), { command: "ls" }, opts))?.behavior).toBe("deny");
+    expect((await can(R("bash"), { command: "npm install" }, opts))?.behavior).toBe("deny");
+  });
+
+  it("lets a command that only looks run in any step, git included", async () => {
+    const can = makeCanUseTool(ctx({ askPermission: async () => { throw new Error("should not ask"); } }), new RunState("/work/p"));
+    for (const command of ["ls", "git remote -v", "git log --oneline -5 | head -3"]) expect(await can(R("bash"), { command }, opts)).toEqual({ behavior: "allow" });
+    expect(await can(R("process"), { action: "list" }, opts)).toEqual({ behavior: "allow" });
+  });
+
+  it("asks before deleting a folder outside the project, not inside it", async () => {
+    const risks: string[] = [];
+    const can = makeCanUseTool(ctx({ askPermission: async (_t, _d, r) => (risks.push(r!.title), false) }), new RunState("/work/p/.autopilot/worktrees/T"), { allowBash: true });
+    expect(await can(R("bash"), { command: "rm -rf /work/p/.autopilot/worktrees/T/dist" }, opts)).toEqual({ behavior: "allow" });
+    expect((await can(R("bash"), { command: "rm -rf /work/other" }, opts))?.behavior).toBe("deny");
+    expect(risks).toEqual(["Apaga uma pasta fora do projeto"]);
   });
 
   it("normalises malformed questions", () => {

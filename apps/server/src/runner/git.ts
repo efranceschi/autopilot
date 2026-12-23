@@ -290,6 +290,41 @@ export async function addWorktree(r: Remote, ws: string, name: string, from: str
   return dir;
 }
 
+/**
+ * The worktree of a task that may have been interrupted: what an earlier attempt
+ * left (uncommitted in a worktree that is still there, or committed on the task's
+ * branch) stays, and `kept` says so. Without any, a fresh one, reset to `from`.
+ */
+export async function resumeWorktree(r: Remote, ws: string, name: string, from: string, branch: string) {
+  const dir = worktreeDir(r, ws, name);
+  if (await exists(r, dir)) await keepWork(r, dir, branch, `${name}: trabalho em andamento`).catch((e) => {
+      if (!(e instanceof GitError)) throw e;
+    });
+  const ahead = Number((await tryGit(r, ws, "rev-list", "--count", `${from}..refs/heads/${branch}`)) ?? 0);
+  if (!ahead) return { dir: await addWorktree(r, ws, name, from, branch), kept: false };
+  await removeWorktree(r, ws, dir);
+  await r.machine.call("mkdir", { path: r.path.join(ws, ".autopilot", "worktrees") });
+  await git(r, ws, "worktree", "add", "-q", dir, branch);
+  return { dir, kept: true };
+}
+
+/** Commits what an interrupted task left in its worktree, so the next attempt goes on from it. False when there is nothing. */
+export async function keepWork(r: Remote, dir: string, branch: string, message: string) {
+  // Only its own worktree on its own branch: in a broken one, git would answer for the person's checkout.
+  // (A machine that does not answer is not a "no": it throws, and the folder stays.)
+  const on = await git(r, dir, "symbolic-ref", "--short", "-q", "HEAD").catch((e) => {
+    if (e instanceof GitError) return null;
+    throw e;
+  });
+  if (on !== branch) return false;
+  // Half a merge is not work to keep: the next attempt does it again.
+  if ((await tryGit(r, dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")) !== null) await abortWorktreeMerge(r, dir);
+  await git(r, dir, "add", "-A");
+  if (!(await git(r, dir, "status", "--porcelain"))) return false;
+  await git(r, dir, "commit", "-q", "--no-verify", "-m", message);
+  return true;
+}
+
 export async function removeWorktree(r: Remote, ws: string, dir: string) {
   if (await exists(r, dir)) await tryGit(r, ws, "worktree", "remove", "--force", dir);
   await tryGit(r, ws, "worktree", "prune");

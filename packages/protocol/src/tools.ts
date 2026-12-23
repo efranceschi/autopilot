@@ -13,6 +13,11 @@ import { z } from "zod";
 const Path = z.string().min(1).max(4096);
 const MAX_TIMEOUT_MS = 2 * 3600 * 1000;
 
+const FollowMs = z.number().int().min(100).max(24 * 3600 * 1000).optional();
+/** Where a command is: ended, alive without doing anything, or working. */
+export const JobState = z.enum(["done", "idle", "working"]);
+export type JobState = z.infer<typeof JobState>;
+
 export const ExecArgs = z
   .object({
     /** A shell command line (run with bash, or sh when bash is missing). */
@@ -40,6 +45,16 @@ export const ExecArgs = z
     omitStreamed: z.boolean().optional(),
     /** When the result has to cut the output, the whole of it stays in this file on the machine (up to 50 MB). */
     saveFullTo: z.string().max(4096).optional(),
+    /**
+     * No time limit: the call lasts as long as the command (agents whose hello
+     * says `follow`). When the command does nothing for idleMs, or still works
+     * after remindMs, the call returns and the command goes on in the background.
+     */
+    follow: z.boolean().optional(),
+    idleMs: FollowMs,
+    remindMs: FollowMs,
+    /** What the command leaves running when it ends is followed too, and stopped with the step. */
+    trackLeft: z.boolean().optional(),
   })
   .refine((a) => Boolean(a.command) !== Boolean(a.argv), "give either command or argv");
 export const ExecResult = z.object({
@@ -58,10 +73,27 @@ export const ExecResult = z.object({
   streamed: z.boolean().optional(),
   /** The file on the machine with the whole output, when the result cut it (saveFullTo). */
   fullOutput: z.string().optional(),
+  /** Set when a followed command goes on in the background (jobId). */
+  state: JobState.optional(),
+  /** The command ended and left something running, followed as jobId. */
+  left: z.boolean().optional(),
 });
 
 export const JobOutputArgs = z.object({ jobId: z.string().min(1).max(128) });
-export const JobOutputResult = z.object({ running: z.boolean(), code: z.number().int().nullable(), stdout: z.string(), stderr: z.string() });
+export const JobOutputResult = z.object({
+  running: z.boolean(),
+  code: z.number().int().nullable(),
+  stdout: z.string(),
+  stderr: z.string(),
+  /** Agents before `follow` leave it out. */
+  state: JobState.optional(),
+  fullOutput: z.string().optional(),
+});
+/** Waits for a background command to end or go idle, or for remindMs. */
+export const JobWaitArgs = z.object({ jobId: z.string().min(1).max(128), idleMs: FollowMs, remindMs: FollowMs });
+export const JobListResult = z.object({
+  jobs: z.array(z.object({ jobId: z.string(), command: z.string(), state: JobState, code: z.number().int().nullable(), ageMs: z.number(), idleMs: z.number() })),
+});
 export const JobKillArgs = z.object({ jobId: z.string().min(1).max(128) });
 
 export const ReadFileArgs = z.object({
@@ -286,6 +318,9 @@ export const TOOL_OPS = {
   explore: { args: ExploreArgs, result: ExploreResult },
   exec: { args: ExecArgs, result: ExecResult },
   job_output: { args: JobOutputArgs, result: JobOutputResult },
+  job_wait: { args: JobWaitArgs, result: JobOutputResult },
+  /** The background commands of the step that asks. */
+  job_list: { args: z.object({}), result: JobListResult },
   job_kill: { args: JobKillArgs, result: z.object({ killed: z.boolean() }) },
   read_file: { args: ReadFileArgs, result: ReadFileResult },
   write_file: { args: WriteFileArgs, result: WriteFileResult },
@@ -329,6 +364,7 @@ export const ToolCallPayload = z.object({
 export type ToolCallPayload = z.infer<typeof ToolCallPayload>;
 
 export { commandRisk, isRiskyCommand, type CommandRisk } from "./risk.js";
+export { isReadOnlyCommand, programs } from "./reads.js";
 
 /** `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file. */
 const WRITE_HEREDOC = /\b(?:cat|tee)\b[^<|]*<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))([^\n]*)$/;

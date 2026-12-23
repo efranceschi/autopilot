@@ -2,13 +2,14 @@
  * Permission callback of a run. Questions go to the web page (or, with
  * autoAnswer, get the first option, which the prompts make the recommended
  * one). Reads go through anywhere: the machine keeps them inside its allowed
- * folders and away from secret files. Writes inside the workspace and safe
- * commands (when the step allows Bash) go through too. Only what can do harm
- * needs a person: a write outside the workspace, a risky command, or a
- * command in a step that does not run commands.
+ * folders and away from secret files. So do commands that only look, in any
+ * step. Writes inside the workspace and safe commands (when the step allows
+ * Bash) go through too. Only what can do harm needs a person: a write outside
+ * the workspace, a risky command, or a command that changes something in a
+ * step that does not run commands.
  */
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { commandRisk, isRiskyCommand, type Question } from "@auto-pilot/protocol";
+import { commandRisk, isReadOnlyCommand, isRiskyCommand, type Question } from "@auto-pilot/protocol";
 import type { PermissionRisk, StepContext } from "./executor.js";
 import { shortName, type RunState } from "./remote-tools.js";
 
@@ -16,7 +17,7 @@ export { isRiskyCommand };
 
 const READ_TOOLS = new Set(["read", "glob", "grep", "explore"]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
-const ALWAYS = new Set(["bash_output", "kill_shell"]);
+const ALWAYS = new Set(["process"]);
 
 /** Turns AskUserQuestion input into protocol questions, defensively. */
 export function toQuestions(input: Record<string, unknown>): Question[] {
@@ -58,8 +59,8 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
       if (inside(p)) return { behavior: "allow" };
     }
     const command = name === "bash" && typeof input.command === "string" ? input.command : null;
-    const danger = command !== null ? commandRisk(command) : null;
-    if (command !== null && opts.allowBash && !danger) return { behavior: "allow" };
+    const danger = command !== null ? commandRisk(command, [root, ctx.cwd]) : null;
+    if (command !== null && !danger && (opts.allowBash || isReadOnlyCommand(command))) return { behavior: "allow" };
     const risk: PermissionRisk = danger
       ? { title: danger.title, command: danger.command, level: danger.level }
       : command !== null

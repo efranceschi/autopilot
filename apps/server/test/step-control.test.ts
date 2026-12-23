@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import type { Executor } from "../src/runner/executor.js";
 import { STEP_LIMITS } from "../src/lifecycle/flow.js";
-import { StepClock } from "../src/relay.js";
+import { REVIEWED, REVIEW_STOP, StepClock } from "../src/relay.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 
 const pgUp = await postgresAvailable();
@@ -59,6 +59,11 @@ const control: Executor = async (ctx) => {
     const a = await ctx.askQuestions([{ question: "Segue?", header: "Segue", multiSelect: false, options: [{ label: "Sim", description: "" }] }]);
     return { output: { answer: a.answers["Segue?"] ?? null } };
   }
+  if (mode === "lost") await ctx.machine.call("exec", { command: "echo $$ > lost.pid; exec sleep 30", cwd: ctx.cwd, follow: true, idleMs: 60_000, remindMs: 60_000 }, { signal: ctx.signal });
+  if (mode === "long") {
+    const r = await ctx.machine.call("exec", { command: "sleep 3; echo fim", cwd: ctx.cwd, follow: true, idleMs: 60_000, remindMs: 60_000 }, { signal: ctx.signal });
+    return { output: { out: r.stdout.trim(), follow: ctx.follow } };
+  }
   if (mode === "fail") throw new Error("quebrou de propósito");
   if (mode === "background") {
     const r = await run("echo $$ > job.pid; exec sleep 30", { background: true });
@@ -81,7 +86,7 @@ describe.skipIf(!pgUp || !agentBuilt())("running steps", () => {
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db, { executors: { echo: control }, askTimeoutMs: 1500 });
+    srv = await startServer(env.db, { executors: { echo: control }, askTimeoutMs: 1500, heartbeatSec: 1 });
     owner = srv.client();
     await owner.signup("dono@example.com");
     projectId = (await owner.post(`/api/projects`, { key: "ctl", name: "Controle" })).body.id;
@@ -126,6 +131,42 @@ describe.skipIf(!pgUp || !agentBuilt())("running steps", () => {
     expect(s.state).toBe("cancelled");
     expect(s.error).toMatch(/cancelado por/);
   });
+
+  it("asks about a task past its time instead of stopping it, and it goes on meanwhile", async () => {
+    STEP_LIMITS.echo = { maxTurns: 1, timeoutSec: 1 };
+    REVIEWED.add("echo");
+    try {
+      const id = await send("long");
+      const asked = await until(async () => (await step(id)).asks?.find((a: any) => a.kind === "question" && !a.answered));
+      expect(JSON.stringify(asked)).toMatch(/já trabalha há 1 s/);
+      const done = await final(id);
+      expect(done.state).toBe("succeeded");
+      expect(done.output).toEqual({ out: "fim", follow: true });
+
+      const other = await send("long");
+      const ask = await until(async () => (await step(other)).asks?.find((a: any) => a.kind === "question"));
+      const r = await owner.post(`/api/projects/${projectId}/steps/${other}/answers`, { askId: ask.askId, answers: { [ask.questions[0].question]: REVIEW_STOP } });
+      expect(r.status).toBeLessThan(300);
+      const s = await final(other);
+      expect(s.state).toBe("cancelled");
+      expect(s.error).toMatch(/parado por uma pessoa/);
+    } finally {
+      REVIEWED.delete("echo");
+    }
+  });
+
+  it("tells at once that a command without a time limit was lost when its agent restarted", async () => {
+    STEP_LIMITS.echo = { maxTurns: 1, timeoutSec: 60 };
+    const id = await send("lost");
+    await pidIn(join(root, "lost.pid"));
+    await new Promise((r) => setTimeout(r, 2100)); // old enough to be missed
+    tunnel.stop();
+    await until(() => !srv.relay.isOnline(agentId));
+    tunnel.start();
+    const s = await final(id, 15_000);
+    expect(s.state).toBe("failed");
+    expect(s.error).toMatch(/restarted and lost/);
+  }, 25_000);
 
   it("stops the clock while a question waits, and times out a question nobody answers", async () => {
     STEP_LIMITS.echo = { maxTurns: 1, timeoutSec: 1 };

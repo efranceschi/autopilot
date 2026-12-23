@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ImplementOutput, MAX_TASK_FILES } from "../src/lifecycle.js";
-import { AgentMessage, Question, ServerMessage, StepEnvelope, TOOL_OPS, ToolCallPayload, isRiskyCommand, commandRisk, parseFrame } from "../src/index.js";
+import { AgentMessage, Question, ServerMessage, StepEnvelope, TOOL_OPS, ToolCallPayload, isReadOnlyCommand, isRiskyCommand, commandRisk, parseFrame } from "../src/index.js";
 import cases from "./risk-cases.json" with { type: "json" };
 
 describe("protocol", () => {
@@ -48,7 +48,48 @@ describe("protocol", () => {
   });
 
   it("reads commands like the shell: only command words are risky", () => {
-    for (const [cmd, id] of cases as [string, string | null][]) expect([cmd, commandRisk(cmd)?.id ?? null]).toEqual([cmd, id]);
+    for (const [cmd, id, inside] of cases as [string, string | null, string?][]) expect([cmd, commandRisk(cmd, inside ? [inside] : [])?.id ?? null]).toEqual([cmd, id]);
     expect(commandRisk("grep x a | sudo tee /etc/y")).toMatchObject({ title: "Roda como administrador da máquina", command: "sudo tee /etc/y" });
+  });
+
+  it("knows the commands that only look", () => {
+    for (const c of [
+      "git remote -v",
+      "cd /opt/x && git status -sb | head -20; git log -5 --format='%h %s'; git worktree list; git branch -vv | head; git remote -v",
+      "sudo -n true 2>/dev/null",
+      "command -v glab; id -u; cat /etc/os-release 2>/dev/null | head -2",
+      "find . -name '*.py' | wc -l",
+      "sed -n '10,20p' a.py",
+      "ls -la > /dev/null 2>&1 && echo ok",
+      "cat .env.example",
+      "echo $(git rev-parse HEAD)",
+    ])
+      expect([c, isReadOnlyCommand(c)]).toEqual([c, true]);
+    for (const c of [
+      "git commit -m x",
+      "git remote add o u",
+      "git branch new",
+      "git branch -vvd x",
+      "git -c alias.x='!rm -rf .' x",
+      "git log --output=a.txt",
+      "GIT_PAGER='sh -c id' git log",
+      "cat a > b",
+      "echo $(touch x)",
+      "cat .env",
+      "cat ~/.ssh/config",
+      "find . -delete",
+      "find . -exec rm {} +",
+      "sed -n 's/a/b/w out' f",
+      "sed -i 's/a/b/' f",
+      "sort -o a a",
+      "sort -uo a a",
+      "uniq a b",
+      "python x.py",
+      "cat <<E | sh\nls\nE",
+      "constructor",
+      "ls 'unclosed",
+      "",
+    ])
+      expect([c, isReadOnlyCommand(c)]).toEqual([c, false]);
   });
 });

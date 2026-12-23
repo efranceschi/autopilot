@@ -147,7 +147,20 @@ func (o *Ops) Run(ctx context.Context, op string, raw json.RawMessage, stepID *s
 			return nil, err
 		}
 		what = a.JobID
-		return o.jobOutput(&a)
+		return o.jobOutput(&a, stepID)
+	case "job_wait":
+		var a JobWaitArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		what = a.JobID
+		return o.jobWait(ctx, &a, stepID)
+	case "job_list":
+		var a noArgs
+		if err = parse(&a); err != nil {
+			return nil, err
+		}
+		return o.jobList(stepID), nil
 	case "job_kill":
 		var a JobArgs
 		if err = parse(&a); err != nil {
@@ -365,7 +378,7 @@ func (o *Ops) checkReadable(real string) error {
 }
 
 func (o *Ops) checkCommand(text string, approved bool) error {
-	return o.checkRisk(RiskOf(text), approved)
+	return o.checkRisk(RiskOf(text, o.roots()...), approved)
 }
 
 // checkRisk refuses a risky command unless a person approved it, and names

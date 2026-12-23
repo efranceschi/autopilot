@@ -79,6 +79,8 @@ export const AgentHello = z.object({
     tlsTrust: z.boolean().optional(),
     /** The agent has the code index (the explore operation and command). */
     explore: z.boolean().optional(),
+    /** The agent follows commands without a time limit (exec follow, job_wait, job_list). */
+    follow: z.boolean().optional(),
     maxParallelSteps: z.number().int().min(1).max(16),
   }),
 });

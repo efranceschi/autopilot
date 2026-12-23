@@ -66,7 +66,8 @@ export function systemPrompt(root: string, platform: string, instructions: strin
  * so the process exits before the run starts. The draft key is left out.
  */
 export function outputSchema(output: z.ZodType) {
-  const { $schema: _draft, ...schema } = z.toJSONSchema(output) as Record<string, unknown>;
+  // What Claude must send, not what is read from it: a field with a default may be left out.
+  const { $schema: _draft, ...schema } = z.toJSONSchema(output, { io: "input" }) as Record<string, unknown>;
   return schema;
 }
 
@@ -80,6 +81,7 @@ const COMMAND_MAX = 8000;
 export function toolSummary(name: string, input: unknown) {
   if (!input || typeof input !== "object") return name;
   const o = input as Record<string, unknown>;
+  if (name === "process") return `process: ${[o.action, o.job_id].filter((x) => typeof x === "string").join(" ")}`;
   const asked = Array.isArray(o.queries) ? o.queries.join(", ") : undefined;
   const main = asked ?? o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;
   if (typeof main !== "string") return name;
@@ -126,6 +128,8 @@ export function resultSummary(tool: string, content: string, isError: boolean) {
   if (tool === "bash") {
     const end = t.split("\n").at(-1) ?? "";
     if (/^Rodando em segundo plano/.test(t)) return t;
+    const goesOn = t.match(/^\(o comando continua.*$/m);
+    if (goesOn) return goesOn[0];
     return isError ? `falhou ${/^\(.*\)$/.test(end) ? end : ""}`.trim() : "ok";
   }
   const cut = t.length > 1500 ? `${t.slice(0, 1500)}… (${t.length} caracteres)` : t;

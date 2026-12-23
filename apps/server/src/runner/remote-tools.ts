@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import { programs, type OpResult } from "@auto-pilot/protocol";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { MachineError } from "./machine.js";
@@ -22,8 +23,8 @@ export const REMOTE_TOOL_NAMES: Record<string, string> = {
   Glob: "glob",
   Grep: "grep",
   Bash: "bash",
-  BashOutput: "bash_output",
-  KillShell: "kill_shell",
+  BashOutput: "process",
+  KillShell: "process",
 };
 export const remoteName = (short: string) => PREFIX + short;
 /** "mcp__maquina__read" → "read"; anything else → null. */
@@ -43,6 +44,28 @@ const IMAGE_BYTES = 3_750_000;
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const fail = (t: string) => ({ content: [{ type: "text" as const, text: t }], isError: true });
+
+/** A command that did nothing for this long is shown to Claude as idle (it is not stopped). */
+const IDLE_MS = 60_000;
+/** A command still working after this long comes back to Claude, to decide with what it printed so far. */
+const REMIND_MS = 10 * 60_000;
+/** Agents that do not follow commands need a limit: the longest they take. */
+const LONGEST_MS = 2 * 3600_000;
+
+/** `pkill -f x` also matches the shell that runs it ("bash -c '… x …'"), and dies with exit 143. */
+const killsItself = (cmd: string) => /\bpkill\b/.test(cmd) && /\bpkill\s+(-\S+\s+)*-\w*f/.test(cmd) && programs(cmd)?.includes("pkill") !== false;
+
+/** grep and rg answer 1 when nothing matched: an answer, not a failure. */
+const foundNothing = (cmd: string, code: number | null, stderr: string) => code === 1 && !stderr.trim() && /^([ef]?grep|rg)$/.test(programs(cmd)?.at(-1) ?? "");
+
+const howLong = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
+
+/** What Claude is told about a command that goes on, with what to do next. */
+function goesOn(jobId: string, state: "idle" | "working" | "done" | undefined) {
+  return state === "idle"
+    ? `(o comando continua como ${jobId}, sem fazer nada há ${howLong(IDLE_MS)}: se ele espera algo que ainda vem, use process com action wait; se travou ou pede uma resposta, use action stop e rode de outro jeito)`
+    : `(o comando continua como ${jobId} e está trabalhando: use process com action wait para esperar o fim, ou siga com outra coisa e volte depois; não rode de novo)`;
+}
 
 /** State one run keeps: hashes of what Claude read (to write only over what it saw), the shell's folder, approvals. */
 export class RunState {
@@ -211,10 +234,9 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
     ),
     bash: tool(
       "bash",
-      "Runs a shell command on the machine, in the project. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers. Always fill description: the person follows your work by it, not by the command.",
+      "Runs a shell command on the machine, in the project. There is no time limit: the answer comes when the command ends. One that stops doing anything, or works for very long, goes on by itself and you get its job id to use with process. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers. Always fill description: the person follows your work by it, not by the command.",
       {
         command: z.string(),
-        timeout: z.number().int().min(1000).max(600_000).optional().describe("ms, default 120000"),
         run_in_background: z.boolean().optional(),
         description: z
           .string()
@@ -225,6 +247,10 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
       },
       async (a) =>
         guard(async () => {
+          if (killsItself(a.command)) {
+            return fail("Não executado: pkill -f também encerra o próprio comando que o chama. Para parar o que você iniciou, use process com action list e depois stop.");
+          }
+          const background = a.run_in_background ?? false;
           const r = await m.call(
             "exec",
             {
@@ -232,12 +258,15 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
               cwd: state.shellCwd,
               // git works in the project even when its folder belongs to another user.
               env: trustFolder(state.root),
-              timeoutMs: a.timeout ?? 120_000,
               trackCwd: true,
-              background: a.run_in_background ?? false,
+              background,
               approved: state.approved.has(a.command),
               // Long output is cut in the answer, but stays whole on the machine to be read in parts.
               saveFullTo: ctx.path.join(state.root, ".autopilot", "saidas", `${randomUUID()}.log`),
+              ...(ctx.follow && !background
+                ? // What the person asked Capt. Tom to start stays after his answer.
+                  { follow: true, idleMs: IDLE_MS, remindMs: REMIND_MS, trackLeft: ctx.step.type !== "pilot_chat" }
+                : { timeoutMs: LONGEST_MS }),
             },
             {
               signal,
@@ -245,28 +274,46 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[]) 
               onOutput: (stream, c) => ctx.emit(stream, c),
             },
           );
-          if (r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Leia a saída com bash_output.`);
+          if (background && r.jobId) return text(`Rodando em segundo plano: ${r.jobId}. Acompanhe com process.`);
           // A `cd` into the checkout carries on in the worktree.
           if (r.cwd) state.shellCwd = intoWorktree(state, r.cwd, ctx.path.sep);
           const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean);
           const full = r.fullOutput ? `\n(saída longa cortada no meio; completa na máquina em ${r.fullOutput}: use grep, ou read com offset)` : "";
-          const tail = full + (r.timedOut ? `\n(tempo esgotado após ${a.timeout ?? 120_000} ms)` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");
+          if (r.jobId && !r.left) return text(`${parts.join("\n") || "(sem saída até agora)"}${full}\n${goesOn(r.jobId, r.state)}`);
+          const left = r.left ? `\n(o comando terminou e deixou algo rodando: ${r.jobId}, que para no fim deste passo ou com process stop)` : "";
+          if (foundNothing(a.command, r.code, r.stderr)) return text((parts.join("\n") || "Nada encontrado.") + full + left);
+          const tail = full + left + (r.timedOut ? `\n(interrompido após ${howLong(LONGEST_MS)})` : r.code !== 0 ? `\n(saída ${r.code ?? r.signal})` : "");
           return { content: [{ type: "text" as const, text: (parts.join("\n") || "(sem saída)") + tail }], isError: r.code !== 0 };
         }),
     ),
-    bash_output: tool("bash_output", "Reads new output of a background command.", { job_id: z.string() }, async (a) =>
-      guard(async () => {
-        const r = await m.call("job_output", { jobId: a.job_id }, { signal });
-        return text(`${r.running ? "rodando" : `terminou (saída ${r.code})`}\n${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ""}`);
-      }),
-    ),
-    kill_shell: tool("kill_shell", "Stops a background command.", { job_id: z.string() }, async (a) =>
-      guard(async () => text((await m.call("job_kill", { jobId: a.job_id }, { signal })).killed ? "Parado." : "Não estava rodando.")),
+    process: tool(
+      "process",
+      "The commands of this step that run in the background. list: which ones, and whether each is working, idle or done. wait: returns when it ends (or stops doing anything), with its new output; prefer it over sleep and over asking for output again and again. output: what it printed since the last time, without waiting. stop: ends it and everything it started.",
+      { action: z.enum(["list", "wait", "output", "stop"]), job_id: z.string().optional().describe("Needed for wait, output and stop") },
+      async (a) =>
+        guard(async () => {
+          if (a.action === "list") {
+            if (!ctx.follow) return fail("O agente desta máquina ainda não lista os comandos: use o id que o bash informou, com action output.");
+            const { jobs } = await m.call("job_list", {}, { signal });
+            if (!jobs.length) return text("Nada roda em segundo plano neste passo.");
+            const say = { done: "terminou", idle: "parado", working: "trabalhando" };
+            return text(jobs.map((j) => `${j.jobId}  ${say[j.state]}${j.code !== null ? ` (saída ${j.code})` : ""}  há ${howLong(j.ageMs)}  ${j.command.split("\n")[0]!.slice(0, 200)}`).join("\n"));
+          }
+          if (!a.job_id) return fail(`Informe job_id para ${a.action}. Use action list para ver os comandos deste passo.`);
+          const jobId = a.job_id;
+          if (a.action === "stop") return text((await m.call("job_kill", { jobId }, { signal })).killed ? "Parado." : "Não estava rodando.");
+          const r: OpResult<"job_output"> =
+            a.action === "wait" && ctx.follow ? await m.call("job_wait", { jobId, idleMs: IDLE_MS, remindMs: REMIND_MS }, { signal }) : await m.call("job_output", { jobId }, { signal });
+          const out = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean).join("\n") || "(sem saída nova)";
+          const full = r.fullOutput ? `\n(saída longa cortada no meio; completa na máquina em ${r.fullOutput}: use grep, ou read com offset)` : "";
+          if (r.running) return text(`rodando ${goesOn(jobId, r.state)}\n${out}${full}`);
+          return { content: [{ type: "text" as const, text: `terminou (saída ${r.code})\n${out}${full}` }], isError: false };
+        }),
     ),
   };
 
   const wanted = new Set(names.map((n) => REMOTE_TOOL_NAMES[n]).filter(Boolean) as string[]);
-  if (wanted.has("bash")) wanted.add("bash_output").add("kill_shell");
+  if (wanted.has("bash")) wanted.add("process");
   if (ctx.codeSearch && wanted.has("read")) wanted.add("explore");
   const tools = Object.entries(all)
     .filter(([k]) => wanted.has(k))
