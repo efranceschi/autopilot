@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext, StepUsage } from "./executor.js";
 import { claudeEnv } from "./claude-env.js";
@@ -34,6 +34,10 @@ export interface ClaudeRunOptions extends OwnToolOptions {
   model?: string;
   /** What this kind of work is told on top of the rule, when it has Auto Pilot's own tools. */
   role?: string;
+  /** What runs side by side or one after the other has in common (documents, a gate's changes): it goes in the cached part of the system prompt. */
+  context?: string;
+  /** Called once, when the model first answers: what it was sent is in the cache from then on. */
+  onReply?: () => void;
 }
 
 /** Built-in tools that touch the local disk or shell: never offered. */
@@ -53,16 +57,26 @@ async function projectInstructions(ctx: StepContext, root: string) {
 const EXPLORE_INSTRUCTIONS =
   "## Finding code\nTo understand code, call the explore tool first, before grep, find, cat or read: one call returns a definition with its line numbers, who uses it and its tests; a file or folder returns its outline. Ask for several names at once. You can edit straight from what it shows. Use grep only for free text (messages, strings) and read for what explore did not show.";
 
-export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }) {
-  return [
+/**
+ * In two parts, for the prompt cache: what is the same for every run of a kind
+ * comes first and is read from the cache by the next one; the folder, which
+ * changes from task to task, comes after the boundary.
+ */
+export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }, context = "") {
+  const shared = [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
-    `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
     own ? "Do not use git to commit, push or change branches unless the task says so." : "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
     own ? [toolRule(own.tools), own.role].filter(Boolean).join("\n\n") : explore ? EXPLORE_INSTRUCTIONS : "",
     instructions ? `## Project instructions (CLAUDE.md)\n${instructions}` : "",
+    context,
   ]
     .filter(Boolean)
     .join("\n\n");
+  return [
+    shared,
+    SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
+    `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
+  ];
 }
 
 /**
@@ -179,6 +193,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   ctx.emit("status", "starting Claude");
   // Claude Code's own stderr: startup errors, crashes and warnings land here.
   let stderrTail = "";
+  let replied = false;
   const stderr = (data: string) => {
     stderrTail = (stderrTail + data).slice(-4000);
     for (const line of data.split("\n")) if (line.trim()) ctx.emit("log", `[claude stderr] ${line.trimEnd()}`);
@@ -189,6 +204,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   if (root !== ctx.cwd && root.startsWith(ctx.cwd + ctx.path.sep)) state.checkout = ctx.cwd;
   const { server } = remoteTools(ctx, state, o.tools, o);
   if (ctx.ownTools) prompt = ownWords(prompt);
+  const context = o.context && ctx.ownTools ? ownWords(o.context) : o.context;
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
   const toolNames = new Map<string, string>();
@@ -220,7 +236,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   }
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
-    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined);
+    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined, context);
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */
@@ -323,6 +339,10 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               break;
             }
           } else if (msg.type === "assistant") {
+            if (!replied && !msg.error) {
+              replied = true;
+              o.onReply?.();
+            }
             if (msg.error) ctx.emit("log", `assistant error: ${msg.error}`);
             if (msg.error) {
               const said = msg.message.content.map((b) => (b.type === "text" ? b.text : "")).join(" ");

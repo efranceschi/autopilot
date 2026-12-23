@@ -17,7 +17,8 @@ import { audit } from "../steps-repo.js";
 import { currentPayer } from "../payer.js";
 import { autonomyPolicy } from "./autonomy.js";
 import { applyOrganize, organizeInput } from "./planning.js";
-import { dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
+import { dimensionMin, GATE_DIMENSIONS, RELEASE_GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
+import { fixGroups } from "./fix-groups.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
 import { raiseOffer } from "./raise.js";
@@ -227,7 +228,7 @@ export class Construction {
         milestone: { ...milestone, exit_check: ms.exit_check },
         scope: quality ? "release" : "milestone",
         round,
-        dimensions: await this.gateDimensions(c, p, floorOnly(p, release, ms)),
+        dimensions: await this.gateDimensions(c, p, floorOnly(p, release, ms), release, ms),
         tasks: tasks.map((t) => ({ key: t.key, title: t.title, description: t.description, acceptance: t.acceptance, kind: t.kind })),
         sources: await this.host.sources(c, p.id),
         previousFindings: [...(previous?.findings ?? []), ...(previous?.carried ?? [])].slice(0, 200),
@@ -714,18 +715,22 @@ export class Construction {
   private async absorbGate(c: Client, p: ConstructionProject, s: StepRow, o: z.infer<typeof GateOutput>) {
     const msId = s.stage_meta.milestoneId!;
     const ms = (await c.query("SELECT * FROM milestones WHERE id = $1", [msId])).rows[0];
-    const release = (await c.query("SELECT kind FROM releases WHERE id = $1", [ms.release_id])).rows[0];
+    const release = (await c.query("SELECT id, kind FROM releases WHERE id = $1", [ms.release_id])).rows[0];
     const floorGate = floorOnly(p, release, ms);
     const round = s.stage_meta.round ?? ms.fix_round + 1;
     const findings: Finding[] = o.findings.map((f) => ({ ...f, artifact: "code" as const }));
     // A dimension its auditor found nothing to judge in (no data layer, no app to open) stays out of the score.
-    const dims = (await this.gateDimensions(c, p, floorGate)).filter((d) => !o.skipped.includes(d) && !o.deferred.includes(d));
-    const result = scoreReview(dims, findings, strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.gate);
+    // What this round was asked for, which the release may have changed since.
+    const asked = (s.input as { dimensions?: string[] } | undefined)?.dimensions ?? (await this.gateDimensions(c, p, floorGate, release, ms));
+    const dims = asked.filter((d) => !o.skipped.includes(d) && !o.deferred.includes(d));
+    const scored = scoreReview(dims, findings, strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.gate);
+    // Nobody looked at anything when the build or the suite failed: no score to show but zero.
+    const result = o.suite_failed ? { ...scored, scores: { tests: 0 }, overall: 0, reasons: [] } : scored;
     const floor: string[] = [];
     if (!o.hard_floor.build_ok) floor.push("o build falhou");
     if (!o.hard_floor.tests_ok) floor.push("os testes falharam");
     if (o.hard_floor.secrets_found) floor.push("há segredo no código");
-    if (!o.exit_check.passed) floor.push("o critério de saída não foi cumprido");
+    if (!o.exit_check.passed && !o.suite_failed) floor.push("o critério de saída não foi cumprido");
     // A floor gate (a prototype's, a hotfix's release gate) passes on its floor: it builds, its tests pass, no secret, the exit check holds. No score.
     const reasons = floorGate ? floor : [...floor, ...result.reasons];
     const passed = reasons.length === 0;
@@ -758,7 +763,7 @@ export class Construction {
       await afterMilestone(c, p.id, msId);
       return true;
     }
-    const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
+    const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round, exitUnchecked: o.suite_failed };
     // A round that stopped at the build, the tests or the exit check cost little and most auditors have not looked yet: the first ones do not count.
     const early = (
       await c.query("SELECT count(*)::int AS n FROM gates g JOIN steps s ON s.id = g.step_id WHERE g.milestone_id = $1 AND jsonb_array_length(coalesce(s.output->'deferred', '[]')) > 0", [msId])
@@ -787,31 +792,33 @@ export class Construction {
     return true;
   }
 
-  /** Fix tasks for a failed gate: one per critical/high finding, the mediums together, and one per hard-floor failure. */
-  private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number }) {
-    const fixes: { title: string; description: string; findings: Finding[]; suite?: true }[] = [];
-    for (const f of gate.findings.filter((x) => x.severity === "critical" || x.severity === "high")) {
-      fixes.push({ title: `Corrigir ${f.id}: ${f.title}`.slice(0, 300), description: `${f.detail}\n\nSugestão: ${f.suggestion}`, findings: [f] });
-    }
-    const mediums = gate.findings.filter((x) => x.severity === "medium");
-    if (mediums.length) fixes.push({ title: `Corrigir ${mediums.length} achado(s) médio(s) do gate`, description: mediums.map((m) => `- ${m.id}: ${m.title}`).join("\n"), findings: mediums });
+  /** Fix tasks for a failed gate: the findings in groups (fix-groups.ts), and one per hard-floor failure. */
+  private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number; exitUnchecked?: boolean }) {
+    const fixes: { title: string; description: string; findings: Finding[]; suite?: true }[] = fixGroups(gate.findings);
     const hf = gate.hard_floor;
     if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: "Fazer o build e os testes passarem", description: hf.evidence, findings: [], suite: true });
     if (hf.secrets_found) fixes.push({ title: "Remover segredos do código", description: hf.evidence, findings: [] });
-    if (!gate.exit_check.passed) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
+    if (!gate.exit_check.passed && !gate.exitUnchecked) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
     if (!fixes.length) fixes.push({ title: "Subir a nota do gate", description: "O gate não passou no corte; veja os achados.", findings: gate.findings });
     for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings, ...(f.suite ? { suite: true } : {}) } });
     await c.query("UPDATE milestones SET status = 'active', fix_round = $2 WHERE id = $1", [msId, gate.round]);
     await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
   }
 
-  private async gateDimensions(c: Client, p: { id: string; quality_preset: Preset }, floorGate: boolean) {
+  private async gateDimensions(c: Client, p: { id: string; quality_preset: Preset }, floorGate: boolean, release: { id: string; kind: string }, ms: { kind: string }) {
     // A prototype, and a hotfix's release gate, run only the floor auditor (build, tests, secrets, exit check).
     if (floorGate) return ["tests"];
     const projectId = p.id;
     const hasUi = (await c.query("SELECT 1 FROM artifacts WHERE project_id = $1 AND kind = 'ui' LIMIT 1", [projectId])).rowCount;
+    // Some auditors rarely find anything serious in one milestone: they look once, at the release's gate,
+    // when the release will have one (it has more than one milestone; a hotfix's runs only the floor).
+    const later =
+      p.quality_preset !== "premium" &&
+      ms.kind !== "quality" &&
+      release.kind !== "hotfix" &&
+      (await c.query("SELECT count(*)::int AS n FROM milestones WHERE release_id = $1 AND kind <> 'quality'", [release.id])).rows[0].n > 1;
     // One auditor per group of dimensions (runner/auditors.ts); the interface ones only when the product has one.
-    return GATE_DIMENSIONS.filter((d) => hasUi || !UI_DIMENSIONS.includes(d));
+    return GATE_DIMENSIONS.filter((d) => (hasUi || !UI_DIMENSIONS.includes(d)) && !(later && RELEASE_GATE_DIMENSIONS.includes(d)));
   }
 
   private async releaseReviewInput(c: Client, p: ConstructionProject, release: { id: string; seq: number; title: string; goal: string; kind: string }, branch: string) {
@@ -946,6 +953,7 @@ export interface StepRow {
   output: unknown;
   error: string | null;
   stage_meta: { taskId?: string; key?: string; milestoneId?: string; round?: number; releaseId?: string };
+  input?: unknown;
 }
 
 class OutputError extends Error {}

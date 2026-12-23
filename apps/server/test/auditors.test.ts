@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GateInput, ReviewInput, type StepEnvelope } from "@auto-pilot/protocol";
-import { AUDITORS, auditorModel, auditorPrompt, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, teamOfRound, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
+import { AUDITORS, auditorModel, auditorPrompt, gateContext, auditorsFor, GATE_DIMENSIONS as FROM_AUDITORS, runAudits, teamOfRound, UI_DIMENSIONS as UI_FROM_AUDITORS } from "../src/runner/auditors.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { GATE_DIMENSIONS, UI_DIMENSIONS } from "../src/lifecycle/scoring.js";
 import { BALANCED_STRATEGY } from "../src/tuning.js";
@@ -36,6 +36,8 @@ const input = (dimensions: string[]) => ({
 });
 
 const floor = { build_ok: true, tests_ok: true, secrets_found: false, evidence: "ok" };
+/** Everything one auditor is told. */
+const told = (a: (typeof AUDITORS)[number], i: ReturnType<typeof GateInput.parse>) => `${gateContext(i, "abc")}\n\n${auditorPrompt(a, i)}`;
 /** Which auditor a prompt is for, by the ids it is told to use. */
 const prefixOf = (prompt: string) => /Ids are ([A-Z0-9]+)-1/.exec(prompt)![1];
 
@@ -55,10 +57,10 @@ describe("QA gate auditors", () => {
 
   it("tells a release gate's auditors to judge the whole release together", () => {
     const spec = AUDITORS.find((a) => a.prefix === "SPC")!;
-    const milestone = auditorPrompt(spec, GateInput.parse(input(["spec"])), "abc");
+    const milestone = told(spec, GateInput.parse(input(["spec"])));
     expect(milestone).toContain("You audit milestone M1 (Base)");
     expect(milestone).not.toContain("release gate");
-    const release = auditorPrompt(spec, GateInput.parse({ ...input(["spec"]), scope: "release", milestone: { label: "Q1", title: "Qualidade da release R1", goal: "", exit_check: "" } }), "abc");
+    const release = told(spec, GateInput.parse({ ...input(["spec"]), scope: "release", milestone: { label: "Q1", title: "Qualidade da release R1", goal: "", exit_check: "" } }));
     expect(release).toContain("You audit the whole release (Qualidade da release R1) for its release gate");
     expect(release).toContain("a milestone that broke what another delivered");
     expect(release).toContain("## Tasks of the release");
@@ -107,7 +109,7 @@ describe("QA gate auditors", () => {
     expect(out.summary).toContain("**Segurança:** Uma injeção.");
     expect(out.summary).toContain("**Volumes grandes:** não terminou");
     expect(r.usage).toMatchObject({ costUsd: 3, turns: 7 });
-    expect(models).toMatchObject({ TST: "claude-sonnet-5-5", SEC: BALANCED_STRATEGY.models.auditDeep, VOL: BALANCED_STRATEGY.models.auditDeep });
+    expect(models).toMatchObject({ TST: "claude-sonnet-5-5", SEC: BALANCED_STRATEGY.models.auditDeep, VOL: "claude-sonnet-5-5" });
     // Each auditor shows as a member of the team, with its own actions.
     expect(events).toContain("tool_use agent#audsec: Segurança");
     expect(events).toContain("tool_use #audsec read: a.ts");
@@ -131,8 +133,10 @@ describe("QA gate auditors", () => {
   it("keeps what the idle auditors had left open, tells the team the changes and counts each one's cost", async () => {
     const events: string[] = [];
     const prompts: string[] = [];
-    const claude = (async (_c: StepContext, prompt: string) => {
+    const contexts: string[] = [];
+    const claude = (async (_c: StepContext, prompt: string, _s: unknown, o: { context: string }) => {
       prompts.push(prompt);
+      contexts.push(o.context);
       const p = prefixOf(prompt);
       if (p === "TST") return { output: { findings: [], hard_floor: floor, exit_check: { passed: true, evidence: "" } }, usage: { costUsd: 1, turns: 2 } };
       return { output: { findings: [] }, usage: { costUsd: 2, turns: 3 } };
@@ -146,7 +150,9 @@ describe("QA gate auditors", () => {
     const r = await runAudits(ctx(events), claude, gate, "/w/gate", "abc", { log: "c1 T-001", files: "a.ts | 2 +-", diff: "+nova linha" });
     const out = r.output as any;
     expect(prompts.map(prefixOf).sort()).toEqual(["SEC", "TST"]);
-    expect(prompts[0]).toContain("+nova linha");
+    // What they have in common goes once, the same text for all, for the cache.
+    expect(contexts[0]).toContain("+nova linha");
+    expect(new Set(contexts).size).toBe(1);
     expect(out.findings.map((f: any) => f.id)).toEqual(["COD-1"]);
     expect(out.skipped).toEqual(["data"]);
     expect(out.summary).toContain("**Não rodaram de novo:** Rastreabilidade, Código, Dados");
@@ -212,7 +218,7 @@ describe("QA gate auditors", () => {
     expect(alone.decisions).toEqual([{ question: decision.question, answer: "Dias úteis" }]);
     expect(events.some((e) => e.startsWith("log decidido pela política"))).toBe(true);
     // The next gate knows it and does not ask again.
-    expect(auditorPrompt(AUDITORS[1]!, GateInput.parse({ ...input(["spec"]), decisions: alone.decisions }), "abc")).toContain("Decided: Dias úteis");
+    expect(told(AUDITORS[1]!, GateInput.parse({ ...input(["spec"]), decisions: alone.decisions }))).toContain("Decided: Dias úteis");
   });
 
   it("starts the floor auditor from the suite Auto Pilot ran", async () => {
@@ -223,8 +229,16 @@ describe("QA gate auditors", () => {
     expect(seen[0]!.prompt).toContain("`npm test`: passed (3 passed)");
     expect(seen[0]!.prompt).toContain("Do not run the whole suite again");
     expect(seen[0]!.scopes).toEqual(["paths"]);
-    await runAudits(ctx([]), claude, GateInput.parse(input(["tests"])), "/w", "abc", undefined, { suite: run(false) });
-    expect(seen[1]!.prompt).toContain("- soma > negativos: 3 != 4");
+    // A suite with failed tests is the floor's answer by itself: no auditor is asked to say it again.
+    const failed = (await runAudits(ctx([]), claude, GateInput.parse(input(["tests", "spec"])), "/w", "abc", undefined, { suite: run(false) })).output as any;
+    expect(seen).toHaveLength(1);
+    expect(failed.hard_floor).toMatchObject({ build_ok: true, tests_ok: false });
+    expect(failed.hard_floor.evidence).toContain("- soma > negativos: 3 != 4");
+    expect(failed.suite_failed).toBe(true);
+    expect(failed.deferred).toEqual(["tests", "spec"]);
+    // A failure that names no failed test (the machine, a service) is left to the auditor to look into.
+    await runAudits(ctx([]), claude, GateInput.parse(input(["tests"])), "/w", "abc", undefined, { suite: { ...run(false), tests: null } });
+    expect(seen).toHaveLength(2);
     expect(seen[1]!.scopes).toEqual(["all", "paths"]);
   });
 });

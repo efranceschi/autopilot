@@ -270,7 +270,7 @@ describe.skipIf(!agentBuilt())("explore", () => {
     expect(r.isError).toBeFalsy();
     expect(r.content[0]!.text).toContain("function greet");
     expect(r.content[0]!.text).toContain("app.py:4");
-    expect(systemPrompt(ws, "posix", "", true)).toContain("explore tool");
-    expect(systemPrompt(ws, "posix", "")).not.toContain("explore tool");
+    expect(systemPrompt(ws, "posix", "", true).join("\n")).toContain("explore tool");
+    expect(systemPrompt(ws, "posix", "").join("\n")).not.toContain("explore tool");
   });
 });

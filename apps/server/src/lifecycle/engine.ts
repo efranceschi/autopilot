@@ -760,7 +760,7 @@ export class Engine {
     let drawn = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
-        await c.query("SELECT id, project_id, type, stage, stage_meta, state, output, error, created_by FROM steps WHERE id = $1", [stepId])
+        await c.query("SELECT id, project_id, type, stage, stage_meta, state, input, output, error, created_by FROM steps WHERE id = $1", [stepId])
       ).rows[0];
       if (!s?.stage) return null;
       // Diagrams asked for by a person: stored when they come; the project does not move.

@@ -16,6 +16,7 @@ import { BALANCED_STRATEGY, type ModelStrategy } from "../tuning.js";
 import { LANGUAGE, docsBlock, findingsBlock } from "./lifecycle-executors.js";
 import type { ClaudeRunOptions, runClaude } from "./claude.js";
 import { suiteBlock, type SuiteCheck } from "./suite.js";
+import { cited, onDemand } from "./doc-index.js";
 import { ROLE_TEXT } from "./tool-texts.js";
 
 type Runner = typeof runClaude;
@@ -32,6 +33,8 @@ export interface Auditor {
   floor?: true;
   /** Runs only for products with a user interface. */
   ui?: true;
+  /** The documents its focus reads, when they are too big to be in the prompt. */
+  docs?: readonly string[];
   label: { pt: string; en: string };
   brief: string;
 }
@@ -42,6 +45,7 @@ const NO_FULL_RUN =
 export const AUDITORS: readonly Auditor[] = [
   {
     id: "audfloor",
+    docs: ["prd", "architecture"],
     prefix: "TST",
     dimensions: ["tests"],
     tier: "standard",
@@ -61,6 +65,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audspec",
+    docs: ["prd", "ux", "ui", "architecture"],
     prefix: "SPC",
     dimensions: ["spec"],
     tier: "deep",
@@ -73,6 +78,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audcode",
+    docs: ["architecture"],
     prefix: "COD",
     dimensions: ["code_quality"],
     tier: "standard",
@@ -85,6 +91,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audsec",
+    docs: ["architecture", "prd"],
     prefix: "SEC",
     dimensions: ["security"],
     tier: "deep",
@@ -98,6 +105,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audperf",
+    docs: ["architecture"],
     prefix: "PRF",
     dimensions: ["performance"],
     tier: "standard",
@@ -111,9 +119,10 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audscale",
+    docs: ["architecture", "prd"],
     prefix: "VOL",
     dimensions: ["scale"],
-    tier: "deep",
+    tier: "standard",
     label: { pt: "Volumes grandes", en: "Large volumes" },
     brief: [
       "You are the large-volume auditor: you foresee what breaks when the data is absurd. For every screen, API route, job and query the milestone touches,",
@@ -128,6 +137,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "auddata",
+    docs: ["architecture"],
     prefix: "DAT",
     dimensions: ["data"],
     tier: "standard",
@@ -142,6 +152,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "auddeps",
+    docs: ["architecture"],
     prefix: "DEP",
     dimensions: ["dependencies"],
     tier: "light",
@@ -156,6 +167,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audops",
+    docs: ["architecture"],
     prefix: "OPS",
     dimensions: ["operations"],
     tier: "standard",
@@ -169,6 +181,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "auddocs",
+    docs: ["prd", "architecture"],
     prefix: "DOC",
     dimensions: ["docs"],
     tier: "light",
@@ -182,6 +195,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "auda11y",
+    docs: ["ux", "ui"],
     prefix: "A11",
     dimensions: ["a11y"],
     tier: "standard",
@@ -196,6 +210,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audcopy",
+    docs: ["ux", "ui", "prd"],
     prefix: "CPY",
     dimensions: ["copy"],
     tier: "light",
@@ -209,6 +224,7 @@ export const AUDITORS: readonly Auditor[] = [
   },
   {
     id: "audux",
+    docs: ["ux", "ui"],
     prefix: "UX",
     dimensions: ["usability", "visual"],
     tier: "standard",
@@ -275,6 +291,8 @@ export interface GateChanges {
   /** The diff itself when it is small; else the file it was saved to. */
   diff?: string;
   diffFile?: string;
+  /** The project declares dependencies and the changes touched none of the files that do. */
+  depsUntouched?: boolean;
 }
 
 function changesBlock(c: GateChanges) {
@@ -294,8 +312,11 @@ export function auditorModel(a: Auditor, base: string | undefined, attempt: numb
   return tiered || base;
 }
 
-export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base: string, changes?: GateChanges, suite?: SuiteCheck) {
-  const previous = input.previousFindings.filter((f) => a.dimensions.includes(f.dimension));
+/**
+ * What every auditor of a gate is told, word for word: it goes in the cached
+ * part of the system prompt, so the first one pays for it and the others read it.
+ */
+export function gateContext(input: z.infer<typeof GateInput>, base: string, changes?: GateChanges, documents = docsBlock("Project documents", input.sources)) {
   const release = input.scope === "release";
   const unit = release ? "release" : "milestone";
   return [
@@ -305,25 +326,38 @@ export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, base
     "The current folder is the release branch as it is now (a detached worktree). Do not edit or create files of the project; you only judge.",
     `The changes of this ${unit}: \`git diff ${base}..HEAD\` (and \`git log ${base}..HEAD\`).`,
     release
-      ? "Each milestone of this release already passed its own gate. Look for what only shows with all of them together: a milestone that broke what another delivered, flows that cross milestones, PRD stories of this release that do not work end to end, and parts that disagree with each other. Wherever the brief below says milestone, read release."
+      ? "Each milestone of this release already passed its own gate. Look for what only shows with all of them together: a milestone that broke what another delivered, flows that cross milestones, PRD stories of this release that do not work end to end, and parts that disagree with each other. Wherever your brief says milestone, read release."
       : "",
-    a.brief,
-    `Report findings only for your dimension(s): ${a.dimensions.join(", ")}. Each finding names its dimension, the file (with line when you can), a short title, what is wrong (detail) and a concrete suggestion. Ids are ${a.prefix}-1, ${a.prefix}-2...`,
     "Severity: critical = unsafe, loses data or breaks a core flow; high = wrong or missing behaviour of an acceptance criterion, or a real risk; medium = should fix; low = polish.",
     "Do not invent problems: good work gets few or no findings.",
     "decision: only when the documents leave open a product choice that nobody but the product owner can make, so no fix is possible before it. Give the question and 2 to 4 options, the recommended one first. Never use it for a technical choice, or for something decided below.",
-    // The round before stopped at the floor: this auditor has not seen the milestone yet.
-    input.round > 1 && !(input.previousDeferred ?? []).some((d) => a.dimensions.includes(d) && !previous.length) ? "From round 2, report the previous findings that are still there (keep their ids) and only new findings of medium or worse." : "",
     "summary is one sentence for the person who follows the project: what you checked and the verdict.",
-    a.floor ? commandsBlock(input.commands) : "",
     LANGUAGE(input.language),
     `## ${release ? "Release" : "Milestone"}\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || `the ${unit} goal is met`}`,
     `## Tasks of the ${unit}\n${input.tasks.map((t) => `- ${t.key} ${t.title}${t.acceptance.length ? `: ${t.acceptance.join("; ")}` : ""}`).join("\n") || "-"}`,
-    previous.length ? findingsBlock(previous).replace("Findings to address", "Findings of the previous round") : "",
-    a.floor && suite ? suiteBlock(suite) : "",
     decisionsBlock(input.decisions ?? []),
     changes ? changesBlock(changes) : "",
-    docsBlock("Project documents", input.sources),
+    documents,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** What is this auditor's own: its focus and what it is told of it. */
+export function auditorPrompt(a: Auditor, input: z.infer<typeof GateInput>, suite?: SuiteCheck) {
+  const previous = input.previousFindings.filter((f) => a.dimensions.includes(f.dimension));
+  // The items the tasks name, for the one that traces them.
+  const named = a.id === "audspec" && onDemand(input.sources) ? cited(input.sources, input.tasks.flatMap((t) => [t.title, t.description, ...t.acceptance]).join("\n")) : "";
+  return [
+    a.brief,
+    `Report findings only for your dimension(s): ${a.dimensions.join(", ")}. Each finding names its dimension, the file (with line when you can), a short title, what is wrong (detail) and a concrete suggestion. Ids are ${a.prefix}-1, ${a.prefix}-2...`,
+    a.docs && onDemand(input.sources) ? `Of the project documents, your focus is in: ${a.docs.join(", ")}. Read their sections about what changed; leave the others unless a finding needs them.` : "",
+    // The round before stopped at the floor: this auditor has not seen the milestone yet.
+    input.round > 1 && !(input.previousDeferred ?? []).some((d) => a.dimensions.includes(d) && !previous.length) ? "From round 2, report the previous findings that are still there (keep their ids) and only new findings of medium or worse." : "",
+    a.floor ? commandsBlock(input.commands) : "",
+    previous.length ? findingsBlock(previous).replace("Findings to address", "Findings of the previous round") : "",
+    a.floor && suite ? suiteBlock(suite) : "",
+    named,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -346,6 +380,19 @@ function commandsBlock(c: { build?: string; test?: string }) {
 function auditorContext(ctx: StepContext, a: Auditor): StepContext {
   const tagged = new Set(["tool_use", "tool_result", "assistant_text"]);
   return { ...ctx, emit: (kind: string, text: string) => ctx.emit(kind as never, tagged.has(kind) ? `#${a.id} ${text}` : text) } as StepContext;
+}
+
+/**
+ * The hard floor Auto Pilot can state by itself: the build ran and failed, or the
+ * suite ran and tests failed. Anything less clear (no command, stopped, nothing
+ * read as a failed test) is left to the auditor, which can find out why.
+ */
+export function suiteFailure(c: SuiteCheck | undefined): z.infer<typeof HardFloor> | undefined {
+  const ran = (r: { ok: boolean; code: number | null } | undefined) => !!r && !r.ok && r.code !== null && r.code > 0 && r.code < 126;
+  const build = ran(c?.build);
+  const tests = ran(c?.suite) && !!c?.suite?.tests?.failed;
+  if (!build && !tests) return;
+  return { build_ok: !build, tests_ok: false, secrets_found: false, evidence: suiteBlock(c!).slice(-4000) };
 }
 
 /** Runs at most `limit` jobs at a time, keeping the order of the results. */
@@ -375,21 +422,27 @@ export const AUDIT_PARALLEL = 4;
  * failing becomes a high finding of its dimension, so the gate cannot pass
  * without that review.
  */
-export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges, suite?: SuiteCheck) {
+export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer<typeof GateInput>, dir: string, base: string, changes?: GateChanges, suite?: SuiteCheck, documents?: string) {
   const asked = auditorsFor(input.dimensions);
-  const team = teamOfRound(asked, input);
-  const idle = asked.filter((a) => !team.includes(a));
+  const due = teamOfRound(asked, input);
+  const idle = asked.filter((a) => !due.includes(a));
+  // No manifest or lock file changed, and nothing was open about them: there is nothing to audit.
+  const noDeps = !!changes?.depsUntouched && !input.previousFindings.some((f) => f.dimension === "dependencies");
+  if (noDeps && due.some((a) => a.id === "auddeps")) ctx.emit("log", "Dependências: nenhum manifesto ou arquivo de travas mudou");
+  const team = due.filter((a) => !(noDeps && a.id === "auddeps"));
   const lang = input.language.toLowerCase().startsWith("pt") ? "pt" : "en";
   const baseModel = ctx.claudeModel?.();
   if (idle.length) ctx.emit("log", `Rodada ${input.round}: rodam ${team.length} de ${asked.length} auditores; os outros não tinham achado médio ou pior`);
   const suitePassed = !!suite?.suite?.ok;
-  const audit = async (a: Auditor) => {
+  const context = gateContext(input, base, changes, documents);
+  const modelFor = (a: Auditor) => auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy);
+  const audit = async (a: Auditor, onReply?: () => void) => {
     const actx = auditorContext(ctx, a);
     ctx.emit("tool_use", `agent#${a.id}: ${a.label[lang]}`);
-    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, neverAsk: true, model: auditorModel(a, baseModel, ctx.step.attempt, ctx.modelStrategy),
+    const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true, neverAsk: true, model: modelFor(a), context, onReply,
       commands: input.commands, testScopes: a.floor && !suitePassed ? ["all", "paths"] : ["paths"], role: changes ? ROLE_TEXT.audit : undefined };
     try {
-      const r = await claude(actx, auditorPrompt(a, input, base, changes, suite), a.floor ? FloorOutput : AuditOutput, opts);
+      const r = await claude(actx, auditorPrompt(a, input, suite), a.floor ? FloorOutput : AuditOutput, opts);
       ctx.emit("tool_result", `agent#${a.id} ok`);
       return { output: AuditOutput.parse(r.output), usage: r.usage };
     } catch (e) {
@@ -397,16 +450,41 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
       throw e;
     }
   };
+  // Auto Pilot's own build or suite failed: that is the floor's answer, and it needs no auditor to say it again.
+  const broken = suiteFailure(suite);
+  const floorTeam = team.filter((a) => a.floor);
   // The floor comes first: code that does not build, pass its tests or meet the exit check changes before the others look at it.
-  const [first] = await pool(team.filter((a) => a.floor), 1, audit);
-  if (first!.status === "rejected") throw first!.reason;
-  const f = first!.value.output;
-  const holds = !!f.hard_floor?.build_ok && f.hard_floor.tests_ok && !f.hard_floor.secrets_found && !!f.exit_check?.passed;
-  const others = team.filter((a) => !a.floor);
-  const later = holds ? [] : others;
-  if (later.length) ctx.emit("log", `Build, testes ou critério de saída reprovaram: ${later.length} auditores ficam para depois da correção`);
-  const results = [first!, ...(holds ? await pool(others, AUDIT_PARALLEL, audit) : [])];
-  const ran = team.filter((a) => !later.includes(a)).sort((a, b) => Number(!!b.floor) - Number(!!a.floor));
+  const [first] = broken ? [] : await pool(floorTeam, 1, (a) => audit(a));
+  if (first?.status === "rejected") throw first.reason;
+  const f = first?.value.output;
+  const holds = !!f?.hard_floor?.build_ok && f.hard_floor.tests_ok && !f.hard_floor.secrets_found && !!f.exit_check?.passed;
+  let others = team.filter((a) => !a.floor);
+  // The interface is judged running: without a command that starts the app there is nothing to look at.
+  const noApp = holds && !input.commands.run && !f?.commands?.run ? others.filter((a) => a.id === "audux") : [];
+  if (noApp.length) ctx.emit("log", "Usabilidade e visual: o projeto não tem um comando que suba o app");
+  others = others.filter((a) => !noApp.includes(a));
+  const later = holds ? [] : broken ? team : others;
+  if (broken) ctx.emit("log", "Build ou testes reprovaram: a correção vem antes de qualquer auditor");
+  else if (later.length) ctx.emit("log", `Build, testes ou critério de saída reprovaram: ${later.length} auditores ficam para depois da correção`);
+  // One auditor per model goes first; the others of that model start once it was answered, and read what it sent from the cache.
+  const sent = new Map<string, Promise<void>>();
+  const warmed = async (a: Auditor) => {
+    const key = modelFor(a) ?? "";
+    const ahead = sent.get(key);
+    if (ahead) return ahead.then(() => audit(a));
+    let done!: () => void;
+    sent.set(key, new Promise<void>((resolve) => (done = resolve)));
+    try {
+      return await audit(a, done);
+    } finally {
+      done();
+    }
+  };
+  const leaders = others.filter((a, i) => others.findIndex((x) => modelFor(x) === modelFor(a)) === i);
+  const order = [...leaders, ...others.filter((a) => !leaders.includes(a))];
+  const answered = holds ? await pool(order, AUDIT_PARALLEL, warmed) : [];
+  const results = [...(first ? [first] : []), ...(holds ? others.map((a) => answered[order.indexOf(a)]!) : [])];
+  const ran = team.filter((a) => !later.includes(a) && !noApp.includes(a)).sort((a, b) => Number(!!b.floor) - Number(!!a.floor));
 
   const findings: (Finding & { decision?: { question: string; options: string[] } })[] = [];
   const skipped: string[] = [];
@@ -450,9 +528,14 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   const carried = input.previousFindings.filter((x) => deferred.includes(x.dimension));
   findings.push(...input.previousFindings.filter((f) => idleDims.has(f.dimension)));
   skipped.push(...input.previousSkipped.filter((d) => idleDims.has(d)));
+  skipped.push(...noApp.flatMap((a) => a.dimensions), ...(noDeps && asked.some((a) => a.id === "auddeps") ? ["dependencies"] : []));
   if (idle.length) summary.push(`- **${lang === "pt" ? "Não rodaram de novo" : "Did not run again"}:** ${idle.map((a) => a.label[lang]).join(", ")}`);
   if (later.length) summary.push(`- **${lang === "pt" ? "Ficam para a próxima rodada" : "Left for the next round"}:** ${later.map((a) => a.label[lang]).join(", ")}`);
   const decisions = await decide(ctx, findings, input.askDecisions ?? false, lang);
+  if (broken) {
+    floor = { applicable: true, findings: [], summary: "", hard_floor: broken, exit_check: { passed: false, evidence: "not checked: the build or the tests failed first" }, commands: {} };
+    summary.unshift(lang === "pt" ? "- **Build e testes:** reprovaram; os auditores ficam para depois da correção" : "- **Build and tests:** failed; the auditors wait for the fix");
+  }
   if (!floor?.hard_floor || !floor.exit_check) throw new Error("the floor auditor did not report the build, the tests and the exit check");
   const output: z.infer<typeof GateOutput> = GateOutput.parse({
     hard_floor: floor.hard_floor,
@@ -464,6 +547,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     deferred,
     carried,
     decisions,
+    suite_failed: !!broken,
   });
   return { output: output as Record<string, unknown>, usage };
 }

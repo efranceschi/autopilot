@@ -360,6 +360,8 @@ export const GateOutput = z.object({
   carried: z.array(Finding).max(200).default([]),
   /** The decisions taken in this gate. */
   decisions: z.array(Decision).max(20).default([]),
+  /** Auto Pilot's own build or suite failed, so no auditor looked at anything. */
+  suite_failed: z.boolean().default(false),
 });
 
 export const ReleaseReviewInput = z.object({

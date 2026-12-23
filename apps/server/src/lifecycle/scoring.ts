@@ -61,3 +61,6 @@ export function scoreReview(dimensions: readonly string[], findings: readonly Fi
   if (overall < cutoff) reasons.push(`nota geral ${overall} abaixo do corte ${cutoff}`);
   return { scores, overall, cutoff, passed: reasons.length === 0, reasons };
 }
+
+/** Dimensions a milestone's gate leaves to the release's gate, unless the project asks for maximum quality. */
+export const RELEASE_GATE_DIMENSIONS: readonly string[] = ["performance", "scale", "a11y", "usability", "visual"];
