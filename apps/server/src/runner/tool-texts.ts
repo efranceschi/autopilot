@@ -27,7 +27,7 @@ export function toolRule(tools: readonly OwnTool[]) {
   const rules = [
     `Ask for everything you already know you need in one call. ${lists.length > 1 ? `${lists.slice(0, -1).join(", ")} and ${lists.at(-1)} take` : `${lists[0]} takes`} lists. Call different tools in the same turn when neither needs the other's result.`,
     `Do not ask again for what you already have.${has("edit") ? " edit returns the changed lines, so do not read the file again." : ""}${has("run_tests") ? " Tests that passed stay passed until a file changes." : ""}`,
-    has("process") ? "Never guess how long something takes. A command ends when its process ends. While it runs, do other work, or wait with process." : "",
+    has("process") ? "Never guess how long something takes. A command ends when its process ends. While it runs, do other work, or wait with process. Never wait with sleep, and never detach a command (nohup, &, a script made to detach) to read its log later: run it directly." : "",
     "An empty search is an answer: the text is not there. Change the question, not the tool.",
     `When a tool refuses, read the reason. It gives the call to make instead.${has("bash") ? " Never reach a refused effect through bash or run_script." : ""}`,
     has("bash") ? "When the project's instructions name a shell command, use the tool that does the same. If they forbid something, that still holds." : "",
@@ -89,7 +89,7 @@ Do not use it for commands that finish by themselves.
 Example: {"command": "uvicorn app.main:app --port {port}"}`,
   process: `Follows what is running in this step.
 - list: every process, and whether it is working, idle or finished.
-- wait: returns when it finishes or goes idle, with new output.
+- wait: returns the moment it finishes, or goes idle, with new output. For something that runs on its own, outside your processes, give file (the file it writes when it ends) and log instead of job_id.
 - output: what it printed since you last looked.
 - stop: ends it and everything it started.
 Idle means alive but doing nothing. Read its output before you decide: it may wait for input, a lock or the network. A process that is working is not stuck; let it finish. Do not start a second copy of something that is still running.
@@ -106,7 +106,7 @@ Say in purpose what you want to learn, in 2 to 6 words in the language of the ta
 Before you use it, check the list of tools: reading, searching, repository history, editing, tests, checks, services and HTTP all have their own.
 reason is required: say what you need and why no other tool does it. The reasons are read to decide which tool to build next.
 description is for the person who follows your work: 2 to 5 words in the language of the task, verb first, no path or flag.
-There is no time limit: the answer comes when the command ends, or brings a process id when it goes on. The folder carries over between calls; environment variables do not.${strict ? "\nA command that another tool covers entirely is refused, and the refusal brings the equivalent call." : ""}`,
+There is no time limit: the answer comes when the command ends, however long it takes, or brings a process id when it goes on. A sleep to wait for something is refused. The folder carries over between calls; environment variables do not.${strict ? "\nA command that another tool covers entirely is refused, and the refusal brings the equivalent call." : ""}`,
 };
 
 /** What each kind of work is told to start and end with. */

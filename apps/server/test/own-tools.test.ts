@@ -11,7 +11,7 @@ import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.j
 import type { StepContext } from "../src/runner/executor.js";
 import { commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
 import { makeCanUseTool } from "../src/runner/permissions.js";
-import { findCheck, findTestCommand, moduleWord, narrowTests, readTests } from "../src/runner/project-commands.js";
+import { findCheck, findTestCommand, moduleWord, narrowable, narrowTests, readTests } from "../src/runner/project-commands.js";
 import { RunState, remoteName, remoteTools } from "../src/runner/remote-tools.js";
 import { ownWords, REWORDED, toolRule, type OwnTool } from "../src/runner/tool-texts.js";
 import { timingOf } from "../src/step-timing.js";
@@ -278,6 +278,15 @@ describe("own tools: rules", () => {
     for (const c of ["make test", "pytest && npx vitest run", "sh -c 'pytest'", "pytest\nruff check"]) expect(await n(c, { files: ["tests/test_a.py"] }), c).toBeNull();
     expect(await n("cd web && npx vitest run", { files: ["api/a.test.ts"] })).toBeNull();
     expect([moduleWord("app/trip/__init__.py"), moduleWord("src/a.service.ts")]).toEqual(["trip", "a.service"]);
+  });
+
+  it("narrows by the unit runner when the project's command is a script of its own", async () => {
+    const of = (files: Record<string, string>) => async (f: string) => files[f] ?? null;
+    const vitest = of({ "package.json": '{"scripts":{"test":"npm run a && npm run b"},"devDependencies":{"vitest":"4"}}' });
+    expect(await narrowable("export PATH=/opt/bin:$PATH && PORT=1 ./scripts/test-all.sh", vitest)).toBe("export PATH=/opt/bin:$PATH && npx vitest run");
+    expect(await narrowable("make check", of({ "pyproject.toml": "[tool.pytest.ini_options]", "uv.lock": "" }))).toBe("uv run pytest");
+    for (const c of ["npx vitest run", "docker compose run app make test", "./custom"]) expect(await narrowable(c, vitest), c).toBe(c);
+    expect(await narrowable("make check", of({}))).toBe("make check");
   });
 
   it("reads what the test runners print", () => {

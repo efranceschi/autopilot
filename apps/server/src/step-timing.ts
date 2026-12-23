@@ -7,9 +7,10 @@
 import { programs } from "@auto-pilot/protocol";
 import type { Client } from "./db/db.js";
 import { OAUTH_EXPIRED } from "./databricks-oauth.js";
+import { waitsBySleeping } from "./runner/waits.js";
 
 /** Changes when the way of counting does: older counts are made again. */
-export const TIMING_VERSION = 1;
+export const TIMING_VERSION = 2;
 
 export interface StepTiming {
   v: number;
@@ -30,7 +31,7 @@ export interface StepTiming {
   cut: { n: number; ms: number };
 }
 
-export type CommandKind = "tests" | "checks" | "deps" | "git" | "files" | "script" | "other";
+export type CommandKind = "tests" | "checks" | "deps" | "git" | "files" | "script" | "wait" | "other";
 export type ErrorCause = "cut" | "refused" | "output" | "edit" | "missing" | "command" | "other";
 
 type LogLine = { kind: string; text: string; at: Date };
@@ -48,6 +49,7 @@ export function commandKind(cmd: string): CommandKind {
   if (DEPS.test(line)) return "deps";
   if (TESTS.test(line)) return "tests";
   if (CHECKS.test(line)) return "checks";
+  if (waitsBySleeping(cmd)) return "wait";
   const names = programs(cmd) ?? line.split(/[\n;&|]+/).map((s) => s.trim().split(/\s+/)[0]!.split("/").pop()!);
   if (names.some((n) => /^(python3?|node|ruby|perl|php|deno|bash|sh)$/.test(n))) return "script";
   if (names.includes("git") && names.every((n) => n === "git" || FILES.has(n))) return "git";

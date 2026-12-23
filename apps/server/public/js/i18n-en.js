@@ -2754,6 +2754,7 @@ window.I18N_EN = {
   "Ferramenta": "Tool",
   "Erros": "Errors",
   "Comandos do Bash": "Bash commands",
+  "Esperar com sleep": "Waiting with sleep",
   "Para quê": "What for",
   "Consultou {0}": "Looked up {0}",
   "Consultando {0}": "Looking up {0}",

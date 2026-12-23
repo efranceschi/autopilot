@@ -18,6 +18,7 @@ describe("a step's time", () => {
       ["cat a.py; ls tests", "files"],
       ["python3 - <<'E'\nimport pytest\nE", "script"],
       ["curl -s localhost:8000/health", "other"],
+      ["sleep 590; tail -5 /tmp/a.log", "wait"],
     ];
     for (const [c, k] of kinds) expect([c, commandKind(c)]).toEqual([c, k]);
   });
