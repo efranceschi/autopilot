@@ -235,6 +235,50 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect((await call("run_check", { checks: ["types"], command: "true" })).text).toBe("types: passed (true)");
   });
 
+  it("run_check runs a check of the project's own, with its variables", async () => {
+    const { ws, call } = setup({ "scripts/check-pins.sh": 'echo "pins de $FONTE ${ZERADA-limpa}"; [ -n "$FONTE" ]\n' }, {}, { commands: { test: "./scripts/test-all.sh" } });
+    const c = "sh scripts/check-pins.sh";
+    expect((await call("run_check", { command: c, env: { FONTE: "~/a b", ZERADA: null } })).text).toBe(`passed (${c})\npins de ${process.env.HOME}/a b limpa`);
+    expect((await call("run_check", { command: c })).text).toMatch(/^failed with 1 [\s\S]*pins de/);
+    expect((await call("run_check", { command: "./scripts/test-all.sh --rapido" })).text).toMatch(/use run_tests/);
+    expect((await call("run_check", {})).isError).toBe(true);
+    expect((await call("run_check", { command: c, env: { "A B": "1" } })).text).toMatch(/Not a variable name/);
+    expect((await call("run_check", { command: c, checks: ["lint", "build"] })).isError).toBe(true);
+    expect(existsSync(join(ws, "scripts"))).toBe(true);
+  });
+
+  it("git reads another repository, and changes nothing there", async () => {
+    const other = setup({ "b.txt": "um\n", "sub/c.txt": "x\n" });
+    repo(other.ws);
+    other.put("b.txt", "dois\n");
+    const { ws, state, ctx } = setup({ "a.txt": "x\n" });
+    ctx.machine = localMachine([ws, other.ws]);
+    const mine = remoteTools(ctx, state, ALL).own!;
+    const git = async (o: object) => { const r = await (mine.git as any).handler({ operations: [o] }, {}); return { text: r.content.map((c: any) => c.text).join(""), isError: !!r.isError }; };
+    expect((await git({ op: "status", repo: other.ws })).text).toMatch(/## main\n M b\.txt/);
+    expect((await git({ op: "log", ref: "main", limit: 1, repo: other.ws })).text).toMatch(new RegExp(`^${sh(other.ws, "git", "rev-parse", "main").trim()} `));
+    expect((await git({ op: "diff", paths: ["b.txt"], repo: `../${other.ws.split("/").pop()}` })).text).toContain("+dois");
+    sh(other.ws, "git", "remote", "add", "origin", other.ws);
+    expect((await git({ op: "fetch", repo: other.ws })).isError).toBe(false);
+    for (const bad of [{ op: "restore", paths: ["."], repo: other.ws }, { op: "diff", paths: ["../x"], repo: other.ws }, { op: "status", repo: "/etc" }, { op: "status", repo: "~/nao-existe" }]) expect((await git(bad)).isError, JSON.stringify(bad)).toBe(true);
+    expect(readFileSync(join(other.ws, "b.txt"), "utf8")).toBe("dois\n");
+  });
+
+  it("process says what is on the machine", async () => {
+    const { call } = setup();
+    const up = await call("start_service", { command: "exec python3 -m http.server {port} --bind 127.0.0.1" });
+    const port = Number(/127\.0\.0\.1:(\d+)/.exec(up.text)![1]);
+    const r = await call("process", { action: "machine", ports: [port, 1], names: [`http.server ${port}`, `nada-${port}-aqui`], programs: ["node", "nao-existe-x"] });
+    expect(r.text).toContain(`node: ${process.version} (`);
+    expect(r.text).toContain("nao-existe-x: not installed.");
+    expect(r.text).toMatch(new RegExp(`port ${port}: in use by python\\S* \\(pid \\d+\\)`, "i"));
+    expect(r.text).toMatch(/port 1: /);
+    expect(r.text).toMatch(new RegExp(`"http\\.server ${port}" \\(pid[^\\n]*\\n\\d+ `));
+    expect(r.text).toContain(`"nada-${port}-aqui": no process.`);
+    for (const bad of [{}, { programs: ["reboot"] }, { programs: ["node; id"] }]) expect((await call("process", { action: "machine", ...bad })).isError, JSON.stringify(bad)).toBe(true);
+    await call("process", { action: "stop", job_id: /segundo plano: (\w+)/.exec(up.text)![1] });
+  });
+
   it("start_service answers when the port opens, or with why it did not", async () => {
     const { call } = setup();
     const up = await call("start_service", { command: "exec python3 -m http.server {port} --bind 127.0.0.1" });
@@ -354,6 +398,17 @@ describe("own tools: rules", () => {
     expect(call("ls CHANGELOG* docs/*.md 2>&1; find src -name '*.py'")).toBe('{"queries":[{"folder":".","files":"CHANGELOG*"},{"folder":"docs","files":"*.md"},{"folder":"src","files":"**/*.py"}]}');
     expect(call("git diff -- a.py")).toBe('{"operations":[{"op":"diff","paths":["a.py"]}]}');
     expect(call("cat docs/*.md")).toBeUndefined();
+    // Checks of the project's own, other repositories and the machine.
+    expect(call('export PATH=/opt/homebrew/bin:$PATH; C=~/P/Kit; cd /w && SRC=$C npm run pin:check -- --expect-pinned; echo "exit=$?"')).toBe('{"command":"npm run pin:check -- --expect-pinned","env":{"SRC":"~/P/Kit"}}');
+    expect(call("./scripts/verify-docs.sh 2>&1 | tail -5")).toBe('{"command":"./scripts/verify-docs.sh"}');
+    for (const c of ["npm run deploy", "npm audit fix", "npm run lint && npm run deploy", "../fora/check.sh"]) expect(call(c), c).toBeUndefined();
+    expect(call("git -C ~/P/Kit status --short; git -C ~/P/Kit rev-parse origin/main")).toBe('{"operations":[{"op":"status","repo":"~/P/Kit"},{"op":"log","ref":"origin/main","limit":1,"repo":"~/P/Kit"}]}');
+    for (const c of ["git -C ../x fetch --force origin a:b", "git -C ../x checkout main", "git -C $C status"]) expect(call(c), c).toBeUndefined();
+    expect(call("node -v; terraform --version; ps aux | grep -E 'playwright|vitest' | grep -v grep | head; (lsof -nP -iTCP:8917 -sTCP:LISTEN; lsof -nP -iTCP:8918 -sTCP:LISTEN) 2>&1 | head")).toBe('{"action":"machine","programs":["node","terraform"],"names":["playwright","vitest"],"ports":[8917,8918]}');
+    expect(call('git -C ~/P/Kit fetch --tags origin 2>&1 | tail -5; echo "fetch exit=${PIPESTATUS[0]}"; git -C ~/P/Kit rev-parse --short HEAD origin/main')).toBe('{"operations":[{"op":"fetch","ref":"origin","repo":"~/P/Kit"},{"op":"log","ref":"HEAD","limit":1,"repo":"~/P/Kit"},{"op":"log","ref":"origin/main","limit":1,"repo":"~/P/Kit"}]}');
+    expect(call('export PATH=/opt/homebrew/bin:$PATH\nSRC=$HOME/P/Kit npm run --silent pin:check -- --expect-pinned; echo "pin:check exit=$?"')).toBe('{"command":"npm run --silent pin:check -- --expect-pinned","env":{"SRC":"~/P/Kit"}}');
+    expect(call("ps -Ao pid,etime,command | grep -E 'playwright|http\\.server' | grep -v grep")).toBe('{"action":"machine","names":["playwright","http.server"]}');
+    for (const c of ["ps aux", "lsof /tmp/x", "node -v && npm publish", "reboot -v"]) expect(call(c), c).toBeUndefined();
     expect(call("cd /w && git fetch --tags -q origin && git log -1 v1")).toBe('{"operations":[{"op":"fetch","ref":"origin"},{"op":"log","ref":"v1"}]}');
     for (const c of ["git fetch https://x/y.git", "git fetch origin main:main", "git fetch && git merge origin/main"]) expect(call(c), c).toBeUndefined();
   });

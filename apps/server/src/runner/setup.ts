@@ -10,6 +10,7 @@ import type { StepContext } from "./executor.js";
 import { git } from "./git.js";
 import { findSetup } from "./project-commands.js";
 import { runToEnd } from "./suite.js";
+import { SETUP_TITLE } from "./suite-command.js";
 
 /** The command the project's files point to, while the project has none of its own. */
 export function guessSetup(ctx: StepContext, dir: string): Promise<string | null> {
@@ -29,7 +30,7 @@ export async function prepareFolder(ctx: StepContext, dir: string, command: stri
   if (!command?.trim() || !ctx.follow) return false;
   try {
     const clean = !(await git(ctx, dir, "status", "--porcelain"));
-    const r = await runToEnd(ctx, dir, command.trim(), "Prepara o ambiente");
+    const r = await runToEnd(ctx, dir, command.trim(), SETUP_TITLE);
     if (clean && (await git(ctx, dir, "status", "--porcelain"))) {
       // It touched files git keeps: they would end up in the task's commit.
       await git(ctx, dir, "reset", "-q", "--hard");

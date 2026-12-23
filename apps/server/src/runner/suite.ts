@@ -10,7 +10,7 @@ import type { StepContext } from "./executor.js";
 import { git, trustFolder } from "./git.js";
 import { findTestCommand, readTests, skippedTests, type TestReport } from "./project-commands.js";
 import { IDLE_MS, REMIND_MS } from "./remote-tools.js";
-import { SUITE_TITLE } from "./suite-command.js";
+import { BUILD_TITLE, SUITE_TITLE } from "./suite-command.js";
 
 export interface CommandRun {
   command: string;
@@ -138,7 +138,7 @@ export async function checkSuite(ctx: StepContext, dir: string, commands: { buil
     const test = commands.test?.trim() || (await findTestCommand(read));
     if (!test) return;
     const build = commands.build?.trim();
-    const built = build ? await runToEnd(ctx, dir, build, "Roda o build") : undefined;
+    const built = build ? await runToEnd(ctx, dir, build, BUILD_TITLE) : undefined;
     if (built && !built.ok) return { build: built };
     const tree = ctx.suites ? await treeOf(ctx, dir) : null;
     // Only a pass is taken as it is: a failure may have been this folder's, so it is seen again.

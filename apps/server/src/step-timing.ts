@@ -7,11 +7,11 @@
 import { parseShell, programs } from "@auto-pilot/protocol";
 import type { Client } from "./db/db.js";
 import { OAUTH_EXPIRED } from "./databricks-oauth.js";
-import { runsSuite, SUITE_TITLE } from "./runner/suite-command.js";
+import { OWN_TITLES, runsSuite, SUITE_TITLE } from "./runner/suite-command.js";
 import { waitsBySleeping } from "./runner/waits.js";
 
 /** Changes when the way of counting does: older counts are made again. */
-export const TIMING_VERSION = 3;
+export const TIMING_VERSION = 4;
 
 export interface StepTiming {
   v: number;
@@ -130,7 +130,7 @@ export function timingOf(step: { createdAt: Date; finishedAt: Date }, log: LogLi
     const ms = Math.max(0, lengthOf([span]) - lengthOf(wait.map(([a, b]) => [Math.max(a, span[0]), Math.min(b, span[1])])));
     // What Auto Pilot itself runs as the suite is the suite, whatever the command.
     const kind = c.tool !== "bash" ? null : c.title === SUITE_TITLE ? "tests" : commandKind(c.arg, suite);
-    const x = (t.tools[c.tool] ??= { n: 0, ms: 0, errors: 0 });
+    const x = (t.tools[c.tool === "bash" && OWN_TITLES.has(c.title ?? "") ? "autopilot" : c.tool] ??= { n: 0, ms: 0, errors: 0 });
     x.n++;
     x.ms += ms;
     if (kind) {
