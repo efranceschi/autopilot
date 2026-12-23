@@ -50,12 +50,12 @@ import {
   withLock,
   worktreeDir,
 } from "./git.js";
-import { MAX_DIFF, commandLines } from "@auto-pilot/protocol";
+import { MAX_COMMAND, MAX_DIFF, commandLines } from "@auto-pilot/protocol";
 import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
-import { ASK_SETUP, prepareFolder } from "./setup.js";
+import { ASK_SETUP, guessSetup, prepareFolder } from "./setup.js";
 import { checkSuite } from "./suite.js";
 
 type Runner = typeof runClaude;
@@ -145,7 +145,11 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     });
     let integrated = false;
     try {
-      const ready = await prepareFolder(ctx, dir, input.commands.setup);
+      const known = input.commands.setup?.trim();
+      const guess = known ? undefined : ((await guessSetup(ctx, dir)) ?? undefined);
+      const ready = await prepareFolder(ctx, dir, known || guess);
+      /** Without a command of the project: the ones that worked in this copy, in order. */
+      const worked = new Set(!known && ready && guess ? [guess] : []);
       const prompt = [
         `You are the implementer of Auto Pilot. Build task ${task.key} of milestone ${input.milestone.label} (${input.milestone.title}).`,
         input.milestone.goal ? `Milestone goal: ${input.milestone.goal}` : "",
@@ -172,7 +176,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             ]),
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
         "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
-        input.commands.setup?.trim() ? "" : ASK_SETUP,
+        known ? "" : ASK_SETUP(ready ? guess : undefined),
         recurringBlock(input.recurring),
         decisionsBlock(input.decisions),
         commandsBlock(input.commands),
@@ -189,9 +193,11 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         commands: input.commands,
         testScopes: taskScopes(task),
         changedSince: start,
+        installed: (command) => worked.add(command),
         role: [ROLE_TEXT.implement, task.kind === "fix" ? ROLE_TEXT.fix : ""].filter(Boolean).join(" "),
       });
-      const out = r.output as z.infer<typeof ImplementClaudeOutput>;
+      const said = r.output as z.infer<typeof ImplementClaudeOutput>;
+      const out = { ...said, setup_command: known ? "" : said.setup_command?.trim() || [...worked].join("\n").slice(0, MAX_COMMAND) };
       // The task works in its worktree; a change that still reached the person's checkout would block the release later.
       const escaped = (await dirtyFiles(ctx, ws).catch(() => [])).filter((f) => !dirtyBefore.has(f));
       if (escaped.length) ctx.emit("log", `aviso: a pasta do projeto ganhou alterações fora de commit durante ${task.key}: ${escaped.slice(0, 10).join(", ")}`);
@@ -313,7 +319,7 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
     try {
       const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
       // A team of auditors, each with its own focus and model, side by side on the same worktree.
-      await prepareFolder(ctx, dir, input.commands.setup);
+      await prepareFolder(ctx, dir, input.commands.setup?.trim() || ((await guessSetup(ctx, dir)) ?? undefined));
       const changes = await gateChanges(ctx, dir, base);
       const suite = await checkSuite(ctx, dir, input.commands);
       return await runAudits(ctx, claude, input, dir, base, changes, suite);

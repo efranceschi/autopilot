@@ -99,6 +99,19 @@ export async function findCheck(check: Check, read: ReadProject, build?: string)
   return null;
 }
 
+/**
+ * What makes a fresh copy ready when nobody said it yet: the install the files
+ * point to, exactly as locked. Null when they do not say, or when it could
+ * reach outside the copy (a make target, the machine's Python).
+ */
+export async function findSetup(read: ReadProject): Promise<string | null> {
+  const found = await findCheck("install", read);
+  if (!found || /^(make|python3) /.test(found)) return null;
+  if (found === "npm install" && (await read("package-lock.json"))) return "npm ci";
+  if (found === "pnpm install" && (await read("pnpm-lock.yaml"))) return "pnpm install --frozen-lockfile";
+  return found;
+}
+
 const RUNNERS: [Runner, RegExp][] = [
   ["pytest", /(^|\s|\/)(pytest|py\.test)(?=\s|$)/],
   ["vitest", /(^|\s|\/)vitest(?=\s|$)/],

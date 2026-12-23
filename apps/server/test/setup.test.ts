@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepContext } from "../src/runner/executor.js";
+import { implementExecutor } from "../src/runner/construction-executors.js";
 import { prepareFolder } from "../src/runner/setup.js";
 import { agentBuilt, localMachine } from "./agent.js";
 
@@ -47,5 +48,32 @@ describe.skipIf(!agentBuilt())("making a copy ready", () => {
     expect(log).toEqual([]);
     expect(await prepareFolder(ctx, dir, "exit 3")).toBe(false);
     expect(await prepareFolder(ctx, dir, "sudo true")).toBe(false);
+  });
+
+  it("finds the command by itself, and learns what the first task needed besides", async () => {
+    for (const k of ["AUTHOR", "COMMITTER"]) for (const [v, x] of [["NAME", "t"], ["EMAIL", "t@t"]]) process.env[`GIT_${k}_${v}`] ??= x;
+    const run = async (files: Record<string, string>, setup: string | undefined, claude: (o: any) => string | undefined) => {
+      const { dir, ctx, git, log } = copy();
+      for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t);
+      git("add", "-A");
+      git("commit", "-qm", "y", "--allow-empty");
+      let prompt = "";
+      const step = { projectId: `p-${dir}`, type: "implement_task", input: { task: { key: "T-001", title: "x", description: "", acceptance: [], kind: "feature" }, milestone: { label: "M1", title: "m", goal: "" }, release: { seq: 1, title: "r" }, releaseBranch: "release/R1", baseBranch: git("branch", "--show-current").trim(), language: "pt-BR", commands: { ...(setup ? { setup } : {}) }, sources: [] } };
+      const r = await implementExecutor((async (_c: unknown, p: string, _s: unknown, o: any) => {
+        prompt = p;
+        return { output: { summary: "ok", tests: "", setup_command: claude(o) ?? "" } };
+      }) as any)({ ...ctx, step } as unknown as StepContext);
+      return { learned: (r.output as any).setup_command, prompt, ran: log.filter((l) => l.includes("Prepara o ambiente")).join() };
+    };
+    const node = { "package.json": '{"name":"x","version":"1.0.0"}', "package-lock.json": '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}' };
+    const alone = await run(node, undefined, () => undefined);
+    expect(alone.ran).toContain("npm ci");
+    expect(alone.prompt).toMatch(/already ran this here[\s\S]*npm ci/);
+    expect(alone.learned).toBe("npm ci");
+    // Any language: what run_check saw work, or what the task reports.
+    expect((await run(node, undefined, (o) => void o.installed("make deps"))).learned).toBe("npm ci\nmake deps");
+    expect((await run({}, undefined, () => "mix deps.get")).learned).toBe("mix deps.get");
+    const set = await run(node, "true", (o) => void o.installed("make deps"));
+    expect([set.learned, set.ran.includes("npm ci"), set.prompt.includes("setup_command")]).toEqual(["", false, false]);
   });
 });

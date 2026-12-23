@@ -11,7 +11,7 @@ import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.j
 import type { StepContext } from "../src/runner/executor.js";
 import { commandOf, equivalent, outsideWrites, ownToolNames, scriptCommand, type OwnToolOptions } from "../src/runner/own-tools.js";
 import { makeCanUseTool } from "../src/runner/permissions.js";
-import { findCheck, findTestCommand, moduleWord, narrowable, narrowTests, readTests, skippedTests } from "../src/runner/project-commands.js";
+import { findCheck, findSetup, findTestCommand, moduleWord, narrowable, narrowTests, readTests, skippedTests } from "../src/runner/project-commands.js";
 import { RunState, remoteName, remoteTools } from "../src/runner/remote-tools.js";
 import { ownWords, REWORDED, toolRule, type OwnTool } from "../src/runner/tool-texts.js";
 import { timingOf } from "../src/step-timing.js";
@@ -68,6 +68,17 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect(ls.isError).toBe(false);
     expect(ls.text).toMatch(/falta[\s\S]*\(saída [12]\)$/);
     expect((await call("bash", { command: "cat falta", reason: "x" })).isError).toBe(true);
+  });
+
+  it("run_check tells which install worked, unless it changed the project", async () => {
+    const seen: string[] = [];
+    const { ws, call } = setup({ ".gitignore": "deps/\n", lock: "1\n" }, {}, { installed: (c) => seen.push(c) });
+    repo(ws);
+    const install = (command: string) => call("run_check", { checks: ["install"], command });
+    await install("mkdir -p deps && cp lock deps/");
+    await install("echo 2 >> lock");
+    await install("exit 3");
+    expect(seen).toEqual(["mkdir -p deps && cp lock deps/"]);
   });
 
   it("inspect finds a name without the code index", async () => {
@@ -383,6 +394,12 @@ describe("own tools: rules", () => {
     expect(await findCheck("lint", of({ "pyproject.toml": "[tool.ruff]" }))).toBe("ruff check .");
     expect(await findCheck("types", of({ "package.json": "{}", "tsconfig.json": "" }))).toBe("npx tsc --noEmit");
     expect(await findCheck("install", of({ "pyproject.toml": "", "poetry.lock": "" }))).toBe("poetry install");
+    // Before a fresh copy: as locked, and only what stays in the copy.
+    expect(await findSetup(of({ "package.json": "{}", "package-lock.json": "{}" }))).toBe("npm ci");
+    expect(await findSetup(of({ "package.json": "{}", "pnpm-lock.yaml": "x" }))).toBe("pnpm install --frozen-lockfile");
+    expect(await findSetup(of({ "uv.lock": "", "pyproject.toml": "" }))).toBe("uv sync");
+    expect(await findSetup(of({ "go.mod": "" }))).toBe("go mod download");
+    for (const f of [{ "requirements.txt": "x" }, { Makefile: "install:\n\tcp a /usr/bin" }, { "mix.exs": "" }]) expect(await findSetup(of(f as unknown as Record<string, string>))).toBeNull();
     const n = (c: string, w: Parameters<typeof narrowTests>[1], files = {}) => narrowTests(c, w, of(files), posix);
     expect(await n("uv run pytest -q tests/", { files: ["tests/test_a.py"], name: "x y" })).toBe("uv run pytest -q tests/test_a.py -k 'x y'");
     expect(await n("pytest -p no:cacheprovider -c tests/p.ini tests", { files: ["t/test_a.py"] })).toBe("pytest -p no:cacheprovider -c tests/p.ini t/test_a.py");
