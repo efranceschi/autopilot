@@ -4,7 +4,7 @@ import { KINDS, type ProviderKind } from "../model-provider.js";
 import { familyOf, modelLabel } from "../usage-cost.js";
 import { projectAccess, type Req } from "./projects.js";
 
-const DAY = 86_400_000;
+export const DAY = 86_400_000;
 const PERIODS = [7, 30, 90, 0]; // 0: since the project started
 
 /** A time zone the browser sent, or UTC when it is not one. */
@@ -74,7 +74,7 @@ function bucket() {
 }
 
 /** The period asked for, in the person's time zone; `start` is its first day (null: since the project started). */
-function periodOf(q: Record<string, string>) {
+export function periodOf(q: Record<string, string>) {
   const days = PERIODS.includes(Number(q.days)) && q.days !== "" ? Number(q.days) : 30;
   const tz = zoneOf(q.tz);
   const f = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });

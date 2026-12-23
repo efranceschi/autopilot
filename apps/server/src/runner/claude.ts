@@ -130,7 +130,9 @@ export function resultSummary(tool: string, content: string, isError: boolean) {
     if (/^Rodando em segundo plano/.test(t)) return t;
     const goesOn = t.match(/^\(o comando continua.*$/m);
     if (goesOn) return goesOn[0];
-    return isError ? `falhou ${/^\(.*\)$/.test(end) ? end : ""}`.trim() : "ok";
+    if (!isError) return "ok";
+    // It did not run (refused, the machine is away): nothing was printed, so the reason goes here.
+    return /^\(.*\)$/.test(end) ? `falhou ${end}` : `falhou: ${t.slice(0, 500)}`;
   }
   const cut = t.length > 1500 ? `${t.slice(0, 1500)}… (${t.length} caracteres)` : t;
   return isError ? `falhou: ${cut}` : cut || "ok";

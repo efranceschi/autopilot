@@ -16,7 +16,7 @@ const SEVERITY = { critical: _t("crítica"), high: _t("alta"), medium: _t("médi
 const STEP_STATE = { queued: _t("na fila"), dispatched: _t("executando"), succeeded: _t("concluído"), timed_out: _t("tempo esgotado"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), failed: _t("falhou"), cancelled: _t("cancelado") };
 const TABS = [
   ["overview", _t("Visão geral"), "layers"], ["backlog", "Backlog", "list"], ["quality", _t("Qualidade"), "gauge"],
-  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["course", _t("Esforço"), "gauge"], ["settings", _t("Configurações"), "settings"],
+  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["time", _t("Tempo"), "clock"], ["course", _t("Esforço"), "gauge"], ["settings", _t("Configurações"), "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -2920,7 +2920,7 @@ function renderProject(keepScroll) {
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
     const attention = tab === "overview" ? renderAttention(l) : null;
-    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, course: tabCourse, settings: tabSettings }[tab];
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, time: tabTime, course: tabCourse, settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
     setView(attention, panel);
   }
