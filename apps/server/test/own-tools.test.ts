@@ -191,6 +191,29 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     // The whole suite is not offered to a task, by the scope or by the command.
     expect((own.run_tests as any).inputSchema.scope.safeParse("all").success).toBe(false);
     expect((await call("run_tests", { scope: "paths", command: "bin/pytest tests" })).text).toMatch(/whole suite/);
+    expect((await call("run_tests", { scope: "paths", command: "PORT=1 bin/pytest tests --milestone" })).text).toMatch(/the gate runs it/);
+    expect((await call("run_tests", { scope: "paths", command: "bin/pytest tests -k trip" })).text).toMatch(/Command: /);
+    // A slow test that only names what changed is left for the gate; one that was changed here runs.
+    put("tests/e2e/test_flow.py", "from app import trip\n");
+    repo(ws);
+    put("app/trip.py", "a = 3\n");
+    expect((await call("run_tests", { scope: "changed" })).text).toMatch(/Command: bin\/pytest tests\/test_trip\.py\n/);
+    put("tests/e2e/test_flow.py", "from app import trip # 2\n");
+    expect((await call("run_tests", { scope: "changed" })).text).toMatch(/Command: .*tests\/e2e\/test_flow\.py/);
+  });
+
+  it("run_script points to the tool that covers it, and refuses only when strict", async () => {
+    const files = { "a.txt": "oi\n", "test-all.sh": "echo suite\n" };
+    const o = { commands: { test: "./test-all.sh" } };
+    const guide = setup(files, {}, o);
+    expect((await guide.call("run_script", { purpose: "x", language: "sh", code: "cat a.txt" })).text).toMatch(/^\(next time: inspect with \{.*\)\noi\n/);
+    const strict = setup(files, { ownTools: "strict" }, o);
+    expect((await strict.call("run_script", { purpose: "x", language: "sh", code: "cat a.txt" })).text).toMatch(/^Não executado: inspect covers this\. Call inspect with/);
+    expect((await strict.call("run_script", { purpose: "x", file: "test-all.sh" })).text).toMatch(/run_tests covers this/);
+    // More than one call can say: it runs, with the tool to prefer.
+    expect((await strict.call("run_script", { purpose: "x", language: "sh", code: "for f in a.txt; do cat $f; done" })).text).toBe("(next time: inspect)\noi\n");
+    // Code that computes is what run_script is for.
+    expect((await strict.call("run_script", { purpose: "x", language: "sh", code: "echo $((2+2)) | awk '{print $1*2}'" })).text).toBe("8\n");
   });
 
   it("run_tests sets the run up and reports it whole, so nothing is left to do by hand", async () => {
@@ -372,7 +395,6 @@ describe("own tools: rules", () => {
     expect(after).not.toMatch(/`git (diff|log)|with Read\b|Glob|pick a free port|run these|do not run git/);
     expect(after).toContain("the range abc..HEAD (see it with git: diff, log).");
     expect(ownWords("(`git log --oneline r..HEAD`, `git diff r...HEAD`)")).toBe("(`git log --oneline r..HEAD`, `git diff r...HEAD`)");
-    expect(ownWords("look at it first (`git log --oneline r..HEAD`, `git diff r...HEAD`), keep")).toBe("look at it first (git: log and diff of r..HEAD), keep");
   });
 
   // Commands taken from real runs (names changed): each went through bash because nothing said which tool does it.

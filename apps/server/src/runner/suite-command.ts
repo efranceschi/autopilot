@@ -51,6 +51,15 @@ export function runsSuite(command: string, suite: string | undefined): boolean {
   return !!c && (commands(command) ?? []).map((w) => core(w)).some((w) => startsWith(w, c) || (!!w[0]?.startsWith("/") && c[0]!.includes("/") && w[0].endsWith(`/${c[0]}`) && startsWith(w.slice(1), c.slice(1))));
 }
 
+/** An argument that picks some of the tests. */
+const PICKS = /^-(k|t|m|g)$|^--?[\w-]*(grep|name|filter|only|changed|related|failed|project|shard|run)\b/i;
+
+/** The command runs the whole suite: with nothing after it that picks files or tests. */
+export function runsWholeSuite(command: string, suite: string | undefined): boolean {
+  const c = suite?.trim() ? suiteCore(suite) : undefined;
+  return !!c && (commands(command) ?? []).map((w) => core(w)).some((w) => startsWith(w, c) && w.slice(c.length).every((x) => x.startsWith("-") && !PICKS.test(x)));
+}
+
 export interface SuiteCall {
   scope: "all";
   command?: string;

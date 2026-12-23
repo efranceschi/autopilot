@@ -182,7 +182,7 @@ function prompt(type: LifecycleStepType, input: any): string {
           : type === "write_plan"
           ? [
               "Write the implementation plan: releases, each with milestones, each with tasks. The first release is the smallest useful product.",
-              "Every milestone has a goal and an exit_check (a verifiable condition). Every task is small (S or M; L only when unavoidable), has a description,",
+              "Every milestone has a goal and an exit_check (a verifiable condition). Auto Pilot runs the whole test suite and the exit_check at the end of each milestone, so never create a task only to run them or to record their result. Every task is small (S or M; L only when unavoidable), has a description,",
               "testable acceptance criteria and depends_on listing titles of earlier tasks it needs. Use class 'current' for tasks of the first milestone,",
               "'standard' for later ones and 'intangible' for polish. plan_markdown presents the same plan for people:",
               "a `##` section per release, a `###` per milestone with its goal and exit check, and its tasks as a table (task, size, depends on).",

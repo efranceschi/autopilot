@@ -208,6 +208,8 @@ export async function testRunner(command: string, read: ReadProject): Promise<Ru
 }
 
 export const isTestFile = (f: string) => /(^|\/)(test_[^/]+|[^/]+_test)\.py$|_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)__tests__\/.+\.[cm]?[jt]sx?$/.test(f);
+/** A test that needs the app, a browser or other services, as its folder or name says in any language. */
+export const isSlowTest = (f: string) => /(^|[/._-])(e2e|end[-_]?to[-_]?end|integration|integracao|playwright|cypress|selenium)([/._-]|$)/i.test(f);
 export const isCode = (f: string) => /\.(py|go|[cm]?[jt]sx?|vue|svelte)$/.test(f);
 
 /** The word a test would use to import a file: its name, or its folder's when the name says nothing. */
