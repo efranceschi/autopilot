@@ -91,10 +91,12 @@ function timeErrors(d) {
 const seconds = (ms) => ms < 60_000 ? `${ms < 9_950 ? (ms / 1000).toFixed(1).replace(".", DECIMAL) : Math.round(ms / 1000)} s` : minutes(ms);
 function timeTools(d) {
   if (!d.tools.length) return null;
-  const name = (n) => n === "StructuredOutput" ? _t("Resposta final") : n;
+  const name = (n) => n === "StructuredOutput" ? _t("Resposta final") : n === "autopilot" ? "Auto Pilot" : n;
   const calls = d.tools.reduce((n, x) => n + x.n, 0);
+  // What Auto Pilot runs by itself is no choice of the AI's.
+  const chosen = calls - (d.tools.find((x) => x.name === "autopilot") || { n: 0 }).n;
   const bash = (d.tools.find((x) => x.name === "bash") || { n: 0 }).n;
-  return card({ class: "card-flush" }, cardHead(_t("Ferramentas"), h("span", { class: "badge badge-muted", text: _t("{0} fora do Bash", `${Math.round((1 - bash / calls) * 100)}%`) })), table([_t("Ferramenta"), { label: _t("Chamadas"), ...timeNum }, { label: _t("Erros"), ...timeNum }, { label: _t("Tempo"), ...timeNum }, _t("Parte")],
+  return card({ class: "card-flush" }, cardHead(_t("Ferramentas"), h("span", { class: "badge badge-muted", text: _t("{0} fora do Bash", `${Math.round((1 - bash / (chosen || 1)) * 100)}%`) })), table([_t("Ferramenta"), { label: _t("Chamadas"), ...timeNum }, { label: _t("Erros"), ...timeNum }, { label: _t("Tempo"), ...timeNum }, _t("Parte")],
     d.tools.map((x) => h("tr", {}, td(_t("Ferramenta"), name(x.name)), td(_t("Chamadas"), String(x.n), "num"), td(_t("Erros"), x.errors ? String(x.errors) : "–", "num"),
       td(_t("Tempo"), seconds(x.ms), "num"), td(_t("Parte"), shareCell(x.n, calls))))));
 }

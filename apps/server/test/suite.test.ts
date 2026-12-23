@@ -33,6 +33,8 @@ describe.skipIf(!agentBuilt())("the suite run by Auto Pilot", () => {
     expect(log.filter((l) => l.kind === "tool_use").map((l) => l.text.split(":")[0])).toEqual(["bash[Roda o build]", "bash[Roda a suíte de testes]"]);
     const t = timingOf({ createdAt: log[0]!.at, finishedAt: new Date() }, log, []);
     expect(t.testsMs).toBeGreaterThanOrEqual(150);
+    // Auto Pilot ran them, not Claude: they are no use of bash.
+    expect([t.tools.bash, t.tools.autopilot?.n]).toEqual([undefined, 2]);
   });
 
   it("does not test what does not build, and reports each failing test", async () => {

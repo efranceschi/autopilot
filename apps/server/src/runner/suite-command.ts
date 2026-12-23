@@ -2,12 +2,15 @@
  * Finds the project's own test suite inside a shell command, whatever its
  * language: by the command the project's settings give, not by the name of a
  * runner. Around it there may be variables, a log file and a clock, which
- * run_tests does by itself.
+ * run_tests does by itself. The same for a check of the project's own.
  */
 import { parseShell } from "@auto-pilot/protocol";
 
-/** How the runs of the suite made by Auto Pilot itself are called in the step's log. */
+/** What Auto Pilot itself runs in a step, as the step's log calls it: not commands Claude chose. */
 export const SUITE_TITLE = "Roda a suíte de testes";
+export const BUILD_TITLE = "Roda o build";
+export const SETUP_TITLE = "Prepara o ambiente";
+export const OWN_TITLES: ReadonlySet<string> = new Set([SUITE_TITLE, BUILD_TITLE, SETUP_TITLE]);
 
 const base = (p: string) => p.split("/").pop()!;
 const ASSIGNS = /^([A-Za-z_]\w*)=([\s\S]*)$/;
@@ -58,16 +61,41 @@ export interface SuiteCall {
 /** The run_tests call that does the whole of a command, when it is the suite with only preparation and reports around it. */
 export function suiteCall(command: string, suite: string | undefined, root: string): SuiteCall | undefined {
   const c = suite?.trim() ? suiteCore(suite) : undefined;
-  const all = c && commands(command);
-  if (!c || !all) return;
-  const hits = all.filter((w) => startsWith(core(w, root), c));
+  const w = c && wrapped(command, root, (words) => startsWith(words, c), suite!);
+  if (!c || !w) return;
+  // With arguments of its own it is not the suite as the project runs it.
+  return { scope: "all", ...(w.words.length > c.length ? { command: w.command } : {}), ...w.around };
+}
+
+const TASK_RUNNER = /^(npm|pnpm|yarn|bun|make|just|task|rake|composer|mix)$/;
+const CHECK_NAME = /(^|[:._/-])(checks?|verify|validate|lint|typecheck|audit)([:._/-]|$)/;
+
+/** The run_check call that does the whole of a command, when it is one check the project names as such: a task or a script of its own. */
+export function checkCall(command: string, root: string): { command: string; env?: Record<string, string | null> } | undefined {
+  const w = wrapped(command, root, ([name, ...args]) => {
+    if (name && TASK_RUNNER.test(name)) {
+      // Flags of the runner may come before the task's name.
+      const [task = "", next = ""] = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined).filter((a) => !a.startsWith("-"));
+      return CHECK_NAME.test(/^run(-script)?$/.test(task) ? next : task) && task !== "audit";
+    }
+    return !!name && name.includes("/") && !/^(\/|~|\.\.)/.test(name) && !name.includes("node_modules/") && CHECK_NAME.test(name);
+  });
+  if (!w || w.around.result_file) return;
+  return { command: w.command, ...w.around };
+}
+
+/** One command that `isIt`, with only preparation and reports around it: itself, and the variables and the result file it runs with. */
+function wrapped(command: string, root: string, isIt: (words: string[]) => boolean, suite = "") {
+  const all = commands(command);
+  if (!all) return;
+  const hits = all.filter((w) => isIt(core(w, root)));
   if (hits.length !== 1) return;
   const vars = new Map<string, string>();
   const env: Record<string, string | null> = {};
-  const value = (v: string) => v.replace(/\$(?:\{(\w+)\}|(\w+))/g, (m, a, b) => vars.get(a ?? b) ?? m);
+  const value = (v: string) => v.replace(/^\$(HOME|\{HOME\})(?=\/)/, "~").replace(/\$(?:\{(\w+)\}|(\w+))/g, (m, a, b) => vars.get(a ?? b) ?? m);
   /** A value known here and not one the suite's own command sets; the rest depends on the shell. */
   const set = (k: string, v: string) => {
-    if (!new RegExp(`\\b${k}=`).test(suite!) && !v.includes("$") && !v.includes("`")) env[k] = v;
+    if (!new RegExp(`\\b${k}=`).test(suite) && !v.includes("$") && !v.includes("`")) env[k] = v;
   };
   const read: string[] = [];
   let done = false;
@@ -86,7 +114,6 @@ export function suiteCall(command: string, suite: string | undefined, root: stri
   }
   const file = Object.values(env).find((v) => v && read.includes(v));
   const words = core(hits[0]!, root);
-  // With arguments of its own it is not the suite as the project runs it.
-  const own = words.length > c.length ? hits[0]!.slice(hits[0]!.findIndex((w) => !ASSIGNS.test(w))).map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`)).join(" ") : undefined;
-  return { scope: "all", ...(own ? { command: own } : {}), ...(Object.keys(env).length ? { env } : {}), ...(file ? { result_file: file } : {}) };
+  const own = hits[0]!.slice(hits[0]!.findIndex((w) => !ASSIGNS.test(w))).map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`)).join(" ");
+  return { words, command: own, around: { ...(Object.keys(env).length ? { env } : {}), ...(file ? { result_file: file } : {}) } };
 }

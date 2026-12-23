@@ -13,8 +13,9 @@ import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
 import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { machineAsk, machineState, type MachineAsk } from "./machine-state.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
-import { suiteCall } from "./suite-command.js";
+import { checkCall, runsSuite, suiteCall } from "./suite-command.js";
 import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
@@ -64,6 +65,7 @@ const GitOp = z.object({
   stat: z.boolean().optional().describe("Only the files and how many lines changed"),
   limit: z.number().int().min(1).max(500).optional().describe("With log: how many commits (default 30)"),
   lines: z.string().optional().describe('With blame: "10-40"'),
+  repo: z.string().optional().describe("The folder of another repository on this machine, to read it instead of the project's"),
   except: z.array(z.string()).optional().describe("With restore: files, folders or patterns to leave as they are"),
 });
 /** What a run may ask of git: it brings from the remote only where it runs commands, and changes files only in a copy of its own. */
@@ -159,8 +161,12 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
     if (main.length !== 1 || !main[0]!.slice(1).every((w) => /^(head|tail|grep|egrep|tee|cat)$/.test(w[0] ?? ""))) return;
     return { tool: "run_tests", call: '{"scope": "paths", "paths": ["..."]}' };
   }
-  // Bringing the remote up to date changes no file.
-  if (!isReadOnlyCommand(command.replace(/\bgit (--no-pager )?fetch\b[^;&|<>\n]*/g, "true "))) return;
+  const check = checkCall(command, root);
+  if (check) return { tool: "run_check", call: JSON.stringify(check) };
+  const machine: MachineAsk = {};
+  // Bringing the remote up to date changes no file, and neither does a look at the machine.
+  const rest = command.replace(/\bgit (--no-pager |-C \S+ )*fetch\b[^;&|<>\n]*/g, "true ").replace(/(^|[;&|(\n]\s*)(?:(?:lsof|ps)\b[^;&|()<>\n]*|[\w.+-]+ (?:--version|-v|-V)(?=\s*(?:$|[;&|)\n])))/g, "$1true ");
+  if (!isReadOnlyCommand(rest)) return;
   const queries: unknown[] = [];
   const operations: unknown[] = [];
   const counts: unknown[] = [];
@@ -168,24 +174,39 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
   for (const pipeline of parsed) {
     for (const [i, words] of pipeline.entries()) {
       const name = words[0]!.split("/").pop()!;
-      const files = plain(words);
+      if (i === 0 && /^(lsof|ps)$/.test(name) || /^(--version|-v|-V)$/.test(words[1] ?? "") && words.length === 2) {
+        if (i > 0 || !machineAsk(machine, pipeline)) return;
+        break;
+      }
+      const at = name === "git" ? words.indexOf("-C") : -1;
+      const other = at > 0 && words[at + 1] !== root && !words[at + 1]!.startsWith(`${root}/`) && words[at + 1] !== "." ? words[at + 1] : undefined;
+      if (other?.includes("$")) return;
+      const files = plain(other ? words.filter((_, k) => k !== at && k !== at + 1) : words);
       // Outside the project the tools do not look.
       if (files.some((f) => (f.startsWith("/") && f !== "/dev/null" && f !== root && !f.startsWith(`${root}/`)) || f.startsWith("~") || f.startsWith(".."))) return;
       if (name === "git") {
         const args = words.slice(1);
         while (args[0] === "--no-pager" || args[0] === "-C") args.splice(0, args[0] === "-C" ? 2 : 1);
         const op = args[0] ?? "";
+        const repo = other ? { repo: other } : {};
+        // Which commit a name is.
+        if (op === "rev-parse") {
+          const refs = args.slice(1).filter((x) => x !== "--short");
+          if (!refs.length || refs.some((x) => x.startsWith("-"))) return;
+          operations.push(...refs.map((ref) => ({ op: "log", ref, limit: 1, ...repo })));
+          continue;
+        }
         if (op === "fetch") {
           const more = args.slice(1).filter((x) => !/^(-q|-p|-t|--quiet|--tags|--prune)$/.test(x));
           if (more.length > 1 || /^-|[:/]/.test(more[0] ?? "")) return;
-          operations.push({ op, ...(more[0] ? { ref: more[0] } : {}) });
+          operations.push({ op, ...(more[0] ? { ref: more[0] } : {}), ...repo });
           continue;
         }
         if (!GIT_READS.has(op)) return;
         const cut = args.indexOf("--");
         const ref = args.slice(1, cut < 0 ? undefined : cut).find((x) => !x.startsWith("-"));
         const paths = cut < 0 ? [] : args.slice(cut + 1).filter((x) => x !== ".");
-        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(paths.length ? { paths } : {}), ...(args.some((x) => /^--(stat|name-only|name-status)\b/.test(x)) ? { stat: true } : {}) });
+        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(paths.length ? { paths } : {}), ...(args.some((x) => /^--(stat|name-only|name-status)\b/.test(x)) ? { stat: true } : {}), ...repo });
       } else if (!LOOK.has(name)) return;
       else if (i > 0) continue; // what cuts or filters the first command's output
       else if (/^(cat|head|tail|nl|wc)$/.test(name) && files.some(isPattern)) return;
@@ -211,9 +232,11 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
   if (!queries.length && !operations.length) queries.push(...counts);
   const inspect = queries.length ? JSON.stringify({ queries: queries.slice(0, 20) }) : "";
   const git = operations.length ? JSON.stringify({ operations: operations.slice(0, 20) }) : "";
-  if (inspect && git) return { tool: "inspect", call: `${inspect} and git: ${git}` };
-  if (git) return { tool: "git", call: git };
-  if (inspect) return { tool: "inspect", call: inspect };
+  const state = Object.keys(machine).length ? JSON.stringify({ action: "machine", ...machine }) : "";
+  const calls = ([["inspect", inspect], ["git", git], ["process", state]] as [OwnTool, string][]).filter(([, call]) => call);
+  if (!calls.length) return;
+  const [[tool, call], ...more] = calls as [[OwnTool, string], ...[OwnTool, string][]];
+  return { tool, call: [call, ...more.map(([t, c]) => `${t}: ${c}`)].join(" and ") };
 }
 
 // ---- the tools --------------------------------------------------------------------
@@ -303,18 +326,18 @@ export function ownTools(
 
   const can = { fetch: names.includes("bash"), restore: names.includes("edit") && !!state.checkout && state.checkout !== root };
 
-  const runGit = (args: string[], timeoutMs?: number) =>
-    m.call("exec", { argv: ["git", "--no-pager", ...args], cwd: root, env: { ...trustFolder(root), GIT_TERMINAL_PROMPT: "0" }, maxOutput: 60_000, ...(timeoutMs ? { timeoutMs } : {}) } as OpArgs<"exec">, { signal });
+  const runGit = (args: string[], timeoutMs?: number, dir = root) =>
+    m.call("exec", { argv: ["git", "--no-pager", ...args], cwd: dir, env: { ...trustFolder(dir), GIT_TERMINAL_PROMPT: "0", ...(dir === root ? {} : { GIT_OPTIONAL_LOCKS: "0" }) }, maxOutput: 60_000, ...(timeoutMs ? { timeoutMs } : {}) } as OpArgs<"exec">, { signal });
   /** An address may carry a password. */
   const noPassword = (s: string) => s.replace(/(\/\/)[^/@\s]+@/g, "$1");
 
-  const fetchRemote = async (name: string | undefined): Promise<ToolAnswer> => {
+  const fetchRemote = async (name: string | undefined, dir: string): Promise<ToolAnswer> => {
     // Only a remote the repository already has: an address here could run a program.
-    const remotes = (await runGit(["remote"])).stdout.split("\n").filter(Boolean);
+    const remotes = (await runGit(["remote"], undefined, dir)).stdout.split("\n").filter(Boolean);
     const remote = name ?? (remotes.includes("origin") ? "origin" : remotes[0]);
     if (!remote) return fail("This repository has no remote.");
     if (!remotes.includes(remote)) return fail(`Not a remote of this repository: ${remote}. It has: ${remotes.join(", ") || "none"}.`);
-    const r = await runGit(["fetch", "--tags", "--no-recurse-submodules", remote], 10 * 60_000);
+    const r = await runGit(["fetch", "--tags", "--no-recurse-submodules", remote], 10 * 60_000, dir);
     const said = noPassword(r.stderr.trim());
     return r.code === 0 ? text(said || `Nothing new in ${remote}.`) : fail(said || `git ended with ${r.code}`);
   };
@@ -337,18 +360,31 @@ export function ownTools(
     return text(files.slice(0, 200).map((f) => `${say[f.how] ?? `As in ${ref}`}: ${f.path}`).join("\n") + (files.length > 200 ? `\n(and ${files.length - 200} more)` : ""));
   };
 
+  let home: Promise<string> | undefined;
+  /** The folder of another repository; the machine keeps it inside the folders it allows. */
+  const repoFolder = async (p: string) => {
+    if (p === "~" || p.startsWith("~/")) {
+      home ??= look('printf %s "$HOME"').then((r) => r.stdout.trim());
+      return ctx.path.join(await home, p.slice(1));
+    }
+    // A neighbour is next to the person's checkout, not to this run's copy of it.
+    return ctx.path.isAbsolute(p) ? abs(p) : p.startsWith("..") ? ctx.path.join(state.checkout ?? root, p) : abs(p);
+  };
+
   const gitOne = async (g: z.infer<typeof GitOp>): Promise<ToolAnswer> => {
     const ref = g.ref?.trim();
     if (ref && !/^[A-Za-z0-9@][\w./@^~{}:+-]*$/.test(ref)) return fail(`Not a commit, branch or range: ${ref}`);
-    const paths = (g.paths ?? []).map((p) => ctx.path.relative(root, abs(p)) || ".");
-    if (paths.some((p) => p.startsWith(".."))) return fail("The paths must be inside the project.");
+    const dir = g.repo?.trim() ? await repoFolder(g.repo.trim()) : root;
+    if (dir !== root && g.op === "restore") return fail("The files of another repository are only read here: restore works on the project's.");
+    const paths = (g.paths ?? []).map((p) => ctx.path.relative(dir, dir === root ? abs(p) : ctx.path.resolve(dir, p)) || ".");
+    if (paths.some((p) => p.startsWith(".."))) return fail(`The paths must be inside ${dir === root ? "the project" : "that repository"}.`);
     const files = paths.length ? ["--", ...paths] : [];
     const refs = ref ? [ref] : [];
-    if (g.op === "fetch") return fetchRemote(ref);
+    if (g.op === "fetch") return fetchRemote(ref, dir);
     if (g.op === "restore") return restore(ref ?? "HEAD", paths, g.except ?? []);
     let args: string[];
     if (g.op === "status") args = ["status", "--short", "--branch", ...files];
-    else if (g.op === "log") args = ["log", "--no-color", "--date=short", g.stat ? "--stat" : "--pretty=format:%h %ad %an: %s", "-n", String(g.limit ?? 30), ...refs, ...files];
+    else if (g.op === "log") args = ["log", "--no-color", "--date=short", g.stat ? "--stat" : `--pretty=format:%${g.limit === 1 ? "H" : "h"} %ad %an: %s`, "-n", String(g.limit ?? 30), ...refs, ...files];
     else if (g.op === "diff") args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...(g.stat ? ["--stat=200"] : []), ...(ref ? refs : ["HEAD"]), ...files];
     else if (g.op === "show") {
       // With one path and no stat: the file as it was there.
@@ -359,7 +395,7 @@ export function ownTools(
       args = ["blame", "--date=short", ...(l ? ["-L", `${l.from},${l.to ?? ""}`] : []), ...refs, ...files];
     } else if (g.op === "branches") args = ["branch", "--no-color", "-a", "-vv"];
     else args = ["remote", "-v"];
-    const r = await runGit(args);
+    const r = await runGit(args, undefined, dir);
     if (r.code !== 0) return fail(r.stderr.trim() || `git ended with ${r.code}`);
     const out = g.op === "remotes" ? noPassword(r.stdout) : r.stdout;
     const empty = { status: "Nothing to commit.", diff: "No differences.", log: "No commits." }[g.op as string] ?? "Nothing.";
@@ -369,6 +405,20 @@ export function ownTools(
   /** A command of the project: followed to its end, live on the step's page. */
   const project = (command: string) => shell(command, { cwd: root });
   const output = (r: OpResult<"exec"> | { stdout: string; stderr: string }) => [r.stdout, r.stderr].filter(Boolean).join("\n");
+
+  /** A command with its variables set, or cleared with null; a text when that cannot be done. */
+  const withEnv = (command: string, env: Record<string, string | null> | undefined): { command: string } | { problem: string } => {
+    const names = Object.entries(env ?? {});
+    if (!names.length) return { command };
+    if (ctx.path.sep === "\\") return { problem: "env does not work on Windows yet." };
+    const bad = names.find(([k]) => !/^[A-Za-z_]\w*$/.test(k));
+    if (bad) return { problem: `Not a variable name: ${bad[0]}` };
+    const set = names.map(([k, v]) => (v === null ? `unset ${k}` : `export ${k}=${/^(~|\$HOME|\$\{HOME\})\//.test(v) ? `"$HOME"/${shellQuote(v.slice(v.indexOf("/") + 1))}` : shellQuote(v)}`));
+    const whole = [...set, command].join("\n");
+    // A person's yes to the command holds with its variables.
+    if (state.approved.has(command)) state.approved.add(whole);
+    return { command: whole };
+  };
 
   /** A file of this step in the folder for saved outputs, which the agent empties by itself. */
   const saved = (ext: string) => ctx.path.join(root, ".autopilot", "saidas", `${randomUUID()}.${ext}`);
@@ -533,17 +583,10 @@ export function ownTools(
           } else if (a.scope !== "all" && !scopes.includes("all") && command === o.commands?.test?.trim()) {
             return fail("That is the whole suite, which the milestone's gate runs. Give the command for the tests of what you changed.");
           }
-          if (a.env || a.result_file) {
-            if (ctx.path.sep === "\\") return fail("env and result_file do not work on Windows yet.");
-            const names = Object.entries(a.env ?? {});
-            const bad = names.find(([k]) => !/^[A-Za-z_]\w*$/.test(k));
-            if (bad) return fail(`Not a variable name: ${bad[0]}`);
-            const asked = command;
-            const set = names.map(([k, v]) => (v === null ? `unset ${k}` : `export ${k}=${v.startsWith("~/") ? `"$HOME"/${shellQuote(v.slice(2))}` : shellQuote(v)}`));
-            command = [...set, asked].join("\n");
-            // A person's yes to the command holds with its variables.
-            if (state.approved.has(asked)) state.approved.add(command);
-          }
+          if (a.result_file && ctx.path.sep === "\\") return fail("result_file does not work on Windows yet.");
+          const set = withEnv(command, a.env);
+          if ("problem" in set) return fail(set.problem);
+          command = set.command;
           const suite = command;
           // The whole suite on content already tested: its result is the answer.
           const tree = ctx.suites && a.scope === "all" && !a.name ? await treeOf(ctx, root) : null;
@@ -570,20 +613,37 @@ export function ownTools(
           return end(r.code, output(r), r.fullOutput);
         }) as never,
     ),
-    run_check: tool("run_check", TOOL_TEXT.run_check, { checks: z.array(z.enum(CHECKS)).min(1), command: z.string().optional() }, async (a) =>
+    run_check: tool("run_check", TOOL_TEXT.run_check, {
+      checks: z.array(z.enum(CHECKS)).optional(),
+      command: z.string().optional().describe("Alone: a check of the project's own. With one of checks: how to run that one"),
+      env: z.record(z.string(), z.string().nullable()).optional().describe('Variables for this run: {"SOURCE_DIR": "~/x", "DEBUG": null}; null clears one that is set'),
+    }, async (a) =>
       guard(async () => {
-        if (a.command && a.checks.length !== 1) return fail("command goes with a single check.");
+        const checks = a.checks ?? [];
+        const own = a.command?.trim();
+        if (own && checks.length > 1) return fail("command goes alone or with a single check.");
+        if (!own && !checks.length) return fail("Give checks, or the command of a check of the project's own.");
         const out: string[] = [];
+        if (own && !checks.length) {
+          if (runsSuite(own, o.commands?.test) || (commandKind(own) === "tests" && !checkCall(own, root))) return fail("That runs tests: use run_tests, with this command and these variables.");
+          const set = withEnv(own, a.env);
+          if ("problem" in set) return fail(set.problem);
+          const r = await project(set.command);
+          if (r.jobId && !r.left) return text(`still running (${own})\n${goesOn(r.jobId, r.state)}`);
+          return text(`${r.code === 0 ? "passed" : `failed with ${r.code ?? r.signal}`} (${own})\n${tailOf(output(r).trimEnd(), r.code === 0 ? 4_000 : 10_000)}`.trimEnd());
+        }
         // Dependencies first, then what needs them.
-        for (const check of CHECKS.filter((c) => a.checks.includes(c))) {
-          const command = a.command?.trim() || (check === "install" && o.commands?.setup?.trim()) || (await findCheck(check, read, o.commands?.build));
+        for (const check of CHECKS.filter((c) => checks.includes(c))) {
+          const command = own || (check === "install" && o.commands?.setup?.trim()) || (await findCheck(check, read, o.commands?.build));
           if (!command) {
             out.push(`${check}: the project's files do not say how. If it has one, call again with only this check and its command.`);
             continue;
           }
           const before = check === "install" && o.installed ? await treeOf(ctx, root) : null;
-          const r = await project(command);
-          if (before && r.code === 0 && (await treeOf(ctx, root)) === before) o.installed!(command);
+          const set = withEnv(command, a.env);
+          if ("problem" in set) return fail(set.problem);
+          const r = await project(set.command);
+          if (before && !a.env && r.code === 0 && (await treeOf(ctx, root)) === before) o.installed!(command);
           if (r.jobId && !r.left) {
             out.push(`${check}: still running (${command})\n${goesOn(r.jobId, r.state)}`);
             break;
@@ -616,7 +676,14 @@ export function ownTools(
           return text(`Rodando em segundo plano: ${r.jobId}. It is ${w.state === "idle" ? "alive but doing nothing" : "still working"}, and does not accept connections on port ${p.port}. If it listens on another port, stop it and use $PORT or {port} in the command.\n${out}`);
         }) as never,
     ),
-    process: tool("process", TOOL_TEXT.process, PROCESS_SHAPE, async (a) => {
+    process: tool("process", TOOL_TEXT.process, {
+      ...PROCESS_SHAPE,
+      action: z.enum([...PROCESS_SHAPE.action.options, "machine"]),
+      ports: z.array(z.number().int().min(1).max(65535)).max(20).optional().describe("With machine: who listens on each"),
+      names: z.array(z.string().min(2)).max(20).optional().describe("With machine: the processes whose command has one of these texts"),
+      programs: z.array(z.string()).max(20).optional().describe("With machine: where each program is and its version"),
+    }, async (a) => {
+      if (a.action === "machine") return guard(async () => machineState(ctx, root, a)) as never;
       const asked = Date.now();
       const r = await basic("process", a);
       const run = a.job_id && (a.action === "wait" || a.action === "output") ? testing.get(a.job_id) : undefined;

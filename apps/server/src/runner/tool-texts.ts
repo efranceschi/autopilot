@@ -13,9 +13,9 @@ const INTENT: Record<OwnTool, string> = {
   git: "See status, history or changes in the repository: git",
   edit: "Change, create, move or delete files: edit",
   run_tests: "Run tests: run_tests",
-  run_check: "Lint, check types, build, install dependencies: run_check",
+  run_check: "Lint, check types, build, install dependencies, or a check of the project's own: run_check",
   start_service: "Start an app or a database: start_service",
-  process: "See, wait for or stop something that is running: process",
+  process: "See, wait for or stop something that is running; ports in use, processes, versions of programs: process",
   http_request: "Call an HTTP address: http_request",
   run_script: "Run a project script, or short code that computes or reproduces something: run_script",
   bash: "None of the above fits: bash, saying why",
@@ -64,6 +64,7 @@ ${[
   can.restore ? "restore makes files as they are in ref (default: the last commit): paths says which (\".\" for all), except which not. What you changed in them and is not committed is lost, and a file that ref does not have is deleted. The answer lists each one.\n" : "",
 ].join("")}${can.restore ? "Nothing else here changes the repository." : "It changes no file."} Auto Pilot commits, merges and pushes your work when the step ends, so you never need to do it.
 To see a file as it is now, use inspect; to see it at another commit, use show with ref and one path.
+To read another repository on this machine, give its folder in repo; its paths are then relative to it. Its files are only read. log with limit 1 gives the whole commit id of ref.
 Example: {"operations": [{"op": "log", "ref": "main..HEAD"}, {"op": "diff", "ref": "main..HEAD", "stat": true}]}${can.restore ? `\nExample: {"operations": [{"op": "restore", "ref": "release/R1", "paths": ["."], "except": ["tests/trips.test.js"]}]}` : ""}`,
   edit: `Changes files. Takes a list of changes, in one or many files, and applies all of them, in order, or none.
 Actions:
@@ -83,11 +84,12 @@ There is no time limit to set. If the tests are still running, the answer brings
 After a failure, fix the cause and run only what failed${scopes.includes("changed") ? "; then run changed once before you finish" : ""}. If a test fails and passes with no change in between, report it as unstable instead of running it until it passes.
 Give command only when the project's own is not the one you need, or the answer says it could not work it out.
 Example: {"scope": "paths", "paths": ["tests/test_trips.py"], "env": {"PORT": "8917", "DEBUG": null}}`,
-  run_check: `Runs one or more of the project's checks: lint, types, build, or install for dependencies. Uses the commands the project already has.
+  run_check: `Runs one or more of the project's checks: lint, types, build, or install for dependencies. Uses the commands the project already has. For a check of the project's own (a script that verifies versions, formats, contracts...), give only its command, and its variables in env.
 Run lint and types once, when your change is complete, not after every edit. Run install only when a dependency is missing or you changed the manifest.
 Returns pass or fail for each check, with the output of the ones that fail.
-Give command (with a single check) only for a check the answer says it could not find, or to run it on fewer files.
-Do not use it for tests (run_tests).`,
+With one of checks, give command only when the answer says it could not find it, or to run it on fewer files.
+Do not use it for tests (run_tests).
+Example: {"command": "make verify-pins", "env": {"SOURCE_DIR": "~/projects/source"}}`,
   start_service: `Starts something that keeps running: the project's app, a database, a worker. Returns when it accepts connections, with its address and process id, or when it exits, with the end of its output. So there is no need to sleep or poll.
 Auto Pilot picks a free port, gives it to the command as $PORT and in place of {port}, and stops the service when the step ends. Give port only when the service has a fixed one.
 Do not use it for commands that finish by themselves.
@@ -97,6 +99,7 @@ Example: {"command": "uvicorn app.main:app --port {port}"}`,
 - wait: returns the moment it finishes, or goes idle, with new output. For something that runs on its own, outside your processes, give file (the file it writes when it ends) and log instead of job_id.
 - output: what it printed since you last looked.
 - stop: ends it and everything it started.
+- machine: what is on the machine, in one call: who listens on ports, processes whose command has one of names, and the version of programs. Example: {"action": "machine", "ports": [8917], "names": ["http.server"], "programs": ["node", "terraform"]}
 Idle means alive but doing nothing. Read its output before you decide: it may wait for input, a lock or the network. A process that is working is not stuck; let it finish. Do not start a second copy of something that is still running.
 To end a process, always use stop, never kill or pkill.`,
   http_request: `Calls HTTP addresses and returns status, headers and body. JSON comes formatted. Use it to check a service you started.

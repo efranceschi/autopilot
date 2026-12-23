@@ -5633,7 +5633,9 @@ function toolBadges(it) {
 /** One tool call, in words. `group` merges neighbours of the same kind. */
 function describeTool(text) {
   const tool = /^[^[\s:]+/.exec(text)?.[0].split("__").pop();
-  return { ...toolWords(text), tool: /^askuserquestion$/i.test(tool || "") ? null : tool };
+  // Auto Pilot's own runs are no tool the AI picked.
+  const own = /^bash\[(Prepara o ambiente|Roda o build|Roda a suíte de testes)\]/.test(text);
+  return { ...toolWords(text), tool: own || /^askuserquestion$/i.test(tool || "") ? null : tool };
 }
 function toolWords(text) {
   const i = text.indexOf(": ");
@@ -5658,13 +5660,16 @@ function toolWords(text) {
       return { group: "git", icon: "branch", done: what ? _t("Consultou o git: {0}", what) : _t("Consultou o git"), doing: what ? _t("Consultando o git: {0}", what) : _t("Consultando o git"), target: what, arg };
     }
     case "run_tests": return { group: null, icon: "gauge", ...testWords(arg), arg: arg.replace(/^(changed|paths|all)(\s+|$)/, "").replace(/^(?:[^\s=]*[/.][^\s=]*\s+)+(?=\w+=|[^\s/.]+\s)/, ""), command: true };
-    case "run_check": return { group: null, icon: "check", done: _t("Conferiu o projeto"), doing: _t("Conferindo o projeto"), arg, command: true };
+    case "run_check":
+      if (/^install( |$)/.test(arg)) return { group: null, icon: "check", done: _t("Instalou as dependências"), doing: _t("Instalando as dependências"), arg: arg.slice(8), command: true };
+      return { group: null, icon: "check", done: _t("Conferiu o projeto"), doing: _t("Conferindo o projeto"), arg, command: true };
     case "start_service": return { group: null, icon: "server", done: _t("Subiu um serviço"), doing: _t("Subindo um serviço"), arg, command: true };
     case "http_request": return { group: null, icon: "activity", done: _t("Acessou a rede"), doing: _t("Acessando a rede"), arg };
     case "run_script": return { group: null, icon: "play", done: title || _t("Rodou um script"), doing: title || _t("Rodando um script"), arg, command: true };
     case "bash_output": return { group: "follow", icon: "clock", done: _t("Acompanhou um comando em segundo plano"), doing: _t("Acompanhando um comando em segundo plano"), arg };
     case "process": {
       const [action, job] = arg.split(" ");
+      if (action === "machine") return { group: null, icon: "server", done: _t("Olhou o estado da máquina"), doing: _t("Olhando o estado da máquina"), arg: "" };
       if (action === "stop") return { group: null, icon: "x", done: _t("Parou um comando em segundo plano"), doing: _t("Parando um comando em segundo plano"), arg: job || "" };
       return { group: "follow", icon: "clock", done: _t("Acompanhou um comando em segundo plano"), doing: _t("Acompanhando um comando em segundo plano"), arg: job || "" };
     }
