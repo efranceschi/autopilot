@@ -16,7 +16,7 @@ import { OAUTH_EXPIRED } from "../databricks-oauth.js";
 import { KINDS, MissingCredentialError, modelFor, providerRefused, refusalNote, REJECTED_CREDENTIAL, type ProviderPause, type ProviderSession } from "../model-provider.js";
 import { CHANGE_TOOLS, changeEvents } from "./change-event.js";
 import { addSpend, roundSpend, spendOf, spendTotals, type ModelSpend, type RunModelUsage } from "../usage-cost.js";
-import { ownToolNames, scriptCommand, type OwnToolOptions } from "./own-tools.js";
+import { asList, ownToolNames, scriptCommand, type OwnToolOptions } from "./own-tools.js";
 import { ownWords, toolRule, type OwnTool } from "./tool-texts.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
 
@@ -378,9 +378,11 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
               if (block.type === "tool_use") {
                 const name = shortName(block.name) ?? block.name;
                 toolNames.set(block.id, name);
-                if (CHANGE_TOOLS.has(name)) changeInputs.set(block.id, block.input);
+                // As it will run (see asList), so the page says what was asked.
+                const input = ctx.ownTools && block.input && typeof block.input === "object" ? asList(name, block.input as Record<string, unknown>) : block.input;
+                if (CHANGE_TOOLS.has(name)) changeInputs.set(block.id, input);
                 if (SUBAGENT_TOOLS.has(name)) ctx.emit("tool_use", sub + agentSummary(block.id, block.input));
-                else ctx.emit("tool_use", sub + toolSummary(name, block.input));
+                else ctx.emit("tool_use", sub + toolSummary(name, input));
               }
             }
           } else if (msg.type === "user" && Array.isArray(msg.message.content)) {
