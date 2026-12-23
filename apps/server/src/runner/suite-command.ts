@@ -92,13 +92,15 @@ export function suiteCall(command: string, suite: string | undefined, root: stri
   return { scope: "all", ...(w.words.length > c.length ? { command: w.command } : {}), ...w.around };
 }
 
-const TASK_RUNNER = /^(npm|pnpm|yarn|bun|make|just|task|rake|composer|mix)$/;
+/** Programs that only look, and those with a tool of their own. */
+const NOT_CHECK = new Set([...AROUND, "git", "find", "awk", "xargs", "curl", "which", "man", "python", "python3", "node"]);
 const CHECK_NAME = /(^|[:._/-])(checks?|verify|validate|lint|typecheck|audit)([:._/-]|$)/;
 
 /** The run_check call that does the whole of a command, when it is one check the project names as such: a task or a script of its own. */
 export function checkCall(command: string, root: string): { command: string; env?: Record<string, string | null> } | undefined {
   const w = wrapped(command, root, ([name, ...args]) => {
-    if (name && TASK_RUNNER.test(name)) {
+    // A program asked for its task of that name, whatever the program.
+    if (name && !name.includes("/") && !NOT_CHECK.has(name)) {
       // Flags of the runner may come before the task's name.
       const [task = "", next = ""] = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined).filter((a) => !a.startsWith("-"));
       return CHECK_NAME.test(/^run(-script)?$/.test(task) ? next : task) && task !== "audit";

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
 import { Client, freshDatabase, postgresAvailable, startServer, until } from "./helpers.js";
 import { findUrl, plainLog } from "../src/app-runner.js";
-import { runFromAnswer, runFromFiles } from "../src/app-detect.js";
+import { readTop, runFromAnswer, runPrompt } from "../src/app-detect.js";
 import { commandLines } from "@auto-pilot/protocol";
 import { writeFileSync } from "node:fs";
 
@@ -24,19 +24,14 @@ describe("commands of several lines", () => {
 });
 
 describe("finding how the app starts", () => {
-  const detect = (files: Record<string, string>) => runFromFiles(new Set(Object.keys(files)), async (n) => files[n] ?? null);
-  it("reads the usual files of each stack, most likely first", async () => {
-    expect(await detect({ "package.json": JSON.stringify({ scripts: { start: "node x", dev: "vite", build: "vite build" } }), "pnpm-lock.yaml": "" })).toEqual(["pnpm run dev", "pnpm start"]);
-    expect(await detect({ "package.json": JSON.stringify({ scripts: { start: "node x" } }) })).toEqual(["npm start"]);
-    expect(await detect({ "package.json": JSON.stringify({ scripts: { dev: "next" } }), "yarn.lock": "" })).toEqual(["yarn dev"]);
-    expect(await detect({ "package.json": "{ broken", Procfile: "release: x\nweb: gunicorn app:app\n" })).toEqual(["gunicorn app:app"]);
-    expect(await detect({ "manage.py": "" })).toEqual(["python manage.py runserver"]);
-    expect(await detect({ "requirements.txt": "FastAPI==0.115\nuvicorn", "main.py": "" })).toEqual(["uvicorn main:app --reload"]);
-    expect(await detect({ "pyproject.toml": "dependencies = ['flask']", "app.py": "" })).toEqual(["flask --app app run --debug"]);
-    expect(await detect({ "go.mod": "", "main.go": "" })).toEqual(["go run ."]);
-    expect(await detect({ Makefile: "build:\n\tgo build\nrun:\n\t./x\n", "compose.yaml": "" })).toEqual(["make run", "docker compose up"]);
-    expect(await detect({ Gemfile: "gem 'rails'", bin: "", "Procfile.dev": "" })).toEqual(["bin/dev", "bin/rails server"]);
-    expect(await detect({ "README.md": "# lib" })).toEqual([]);
+  it("gives the model the project's small files, whatever they are, and never hidden ones", async () => {
+    const files: Record<string, string> = { "tarefas.toml": "iniciar = 'foo serve'", "grande.lock": "x".repeat(50_000), ".env": "SEGREDO=1", "a.bin": "a\0b" };
+    const machine = { call: async (op: string, a: any) => op === "list_dir" ? { entries: [{ name: "src", type: "dir" }, ...Object.entries(files).map(([name, c]) => ({ name, type: "file", size: c.length }))] } : { content: files[a.path.slice(3)] } };
+    const top = await readTop(machine as any, "/w", (...p) => p.join("/"), new AbortController().signal);
+    const prompt = runPrompt(top.names, top.files);
+    expect(prompt).toContain("foo serve");
+    expect(prompt).toContain("src/");
+    expect(prompt).not.toMatch(/SEGREDO|xxxx/);
   });
   it("takes one command from the model's answer", () => {
     expect(runFromAnswer("npm run dev")).toBe("npm run dev");
@@ -67,7 +62,7 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db);
+    srv = await startServer(env.db, { haiku: async (_env, prompt) => (/<file name="tarefas.toml">\niniciar/.test(prompt) ? "`foo serve`" : "NONE") });
     owner = srv.client();
     await owner.signup("dono@example.com");
     viewer = srv.client();
@@ -192,10 +187,11 @@ describe.skipIf(!pgUp || !agentBuilt())("project app", () => {
 
   it("detects the command from the project's files on the agent", async () => {
     expect((await viewer.post(`${base}/detect`, {})).status).toBe(403);
-    writeFileSync(join(folder, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
-    writeFileSync(join(folder, "pnpm-lock.yaml"), "");
+    expect((await owner.put("/api/me/claude-credential/token", { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" })).status).toBe(200);
+    expect((await owner.post(`${base}/detect`, {})).body).toEqual({ candidates: [] });
+    writeFileSync(join(folder, "tarefas.toml"), "iniciar = 'foo serve'");
     const r = await owner.post(`${base}/detect`, {});
-    expect(r.body).toEqual({ candidates: [{ command: "pnpm run dev", source: "files" }] });
+    expect(r.body).toEqual({ candidates: [{ command: "foo serve", source: "pilot" }] });
   });
 
   it("refuses a risky command on the machine", async () => {

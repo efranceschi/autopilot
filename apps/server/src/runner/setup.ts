@@ -3,26 +3,13 @@
  * leaves out (installed dependencies, generated code), so tests there are
  * skipped or fail. The project's own setup command, in whatever language it
  * is, puts that in place before Claude starts. A person sets the command, or
- * it is learned: from the project's files, and from what the first task had to
- * run besides that.
+ * it comes from the project's map (project-map.ts) and from what the first task
+ * had to run besides that.
  */
 import type { StepContext } from "./executor.js";
 import { git } from "./git.js";
-import { findSetup } from "./project-commands.js";
 import { runToEnd } from "./suite.js";
 import { SETUP_TITLE } from "./suite-command.js";
-
-/** The command the project's files point to, while the project has none of its own. */
-export function guessSetup(ctx: StepContext, dir: string): Promise<string | null> {
-  return findSetup(async (rel) => {
-    try {
-      return (await ctx.machine.call("read_file", { path: ctx.path.join(dir, rel), maxBytes: 5_000_000 }, { signal: ctx.signal })).content;
-    } catch (e) {
-      if (ctx.signal.aborted) throw e;
-      return null;
-    }
-  });
-}
 
 /** True when the command ran and left the copy ready. A failure stops nothing: Claude can still do it. */
 export async function prepareFolder(ctx: StepContext, dir: string, command: string | undefined): Promise<boolean> {

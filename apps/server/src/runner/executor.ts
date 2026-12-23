@@ -3,6 +3,7 @@ import { posix, win32 } from "node:path";
 import { addSpend, type ModelSpend } from "../usage-cost.js";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
+import type { MapMemory } from "./project-map.js";
 import type { SuiteMemory } from "./suite.js";
 import type { RunCredentialOrMissing } from "../model-provider.js";
 
@@ -54,6 +55,8 @@ export interface StepContext {
   follow?: boolean;
   /** Whole test runs already made on the same content, to not repeat them. */
   suites?: SuiteMemory;
+  /** How the project builds and tests, kept between steps (project-map.ts). */
+  projectMap?: MapMemory;
   /** Claude works with Auto Pilot's own tools and bash is the exception; strict refuses in bash what a tool covers. */
   ownTools?: "guide" | "strict";
   /** The project's workspace folder on the machine. */

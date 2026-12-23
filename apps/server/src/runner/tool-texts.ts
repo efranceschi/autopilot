@@ -95,7 +95,7 @@ Example: {"command": "make verify-pins", "env": {"SOURCE_DIR": "~/projects/sourc
   start_service: `Starts something that keeps running: the project's app, a database, a worker. Returns when it accepts connections, with its address and process id, or when it exits, with the end of its output. So there is no need to sleep or poll.
 Auto Pilot picks a free port, gives it to the command as $PORT and in place of {port}, and stops the service when the step ends. Give port only when the service has a fixed one.
 Do not use it for commands that finish by themselves.
-Example: {"command": "uvicorn app.main:app --port {port}"}`,
+Example: {"command": "<the project's start command> --port {port}"}`,
   process: `Follows what is running in this step.
 - list: every process, and whether it is working, idle or finished.
 - wait: returns the moment it finishes, or goes idle, with new output. For something that runs on its own, outside your processes, give file (the file it writes when it ends) and log instead of job_id.

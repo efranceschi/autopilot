@@ -8,10 +8,11 @@ import { parseShell, programs } from "@auto-pilot/protocol";
 import type { Client } from "./db/db.js";
 import { OAUTH_EXPIRED } from "./databricks-oauth.js";
 import { OWN_TITLES, runsSuite, SUITE_TITLE } from "./runner/suite-command.js";
+import { testStarts } from "./runner/project-map.js";
 import { waitsBySleeping } from "./runner/waits.js";
 
 /** Changes when the way of counting does: older counts are made again. */
-export const TIMING_VERSION = 4;
+export const TIMING_VERSION = 5;
 
 export interface StepTiming {
   v: number;
@@ -38,25 +39,30 @@ export type ErrorCause = "cut" | "refused" | "output" | "edit" | "missing" | "co
 type LogLine = { kind: string; text: string; at: Date };
 type Wait = { from: Date; to: Date | null };
 
-const TESTS = /\b(pytest|vitest|jest|mocha|playwright test|tox|nox|rspec|phpunit|go test|cargo test|dotnet test|(npm|pnpm|yarn|bun)( run)? test\S*|(gradle|gradlew|mvn)\b.* test|make (test|check)\S*)\b/;
-const CHECKS = /\b(ruff|mypy|pyright|flake8|pylint|black|isort|eslint|prettier|biome|tsc|gofmt|go (vet|build)|cargo (build|check|clippy|fmt)|vite build|webpack|docker( compose)? build|(npm|pnpm|yarn|bun) run (build|lint|typecheck|check|format)\S*|make\b|python3? -m (compileall|py_compile))\b/;
-const DEPS = /\b((npm|pnpm|yarn|bun) (install|i|ci|add|remove)|pip3? install|uv (sync|add|lock|pip install)|poetry (install|add)|bundle install|go mod|cargo (add|fetch)|composer install|apt(-get)? install|brew install)\b/;
+/** Told by the words of a command (its program, the task it is asked for), whatever the tool; the project's own commands say the rest. */
+const DEPS = /^(install|ci|sync|restore|add|download)$/i;
+const TESTS = /(?<!la)tests?([^a-z]|$)|(^|[^a-z])specs?([^a-z]|$)/i;
+const CHECKS = /(^|[^a-z])(lint|check|format|fmt|build|types?|typecheck|verify|validate|vet|compile)([^a-z]|$)|lint$/i;
 const FILES = new Set("cat head tail sed awk grep egrep rg ls find tree wc cd pwd stat file diff sort uniq cut tr echo printf explore cp mv rm mkdir touch chmod test [ xargs jq which du".split(" "));
 
 /** They only look, move files or set variables: a runner's name in their arguments does not run it. */
 const NO_RUN = new Set([...FILES, "git", "export", "unset", "set"].filter((n) => n !== "xargs"));
 
-/** What a shell command is for, by the first of these it does. `suite`: the project's own test command. */
-export function commandKind(cmd: string, suite?: string): CommandKind {
+/** What a shell command is for, by the first of these it does. `own`: the project's own test commands. */
+export function commandKind(cmd: string, own?: string | readonly (string | undefined)[]): CommandKind {
   // What a heredoc writes or a quoted text says is not what runs.
   const text = cmd.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n\1(?=\n|$)/g, " ");
-  const line = parseShell(text)?.flat().filter((w) => !NO_RUN.has(w[0]!.split("/").pop()!)).map((w) => w.map((x) => (/\s/.test(x) ? '""' : x)).join(" ")).join("\n") ?? text.replace(/'[^']*'|"[^"]*"/g, '""');
-  if (runsSuite(text, suite)) return "tests";
-  if (DEPS.test(line)) return "deps";
-  if (TESTS.test(line)) return "tests";
-  if (CHECKS.test(line)) return "checks";
+  const parsed = parseShell(text)?.flat() ?? text.replace(/'[^']*'|"[^"]*"/g, '""').split(/[\n;&|]+/).map((s) => s.trim().split(/\s+/)).filter((w) => w[0]);
+  if ([own].flat().some((s) => runsSuite(text, s))) return "tests";
+  // The program and the first words it is asked with; a file, a flag or a value is not one of them.
+  const asked = parsed.map((w) => w.filter((x) => !/^\w+=/.test(x))).filter((w) => w[0] && !NO_RUN.has(w[0].split("/").pop()!))
+    .map(([program, ...args]) => [program!.split("/").pop()!, ...args.filter((x) => /^[a-z][\w:-]*$/i.test(x)).slice(0, 3)]);
+  const does = (re: RegExp, from = 0) => asked.some((w) => w.slice(from).some((x) => re.test(x)));
+  if (does(DEPS, 1)) return "deps";
+  if (does(TESTS)) return "tests";
+  if (does(CHECKS)) return "checks";
   if (waitsBySleeping(cmd)) return "wait";
-  const names = programs(text) ?? line.split(/[\n;&|]+/).map((s) => s.trim().split(/\s+/)[0]!.split("/").pop()!);
+  const names = programs(text) ?? parsed.map((w) => w[0]!.split("/").pop()!);
   if (names.some((n) => /^(python3?|node|ruby|perl|php|deno|bash|sh)$/.test(n))) return "script";
   if (names.includes("git") && names.every((n) => n === "git" || FILES.has(n))) return "git";
   if (names.length && names.every((n) => FILES.has(n))) return "files";
@@ -100,7 +106,7 @@ const lengthOf = (list: [number, number][]) => covered(list).reduce((n, [a, b]) 
 /** The log says the step waits for a provider from this line to the next one. */
 const holds = (l: LogLine) => l.kind === "status" && (/^Limite do plano Claude atingido/.test(l.text) || l.text === OAUTH_EXPIRED || /^Pausado: o provedor/.test(l.text));
 
-export function timingOf(step: { createdAt: Date; finishedAt: Date }, log: LogLine[], asks: Wait[], suite?: string): StepTiming {
+export function timingOf(step: { createdAt: Date; finishedAt: Date }, log: LogLine[], asks: Wait[], suite?: string | readonly (string | undefined)[]): StepTiming {
   const start = (log[0]?.at ?? step.finishedAt).getTime();
   const end = Math.max(step.finishedAt.getTime(), start);
   const t: StepTiming = {
@@ -183,14 +189,14 @@ export function timingOf(step: { createdAt: Date; finishedAt: Date }, log: LogLi
 
 /** Counts a finished step's time from its stored log and keeps it. Inside the step's project. */
 export async function storeTiming(c: Pick<Client, "query">, stepId: string) {
-  const s = (await c.query("SELECT s.created_at, s.finished_at, p.settings->'commands'->>'test' AS suite FROM steps s JOIN projects p ON p.id = s.project_id WHERE s.id = $1", [stepId])).rows[0];
+  const s = (await c.query("SELECT s.created_at, s.finished_at, p.settings->'commands'->>'test' AS suite, p.project_map->'map' AS map FROM steps s JOIN projects p ON p.id = s.project_id WHERE s.id = $1", [stepId])).rows[0];
   if (!s?.finished_at) return null;
   const log = (await c.query("SELECT kind, text, at FROM step_events WHERE step_id = $1 AND kind NOT IN ('stdout', 'stderr', 'change') ORDER BY seq", [stepId])).rows as LogLine[];
   // The question about a long step does not stop it: the work goes on meanwhile.
   const asks = (
     await c.query(`SELECT created_at AS "from", answered_at AS "to" FROM step_asks WHERE step_id = $1 AND coalesce(payload->'questions'->0->>'header', '') <> 'Passo longo'`, [stepId])
   ).rows as Wait[];
-  const t = timingOf({ createdAt: s.created_at, finishedAt: s.finished_at }, log, asks, s.suite ?? undefined);
+  const t = timingOf({ createdAt: s.created_at, finishedAt: s.finished_at }, log, asks, [s.suite ?? undefined, s.map?.test, ...testStarts(s.map)]);
   await c.query("UPDATE steps SET timing = $2 WHERE id = $1", [stepId, JSON.stringify(t)]);
   return t;
 }

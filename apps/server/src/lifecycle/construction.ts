@@ -29,7 +29,7 @@ async function learnSetup(c: Client, projectId: string, command: string | undefi
   if (!command?.trim()) return;
   await c.query(
     `UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || jsonb_build_object('setup', $2::text))
-      WHERE id = $1 AND COALESCE(settings->'commands'->>'setup', '') = ''`,
+      WHERE id = $1 AND COALESCE(settings->'commands'->>'setup', '') = '' AND COALESCE(project_map->'map'->>'install', '') <> $2::text`,
     [projectId, command.trim()],
   );
 }
@@ -744,7 +744,9 @@ export class Construction {
     // The command that starts the app, once, never over one a person set.
     const { run, setup, ...buildTest } = o.commands;
     await learnSetup(c, p.id, setup);
-    if (!p.settings.commands?.test && (buildTest.test || buildTest.build)) {
+    // What the project's map says is not frozen in the settings: it follows the project.
+    const mapped = (await c.query("SELECT coalesce(project_map->'map'->>'test', '') <> '' AS yes FROM projects WHERE id = $1", [p.id])).rows[0]?.yes === true;
+    if (!mapped && !p.settings.commands?.test && (buildTest.test || buildTest.build)) {
       await c.query("UPDATE projects SET settings = settings || jsonb_build_object('commands', COALESCE(settings->'commands', '{}'::jsonb) || $2::jsonb) WHERE id = $1", [p.id, JSON.stringify(buildTest)]);
     }
     if (run?.trim() && !run.includes("\n")) {

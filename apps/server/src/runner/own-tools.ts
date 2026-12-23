@@ -11,7 +11,8 @@ import { z } from "zod";
 import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
-import { findCheck, findTestCommand, isCode, isSlowTest, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
+import { moduleWord, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests } from "./project-commands.js";
+import { fill, kindOf, matches, testCommand, testStarts, type ProjectMap, type TestKind } from "./project-map.js";
 import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState, BASH_OUTPUT } from "./remote-tools.js";
 import { machineAsk, machineState, type MachineAsk } from "./machine-state.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
@@ -22,6 +23,8 @@ import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 export interface OwnToolOptions {
   /** The project's commands, when known. */
   commands?: { setup?: string; build?: string; test?: string; run?: string };
+  /** How the project builds and tests, as Claude read it in the project. */
+  map?: ProjectMap;
   /** What this run may test; the whole suite only where it is needed. */
   testScopes?: readonly TestScope[];
   /** The commit this run's changes are counted from (default: what is not committed). */
@@ -172,11 +175,11 @@ const isPattern = (f: string) => /[*?[]/.test(f);
  * The tool that does the whole of a shell command, with the call to make.
  * Undefined when bash does something the tools do not.
  */
-export function equivalent(command: string, root: string, o: { suite?: string; scopes?: readonly TestScope[] } = {}): { tool: OwnTool; call: string } | undefined {
+export function equivalent(command: string, root: string, o: { suite?: string; own?: readonly (string | undefined)[]; scopes?: readonly TestScope[] } = {}): { tool: OwnTool; call: string } | undefined {
   const whole = suiteCall(command, o.suite, root);
   if (whole) return { tool: "run_tests", call: JSON.stringify(!o.scopes || o.scopes.includes("all") ? whole : { scope: "changed" }) };
   if (/\$\(|`|<<|\bfor\b|\bwhile\b/.test(command)) return;
-  const kind = commandKind(command);
+  const kind = commandKind(command, o.own);
   const parsed = parseShell(command);
   if (!parsed?.length) return;
   if (kind === "tests") {
@@ -271,11 +274,11 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
 }
 
 /** As `equivalent`, and also the tool to prefer when the code does more than one call says: then without the call. */
-function covers(command: string, o: { suite?: string; scopes?: readonly TestScope[] }, root: string): { tool: OwnTool; call?: string } | undefined {
+function covers(command: string, o: { suite?: string; own?: readonly (string | undefined)[]; scopes?: readonly TestScope[] }, root: string): { tool: OwnTool; call?: string } | undefined {
   const same = equivalent(command, root, o);
   if (same) return same;
   // What a loop repeats is what counts.
-  const kind = commandKind(command.replace(/\bfor \w+ in [^;\n]*[;\n]\s*do\b|\bwhile [^;\n]*[;\n]\s*do\b|\bdone\b/g, "\n"), o.suite);
+  const kind = commandKind(command.replace(/\bfor \w+ in [^;\n]*[;\n]\s*do\b|\bwhile [^;\n]*[;\n]\s*do\b|\bdone\b/g, "\n"), o.own ?? o.suite);
   const tool = ({ tests: "run_tests", files: "inspect", git: "git" } as Partial<Record<typeof kind, OwnTool>>)[kind];
   return tool && { tool };
 }
@@ -309,13 +312,14 @@ export function ownTools(
   /** Test runs that went on in the background: what each printed so far, and how its end is told. */
   const testing = new Map<string, { out: string; log?: string; end: (code: number | null, out: string, log?: string, late?: boolean) => Promise<ToolAnswer> }>();
 
-  const read = async (rel: string) => {
-    try {
-      return (await m.call("read_file", { path: ctx.path.join(root, rel), maxBytes: 5_000_000 }, { signal })).content;
-    } catch {
-      return null;
-    }
+  const map = o.map;
+  /** The project's own test commands, to know them inside a shell command. */
+  const mine = [o.commands?.test, ...testStarts(map)];
+  const gitList = async (...args: string[]) => {
+    const r = await m.call("exec", { argv: ["git", ...args], cwd: root, env: trustFolder(root), maxOutput: 5_000_000 } as OpArgs<"exec">, { signal });
+    return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : [];
   };
+  const projectFiles = () => gitList("ls-files", "-z", "--cached", "--others", "--exclude-standard");
   const said = (a: ToolAnswer) => a.content.map((c) => c.text ?? "").join("");
 
   /** Several answers in one, each under its question; one that fails does not take the others with it. */
@@ -525,37 +529,38 @@ export function ownTools(
     return text([head, failures.join("\n"), skipped, `End of the output:\n${tailOf(out, 14_000)}`].filter(Boolean).join("\n\n"));
   };
 
-  /** The files changed in this run, and the tests that cover them. */
-  const changedTests = async (command: string) => {
-    const git = async (...args: string[]) => {
-      const r = await m.call("exec", { argv: ["git", ...args], cwd: root, env: trustFolder(root), maxOutput: 1_000_000 } as OpArgs<"exec">, { signal });
-      return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : [];
-    };
-    const files = [
-      ...new Set([...(await git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", "--relative", o.changedSince ?? "HEAD")), ...(await git("ls-files", "-z", "--others", "--exclude-standard"))]),
-    ].filter(isCode);
-    const tests = files.filter(isTestFile);
-    const source = files.filter((f) => !isTestFile(f));
-    if (!files.length) return { files, narrowed: null, tests };
-    const runner = await testRunner(command, read);
-    if (runner === "go") return { files, tests: files.filter((f) => f.endsWith(".go")), narrowed: await narrowTests(command, { files: files.filter((f) => f.endsWith(".go")) }, read, ctx.path) };
-    if ((runner === "vitest" || runner === "jest") && source.length) {
-      const narrowed = await narrowTests(command, { related: source, files: tests }, read, ctx.path);
-      if (narrowed) return { files, tests, narrowed };
+  /** The files changed in this run, the tests that cover them, and the command that runs those. */
+  const changedTests = async (known: ProjectMap) => {
+    const changed = [...new Set([...(await gitList("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", "--relative", o.changedSince ?? "HEAD")), ...(await gitList("ls-files", "-z", "--others", "--exclude-standard"))])];
+    const files = changed.filter((f) => kindOf(known, f) || (known.code.length ? matches(known.code, f) : !/\.(md|txt)$/i.test(f)));
+    const tests = files.filter((f) => kindOf(known, f));
+    let source = files.filter((f) => !kindOf(known, f));
+    const commands: string[] = [];
+    // The tool that finds by itself the tests of a file is asked for them.
+    for (const k of known.tests.filter((k): k is TestKind => !k.slow && !!k.related.trim())) {
+      const its = source.filter((f) => fill(k, k.related, [f]) !== null);
+      const c = its.length ? fill(k, k.related, its) : null;
+      if (c) (commands.push(c), (source = source.filter((f) => !its.includes(f))));
     }
-    // The tests that name a changed module.
-    const words = [...new Set(source.map(moduleWord).filter((w): w is string => !!w && w.length > 2))].slice(0, 60);
-    if (words.length) {
-      const r = await m.call("grep", { pattern: `\\b(${words.map((w) => w.replace(/[^\w-]/g, ".")).join("|")})\\b`, path: root, mode: "files", limit: 2000 }, { signal });
-      for (const line of r.output.split("\n")) {
-        const f = ctx.path.isAbsolute(line) ? ctx.path.relative(root, line) : line.replace(/^\.\//, "");
-        if (f && !f.startsWith("..") && !f.startsWith(".autopilot") && isTestFile(f) && !isSlowTest(f) && !tests.includes(f)) tests.push(f);
+    // For the others, the tests that name a changed file.
+    if (source.length) {
+      const all = await projectFiles();
+      const words = [...new Set(source.map((f) => moduleWord(f, all)).filter((w) => w.length > 2))].slice(0, 60);
+      if (words.length) {
+        const r = await m.call("grep", { pattern: `\\b(${words.map((w) => w.replace(/[^\w-]/g, ".")).join("|")})\\b`, path: root, mode: "files", limit: 2000 }, { signal });
+        for (const line of r.output.split("\n")) {
+          const f = (ctx.path.isAbsolute(line) ? ctx.path.relative(root, line) : line.replace(/^\.\//, "")).split(ctx.path.sep).join("/");
+          const kind = f && !f.startsWith("..") && !f.startsWith(".autopilot") ? kindOf(known, f) : undefined;
+          if (kind && !kind.slow && !tests.includes(f)) tests.push(f);
+        }
       }
     }
-    return { files, tests, narrowed: tests.length ? await narrowTests(command, { files: tests }, read, ctx.path) : null };
+    const direct = tests.length ? testCommand(known, tests, undefined, []) : null;
+    if (direct) commands.push(direct);
+    return { files, tests, command: tests.length && !direct ? null : commands.map((c) => (commands.length > 1 && c.startsWith("cd ") ? `(${c})` : c)).join(" && ") || null };
   };
 
-  const CHECKS: readonly [Check, ...Check[]] = ["install", "build", "types", "lint"];
+  const CHECKS: readonly ["install", "build", "types", "lint"] = ["install", "build", "types", "lint"];
 
   const all = {
     inspect: tool("inspect", TOOL_TEXT.inspect, { queries: z.array(Query).min(1).max(20) }, async (a) =>
@@ -626,22 +631,24 @@ export function ownTools(
             return [ctx.path.relative(root, abs(file)) || ".", ...test].join("::");
           });
           if (!command) {
-            const suite = o.commands?.test?.trim() || (await findTestCommand(read));
-            if (!suite) return fail("The project's files do not say how its tests run. Find it (README, CI) and call again with command.");
-            const byHand = `Give the exact command for these tests in command; the whole suite is: ${suite}`;
-            if (a.scope === "all") command = a.name ? ((await narrowTests(suite, { name: a.name }, read, ctx.path)) ?? undefined) : suite;
-            else if (a.scope === "paths") {
-              if (!a.paths?.length && !a.name) return fail("scope paths needs paths or name.");
-              command = (await narrowTests(await narrowable(suite, read), { files, name: a.name }, read, ctx.path)) ?? undefined;
+            const suite = o.commands?.test?.trim();
+            const byHand = `Find it in the project (its instructions, README, task files, CI) and call again with command.${suite ? ` The whole suite is: ${suite}` : ""}`;
+            if (a.scope === "all" && !a.name) {
+              if (!suite) return fail(`How this project runs its tests is not known yet. ${byHand}`);
+              command = suite;
+            } else if (a.scope === "paths" || a.name) {
+              if (!files.length && !a.name) return fail("scope paths needs paths or name.");
+              command = (map && testCommand(map, files, a.name, await projectFiles())) ?? undefined;
+              if (!command) return fail(`How this project runs ${files.length ? "these tests" : "tests by name"} is not known yet. ${byHand}`);
             } else {
-              const c = await changedTests(await narrowable(suite, read));
+              if (!map?.tests.length) return fail(`How this project runs some of its tests is not known yet. ${byHand}`);
+              const c = await changedTests(map);
               if (!c.files.length) return text("No code changed in this step: there is nothing to test.");
-              if (!c.narrowed && !c.tests.length) return text(`No test names the files changed (${c.files.slice(0, 20).join(", ")}). Write one, or give the ones you know with scope paths.`);
-              command = c.narrowed ?? undefined;
-              if (!command) return fail(`Could not narrow the project's test command. The tests of what changed: ${c.tests.slice(0, 40).join(", ")}. ${byHand}`);
+              if (!c.command && !c.tests.length) return text(`No test names the files changed (${c.files.slice(0, 20).join(", ")}). Write one, or give the ones you know with scope paths.`);
+              command = c.command ?? undefined;
+              if (!command) return fail(`How this project runs these tests is not known yet: ${c.tests.slice(0, 40).join(", ")}. ${byHand}`);
             }
-            if (!command) return fail(`Could not narrow the project's test command. ${byHand}`);
-          } else if (!scopes.includes("all") && runsWholeSuite(command, o.commands?.test?.trim() || ((await findTestCommand(read)) ?? undefined))) {
+          } else if (!scopes.includes("all") && runsWholeSuite(command, o.commands?.test)) {
             return fail("Não executado: that is the whole suite, which the milestone's gate runs. Give the tests of what you changed. If a criterion asks for the suite's result, say in your summary that the gate runs it.");
           }
           if (a.result_file && ctx.path.sep === "\\") return fail("result_file does not work on Windows yet.");
@@ -663,15 +670,19 @@ export function ownTools(
             await remember(ctx, tree, { command: suite, ok: code === 0, code, output: out.slice(-20_000), tests: readTests(out), skips: skips.slice(0, 100) });
             const log = await keepLog(out, cut);
             if (code === 5 && /no tests ran|collected 0 items|deselected/.test(out)) note = "\nNo test matched.";
-            const own = !a.command?.trim();
+            const byMap = !a.command?.trim();
             const ran = !!readTests(out);
-            if (code !== 0 && own && files.length && !ran) note += "\nIf the project runs these tests another way (its scripts, README or CI say how), call again with that command.";
+            if (code !== 0 && byMap && files.length && !ran) note += "\nIf the project runs these tests another way (its scripts, README or CI say how), call again with that command.";
+            // The map did not know these tests, or was wrong: the next steps start from what worked.
+            if (code === 0 && !byMap && files.length && ctx.projectMap && files.some((f) => !map || !kindOf(map, f) || state.wrongMap.has(f)))
+              await ctx.projectMap.learn(`These tests ran and passed with this command: ${files.slice(0, 5).join(", ")}: ${command}`.slice(0, 1500)).catch(() => {});
+            if (code !== 0 && byMap && !ran) for (const f of files) state.wrongMap.add(f);
             for (const [file, f] of state.failing) {
               const covered = files.some((x) => x === "." || file === x || file.startsWith(`${x}/`) || file.startsWith(`${x}::`));
               // A run by the project's command says nothing about tests that command was never seen to run.
-              if (code === 0 && (covered || (!files.length && own && !a.name && f.own))) state.failing.delete(file);
+              if (code === 0 && (covered || (!files.length && byMap && !a.name && f.own))) state.failing.delete(file);
             }
-            if (code !== 0) for (const file of files) state.failing.set(file, { own: own && ran });
+            if (code !== 0) for (const file of files) state.failing.set(file, { own: byMap && ran });
             else if (state.failing.size) note += `\nStill not passing in this step: ${[...state.failing.keys()].slice(0, 20).join(", ")}. This run does not show that they pass.`;
             const facts = `\nExit code ${code ?? "none"}, ${late ? "up to " : ""}${howLong(now.getTime() - started)}, finished ${now.toISOString().slice(0, 19)}Z.${log ? ` Whole output: ${log} (search it with inspect).` : ""}`;
             return testAnswer(out, code, suite, `${note}${facts}${written ? `\n${await written()}` : ""}`, skips);
@@ -696,7 +707,7 @@ export function ownTools(
         if (!own && !checks.length) return fail("Give checks, or the command of a check of the project's own.");
         const out: string[] = [];
         if (own && !checks.length) {
-          if (runsSuite(own, o.commands?.test) || (commandKind(own) === "tests" && !checkCall(own, root))) return fail("That runs tests: use run_tests, with this command and these variables.");
+          if (commandKind(own, mine) === "tests" && (runsSuite(own, o.commands?.test) || !checkCall(own, root))) return fail("That runs tests: use run_tests, with this command and these variables.");
           const set = withEnv(own, a.env);
           if ("problem" in set) return fail(set.problem);
           const r = await project(set.command);
@@ -705,9 +716,9 @@ export function ownTools(
         }
         // Dependencies first, then what needs them.
         for (const check of CHECKS.filter((c) => checks.includes(c))) {
-          const command = own || (check === "install" && o.commands?.setup?.trim()) || (await findCheck(check, read, o.commands?.build));
+          const command = own || (check === "install" && o.commands?.setup?.trim()) || (check === "build" ? o.commands?.build?.trim() : check === "install" ? map?.install : map?.[check]);
           if (!command) {
-            out.push(`${check}: the project's files do not say how. If it has one, call again with only this check and its command.`);
+            out.push(`${check}: how this project does it is not known. If it has one, call again with only this check and its command.`);
             continue;
           }
           const before = check === "install" && o.installed ? await treeOf(ctx, root) : null;
@@ -792,7 +803,7 @@ export function ownTools(
         if (!command) return fail("Give the project's script in file, or the code in code.");
         if (a.code && ctx.path.sep === "\\") return fail("This machine runs Windows: write the code to a file with edit and give it in file.");
         // Shell code and scripts of the project may be what another tool does.
-        const same = a.code && a.language !== "sh" ? undefined : covers(command, { suite: o.commands?.test?.trim() || ((await findTestCommand(read)) ?? undefined), scopes }, root);
+        const same = a.code && a.language !== "sh" ? undefined : covers(command, { suite: o.commands?.test?.trim(), own: mine, scopes }, root);
         const other = same && names.includes(same.tool) ? same : undefined;
         if (other) ctx.emit("log", `run_script com equivalente: ${other.tool}`);
         if (other?.call && strict) return fail(`Não executado: ${other.tool} covers this. Call ${other.tool} with: ${other.call}`);
@@ -808,7 +819,7 @@ export function ownTools(
         guard(async () => {
           if (killsItself(a.command)) return fail("Não executado: pkill -f also ends the command that calls it. To stop what you started, use process: list, then stop.");
           if (ctx.follow && waitsBySleeping(a.command)) return fail(NO_SLEEP);
-          const same = equivalent(a.command, root, { suite: o.commands?.test?.trim() || ((await findTestCommand(read)) ?? undefined), scopes });
+          const same = equivalent(a.command, root, { suite: o.commands?.test?.trim(), own: mine, scopes });
           if (same && names.includes(same.tool)) {
             ctx.emit("log", `bash com equivalente: ${same.tool}`);
             if (strict) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);

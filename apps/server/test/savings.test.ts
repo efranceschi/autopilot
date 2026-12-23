@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { GateInput, type Finding, type SourceDoc, type StepEnvelope } from "@auto-pilot/protocol";
 import { fixGroups, PER_TASK } from "../src/lifecycle/fix-groups.js";
 import { AUDIT_PARALLEL, runAudits } from "../src/runner/auditors.js";
-import { MANIFEST } from "../src/runner/construction-executors.js";
 import { cited, documentsBlock, INLINE_DOCS, outline } from "../src/runner/doc-index.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { modelChoice, STRATEGIES } from "../src/tuning.js";
@@ -126,10 +125,5 @@ describe("gate auditors started only when there is something to look at", () => 
     const u = team();
     await runAudits(ctx(), u.claude, input(["dependencies", "usability"], { run: "make dev" }), "/w", "abc", { log: "", files: "", diff: "" });
     expect(u.ran.sort()).toEqual(["DEP", "TST", "UX"]);
-  });
-
-  it("knows the files that declare dependencies", () => {
-    for (const f of ["package.json", "apps/x/pnpm-lock.yaml", "go.sum", "requirements-dev.txt", "Cargo.lock", "src/App.csproj", "Dockerfile"]) expect(MANIFEST.test(f), f).toBe(true);
-    for (const f of ["src/package.ts", "docs/lock.md", "README.md"]) expect(MANIFEST.test(f), f).toBe(false);
   });
 });

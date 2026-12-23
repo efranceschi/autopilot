@@ -149,7 +149,7 @@ function brownfieldInterview(input: any) {
     "## Step 3: write the results",
     "codebase_markdown: the survey of the existing project (what it does, stack, structure, data model, integrations, how to build/run/test/deploy,",
     "conventions, debt and risks), citing file paths. It is the reference for the next documents, so be concrete.",
-    "run_command: the one shell command that starts the app for local development from the project's folder (e.g. `npm run dev`, `python manage.py runserver`),",
+    "run_command: the one shell command that starts the app for local development from the project's folder,",
     "as the README, the manifests or the scripts say; empty when there is no app to run (a library, a CLI tool) or you are not sure.",
     "brief_markdown: the request restated as a change to the existing product, a short summary of the current state, the answers, the decisions taken,",
     "what must be preserved, and open points. has_ui: whether the product (as it is or as it will be) has a user interface.",
