@@ -3,6 +3,7 @@ import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { raiseOffer } from "../lifecycle/raise.js";
 import { answerCalibration, calibration } from "../calibration.js";
+import { courseReport, loadCourse, logCourse, TOP } from "../course.js";
 import { z } from "zod";
 import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
@@ -480,6 +481,33 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       return r.rows[0].settings;
     });
     return settings;
+  });
+
+  // ---- automatic course correction of model and effort (course.ts) ----
+  app.get<Params>(`${P}/course`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    return db.tx(req.params.projectId, (c) => courseReport(c, req.params.projectId));
+  });
+  app.put<Params & { Body: unknown }>(`${P}/course`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    const Step = z.number().int().min(1).max(TOP);
+    const body = z
+      .object({ on: z.boolean(), floor: Step, ceiling: Step, budgetUsd: z.number().min(0).max(1_000_000), up: z.number().int().min(1).max(20), down: z.number().int().min(1).max(50), locked: z.boolean() })
+      .partial()
+      .strict()
+      .safeParse(req.body);
+    if (!body.success || (body.data.floor ?? 1) > (body.data.ceiling ?? TOP)) return reply.code(400).send({ error: "dados inválidos" });
+    const projectId = req.params.projectId;
+    return db.tx(projectId, async (c) => {
+      await c.query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE", [projectId]);
+      const { locked, ...set } = body.data;
+      const before = await loadCourse(c, projectId);
+      const lock = locked === undefined ? {} : { lock: locked ? before.level : null };
+      await c.query("UPDATE projects SET settings = jsonb_set(settings, '{course}', COALESCE(settings->'course', '{}'::jsonb) || $2::jsonb) WHERE id = $1", [projectId, JSON.stringify({ ...set, ...lock })]);
+      if (locked !== undefined && locked !== !!before.config.lock) await logCourse(c, projectId, null, before.level, before.level, locked ? "locked" : "unlocked");
+      await audit(c, projectId, "project.course", { userId: req.user!.id, target: projectId, detail: body.data });
+      return courseReport(c, projectId);
+    });
   });
 
   // ---- proposals to raise the model or effort (strategy-advice.ts): the person accepts or turns them down ----

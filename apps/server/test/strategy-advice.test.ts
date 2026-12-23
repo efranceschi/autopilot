@@ -90,6 +90,8 @@ describe.skipIf(!pgUp)("proposals in a project", () => {
 
   it("offers the change after a pattern, announces it once and applies it when accepted", async () => {
     const id = (await admin.post("/api/projects", { key: "adv", name: "Adv" })).body.id as string;
+    // With the automatic adjustment off, the project only proposes.
+    await admin.put(`/api/projects/${id}/course`, { on: false });
     await gates(id, [true, false, false]);
     expect((await admin.get(`/api/projects/${id}/lifecycle`)).body.advice).toEqual([]);
     await gates(id, [false, false]);
@@ -115,6 +117,8 @@ describe.skipIf(!pgUp)("proposals in a project", () => {
 
   it("turned down, it comes back only on new history", async () => {
     const id = (await admin.post("/api/projects", { key: "adv2", name: "Adv2" })).body.id as string;
+    // With the automatic adjustment off, the project only proposes.
+    await admin.put(`/api/projects/${id}/course`, { on: false });
     await gates(id, [false, false, false, false, false]);
     expect((await env.db.tx(id, (c) => strategyAdvice(c, id))).map((a) => a.id)).toEqual(["build:model:strong"]);
     expect((await admin.post(`/api/projects/${id}/advice`, { id: "build:model:strong", accept: false })).status).toBe(200);

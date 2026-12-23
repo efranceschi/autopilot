@@ -226,6 +226,8 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids;
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
     gateScript = () => ({ findings: [{ title: "sempre falha" }] });
+    // With the automatic adjustment off, a person chooses whether to go up.
+    await owner.put(`${base}/course`, { on: false });
     await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que nunca passa no gate" });
     const life = async () => (await projectView(owner, base));
     // Supervised: approve the PRD and the plan by hand.
@@ -281,6 +283,40 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
       return v.gates.some((g: any) => g.label === "M1.2") && v;
     }, 15000);
     expect(after.plan.find((t: any) => t.label === "M1.1").forced).toBe(true);
+  });
+
+  it("with the automatic adjustment on, failed gates go up the ladder by themselves and get one last attempt", async () => {
+    const id = (await owner.post(`/api/projects`, { key: "sobe", name: "Sobe" })).body.id as string;
+    const base = `/api/projects/${id}`;
+    const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids;
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    gateScript = () => ({ findings: [{ title: "sempre falha" }] });
+    await owner.post(`${base}/lifecycle/start`, { idea: "um projeto que nunca passa no gate" });
+    const life = async () => (await projectView(owner, base));
+    for (const stage of ["prd_checkpoint", "plan_checkpoint"]) {
+      const x = await until(async () => {
+        const v = await life();
+        return v.openCheckpoint?.stage === stage && v;
+      }, 15000);
+      await owner.post(`${base}/checkpoints/${x.openCheckpoint.id}/decide`, { decision: "approve" });
+    }
+    const l = await until(async () => {
+      const v = await life();
+      return v.openCheckpoint?.kind === "rounds_exhausted" && v;
+    }, 15000);
+    // Three rounds of the strategy and the one last attempt.
+    expect(l.gates.map((g: any) => g.round)).toEqual([1, 2, 3, 4]);
+    expect(l.openCheckpoint.raise).toBeNull();
+    const inputs = (await env.db.tx(id, (c) => c.query("SELECT input FROM steps WHERE project_id = $1 AND type = 'implement_task' ORDER BY created_at", [id]))).rows.map((r: any) => r.input);
+    expect(inputs.filter((i: any) => i.task.kind === "fix").map((i: any) => i.course.level)).toEqual([3, 4, 5]);
+    expect(inputs[0].course).toEqual({ level: 2, base: 2 });
+    const report = (await owner.get(`${base}/course`)).body;
+    expect(report).toMatchObject({ on: true, level: 2, floor: 1, ceiling: 5 });
+    expect(report.changes.map((c: any) => [c.from, c.to, c.reason]).reverse()).toEqual([[2, 3, "gate_failed"], [3, 4, "gate_failed"], [4, 5, "last_attempt"]]);
+    expect(report.milestones[0]).toMatchObject({ start: 2, reached: 5, attempts: 4, firstTry: false });
+    // Accepted as it is: it still counts as a milestone that needed to go up.
+    expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "accept" })).status).toBe(200);
+    expect((await env.db.tx(id, (c) => c.query("SELECT settings->'courseState' AS s FROM projects WHERE id = $1", [id]))).rows[0].s).toMatchObject({ level: 2, ups: 1, base: 2 });
   });
 
   it("at the highest autonomy a clean release is approved by policy, and a task waiting for a person lets the others go on", async () => {

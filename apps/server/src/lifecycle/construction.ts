@@ -21,6 +21,7 @@ import { dimensionMin, GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset 
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
 import { raiseOffer } from "./raise.js";
+import { afterFailedGate, afterMilestone, milestoneLevel } from "../course.js";
 
 export const CONSTRUCTION_STAGES = ["organize_release", "implement", "qa_gate", "release_review", "finalize_release", "deploy_release"] as const;
 
@@ -248,6 +249,8 @@ export class Construction {
     const runnable = tasks.filter((t) => t.status === "todo" && (t.depends_on as string[]).every((k) => doneKeys.has(k))).slice(0, slots);
     const dispatch: string[] = [];
     const sources = runnable.length ? await this.host.sources(c, p.id) : [];
+    // The milestone's step on the ladder of model and effort (course.ts).
+    const course = runnable.length ? await milestoneLevel(c, p.id, ms.id) : null;
     for (const t of runnable) {
       const input = {
         language: p.language,
@@ -261,6 +264,7 @@ export class Construction {
         commands: p.settings.commands ?? {},
         // A stronger model or more effort a person chose for this milestone's corrections.
         ...(t.kind === "fix" && (ms.raised_model || ms.raised_effort) ? { raised: { model: ms.raised_model, effort: ms.raised_effort } } : {}),
+        ...(course ? { course } : {}),
       };
       const id = await this.host.createStep(c, p.id, "implement", "implement_task", input, { taskId: t.id, key: t.key }, t.requested_by ?? undefined);
       if (!id) return { dispatch, stop: true };
@@ -381,6 +385,7 @@ export class Construction {
       if (decision === "accept") {
         await c.query("UPDATE milestones SET status = 'closed', forced = true, closed_at = now() WHERE id = $1", [id]);
         await audit(c, p.id, "milestone.closed", { target: id, detail: { forced: true } });
+        await afterMilestone(c, p.id, id);
       } else if (decision === "another_round" || decision === "raise_model" || decision === "raise_effort") {
         if (decision !== "another_round") {
           const offer = (await raiseOffer(c, p.id, stage))!;
@@ -731,10 +736,14 @@ export class Construction {
     if (passed) {
       await c.query("UPDATE milestones SET status = 'closed', closed_at = now() WHERE id = $1", [msId]);
       await audit(c, p.id, "milestone.closed", { target: msId, detail: { round } });
+      await afterMilestone(c, p.id, msId);
       return true;
     }
     const gate = { findings, hard_floor: o.hard_floor, exit_check: o.exit_check, round };
-    if (round < strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + ms.extra_rounds) {
+    const outOfRounds = round >= strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + ms.extra_rounds;
+    // The corrections go a step up; out of rounds, there may be one last attempt there.
+    const lastTry = await afterFailedGate(c, p.id, msId, { round, outOfRounds });
+    if (!outOfRounds || lastTry) {
       await this.createFixTasks(c, p.id, msId, gate);
       return true;
     }

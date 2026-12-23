@@ -16,7 +16,7 @@ const SEVERITY = { critical: _t("crítica"), high: _t("alta"), medium: _t("médi
 const STEP_STATE = { queued: _t("na fila"), dispatched: _t("executando"), succeeded: _t("concluído"), timed_out: _t("tempo esgotado"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), failed: _t("falhou"), cancelled: _t("cancelado") };
 const TABS = [
   ["overview", _t("Visão geral"), "layers"], ["backlog", "Backlog", "list"], ["quality", _t("Qualidade"), "gauge"],
-  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["settings", _t("Configurações"), "settings"],
+  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["course", _t("Esforço"), "gauge"], ["settings", _t("Configurações"), "settings"],
 ];
 
 // Tone + icon for every status we show. A status is never color alone.
@@ -1941,7 +1941,34 @@ const STRATEGIES = [
  * once (failed, fixed, reviewed again) and lands at Aprovada; the routes stream in their direction. The names and
  * numbers are the live settings. With reduced motion the map stays still.
  */
-function strategyFlow(v) {
+function strategyFlow(v, climbs) {
+  const lvl = levelLabel;
+  const cities = {
+    task: { x: 96, y: 196, title: _t("Tarefa"), sub: _t("código"), below: true },
+    build: { x: 300, y: 92, title: lvl(v.models.build), sub: v.effort ? _t("constrói · esforço {0}", (EFFORT_NAMES[v.effort] || v.effort).toLowerCase()) : _t("constrói"), tone: "accent" },
+    review: { x: 540, y: 150, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
+    done: { x: 800, y: 78, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
+    fail: { x: 600, y: 282, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger", below: true },
+    fix: { x: 340, y: 268, title: climbs ? _t("Sobe um degrau") : _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
+    you: { x: 870, y: 262, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention", below: true },
+  };
+  return flightMap({
+    label: _t("Plano de voo"), cities,
+    routes: {
+      go1: ["task", "build", -30], go2: ["build", "review", -26], land: ["review", "done", -28],
+      down: ["review", "fail", -18, "map-route-bad"], back: ["fail", "fix", -26, "map-route-loop"], again: ["fix", "review", -30, "map-route-loop"],
+      you: ["fail", "you", 22, "map-route-out"],
+    },
+    legs: ["go1", "go2", "down", "back", "again", "land"],
+    note: ["again", v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds)],
+  });
+}
+/**
+ * A made-up map of islands: cities joined by air routes that stream in their direction, and a small plane that flies
+ * the legs in order. `routes` are [from, to, bend, class]; `legs`, the route names of the plane's trip, the last one
+ * landing at its destination. With reduced motion the map stays still.
+ */
+function flightMap({ cities: C, routes, legs: trip_, label, note }) {
   const NS = "http://www.w3.org/2000/svg";
   const el = (tag, attrs = {}, ...kids) => {
     const e = document.createElementNS(NS, tag);
@@ -1949,18 +1976,8 @@ function strategyFlow(v) {
     for (const c of kids) if (c) e.append(c);
     return e;
   };
-  const lvl = levelLabel;
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const DUR = "10s", FLY = 0.86; // the plane flies for 86% of the loop, then rests at Aprovada
-  const C = {
-    task: { x: 96, y: 196, title: _t("Tarefa"), sub: _t("código"), below: true },
-    build: { x: 300, y: 92, title: lvl(v.models.build), sub: v.effort ? _t("constrói · esforço {0}", (EFFORT_NAMES[v.effort] || v.effort).toLowerCase()) : _t("constrói"), tone: "accent" },
-    review: { x: 540, y: 150, title: _t("Revisão"), sub: _t("nota mínima {0}", v.cutoffs.gate) },
-    done: { x: 800, y: 78, title: _t("Aprovada"), sub: _t("segue para o marco"), tone: "success" },
-    fail: { x: 600, y: 282, title: _t("Reprovou?"), sub: _t("achados e notas"), tone: "danger", below: true },
-    fix: { x: 340, y: 268, title: _t("Mesmo modelo"), sub: _t("corrige"), tone: "accent", below: true },
-    you: { x: 870, y: 262, title: _t("Sua decisão"), sub: _t("se não passar"), tone: "attention", below: true },
-  };
   // A route is a gentle arc from one city to the next, bowed to one side.
   const arc = (a, b, bend) => {
     const p = C[a], q = C[b], mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2, dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy);
@@ -1969,12 +1986,9 @@ function strategyFlow(v) {
   const at = (r, t) => ({ x: (1 - t) ** 2 * r.p.x + 2 * (1 - t) * t * r.c.x + t * t * r.q.x, y: (1 - t) ** 2 * r.p.y + 2 * (1 - t) * t * r.c.y + t * t * r.q.y });
   const lengthOf = (r) => { let s = 0, a = r.p; for (let i = 1; i <= 24; i++) { const b = at(r, i / 24); s += Math.hypot(b.x - a.x, b.y - a.y); a = b; } return s; };
   const d = (r) => `M${r.p.x},${r.p.y} Q${r.c.x.toFixed(1)},${r.c.y.toFixed(1)} ${r.q.x},${r.q.y}`;
-  const R = {
-    go1: arc("task", "build", -30), go2: arc("build", "review", -26), land: arc("review", "done", -28),
-    down: arc("review", "fail", -18), back: arc("fail", "fix", -26), again: arc("fix", "review", -30), you: arc("fail", "you", 22),
-  };
+  const R = Object.fromEntries(Object.entries(routes).map(([k, [from, to, bend]]) => [k, arc(from, to, bend)]));
 
-  const svg = el("svg", { class: "flow-map route-map", viewBox: "0 0 980 340", role: "img", "aria-label": _t("Plano de voo") });
+  const svg = el("svg", { class: "flow-map route-map", viewBox: "0 0 980 340", role: "img", "aria-label": label });
   // The land: a few soft islands on the sea, with faint meridians.
   svg.append(el("rect", { class: "map-sea", x: 0, y: 0, width: 980, height: 340, rx: 14 }));
   for (let x = 70; x < 980; x += 110) svg.append(el("path", { class: "map-grid", d: `M${x},0 Q${x + 18},170 ${x},340` }));
@@ -1990,18 +2004,20 @@ function strategyFlow(v) {
   // Air routes, streaming in their direction; the correction loop in the accent colour, the way out to a person dotted.
   const route = (r, cls) => svg.append(el("path", { d: d(r), class: `map-route ${cls || ""}`.trim() },
     still ? null : el("animate", { attributeName: "stroke-dashoffset", from: "24", to: "0", dur: "1.2s", repeatCount: "indefinite" })));
-  route(R.go1); route(R.go2); route(R.land); route(R.down, "map-route-bad"); route(R.back, "map-route-loop"); route(R.again, "map-route-loop"); route(R.you, "map-route-out");
-  const mid = at(R.again, 0.5);
-  svg.append(el("text", { x: mid.x - 18, y: mid.y + 4, class: "flow-note map-label", "text-anchor": "end" },
-    v.escalation.reviewRounds === 1 ? _t("em 1 rodada") : _t("até {0} rodadas", v.escalation.reviewRounds)));
+  for (const [k, [, , , cls]] of Object.entries(routes)) route(R[k], cls);
+  if (note) {
+    const mid = at(R[note[0]], 0.5);
+    svg.append(el("text", { x: mid.x - 18, y: mid.y + 4, class: "flow-note map-label", "text-anchor": "end" }, note[1]));
+  }
 
   // The plane's trip, as one path through the legs, and when (0..1 of the loop) it reaches each city.
-  const legs = [["build", R.go1], ["review", R.go2], ["fail", R.down], ["fix", R.back], ["review", R.again], ["done", R.land]];
+  const legs = trip_.map((k) => [routes[k][1], R[k]]);
   const lens = legs.map(([, r]) => lengthOf(r)), total = lens.reduce((a, b) => a + b, 0);
-  const visits = { task: [0], build: [], review: [], fail: [], fix: [], done: [], you: [] };
+  const start = routes[trip_[0]][0], land = legs.at(-1)[0];
+  const visits = Object.fromEntries(Object.keys(C).map((k) => [k, k === start ? [0] : []]));
   let run = 0;
   legs.forEach(([city], i) => { run += lens[i]; visits[city].push((run / total) * FLY); });
-  const trip = `M${C.task.x},${C.task.y} ` + legs.map(([, r]) => `Q${r.c.x.toFixed(1)},${r.c.y.toFixed(1)} ${r.q.x},${r.q.y}`).join(" ");
+  const trip = `M${C[start].x},${C[start].y} ` + legs.map(([, r]) => `Q${r.c.x.toFixed(1)},${r.c.y.toFixed(1)} ${r.q.x},${r.q.y}`).join(" ");
 
   for (const [k, n] of Object.entries(C)) {
     const g = el("g", { class: `map-city${n.tone ? " map-" + n.tone : ""}` });
@@ -2009,7 +2025,7 @@ function strategyFlow(v) {
     if (!still && visits[k].length) {
       const glow = el("circle", { class: "map-glow", cx: n.x, cy: n.y, r: 18, opacity: "0" });
       const times = [0], vals = ["0"];
-      if (k === "done") { times.push(FLY - 0.02, FLY, 0.99); vals.push("0", "1", "1"); }
+      if (k === land) { times.push(FLY - 0.02, FLY, 0.99); vals.push("0", "1", "1"); }
       else for (const t of visits[k]) { const a = Math.max(times.at(-1) + 0.001, t - 0.02), b = Math.max(a + 0.001, t + 0.03), c = b + 0.05; times.push(a, b, c); vals.push("0", "1", "0"); }
       times.push(1); vals.push("0");
       glow.append(el("animate", { attributeName: "opacity", dur: DUR, repeatCount: "indefinite", keyTimes: times.map((t) => t.toFixed(3)).join(";"), values: vals.join(";") }));
@@ -2112,6 +2128,8 @@ function settingsStrategy(l) {
   const put = (path, val) => { path.slice(0, -1).reduce((x, k) => x[k], v)[path.at(-1)] = val; };
   const controls = [];
   const flowBox = h("div");
+  // With the automatic adjustment on, a correction goes a step up (course.js).
+  const course = courseData().data, climbs = !course || course.on;
   const mark = (el, path, show) => {
     const changed = get(path, v) !== get(path, base);
     el.classList.toggle("is-changed", changed);
@@ -2156,7 +2174,7 @@ function settingsStrategy(l) {
   function sync() {
     save.disabled = JSON.stringify(v) === JSON.stringify(saved);
     reset.disabled = JSON.stringify(saved) === JSON.stringify(base);
-    flowBox.replaceChildren(strategyFlow(v));
+    flowBox.replaceChildren(strategyFlow(v, climbs));
   }
   sync();
   const custom = JSON.stringify(saved) !== JSON.stringify(base);
@@ -2902,7 +2920,7 @@ function renderProject(keepScroll) {
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
     const attention = tab === "overview" ? renderAttention(l) : null;
-    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, settings: tabSettings }[tab];
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, course: tabCourse, settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
     setView(attention, panel);
   }
@@ -6737,6 +6755,7 @@ function agentCard(pid, onSaved) {
 const PROJECT_SETTINGS = [
   { id: "general", label: _t("Geral"), ic: "folder" },
   { id: "strategy", label: _t("Estratégia"), ic: "sparkle" },
+  { id: "course", label: _t("Esforço"), ic: "fuel" },
   { id: "people", label: _t("Pessoas"), ic: "users", only: () => can("manage_people") },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "permissions", label: _t("Permissões"), ic: "check-circle" },
@@ -6750,7 +6769,7 @@ function settingsSection() {
 function tabSettings(l) {
   if (!canManage()) return card({}, empty("settings", _t("Configurações restritas"), _t("Só quem gerencia o projeto muda as configurações dele.")));
   const sec = settingsSection();
-  const body = { general: settingsGeneral, strategy: settingsStrategy, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
+  const body = { general: settingsGeneral, strategy: settingsStrategy, course: settingsCourse, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
   return h("div", { class: "stack-lg settings-body" }, h("h2", { class: "h-section", text: sec.label }), ...[].concat(body).filter(Boolean));
 }
 /** Who has access, and whether they may act. Only the project's owner (and server administrators) decide it. */

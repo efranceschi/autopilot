@@ -1,0 +1,30 @@
+/* Esforço: the report tab and Configurações › Esforço (js/course.js). */
+.course-value { display: flex; align-items: center; gap: var(--space-2); }
+.course-head { padding: var(--space-4) var(--space-4) 0; }
+.course-toggle { font-weight: 600; }
+.course-chart { display: block; width: 100%; min-width: 560px; height: auto; font-family: inherit; }
+.course-grid { stroke: var(--border); stroke-width: 1; }
+.course-axis { fill: var(--text-muted); font-size: 12px; }
+.course-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+.course-climb { stroke: var(--attention); stroke-width: 2; stroke-dasharray: 4 3; }
+.course-start { fill: var(--accent); }
+.course-reached { fill: var(--surface); stroke: var(--attention); stroke-width: 2.5; }
+.course-key { width: 10px; height: 10px; border-radius: 50%; }
+.course-key.is-start { background: var(--accent); }
+.course-key.is-reached { border: 2px solid var(--attention); }
+.course-log { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.course-log li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.course-why { flex: 1; }
+.course-mark { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-sunken); color: var(--text-muted); flex: none; }
+.course-mark.is-up { background: var(--accent-soft); color: var(--accent); }
+.course-mark.is-down { color: var(--success); }
+.course-bars { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-3); align-items: end; }
+.course-bar { display: grid; gap: var(--space-2); justify-items: center; padding: 0; background: none; border: 0; cursor: pointer; color: var(--text); font: inherit; }
+.course-bar-fill { display: grid; place-items: center; width: 100%; border: 1px dashed var(--border); border-radius: var(--radius-card); color: var(--text-muted); }
+.course-bar[aria-pressed="true"] .course-bar-fill { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--text); }
+.course-rule { display: grid; grid-template-columns: auto minmax(140px, auto) 1fr; align-items: center; gap: var(--space-3); }
+@media (max-width: 640px) {
+  .course-rule { grid-template-columns: auto 1fr; }
+  .course-rule > .row { grid-column: 2; flex-wrap: wrap; }
+  .course-bars { gap: var(--space-1); }
+}

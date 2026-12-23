@@ -1,4 +1,6 @@
 /**
+ * With the project's automatic adjustment off (course.ts).
+ *
  * Calibration of a project's model and effort when a milestone closes, from how its latest milestones went. Always
  * a proposal: a person accepts it (the strategy changes) or turns it down (the count starts again).
  *
@@ -9,6 +11,7 @@
  *
  * strategy-advice.ts looks at the failures of a longer history, documents included, and only ever goes up.
  */
+import { loadCourse } from "./course.js";
 import { EFFORTS, projectStrategy, type ModelStrategy } from "./tuning.js";
 
 type Queryable = { query: (sql: string, values?: unknown[]) => Promise<{ rows: any[] }> };
@@ -98,6 +101,8 @@ async function memoryOf(c: Queryable, projectId: string) {
 
 /** The proposal that holds for a project now. */
 export async function calibration(c: Queryable, projectId: string): Promise<Calibration | null> {
+  // With the automatic adjustment on, the project moves by itself (course.ts).
+  if ((await loadCourse(c, projectId)).config.on) return null;
   const { memory, strategyAt } = await memoryOf(c, projectId);
   // Only milestones built whole under this strategy. The release-wide gate (Quality) judges many of them together.
   const rows = (
