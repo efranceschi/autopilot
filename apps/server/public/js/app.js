@@ -1,6 +1,9 @@
 "use strict";
 /* Auto Pilot web UI. No build step: plain DOM, styles from css/tokens.css + css/ui.css. */
 
+/** The version this page was loaded with ("?v=…"), for the files loaded later. */
+const ASSET_VERSION = document.currentScript ? new URL(document.currentScript.src).search : "";
+
 // ── Labels ──
 const STATUS = { pending: _t("a fazer"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), skipped: _t("não se aplica"), failed: _t("falhou") };
 const PHASES = { conception: _t("Concepção"), planning: _t("Planejamento"), construction: _t("Construção"), quality: _t("Qualidade"), stable: _t("Estável") };
@@ -552,7 +555,7 @@ function fileLang(path) {
 let editorLoading = null;
 /** The code editor (public/js/editor.js, CodeMirror 6) loads the first time code is shown. */
 function loadEditor() {
-  if (!editorLoading) editorLoading = import("/js/editor.js").catch((e) => { editorLoading = null; throw e; });
+  if (!editorLoading) editorLoading = import(`/js/editor.js${ASSET_VERSION}`).catch((e) => { editorLoading = null; throw e; });
   return editorLoading;
 }
 const FILE_LINE_PX = 20;
