@@ -4,6 +4,8 @@
  * turned off, and their names are aliased to these, so nothing a run does
  * touches the server's disk.
  */
+import { NO_SLEEP, waitsBySleeping } from "./waits.js";
+import { shellQuote } from "./project-commands.js";
 import { randomUUID } from "node:crypto";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -68,6 +70,13 @@ export function goesOn(jobId: string, state: "idle" | "working" | "done" | undef
     : `(o comando continua como ${jobId} e está trabalhando: use process com action wait para esperar o fim, ou siga com outra coisa e volte depois; não rode de novo)`;
 }
 
+export const PROCESS_SHAPE = {
+  action: z.enum(["list", "wait", "output", "stop"]),
+  job_id: z.string().optional().describe("Needed for wait, output and stop"),
+  file: z.string().optional().describe("wait without job_id: returns as soon as this file exists, with what it holds. For what runs on its own, outside your jobs"),
+  log: z.string().optional().describe("With file: also returns the end of this log"),
+};
+
 /** State one run keeps: hashes of what Claude read (to write only over what it saw), the shell's folder, approvals. */
 export class RunState {
   readonly hashes = new Map<string, string>();
@@ -129,7 +138,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
   const signal = ctx.signal;
 
   /** Runs a command on the machine and follows it; with cwd, the shell's own folder stays as it is. */
-  const shell = async (command: string, x: { background?: boolean; cwd?: string; env?: Record<string, string> } = {}) => {
+  const shell = async (command: string, x: { background?: boolean; cwd?: string; env?: Record<string, string>; idleMs?: number } = {}) => {
     const background = x.background ?? false;
     const r = await m.call(
       "exec",
@@ -145,7 +154,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
         saveFullTo: ctx.path.join(state.root, ".autopilot", "saidas", `${randomUUID()}.log`),
         ...(ctx.follow && !background
           ? // What the person asked Capt. Tom to start stays after his answer.
-            { follow: true, idleMs: IDLE_MS, remindMs: REMIND_MS, trackLeft: ctx.step.type !== "pilot_chat" }
+            { follow: true, idleMs: x.idleMs ?? IDLE_MS, remindMs: REMIND_MS, trackLeft: ctx.step.type !== "pilot_chat" }
           : { timeoutMs: LONGEST_MS }),
       },
       {
@@ -277,7 +286,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
     ),
     bash: tool(
       "bash",
-      "Runs a shell command on the machine, in the project. There is no time limit: the answer comes when the command ends. One that stops doing anything, or works for very long, goes on by itself and you get its job id to use with process. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers. Always fill description: the person follows your work by it, not by the command.",
+      "Runs a shell command on the machine, in the project. There is no time limit: the answer comes when the command ends. Never wait with sleep, nor detach a command with nohup or & to look at its log later. One that stops doing anything, or works for very long, goes on by itself and you get its job id to use with process. The folder carries over between calls; environment variables do not. Use run_in_background for servers and watchers. Always fill description: the person follows your work by it, not by the command.",
       {
         command: z.string(),
         run_in_background: z.boolean().optional(),
@@ -293,6 +302,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
           if (killsItself(a.command)) {
             return fail("Não executado: pkill -f também encerra o próprio comando que o chama. Para parar o que você iniciou, use process com action list e depois stop.");
           }
+          if (ctx.follow && waitsBySleeping(a.command)) return fail(NO_SLEEP);
           const r = await shell(a.command, { background: a.run_in_background });
           return answer(a.command, r, a.run_in_background);
         }),
@@ -300,7 +310,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
     process: tool(
       "process",
       "The commands of this step that run in the background. list: which ones, and whether each is working, idle or done. wait: returns when it ends (or stops doing anything), with its new output; prefer it over sleep and over asking for output again and again. output: what it printed since the last time, without waiting. stop: ends it and everything it started.",
-      { action: z.enum(["list", "wait", "output", "stop"]), job_id: z.string().optional().describe("Needed for wait, output and stop") },
+      PROCESS_SHAPE,
       async (a) =>
         guard(async () => {
           if (a.action === "list") {
@@ -309,6 +319,13 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
             if (!jobs.length) return text("Nada roda em segundo plano neste passo.");
             const say = { done: "terminou", idle: "parado", working: "trabalhando" };
             return text(jobs.map((j) => `${j.jobId}  ${say[j.state]}${j.code !== null ? ` (saída ${j.code})` : ""}  há ${howLong(j.ageMs)}  ${j.command.split("\n")[0]!.slice(0, 200)}`).join("\n"));
+          }
+          if (a.action === "wait" && !a.job_id && a.file) {
+            if (!ctx.follow || ctx.path.sep === "\\") return fail("Esta máquina não espera por um arquivo: rode o comando direto e use o id dele.");
+            const [file, log] = [a.file, a.log].map((f) => f && shellQuote(ctx.path.isAbsolute(f) ? f : ctx.path.join(state.root, f)));
+            const command = `until [ -e ${file} ]; do sleep 1; done; head -c 2000 ${file}${log ? `; echo; echo "--- end of the log"; tail -n 80 ${log}` : ""}`;
+            // It only looks: having nothing to do meanwhile does not mean it is stuck.
+            return answer(command, await shell(command, { cwd: state.root, idleMs: 2 * REMIND_MS }));
           }
           if (!a.job_id) return fail(`Informe job_id para ${a.action}. Use action list para ver os comandos deste passo.`);
           const jobId = a.job_id;

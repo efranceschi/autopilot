@@ -3,7 +3,7 @@
 // stage, what was wasted and how each tool did, against the period before.
 // Uses app.js, usage.js and costs.js helpers.
 const TIME_PARTS = [["testsMs", _t("Testes"), "time-tests"], ["toolsMs", _t("Outras ferramentas"), "time-tools"], ["aiMs", _t("IA trabalhando"), "time-ai"], ["waitMs", _t("Esperando"), "time-wait"]];
-const COMMAND_KIND = { tests: _t("Testes"), checks: _t("Build e conferências"), deps: _t("Dependências"), git: "git", files: _t("Ler, buscar e listar"), script: _t("Scripts"), other: _t("Outros") };
+const COMMAND_KIND = { tests: _t("Testes"), checks: _t("Build e conferências"), deps: _t("Dependências"), git: "git", files: _t("Ler, buscar e listar"), script: _t("Scripts"), wait: _t("Esperar com sleep"), other: _t("Outros") };
 const TIME_ERROR = { cut: _t("Cortado pelo tempo"), refused: _t("Recusado pelas regras"), output: _t("Resposta final fora do formato"), edit: _t("Edição que não se aplicou"), missing: _t("Arquivo que não existe"), command: _t("Comando que terminou com erro"), other: _t("Outros") };
 
 function tabTime(l) {

@@ -13,7 +13,7 @@ export type Runner = "pytest" | "vitest" | "jest" | "go";
 const quote = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 export const shellQuote = quote;
 
-type Package = { scripts?: Record<string, string>; packageManager?: string };
+type Package = { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; packageManager?: string };
 async function packageJson(read: ReadProject): Promise<Package | null> {
   const t = await read("package.json");
   if (!t) return null;
@@ -49,6 +49,24 @@ export async function findTestCommand(read: ReadProject): Promise<string | null>
   if ((await read("go.mod")) !== null) return "go test ./...";
   if ((await read("Cargo.toml")) !== null) return "cargo test";
   return null;
+}
+
+/**
+ * What to narrow when the project's test command is a script of its own, which
+ * takes no list of tests: its unit test runner, with the same exports.
+ */
+export async function narrowable(suite: string, read: ReadProject): Promise<string> {
+  if (await testRunner(suite, read)) return suite;
+  if (/\b(docker|podman|ssh|kubectl)\b/.test(suite) || !/(^|\s)(make\s|\S+\.sh(\s|$)|(npm|pnpm|yarn|bun)\s)/.test(suite)) return suite;
+  let unit = await findTestCommand(read);
+  if (!unit || !(await testRunner(unit, read))) {
+    const pkg = await packageJson(read);
+    const has = (n: string) => !!(pkg?.devDependencies?.[n] ?? pkg?.dependencies?.[n]);
+    unit = has("vitest") ? "npx vitest run" : has("jest") ? "npx jest" : null;
+  }
+  if (!unit) return suite;
+  const exports = suite.split(/\s*&&\s*/).filter((p) => /^export\s+\w+=\S*$/.test(p));
+  return [...exports, unit].join(" && ");
 }
 
 /** The project's command for a check; null when the files do not say. */

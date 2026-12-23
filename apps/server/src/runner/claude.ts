@@ -87,7 +87,7 @@ const COMMAND_MAX = 8000;
 export function toolSummary(name: string, input: unknown) {
   if (!input || typeof input !== "object") return name;
   const o = input as Record<string, unknown>;
-  if (name === "process") return `process: ${[o.action, o.job_id].filter((x) => typeof x === "string").join(" ")}`;
+  if (name === "process") return `process: ${[o.action, o.job_id ?? o.file].filter((x) => typeof x === "string").join(" ")}`;
   const listed = listSummary(name, o);
   const asked = listed ?? (Array.isArray(o.queries) ? o.queries.join(", ") : undefined);
   const main = asked ?? (name === "run_script" ? scriptCommand(o) : undefined) ?? o.command ?? o.file_path ?? o.path ?? o.pattern ?? o.job_id ?? o.description ?? o.prompt;

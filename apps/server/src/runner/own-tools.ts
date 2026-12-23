@@ -11,8 +11,9 @@ import { z } from "zod";
 import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
-import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowTests, readTests, shellQuote, testRunner, type Check } from "./project-commands.js";
-import { fail, goesOn, IDLE_MS, killsItself, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { findCheck, findTestCommand, isCode, isTestFile, moduleWord, narrowable, narrowTests, readTests, shellQuote, testRunner, type Check } from "./project-commands.js";
+import { fail, goesOn, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { NO_SLEEP, waitsBySleeping } from "./waits.js";
 import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
@@ -407,9 +408,9 @@ export function ownTools(
                 const [file, ...test] = p.split("::");
                 return [ctx.path.relative(root, abs(file)) || ".", ...test].join("::");
               });
-              command = (await narrowTests(suite, { files, name: a.name }, read, ctx.path)) ?? undefined;
+              command = (await narrowTests(await narrowable(suite, read), { files, name: a.name }, read, ctx.path)) ?? undefined;
             } else {
-              const c = await changedTests(suite);
+              const c = await changedTests(await narrowable(suite, read));
               if (!c.files.length) return text("No code changed in this step: there is nothing to test.");
               if (!c.narrowed && !c.tests.length) return text(`No test names the files changed (${c.files.slice(0, 20).join(", ")}). Write one, or give the ones you know with scope paths.`);
               command = c.narrowed ?? undefined;
@@ -482,7 +483,7 @@ export function ownTools(
           return text(`Rodando em segundo plano: ${r.jobId}. It is ${w.state === "idle" ? "alive but doing nothing" : "still working"}, and does not accept connections on port ${p.port}. If it listens on another port, stop it and use $PORT or {port} in the command.\n${out}`);
         }) as never,
     ),
-    process: tool("process", TOOL_TEXT.process, { action: z.enum(["list", "wait", "output", "stop"]), job_id: z.string().optional().describe("Needed for wait, output and stop") }, async (a) => {
+    process: tool("process", TOOL_TEXT.process, PROCESS_SHAPE, async (a) => {
       const r = await basic("process", a);
       const first = /^terminou \(saída (-?\d+|null)\)\n/.exec(said(r));
       const keep = first && a.job_id ? testing.get(a.job_id) : undefined;
@@ -510,6 +511,7 @@ export function ownTools(
       guard(async () => {
         if (a.file && a.code) return fail("Give file or code, not both.");
         const command = scriptCommand(a);
+        if (ctx.follow && a.code && command && a.language === "sh" && waitsBySleeping(a.code)) return fail(NO_SLEEP);
         if (!command) return fail("Give the project's script in file, or the code in code.");
         if (a.code && ctx.path.sep === "\\") return fail("This machine runs Windows: write the code to a file with edit and give it in file.");
         return answer(command, await project(command));
@@ -522,6 +524,7 @@ export function ownTools(
       async (a) =>
         guard(async () => {
           if (killsItself(a.command)) return fail("Não executado: pkill -f also ends the command that calls it. To stop what you started, use process: list, then stop.");
+          if (ctx.follow && waitsBySleeping(a.command)) return fail(NO_SLEEP);
           const same = equivalent(a.command, root);
           if (same && names.includes(same.tool)) {
             ctx.emit("log", `bash com equivalente: ${same.tool}`);
