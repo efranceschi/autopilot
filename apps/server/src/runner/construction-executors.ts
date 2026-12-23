@@ -57,6 +57,7 @@ import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
 import { ASK_SETUP, guessSetup, prepareFolder } from "./setup.js";
 import { checkSuite, reader } from "./suite.js";
+import { cited, documentsBlock, onDemand } from "./doc-index.js";
 import { asksForSuite } from "./suite-command.js";
 import { findTestCommand } from "./project-commands.js";
 import { repositoryNow } from "./repository-now.js";
@@ -162,6 +163,9 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       const now = await repositoryNow(ctx, dir, { branch, release: input.releaseBranch, start, kept });
       const suite = input.commands.test?.trim() || (await findTestCommand(reader(ctx, dir))) || undefined;
       const asked = !task.suite && asksForSuite([task.title, task.description, ...task.acceptance].join("\n"), suite);
+      const named = [task.title, task.description, ...task.acceptance, findingsBlock(task.findings)].join("\n");
+      // The same for every task of the milestone, apart from the items each one names.
+      const documents = await documentsBlock(ctx, dir, "Project documents", input.sources);
       const prompt = [
         `You are the implementer of Auto Pilot. Build task ${task.key} of milestone ${input.milestone.label} (${input.milestone.title}).`,
         input.milestone.goal ? `Milestone goal: ${input.milestone.goal}` : "",
@@ -191,10 +195,10 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
         known ? "" : ASK_SETUP(ready ? guess : undefined),
         recurringBlock(input.recurring),
+        onDemand(input.sources) ? cited(input.sources, named) : "",
         decisionsBlock(input.decisions),
         commandsBlock(input.commands),
         LANGUAGE(input.language),
-        docsBlock("Project documents", input.sources),
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -207,6 +211,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         testScopes: taskScopes(task, asked),
         changedSince: start,
         installed: (command) => worked.add(command),
+        context: documents,
         role: [ROLE_TEXT.implement, task.kind === "fix" ? ROLE_TEXT.fix : ""].filter(Boolean).join(" "),
       });
       const said = r.output as z.infer<typeof ImplementClaudeOutput>;
@@ -300,6 +305,21 @@ const INLINE_DIFF = 30_000;
 /** The most of a diff that is saved for the auditors. */
 const GATE_DIFF = 1_500_000;
 
+/** Files that declare or lock third-party packages, in the ecosystems we know of. */
+export const MANIFEST =
+  /(^|\/)(package\.json|[^/]*\.lock|[^/]*-lock\.(json|ya?ml)|go\.(mod|sum)|requirements[^/]*\.(txt|in)|pyproject\.toml|Pipfile|setup\.(py|cfg)|environment\.ya?ml|Cargo\.toml|Gemfile|pom\.xml|build\.gradle(\.kts)?|libs\.versions\.toml|[^/]*\.(csproj|fsproj|vbproj|gemspec)|packages\.config|Directory\.Packages\.props|composer\.json|mix\.exs|pubspec\.yaml|Package\.(swift|resolved)|Podfile|conanfile\.(txt|py)|vcpkg\.json|deno\.jsonc?|bun\.lockb|[^/]*\.tf|[^/]*[Dd]ockerfile[^/]*)$/;
+
+/** True only when it can be told: the project declares dependencies somewhere we know and the changes touched none. */
+async function dependenciesUntouched(ctx: StepContext, dir: string, range: string) {
+  try {
+    const names = async (...args: string[]) => (await git(ctx, dir, ...args)).split("\n");
+    if ((await names("diff", "--name-only", "--no-renames", range)).some((n) => MANIFEST.test(n))) return false;
+    return (await names("ls-files")).some((n) => MANIFEST.test(n));
+  } catch {
+    return false;
+  }
+}
+
 /** The milestone's commits, files and diff, collected once for the whole team. Without them the auditors use git themselves. */
 async function gateChanges(ctx: StepContext, dir: string, base: string): Promise<GateChanges | undefined> {
   try {
@@ -307,13 +327,14 @@ async function gateChanges(ctx: StepContext, dir: string, base: string): Promise
     const log = await git(ctx, dir, "log", "--no-color", "--oneline", "-n", "200", range);
     const files = await git(ctx, dir, "diff", "--no-color", "--stat=200", "--stat-count=400", range);
     const patch = await diff(ctx, dir, range, GATE_DIFF);
-    if (patch.length <= INLINE_DIFF) return { log, files, diff: patch };
+    const depsUntouched = await dependenciesUntouched(ctx, dir, range);
+    if (patch.length <= INLINE_DIFF) return { log, files, diff: patch, depsUntouched };
     // Inside the worktree, so it goes away with it; .autopilot/ never shows in git.
     const folder = ctx.path.join(dir, ".autopilot");
     const diffFile = ctx.path.join(folder, "gate.diff");
     await ctx.machine.call("mkdir", { path: folder }, { signal: ctx.signal });
     await ctx.machine.call("write_file", { path: diffFile, content: patch }, { signal: ctx.signal });
-    return { log, files, diffFile };
+    return { log, files, diffFile, depsUntouched };
   } catch (e) {
     ctx.emit("log", `diff do gate não preparado: ${(e as Error).message.slice(0, 300)}`);
     return undefined;
@@ -335,7 +356,8 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
       await prepareFolder(ctx, dir, input.commands.setup?.trim() || ((await guessSetup(ctx, dir)) ?? undefined));
       const changes = await gateChanges(ctx, dir, base);
       const suite = await checkSuite(ctx, dir, input.commands);
-      return await runAudits(ctx, claude, input, dir, base, changes, suite);
+      const documents = await documentsBlock(ctx, dir, "Project documents", input.sources);
+      return await runAudits(ctx, claude, input, dir, base, changes, suite, documents);
     } finally {
       await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, `gate-${input.milestone.label}`)));
     }

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
-import { AUDITORS, auditorPrompt } from "../src/runner/auditors.js";
+import { AUDITORS, auditorPrompt, gateContext } from "../src/runner/auditors.js";
 import { changeEvents } from "../src/runner/change-event.js";
 import { resultSummary, systemPrompt, toolSummary } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
@@ -395,16 +395,16 @@ describe("own tools: rules", () => {
     const reader = toolRule(ownToolNames(["Read"]));
     expect(reader).not.toMatch(/bash|run_|edit|process/);
     expect(reader).toContain("inspect and git take lists");
-    const own = systemPrompt("/w", "posix", "", true, { tools: ownToolNames(ALL), role: "Comece pelo inspect." });
+    const own = systemPrompt("/w", "posix", "", true, { tools: ownToolNames(ALL), role: "Comece pelo inspect." }).join("\n");
     expect(own).toContain("bash is the exception");
     expect(own).toContain("Comece pelo inspect.");
     expect(own).not.toMatch(/explore|read tool/);
-    expect(systemPrompt("/w", "posix", "", true)).toContain("explore tool first");
+    expect(systemPrompt("/w", "posix", "", true).join("\n")).toContain("explore tool first");
   });
 
   it("leaves no instruction in the prompts that disagrees with the tools", () => {
     const input = { round: 1, scope: "milestone", dimensions: [], previousFindings: [], tasks: [], sources: [], language: "pt-BR", commands: { test: "pytest" }, milestone: { label: "M1", title: "t", goal: "", exit_check: "" } } as never;
-    const prompts = AUDITORS.map((a) => auditorPrompt(a, input, "abc", { log: "x", files: "y", diff: "z" }));
+    const prompts = [gateContext(input, "abc", { log: "x", files: "y", diff: "z" }), ...AUDITORS.map((a) => auditorPrompt(a, input))];
     const files = ["construction-executors", "lifecycle-executors"].map((f) => readFileSync(new URL(`../src/runner/${f}.ts`, import.meta.url), "utf8"));
     const before = [...prompts, ...files].join("\n").replaceAll("\\n", "\n");
     // Every rewording still finds its sentence: a changed prompt must change here too.

@@ -38,6 +38,8 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
 const READ_LINES = 2000;
 const LINE_CHARS = 2000;
+/** The most of a command's output the AI is sent; the whole of it stays on the machine. */
+export const BASH_OUTPUT = 12_000;
 /** Content of one text read: about what the model takes in one tool answer (~25k tokens). */
 const READ_BYTES = 96_000;
 /** Images are shrunk on the machine to what the model uses (it resizes past ~1568 px anyway). */
@@ -139,7 +141,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
   const signal = ctx.signal;
 
   /** Runs a command on the machine and follows it; with cwd, the shell's own folder stays as it is. */
-  const shell = async (command: string, x: { background?: boolean; cwd?: string; env?: Record<string, string>; idleMs?: number } = {}) => {
+  const shell = async (command: string, x: { background?: boolean; cwd?: string; env?: Record<string, string>; idleMs?: number; max?: number } = {}) => {
     const background = x.background ?? false;
     const r = await m.call(
       "exec",
@@ -150,6 +152,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
         env: { ...trustFolder(state.root), ...x.env },
         trackCwd: !x.cwd,
         background,
+        ...(x.max ? { maxOutput: x.max } : {}),
         approved: state.approved.has(command),
         // Long output is cut in the answer, but stays whole on the machine to be read in parts.
         saveFullTo: ctx.path.join(state.root, ".autopilot", "saidas", `${randomUUID()}.log`),
@@ -305,7 +308,7 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
             return fail("Não executado: pkill -f também encerra o próprio comando que o chama. Para parar o que você iniciou, use process com action list e depois stop.");
           }
           if (ctx.follow && waitsBySleeping(a.command)) return fail(NO_SLEEP);
-          const r = await shell(a.command, { background: a.run_in_background });
+          const r = await shell(a.command, { background: a.run_in_background, max: BASH_OUTPUT });
           return answer(a.command, r, a.run_in_background);
         }),
     ),

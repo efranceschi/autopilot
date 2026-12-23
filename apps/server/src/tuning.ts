@@ -34,6 +34,9 @@ const Effort = z.enum(EFFORTS);
 export const PRESETS = ["prototype", "standard", "premium"] as const;
 export type Preset = (typeof PRESETS)[number];
 
+/** Dimensions about words only: their fixes need no stronger model. */
+export const TEXT_DIMENSIONS: readonly string[] = ["docs", "copy"];
+
 export const DIMENSIONS = ["security", "spec", "tests", "testability", "a11y"] as const;
 
 /** One project's strategy: models per kind of work, effort, corrections and cut-offs. */
@@ -170,7 +173,14 @@ export function isCorrection(step: Pick<StepEnvelope, "type" | "attempt" | "inpu
   if (step.attempt > 1) return true;
   const input = step.input as Record<string, any>;
   if ((step.type === "write_artifact" || step.type === "write_plan") && Array.isArray(input.findings) && input.findings.length > 0) return true;
-  return step.type === "implement_task" && input.task?.kind === "fix";
+  return step.type === "implement_task" && input.task?.kind === "fix" && !wordsOnly(step as StepLike);
+}
+
+/** A gate's fix of documentation and texts only: the usual model does it. A retry of one climbs like any other. */
+function wordsOnly(step: StepLike) {
+  if (step.attempt > 1) return false;
+  const found = (step.input as { task?: { findings?: { dimension: string }[] } } | null | undefined)?.task?.findings;
+  return step.type === "implement_task" && !!found?.length && found.every((f) => TEXT_DIMENSIONS.includes(f.dimension));
 }
 
 type StepLike = Pick<StepEnvelope, "type" | "attempt" | "input">;
@@ -186,7 +196,7 @@ export const LADDER: readonly { model: "medium" | "strong"; effort: "low" | "med
 
 /** The model and effort of a code step that carries its place on the ladder (input.course), or null. */
 function ladderStep(step: StepLike) {
-  if (step.type !== "implement_task") return null;
+  if (step.type !== "implement_task" || wordsOnly(step)) return null;
   const input = step.input as Record<string, any> | null | undefined;
   const at = LADDER[(input?.course?.level ?? 0) - 1];
   const base = LADDER[(input?.course?.base ?? 0) - 1];
@@ -207,7 +217,7 @@ export function modelChoice(step: StepLike, strategy: ModelStrategy = BALANCED_S
   if (ladder) return { work, level: ladder.model as string, from: ladder.model === ladder.base ? null : (ladder.base as string), correction };
   const base = strategy.models[work];
   // With the adjustment off, code goes up only when a person chose it for the milestone (lifecycle/raise.ts); the rest, by itself.
-  const up = work === "build" ? higherModel((step.input as Record<string, any>).raised?.model, base) : strategy.escalation.model;
+  const up = work === "build" ? higherModel(wordsOnly(step) ? undefined : (step.input as Record<string, any>).raised?.model, base) : strategy.escalation.model;
   const escalated = correction && !!up && up !== base;
   return { work, level: (escalated ? up : base) as string, from: escalated ? (base as string) : null, correction };
 }

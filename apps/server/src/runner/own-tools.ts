@@ -12,7 +12,7 @@ import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { findCheck, findTestCommand, isCode, isSlowTest, isTestFile, moduleWord, narrowable, narrowTests, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests, testRunner, type Check } from "./project-commands.js";
-import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState } from "./remote-tools.js";
+import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState, BASH_OUTPUT } from "./remote-tools.js";
 import { machineAsk, machineState, type MachineAsk } from "./machine-state.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
 import { checkCall, runsSuite, runsWholeSuite, suiteCall } from "./suite-command.js";
@@ -33,7 +33,7 @@ export interface OwnToolOptions {
 export type ToolAnswer = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
 type Basic = { handler: (args: never, extra: unknown) => Promise<ToolAnswer> };
 export type BasicTools = Record<"explore" | "read" | "glob" | "grep" | "process", Basic>;
-type Shell = (command: string, x?: { background?: boolean; cwd?: string; env?: Record<string, string> }) => Promise<OpResult<"exec">>;
+type Shell = (command: string, x?: { background?: boolean; cwd?: string; env?: Record<string, string>; max?: number }) => Promise<OpResult<"exec">>;
 
 /** The own tools a run gets for the Claude Code tools its step asked for. */
 export function ownToolNames(names: readonly string[]): OwnTool[] {
@@ -780,7 +780,7 @@ export function ownTools(
             ctx.emit("log", `bash com equivalente: ${same.tool}`);
             if (strict) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);
           }
-          const r = answer(a.command, await shell(a.command, { background: a.run_in_background }), a.run_in_background);
+          const r = answer(a.command, await shell(a.command, { background: a.run_in_background, max: BASH_OUTPUT }), a.run_in_background);
           if (!same || !names.includes(same.tool)) return r;
           // Before the last line: how the command ended is read from it.
           return { ...r, content: [{ type: "text", text: said(r).startsWith("Rodando em") ? said(r) : `(next time: ${same.tool} with ${same.call})\n${said(r)}` }] };

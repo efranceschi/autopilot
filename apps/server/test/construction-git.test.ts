@@ -36,7 +36,7 @@ function ctx(ws: string, type: string, input: Record<string, unknown>): StepCont
 /** What the gate's auditors were told, and the diff file they found when it did not fit in the prompt. */
 const gateSaw = { prompt: "", diffFile: "" };
 
-const fakeClaude = (async (c: StepContext, prompt: string, _schema: unknown, o: { cwd?: string }) => {
+const fakeClaude = (async (c: StepContext, prompt: string, _schema: unknown, o: { cwd?: string; context?: string }) => {
   const input = c.step.input as any;
   if (c.step.type === "implement_task") {
     const dir = o.cwd!;
@@ -47,8 +47,8 @@ const fakeClaude = (async (c: StepContext, prompt: string, _schema: unknown, o: 
     return { output: { summary: `fez ${input.task.key}`, tests: "ok" } };
   }
   if (c.step.type === "qa_gate") {
-    gateSaw.prompt = prompt;
-    const file = /The whole diff is in (.+?): read or search it\./.exec(prompt)?.[1];
+    gateSaw.prompt = `${o.context}\n\n${prompt}`;
+    const file = /The whole diff is in (.+?): read or search it\./.exec(o.context ?? "")?.[1];
     gateSaw.diffFile = file ? readFileSync(file, "utf8") : "";
     return { output: { hard_floor: { build_ok: true, tests_ok: true, secrets_found: false, evidence: "" }, exit_check: { passed: true, evidence: "" }, findings: [], summary: "", commands: {} } };
   }
