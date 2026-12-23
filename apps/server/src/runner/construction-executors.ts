@@ -55,6 +55,7 @@ import { BALANCED_STRATEGY } from "../tuning.js";
 import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./lifecycle-executors.js";
 import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
+import { ASK_SETUP, prepareFolder } from "./setup.js";
 import { checkSuite } from "./suite.js";
 
 type Runner = typeof runClaude;
@@ -144,6 +145,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
     });
     let integrated = false;
     try {
+      const ready = await prepareFolder(ctx, dir, input.commands.setup);
       const prompt = [
         `You are the implementer of Auto Pilot. Build task ${task.key} of milestone ${input.milestone.label} (${input.milestone.title}).`,
         input.milestone.goal ? `Milestone goal: ${input.milestone.goal}` : "",
@@ -155,6 +157,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
           ? `An earlier attempt at this task was interrupted and its work is already in this folder, committed: look at it first (\`git log --oneline ${input.releaseBranch}..HEAD\`, \`git diff ${input.releaseBranch}...HEAD\`), keep what is right, fix what is not and do only what is missing.`
           : "",
         "Work only in the current folder (a git worktree of the project). Follow the architecture and the existing code style.",
+        ready ? "The project's setup command already ran in this folder, so its dependencies are in place: run it again only if you change them." : "",
         ...(input.preset === "prototype"
           ? [
               "This is a PROTOTYPE: speed over polish. Take the simplest way that works; skip edge cases, hardening and refactors.",
@@ -169,6 +172,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             ]),
         "Do not commit, push, change branches or touch git config: the agent commits your work.",
         "Return a short summary of what you changed and which tests you ran with their result, as 2-5 Markdown bullet points (`inline code` for files and commands).",
+        input.commands.setup?.trim() ? "" : ASK_SETUP,
         recurringBlock(input.recurring),
         decisionsBlock(input.decisions),
         commandsBlock(input.commands),
@@ -309,6 +313,7 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
     try {
       const base = input.baseCommit ?? (await git(ctx, ws, "merge-base", baseBranch, input.releaseBranch));
       // A team of auditors, each with its own focus and model, side by side on the same worktree.
+      await prepareFolder(ctx, dir, input.commands.setup);
       const changes = await gateChanges(ctx, dir, base);
       const suite = await checkSuite(ctx, dir, input.commands);
       return await runAudits(ctx, claude, input, dir, base, changes, suite);

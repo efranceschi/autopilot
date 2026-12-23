@@ -5613,6 +5613,17 @@ const GIT_OPS = { status: _t("estado"), log: _t("histórico"), diff: _t("mudanç
 /** What a call to the git tool looked at ("log main..HEAD, diff a.js"), in words. */
 const gitWords = (arg) => [...new Set(arg.split(", ").map((x) => GIT_OPS[x.split(" ")[0]]).filter(Boolean))].join(", ");
 const cutText = (t) => (t.length > 80 ? `${t.slice(0, 80)}…` : t);
+/** What a call to run_tests runs ("changed", "paths a.test.js b.test.js", "all <command>"), in words. */
+function testWords(arg) {
+  const [scope, ...rest] = arg.split(" ");
+  if (scope === "changed") return { done: _t("Rodou os testes do que mudou"), doing: _t("Rodando os testes do que mudou") };
+  if (scope === "all") return { done: _t("Rodou a suíte inteira"), doing: _t("Rodando a suíte inteira") };
+  const end = rest.findIndex((w) => w.includes("=") || !/[/.]/.test(w));
+  const n = scope !== "paths" || /…$/.test(arg) ? 0 : end < 0 ? rest.length : end;
+  if (n === 1) return { done: _t("Rodou os testes de {0}", base(rest[0])), doing: _t("Rodando os testes de {0}", base(rest[0])) };
+  if (n > 1) return { done: _t("Rodou {0} arquivos de teste", n), doing: _t("Rodando {0} arquivos de teste", n) };
+  return { done: _t("Rodou os testes"), doing: _t("Rodando os testes") };
+}
 /** One tool call, in words. `group` merges neighbours of the same kind. */
 function describeTool(text) {
   const i = text.indexOf(": ");
@@ -5633,7 +5644,7 @@ function describeTool(text) {
       const what = gitWords(arg);
       return { group: "git", icon: "branch", done: what ? _t("Consultou o git: {0}", what) : _t("Consultou o git"), doing: what ? _t("Consultando o git: {0}", what) : _t("Consultando o git"), target: what, arg };
     }
-    case "run_tests": return { group: null, icon: "gauge", done: _t("Rodou os testes"), doing: _t("Rodando os testes"), arg, command: true };
+    case "run_tests": return { group: null, icon: "gauge", ...testWords(arg), arg: arg.replace(/^(changed|paths|all)(\s+|$)/, ""), command: true };
     case "run_check": return { group: null, icon: "check", done: _t("Conferiu o projeto"), doing: _t("Conferindo o projeto"), arg, command: true };
     case "start_service": return { group: null, icon: "server", done: _t("Subiu um serviço"), doing: _t("Subindo um serviço"), arg, command: true };
     case "http_request": return { group: null, icon: "activity", done: _t("Acessou a rede"), doing: _t("Acessando a rede"), arg };
@@ -6866,8 +6877,9 @@ function settingsExecution(l) {
   const pr = l.project, st = pr.settings || {}, patch = settingsPatch;
   const parMax = l.maxParallel || 6;
   const par = onChange(h("input", { class: "input input-num", type: "number", min: 1, max: parMax, value: Math.min(st.parallel || 2, parMax) }), (v) => patch({ parallel: Math.min(parMax, Math.max(1, Number(v) || 1)) }));
-  const cmds = () => ({ commands: { build: build.value, test: test.value, run: run.value } });
+  const cmds = () => ({ commands: { setup: setup.value, build: build.value, test: test.value, run: run.value } });
   // Each command may be a script of several lines (prepare the environment, then the command), run in one shell.
+  const setup = onChange(scriptBox((st.commands && st.commands.setup) || "", _t("Descobre sozinho")), () => patch(cmds()));
   const build = onChange(scriptBox((st.commands && st.commands.build) || "", _t("Descobre sozinho")), () => patch(cmds()));
   const test = onChange(scriptBox((st.commands && st.commands.test) || "", _t("Descobre sozinho")), () => patch(cmds()));
   // Iniciar / Parar at the bottom of the project's pages show once there is a command.
@@ -6898,7 +6910,7 @@ function settingsExecution(l) {
   return card({ class: "stack" },
     autonomy.el,
     h("div", { class: "form-grid" }, field(_t("Orçamento (US$)"), budget), field(_t("Tarefas ao mesmo tempo"), par)),
-    field(_t("Comando de build"), build), field(_t("Comando de testes"), test),
+    field(_t("Comando para preparar o ambiente"), setup), field(_t("Comando de build"), build), field(_t("Comando de testes"), test),
     h("div", { class: "field" }, h("label", { for: "appRunCmd", text: _t("Comando para iniciar o app") }), h("div", { class: "input-with-btn" }, run, detect)),
     h("label", { class: "check" }, oncall, _t("Outros desenvolvedores também podem autorizar comandos e continuar o projeto")),
     h("label", { class: "check" }, deploy, _t("Fazer deploy depois de cada release aprovada")),

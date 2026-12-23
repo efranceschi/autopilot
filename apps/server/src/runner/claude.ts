@@ -94,7 +94,7 @@ export function toolSummary(name: string, input: unknown) {
   if (typeof main !== "string") return name;
   const shell = (typeof o.command === "string" && isShell(name)) || name === "run_script";
   const line = shell ? main.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim() : main.replace(/\s+/g, " ").trim();
-  const max = shell ? COMMAND_MAX : name === "edit" ? 4000 : 200;
+  const max = shell ? COMMAND_MAX : name === "edit" || name === "run_tests" ? 4000 : 200;
   return `${name}${commandTitle(name, o)}: ${line.length > max ? `${line.slice(0, max)}…` : line}`;
 }
 
