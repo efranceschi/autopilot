@@ -8,7 +8,7 @@ export const FINAL_STATES = ["succeeded", "failed", "cancelled", "timed_out"];
 export type FinalState = "succeeded" | "failed" | "cancelled" | "timed_out";
 
 /** Log lines a step comes with: the latest ones; older ones come by page (GET steps/:id/events). */
-export const EVENT_TAIL = 300;
+export const EVENT_TAIL = 300; // LOG_TAIL in public/js/log-lines.js
 /** Log lines of a step in a list (enough for what it is doing now). */
 export const EVENT_TAIL_LIST = 30;
 

@@ -5489,12 +5489,24 @@ function onStepEvent(stepId, e) {
     if (box.dataset.follow === "1") box.scrollTop = box.scrollHeight;
   }
   for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) fillTimeline(box, s);
+  checkLines(stepId);
   if (state.stepsDialog && state.stepsDialog.host) followTaskRun(state.stepsDialog);
   for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
   if (e.kind === "change") for (const el of document.querySelectorAll(`[data-changes="${stepId}"]`)) {
     const t = { key: s.taskKey }, next = changedStat(t, s);
     if (next) el.replaceWith(next);
   }
+}
+const lineChecks = new Set();
+/** Soon after a line arrives, for a step on screen: is one before it missing? Lines may come slightly out of order. */
+function checkLines(stepId) {
+  if (lineChecks.has(stepId)) return;
+  lineChecks.add(stepId);
+  setTimeout(() => {
+    lineChecks.delete(stepId);
+    const s = state.steps.get(stepId);
+    if (s && document.querySelector(`[data-visual="${stepId}"], [data-console="${stepId}"]`)) loadFullStep(s);
+  }, 1000);
 }
 /** What the step is doing now, in one line. */
 function lastAction(s) {
@@ -6346,11 +6358,20 @@ function pruneSteps() {
   for (const s of done.slice(STEPS_KEPT)) state.steps.delete(s.stepId);
 }
 const fullLoads = new Set();
-/** An opened step that came from a list: its latest log lines. */
+/** Step → what was missing when it was last loaded: the same hole is not asked for twice. */
+const loadedFor = new Map();
+/** An opened step without all its latest log lines (it came from a list, or one was lost on the way): loads them. */
 function loadFullStep(s) {
-  if (fullLoads.has(s.stepId) || (s.eventCount || 0) <= s.events.length || s.events.length > 30) return;
+  const missing = missingLines(s);
+  if (!missing || fullLoads.has(s.stepId) || loadedFor.get(s.stepId) === missing) return;
   fullLoads.add(s.stepId);
-  api("GET", `/api/projects/${s.projectId}/steps/${s.stepId}`).then((full) => { keepStep(full); refreshStepsDialog(); }, () => {}).finally(() => fullLoads.delete(s.stepId));
+  loadedFor.set(s.stepId, missing);
+  api("GET", `/api/projects/${s.projectId}/steps/${s.stepId}`).then((full) => {
+    const kept = keepStep(full);
+    // Wherever it shows: the timelines on the page, the executions' dialog and the run inside a task.
+    for (const box of document.querySelectorAll(`[data-visual="${s.stepId}"]`)) fillTimeline(box, kept);
+    refreshStepsDialog();
+  }).catch(() => loadedFor.delete(s.stepId)).finally(() => fullLoads.delete(s.stepId));
 }
 /** "The last N of M lines" with a button for the lines before them. */
 function olderLines(s) {
@@ -6544,8 +6565,8 @@ async function moreSteps(v, button) {
   finally { if (button) button.removeAttribute("aria-busy"); }
 }
 function refreshStepsDialog() {
-  const d = $("stepsDialog");
-  if (d && d.open && state.stepsDialog) fillStepsDialog();
+  const d = $("stepsDialog"), v = state.stepsDialog;
+  if (v && (v.host ? v.host.isConnected : d && d.open)) fillStepsDialog();
 }
 const byNewest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 
