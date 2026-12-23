@@ -115,6 +115,49 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "for-each-ref", "--format=%(refname:short)", "refs/heads")).toBe("main");
   });
 
+  it("keeps what an interrupted task did, and the next attempt goes on from it", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    const input = implInput("T-009", "");
+    const prompts: string[] = [];
+    const claudeThat = (work: (dir: string, stop: AbortController) => void) => {
+      const stop = new AbortController();
+      const ex = constructionExecutors((async (_c: StepContext, prompt: string, _s: unknown, o: { cwd: string }) => {
+        prompts.push(prompt);
+        work(o.cwd, stop);
+        if (stop.signal.aborted) throw new Error("cancelled");
+        return { output: { summary: "ok", tests: "ok" } };
+      }) as any);
+      return ex.implement_task({ ...ctx(ws, "implement_task", input), signal: stop.signal });
+    };
+    // Stopped half way, with a new file and nothing committed.
+    await expect(claudeThat((dir, stop) => (writeFileSync(join(dir, "metade.txt"), "1\n"), stop.abort()))).rejects.toThrow("cancelled");
+    expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(sh(ws, "show", "task/T-009:metade.txt")).toBe("1");
+    // Another task moved the release meanwhile.
+    await constructionExecutors(fakeClaude).implement_task(ctx(ws, "implement_task", implInput("T-010", "outra.txt")));
+    const out = (await claudeThat((dir) => {
+      expect(readFileSync(join(dir, "metade.txt"), "utf8")).toBe("1\n");
+      expect(existsSync(join(dir, "outra.txt"))).toBe(true);
+      writeFileSync(join(dir, "resto.txt"), "2\n");
+    })).output as any;
+    expect(prompts[0]).not.toMatch(/earlier attempt/);
+    expect(prompts[1]).toMatch(/earlier attempt/);
+    // Reviewed as this task's: both halves, and not the other task's file.
+    expect(out.files.sort()).toEqual(["metade.txt", "resto.txt"]);
+    expect(sh(ws, "branch", "--list", "task/T-009")).toBe("");
+  });
+
+  it("picks up the uncommitted work of a worktree left by a server that died", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    const ex = constructionExecutors(fakeClaude);
+    await ex.implement_task(ctx(ws, "implement_task", implInput("T-001", "a.txt")));
+    const dir = join(ws, ".autopilot", "worktrees", "T-002");
+    sh(ws, "worktree", "add", "-q", "-b", "task/T-002", dir, "release/R1");
+    writeFileSync(join(dir, "antes.txt"), "x\n");
+    const r = (await ex.implement_task(ctx(ws, "implement_task", implInput("T-002", "depois.txt")))).output as any;
+    expect(r.files.sort()).toEqual(["antes.txt", "depois.txt"]);
+  });
+
   it("refuses a task whose changes conflict with what was integrated meanwhile", async () => {
     const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
     const ex = constructionExecutors(fakeClaude);

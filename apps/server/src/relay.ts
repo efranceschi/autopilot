@@ -27,6 +27,9 @@ import { NO_FOLDER } from "./project-folder.js";
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** A call younger than this may not be in a heartbeat yet. */
+const LOST_AFTER_MS = 2_000;
+
 export type StepNotifier = (step: PublicStep) => void;
 /** One line of a step's log, as stored. */
 export interface StepEvent {
@@ -43,6 +46,9 @@ const STREAM_PIECE = 8 * 1024;
 const FLUSH_MS = 250;
 /** Command output kept per step; past it the log says so and drops the rest. */
 const STREAM_LIMIT = 2 * 1024 * 1024;
+/** Steps with work to lose: at their limit a person is asked, instead of the step being stopped. */
+export const REVIEWED = new Set<string>(["implement_task", "qa_gate"]);
+export const REVIEW_STOP = "Parar e guardar o trabalho";
 /** Called once a step reached a final state (after it was stored). */
 export type StepFinalHook = (projectId: string, stepId: string) => void;
 
@@ -61,6 +67,8 @@ export interface RelayOptions {
   maxConcurrentSteps?: number;
   /** How long a call waits for its machine to come back before it fails. */
   reconnectGraceMs?: number;
+  /** The same for a call of a running step, which has work to lose (default 30 min, or reconnectGraceMs when that is set). */
+  stepGraceMs?: number;
   /** How long a question or permission waits for a person before the step times out (default 24 h). */
   askTimeoutMs?: number;
   /** The Claude credential for a step's run: the subscription of whoever pays for it. */
@@ -121,10 +129,15 @@ interface Live {
 interface PendingCall {
   machineId: string;
   op: ToolOp;
+  /** The step it works for (null: a page asked). */
+  stepId: string | null;
+  sentAt: number;
+  /** Heartbeats in a row that did not have it among the calls running there. */
+  missing: number;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   onOutput?: CallOptions["onOutput"];
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | null;
   meter?: CallMeter;
 }
 
@@ -303,6 +316,7 @@ export class Relay {
   private readonly sweeper: NodeJS.Timeout;
   private readonly heartbeatSec: number;
   private readonly graceMs: number;
+  private readonly stepGraceMs: number;
   readonly slots: Slots;
   /** The chat's own places on each agent, outside the server's and the agent's limits. */
   readonly chatSlots = new Slots(Number.POSITIVE_INFINITY, CHAT_PARALLEL);
@@ -317,6 +331,7 @@ export class Relay {
   ) {
     this.heartbeatSec = opts.heartbeatSec ?? HEARTBEAT_SEC;
     this.graceMs = opts.reconnectGraceMs ?? 60_000;
+    this.stepGraceMs = opts.stepGraceMs ?? opts.reconnectGraceMs ?? 30 * 60_000;
     this.slots = new Slots(opts.maxConcurrentSteps ?? 4, MACHINE_PARALLEL_DEFAULT);
     this.serverKey = createPublicKey(opts.signingKey).export({ format: "der", type: "spki" }).toString("base64");
     this.sweeper = setInterval(() => this.sweep(), Math.min(1000 * Math.max(1, Math.floor(this.heartbeatSec / 3)), this.graceMs));
@@ -468,7 +483,7 @@ export class Relay {
             const m = await this.db.one<{ max_parallel: number | null }>(
               "UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1 RETURNING max_parallel",
               // An agent from before a capability says nothing about it: it does not have it.
-              [machineId, JSON.stringify({ explore: false, ...info })],
+              [machineId, JSON.stringify({ explore: false, follow: false, ...info })],
             );
             this.setMachineMax(machineId, machineParallel(m?.max_parallel, info?.maxParallelSteps));
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
@@ -516,7 +531,7 @@ export class Relay {
     if (!p || p.machineId !== machineId) return; // a machine answers only its own calls
     p.meter?.add(bytes);
     this.pending.delete(msg.callId);
-    clearTimeout(p.timer);
+    if (p.timer) clearTimeout(p.timer);
     if (!msg.ok) return p.reject(new MachineError(msg.error ?? "operation failed", msg.denied === true));
     const parsed = TOOL_OPS[p.op].result.safeParse(msg.result);
     if (!parsed.success) return p.reject(new MachineError(`invalid answer from the machine for ${p.op}`));
@@ -535,6 +550,21 @@ export class Relay {
       const p = this.pending.get(callId);
       if (p && p.machineId === machineId) continue;
       this.sendTo(machineId, { type: "tool.cancel", callId });
+    }
+    // The other way around: a call the machine no longer has (its agent restarted) never answers.
+    // Two heartbeats in a row, so one that crossed the call on the way does not count.
+    if (hb.calls) {
+      const there = new Set(hb.calls);
+      const now = Date.now();
+      for (const [callId, p] of this.pending) {
+        if (p.machineId !== machineId) continue;
+        if (there.has(callId)) p.missing = 0;
+        else if (now - p.sentAt > LOST_AFTER_MS && ++p.missing >= 2) {
+          this.pending.delete(callId);
+          if (p.timer) clearTimeout(p.timer);
+          p.reject(new MachineError("the agent restarted and lost this operation"));
+        }
+      }
     }
     for (const j of hb.jobs ?? []) {
       if (!j.stepId || this.running.has(j.stepId) || this.killing.has(j.jobId)) continue;
@@ -560,9 +590,9 @@ export class Relay {
     // Calls to a machine that stayed away longer than the grace fail.
     for (const [callId, p] of this.pending) {
       const since = this.offlineSince.get(p.machineId);
-      if (since !== undefined && now - since > this.graceMs) {
+      if (since !== undefined && now - since > this.graceOf(p.stepId)) {
         this.pending.delete(callId);
-        clearTimeout(p.timer);
+        if (p.timer) clearTimeout(p.timer);
         p.reject(new MachineError("the machine went offline"));
       }
     }
@@ -572,8 +602,16 @@ export class Relay {
     this.live.get(machineId)?.ws.send(JSON.stringify(m));
   }
 
-  private async waitOnline(machineId: string, signal?: AbortSignal) {
-    const end = Date.now() + this.graceMs;
+  /** A running step waits longer for its machine than a page does: its work would be lost. */
+  private graceOf(stepId: string | null) {
+    const step = stepId ? this.running.get(stepId) : undefined;
+    // A stopped step only tidies up: it does not hold the page for a machine that is away.
+    if (step?.abort.signal.aborted) return Math.min(this.graceMs, 5_000);
+    return step ? Math.max(this.stepGraceMs, this.graceMs) : this.graceMs;
+  }
+
+  private async waitOnline(machineId: string, stepId: string | null, signal?: AbortSignal) {
+    const end = Date.now() + this.graceOf(stepId);
     while (!this.live.has(machineId)) {
       if (signal?.aborted) throw new Error("cancelled");
       if (Date.now() > end) throw new MachineError("the machine is offline");
@@ -652,20 +690,22 @@ export class Relay {
     opts: CallOptions,
     meterOf: (sent: number) => CallMeter | undefined,
   ): Promise<{ result: OpResult<O>; meter?: CallMeter }> {
-    await this.waitOnline(machineId, opts.signal);
+    await this.waitOnline(machineId, stepId, opts.signal);
     if (opts.signal?.aborted) throw new Error("cancelled");
     const callId = `call_${randomUUID()}`;
     const payload = JSON.stringify({ callId, stepId, op, args, ts: Date.now() });
     const sig = sign(null, Buffer.from(payload), this.opts.signingKey).toString("base64");
     const frame = JSON.stringify({ type: "tool.call", payload, sig } satisfies ServerMessage);
     const meter = meterOf(Buffer.byteLength(frame));
-    const a = args as { timeoutMs?: number };
+    const a = args as { timeoutMs?: number; follow?: boolean };
+    // A followed command lasts as long as it lasts: the machine tells when it ends, and its heartbeats that it is there.
+    const endless = op === "job_wait" || (op === "exec" && a.follow === true);
     // Following an app's output lasts as long as the app (the caller cancels it).
-    const limit = (op === "exec" ? (a.timeoutMs ?? 120_000) : op === "deploy" ? 2 * 3600_000 : op === "app_attach" ? 7 * 24 * 3600_000 : 300_000) + this.graceMs;
+    const limit = (op === "exec" ? (a.timeoutMs ?? 120_000) : op === "deploy" ? 2 * 3600_000 : op === "app_attach" ? 7 * 24 * 3600_000 : 300_000) + this.graceOf(stepId);
     const result = await new Promise<OpResult<O>>((resolve, reject) => {
       const done = () => {
         this.pending.delete(callId);
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         opts.signal?.removeEventListener("abort", onAbort);
       };
       const onAbort = () => {
@@ -673,14 +713,19 @@ export class Relay {
         this.sendTo(machineId, { type: "tool.cancel", callId });
         reject(new Error("cancelled"));
       };
-      const timer = setTimeout(() => {
-        done();
-        this.sendTo(machineId, { type: "tool.cancel", callId }); // gave up on it: it must not keep running there
-        reject(new MachineError(`no answer from the machine for ${op}`));
-      }, limit);
+      const timer = endless
+        ? null
+        : setTimeout(() => {
+            done();
+            this.sendTo(machineId, { type: "tool.cancel", callId }); // gave up on it: it must not keep running there
+            reject(new MachineError(`no answer from the machine for ${op}`));
+          }, limit);
       this.pending.set(callId, {
         machineId,
         op,
+        stepId,
+        sentAt: Date.now(),
+        missing: 0,
         resolve: (v) => (done(), resolve(v as OpResult<O>)),
         reject: (e) => (done(), reject(e)),
         onOutput: opts.onOutput,
@@ -706,7 +751,7 @@ export class Relay {
           const jobId = (res as { jobId?: string }).jobId;
           if (jobId) jobs.add(jobId);
         }
-        if (jobs && (op === "job_kill" || op === "job_output")) {
+        if (jobs && (op === "job_kill" || op === "job_output" || op === "job_wait")) {
           const a = args as { jobId: string };
           if (op === "job_kill" || !(res as { running?: boolean }).running) jobs.delete(a.jobId);
         }
@@ -812,8 +857,32 @@ export class Relay {
           .then((st) => st && this.notify(st))
           .catch(() => {});
       }
-      clock = new StepClock(limits.timeoutSec * 1000, () => stop("timed_out", `tempo esgotado: o passo passou de ${fmtDuration(limits.timeoutSec * 1000)} trabalhando`));
-      const theClock = clock;
+      const limitMs = limits.timeoutSec * 1000;
+      const review = () => {
+        // Work under way is not thrown away for being long: a person says whether it goes on, and it goes on meanwhile.
+        const askId = `ask_${randomUUID()}`;
+        r.asks.set(askId, (a) => {
+          if (Object.values(a.answers ?? {}).includes(REVIEW_STOP)) return stop("cancelled", `parado por uma pessoa depois de ${fmtDuration(worked)}`);
+          clock?.stop();
+          worked += limitMs;
+          clock = theClock = new StepClock(limitMs, review);
+        });
+        const questions: Question[] = [
+          {
+            question: `Este passo já trabalha há ${fmtDuration(worked)}. Ele continua?`,
+            header: "Passo longo",
+            multiSelect: false,
+            options: [
+              { label: "Continuar", description: "" },
+              { label: REVIEW_STOP, description: "" },
+            ],
+          },
+        ];
+        void record(() => this.recordAsk(projectId, s.stepId, askId, "question", { questions })).then(() => this.opts.onWaiting?.(projectId, s.stepId));
+      };
+      let worked = limitMs;
+      clock = new StepClock(limitMs, REVIEWED.has(s.type) ? review : () => stop("timed_out", `tempo esgotado: o passo passou de ${fmtDuration(limits.timeoutSec * 1000)} trabalhando`));
+      let theClock = clock;
       const executor = this.opts.executors[s.type as StepType];
       if (!executor) throw new Error(`step type ${s.type} is not enabled on this server`);
       const machine = this.machine(s.machineId, s.stepId, r.jobs);
@@ -879,10 +948,12 @@ export class Relay {
           )
         ).rows[0]?.on === true,
       );
+      const follow = (await this.db.pool.query("SELECT info->>'follow' = 'true' AS on FROM machines WHERE id = $1", [s.machineId])).rows[0]?.on === true;
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
         machine,
         codeSearch,
+        follow,
         cwd: ws.path,
         path: pathFor(ws.platform),
         signal: r.abort.signal,

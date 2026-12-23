@@ -9,6 +9,7 @@ import { systemPrompt } from "../src/runner/claude.js";
 import type { StepContext } from "../src/runner/executor.js";
 import { RunState, commandIntoWorktree, intoWorktree, remoteTools } from "../src/runner/remote-tools.js";
 import { agentBuilt, localMachine } from "./agent.js";
+import { until } from "./helpers.js";
 
 type Raw = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
 const callRaw = async (all: ReturnType<typeof remoteTools>["all"], name: keyof ReturnType<typeof remoteTools>["all"], args: Record<string, unknown>) =>
@@ -28,7 +29,7 @@ function setupRaw() {
   return { ws, all: remoteTools(ctx, new RunState(ws), ["Read"]).all };
 }
 
-function setup(extra = {}) {
+function setup(extra = {}, over: Partial<StepContext> = {}) {
   const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-tools-")));
   const ctx: StepContext = {
     step: { stepId: "s", attempt: 1, projectId: "p", type: "implement_task", input: {}, limits: { maxTurns: 5, timeoutSec: 60 } },
@@ -39,6 +40,7 @@ function setup(extra = {}) {
     emit: () => {},
     askQuestions: async () => ({ answers: {} }),
     askPermission: async () => false,
+    ...over,
   };
   const state = new RunState(ws);
   const { all } = remoteTools(ctx, state, ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]);
@@ -104,6 +106,64 @@ describe.skipIf(!agentBuilt())("remote tools", () => {
     const bad = await call("bash", { command: "echo oops >&2; exit 3" });
     expect(bad.isError).toBe(true);
     expect(bad.text).toMatch(/oops[\s\S]*saída 3/);
+  });
+
+  it("follows a command to its end and one it left behind, and stops only that one", async () => {
+    const { ws, call } = setup({}, { follow: true });
+    const r = await call("bash", { command: "echo pronto; sleep 60 & echo $! > pid" });
+    expect(r.isError).toBe(false);
+    expect(r.text).toMatch(/^pronto/);
+    const job = /deixou algo rodando: (\w+)/.exec(r.text)![1]!;
+    expect((await call("process", { action: "list" })).text).toContain(job);
+    expect((await call("process", { action: "stop", job_id: job })).text).toBe("Parado.");
+    expect((await call("process", { action: "list" })).text).toMatch(/Nada roda/);
+    const pid = Number(readFileSync(join(ws, "pid"), "utf8"));
+    await until(() => {
+      try {
+        // A zombie nobody reaped yet is over too.
+        return / Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+      } catch {
+        return true;
+      }
+    });
+  });
+
+  it("waits for a background command and says how it ended", async () => {
+    const { call } = setup({}, { follow: true });
+    const start = await call("bash", { command: "sleep 0.5; echo fim; exit 4", run_in_background: true });
+    const job = /segundo plano: (\w+)/.exec(start.text)![1]!;
+    expect((await call("process", { action: "wait", job_id: job })).text).toBe("terminou (saída 4)\nfim\n");
+    expect((await call("process", { action: "wait" })).text).toMatch(/Informe job_id/);
+    expect((await call("process", { action: "wait", job_id: "job_x" })).text).toMatch(/unknown job job_x/);
+  });
+
+  it("does not limit the time of a command, on new agents or old", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const machine = { id: "m", call: async (_op: string, args: Record<string, unknown>) => (seen.push(args), { code: null, signal: null, stdout: "passo 1", stderr: "", timedOut: false, truncated: false, jobId: "job_1", state: "idle" }) } as never;
+    const r = await setup({}, { follow: true, machine }).call("bash", { command: "npm test" });
+    expect(seen[0]).toMatchObject({ follow: true, trackLeft: true });
+    expect(seen[0]).not.toHaveProperty("timeoutMs");
+    expect(r.isError).toBe(false);
+    expect(r.text).toMatch(/passo 1[\s\S]*continua como job_1, sem fazer nada/);
+    await setup({}, { machine }).call("bash", { command: "npm test" });
+    expect(seen[1]).toMatchObject({ timeoutMs: 7_200_000 });
+    expect(seen[1]).not.toHaveProperty("follow");
+  });
+
+  it("a search that finds nothing is an answer, not an error", async () => {
+    const { ws, call } = setup();
+    writeFileSync(join(ws, "a.txt"), "um\n");
+    expect(await call("bash", { command: "grep dois a.txt" })).toEqual({ text: "Nada encontrado.", isError: false });
+    expect((await call("bash", { command: "grep dois nao-existe.txt" })).isError).toBe(true);
+    expect((await call("bash", { command: "false" })).isError).toBe(true);
+  });
+
+  it("refuses pkill -f, which kills the command that calls it, and says what to do", async () => {
+    const { call } = setup();
+    const r = await call("bash", { command: "pkill -f 'node server.js'; sleep 1" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/process com action list/);
+    expect((await call("bash", { command: "echo 'pkill -f x'" })).isError).toBe(false);
   });
 
   it("finds files and contents, without secret files", async () => {

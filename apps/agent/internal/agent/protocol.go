@@ -36,6 +36,8 @@ type helloInfo struct {
 	TLSTrust bool `json:"tlsTrust"`
 	// This agent has the explore operation (the code index).
 	Explore bool `json:"explore"`
+	// This agent follows commands without a time limit (exec follow, job_wait, job_list).
+	Follow bool `json:"follow"`
 }
 
 type helloMsg struct {
@@ -136,6 +138,28 @@ type ExecArgs struct {
 	// Set by the terminal (terminal_run): the command runs in the terminal's
 	// sandbox, which shows it only the allowed folders and /tmp.
 	Terminal bool `json:"terminal,omitempty"`
+	// No time limit: the call lasts as long as the command. When the command
+	// does nothing for idleMs, or still works after remindMs, the call returns
+	// and the command goes on in the background (state and jobId in the result).
+	Follow   bool `json:"follow"`
+	IdleMs   int  `json:"idleMs"`
+	RemindMs int  `json:"remindMs"`
+	// What the command leaves running when it ends is reported and followed,
+	// so it can be stopped with the step.
+	TrackLeft bool `json:"trackLeft"`
+}
+
+// How long a followed command may do nothing, or go on working, before the caller hears of it.
+const (
+	DefaultIdleMs   = 60_000
+	DefaultRemindMs = 10 * 60_000
+)
+
+func checkFollow(idleMs, remindMs int) error {
+	if err := between("idleMs", idleMs, 100, 24*3600*1000); err != nil {
+		return err
+	}
+	return between("remindMs", remindMs, 100, 24*3600*1000)
 }
 
 // DefaultMaxStream is the live output of one command (the server keeps at most 2 MB per step).
@@ -143,6 +167,7 @@ const DefaultMaxStream = 1 << 20
 
 func (a *ExecArgs) defaults() {
 	a.TimeoutMs, a.MaxOutput, a.MaxStream = 120_000, 30_000, DefaultMaxStream
+	a.IdleMs, a.RemindMs = DefaultIdleMs, DefaultRemindMs
 }
 func (a *ExecArgs) validate() error {
 	if (a.Command != nil && *a.Command != "") == (len(a.Argv) > 0) {
@@ -152,6 +177,9 @@ func (a *ExecArgs) validate() error {
 		return err
 	}
 	if err := between("timeoutMs", a.TimeoutMs, 100, 2*3600*1000); err != nil {
+		return err
+	}
+	if err := checkFollow(a.IdleMs, a.RemindMs); err != nil {
 		return err
 	}
 	if len(a.SaveFullTo) > maxPath {
@@ -173,6 +201,21 @@ func (a *JobArgs) validate() error {
 		return argError("jobId is required")
 	}
 	return nil
+}
+
+// JobWaitArgs waits for a background command to end, go idle, or for remindMs.
+type JobWaitArgs struct {
+	JobID    string `json:"jobId"`
+	IdleMs   int    `json:"idleMs"`
+	RemindMs int    `json:"remindMs"`
+}
+
+func (a *JobWaitArgs) defaults() { a.IdleMs, a.RemindMs = DefaultIdleMs, DefaultRemindMs }
+func (a *JobWaitArgs) validate() error {
+	if err := (&JobArgs{JobID: a.JobID}).validate(); err != nil {
+		return err
+	}
+	return checkFollow(a.IdleMs, a.RemindMs)
 }
 
 type ReadFileArgs struct {
@@ -475,6 +518,10 @@ type ExecResult struct {
 	Streamed bool `json:"streamed,omitempty"`
 	// The file with the whole output, when the result cut it (saveFullTo).
 	FullOutput string `json:"fullOutput,omitempty"`
+	// "idle" or "working" when a followed command went on in the background.
+	State string `json:"state,omitempty"`
+	// The command ended and left something running, followed as jobId.
+	Left bool `json:"left,omitempty"`
 	// Some live output was not sent (past maxStream): the result must carry it.
 	liveCut bool
 }
@@ -484,6 +531,25 @@ type JobOutputResult struct {
 	Code    *int   `json:"code"`
 	Stdout  string `json:"stdout"`
 	Stderr  string `json:"stderr"`
+	// "done", "idle" or "working".
+	State string `json:"state"`
+	// The file with the whole output, when this answer had to cut it.
+	FullOutput string `json:"fullOutput,omitempty"`
+}
+
+// JobStatus is one background command of a step.
+type JobStatus struct {
+	JobID   string `json:"jobId"`
+	Command string `json:"command"`
+	State   string `json:"state"`
+	Code    *int   `json:"code"`
+	// Milliseconds since it started, and since it last did something.
+	AgeMs  int64 `json:"ageMs"`
+	IdleMs int64 `json:"idleMs"`
+}
+
+type JobListResult struct {
+	Jobs []JobStatus `json:"jobs"`
 }
 
 type ReadFileResult struct {
