@@ -51,6 +51,22 @@ export function runsSuite(command: string, suite: string | undefined): boolean {
   return !!c && (commands(command) ?? []).map((w) => core(w)).some((w) => startsWith(w, c) || (!!w[0]?.startsWith("/") && c[0]!.includes("/") && w[0].endsWith(`/${c[0]}`) && startsWith(w.slice(1), c.slice(1))));
 }
 
+// Said of the suite as a whole, in the words the plans are written in.
+const WHOLE = "(?:full|whole|entire|complete|complet[ao]|inteir[ao]|tod[ao])";
+const SUITE = "(?:test[- ]suite|su[ií]te(?: de testes)?|pipeline)";
+const ASKS_WHOLE = new RegExp(`(?:^|[^\\p{L}])(?:${WHOLE}\\s+(?:(?:the|a|o)\\s+)?(?:test\\s+)?${SUITE}|${SUITE}\\s+${WHOLE}|(?:result|resultado|verdict|veredito)\\s+(?:of|d[ao])\\s+(?:the\\s+)?${SUITE})(?![\\p{L}])`, "iu");
+
+/**
+ * The task's own text asks for the whole suite or its result: it says so, or it
+ * names the suite's script. "All tests pass" is not that: nearly every task says it.
+ */
+export function asksForSuite(text: string, suite: string | undefined): boolean {
+  if (ASKS_WHOLE.test(text)) return true;
+  const script = suite?.trim() ? suiteCore(suite)?.[0] : undefined;
+  // A runner such as `npm test` is named in passing; a script of the project is not.
+  return !!script && /\/|\.(sh|py|rb|ps1|mjs|js|ts)$/.test(script) && text.includes(base(script));
+}
+
 /** An argument that picks some of the tests. */
 const PICKS = /^-(k|t|m|g)$|^--?[\w-]*(grep|name|filter|only|changed|related|failed|project|shard|run)\b/i;
 

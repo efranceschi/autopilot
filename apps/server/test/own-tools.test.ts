@@ -147,6 +147,24 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect((await call("git", { operations: [{ op: "fetch", ref: from.ws.slice(1) }] })).text).toMatch(/Not a remote/);
   });
 
+  it("git remote_refs asks the remote where its branches and tags are, and changes nothing", async () => {
+    const from = setup({ "a.txt": "um\n" });
+    repo(from.ws);
+    sh(from.ws, "git", "tag", "v1");
+    sh(from.ws, "git", "tag", "w2");
+    const { ws, call } = setup({ "b.txt": "um\n" });
+    repo(ws);
+    const git = async (o: object) => (await call("git", { operations: [{ op: "remote_refs", ...o }] })).text;
+    expect(await git({})).toMatch(/no remote/);
+    sh(ws, "git", "remote", "add", "origin", from.ws);
+    expect(await git({ match: ["main"] })).toMatch(/^[0-9a-f]{40}\trefs\/heads\/main$/);
+    expect(await git({ match: ["v*"] })).toMatch(/refs\/tags\/v1$/);
+    expect(await git({ match: ["nada"] })).toBe("Nothing in origin matches.");
+    expect(await git({ match: ["--upload-pack=x"] })).toMatch(/Not a branch/);
+    expect(await git({ ref: "https://x/y.git" })).toMatch(/Not a remote/);
+    expect(sh(ws, "git", "tag")).toBe("");
+  });
+
   it("edit applies a list whole or not at all, and shows the changed lines", async () => {
     const { ws, call } = setup({ "a.py": "x = 1\ny = 2\n", "b.py": "x = 1\n", "velho/c.py": "c\n" });
     const at = (f: string) => readFileSync(join(ws, f), "utf8");
@@ -432,6 +450,9 @@ describe("own tools: rules", () => {
     expect(call("ps -Ao pid,etime,command | grep -E 'playwright|http\\.server' | grep -v grep")).toBe('{"action":"machine","names":["playwright","http.server"]}');
     for (const c of ["ps aux", "lsof /tmp/x", "node -v && npm publish", "reboot -v"]) expect(call(c), c).toBeUndefined();
     expect(call("cd /w && git fetch --tags -q origin && git log -1 v1")).toBe('{"operations":[{"op":"fetch","ref":"origin"},{"op":"log","ref":"v1"}]}');
+    expect(call("cd ~/P/Kit && git ls-remote origin refs/heads/main && git ls-remote --tags origin 'blueprints/*' | grep -E 'v0'")).toBeUndefined();
+    expect(call("git -C ~/P/Kit ls-remote origin refs/heads/main && git -C ~/P/Kit ls-remote --tags origin 'v0*' | grep -E 'v0'")).toBe('{"operations":[{"op":"remote_refs","ref":"origin","match":["refs/heads/main"],"repo":"~/P/Kit"},{"op":"remote_refs","ref":"origin","match":["v0*"],"repo":"~/P/Kit"}]}');
+    for (const c of ["git ls-remote https://x/y.git", "git ls-remote --upload-pack=x origin"]) expect(call(c), c).toBeUndefined();
     for (const c of ["git fetch https://x/y.git", "git fetch origin main:main", "git fetch && git merge origin/main"]) expect(call(c), c).toBeUndefined();
   });
 

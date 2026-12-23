@@ -5636,7 +5636,7 @@ function describeCommand(cmd) {
   for (const [re, done, doing, ic] of rules) if (re.test(c)) return { done, doing, icon: ic };
   return { done: _t("Rodou um comando"), doing: _t("Rodando um comando"), icon: "play" };
 }
-const GIT_OPS = { status: _t("estado"), log: _t("histórico"), diff: _t("mudanças"), show: _t("versão anterior"), blame: _t("autoria"), branches: _t("branches"), remotes: _t("remotos"), fetch: _t("novidades do remoto") };
+const GIT_OPS = { status: _t("estado"), log: _t("histórico"), diff: _t("mudanças"), show: _t("versão anterior"), blame: _t("autoria"), branches: _t("branches"), remotes: _t("remotos"), remote_refs: _t("o remoto"), fetch: _t("novidades do remoto") };
 /** What a call to the git tool looked at ("log main..HEAD, diff a.js"), in words. */
 const gitWords = (arg) => [...new Set(arg.split(", ").map((x) => GIT_OPS[x.split(" ")[0]]).filter(Boolean))].join(", ");
 const cutText = (t) => (t.length > 80 ? `${t.slice(0, 80)}…` : t);
@@ -5726,7 +5726,7 @@ function summarizeEvents(events, stepId = null) {
     if (a.rest) { const rest = a.rest; delete a.rest; for (const x of rest) closeAction(x, /^falhou/.test(text) ? "ok" : text, at), /^falhou/.test(text) && (x.status = "fail"); }
     // Not run, with the call to make instead: Claude goes on by it, so nothing failed.
     const turned = /^falhou:? \(?Não executado: (?:(\w+) covers this)?/.exec(text);
-    if (turned) { a.status = "turned"; a.detail = turned[1] ? _t("Não rodou: a IA foi orientada a usar {0}", turned[1]) : _t("Não rodou: a IA recebeu outro jeito de fazer"); return; }
+    if (turned) { a.status = "turned"; if (a.tool === "run_tests") a.done = _t("Não rodou os testes"); a.detail = turned[1] ? _t("Não rodou: a IA foi orientada a usar {0}", turned[1]) : _t("Não rodou: a IA recebeu outro jeito de fazer"); return; }
     if (/^falhou/.test(text)) { a.status = "fail"; a.detail = text.replace(/^falhou:?\s*/, "") || null; stats.failures++; return; }
     a.status = "ok";
     let m;

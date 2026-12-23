@@ -56,7 +56,9 @@ import { LANGUAGE, MARKDOWN_DOC, docsBlock, findingsBlock, runClaude } from "./l
 import { ROLE_TEXT, type TestScope } from "./tool-texts.js";
 import { decisionsBlock, runAudits, type GateChanges } from "./auditors.js";
 import { ASK_SETUP, guessSetup, prepareFolder } from "./setup.js";
-import { checkSuite } from "./suite.js";
+import { checkSuite, reader } from "./suite.js";
+import { asksForSuite } from "./suite-command.js";
+import { findTestCommand } from "./project-commands.js";
 import { repositoryNow } from "./repository-now.js";
 
 type Runner = typeof runClaude;
@@ -87,9 +89,13 @@ function recurringBlock(recurring: z.infer<typeof ImplementInput>["recurring"]) 
   return `## Rules of this project (its last milestones were sent back for these)\nDo not repeat them in what you change:\n${recurring.map((r) => `- ${r.dimension}: ${r.titles.join("; ")}`).join("\n")}`;
 }
 
-/** What a task may test: the whole suite only when making it pass is the task. */
-function taskScopes(task: z.infer<typeof ImplementInput>["task"]): TestScope[] {
-  return task.suite ? ["changed", "paths", "all"] : ["changed", "paths"];
+/** For a task whose own text asks for the suite's result. */
+const SUITE_ASKED =
+  "This task asks for the result of the whole suite: run it once, at the end, when everything else is done. Until then, run only the unit tests of what you changed.";
+
+/** What a task may test: the whole suite only when making it pass, or giving its result, is the task. */
+function taskScopes(task: z.infer<typeof ImplementInput>["task"], asked: boolean): TestScope[] {
+  return task.suite || asked ? ["changed", "paths", "all"] : ["changed", "paths"];
 }
 
 function parseInput<T extends z.ZodType>(schema: T, ctx: StepContext): z.infer<T> {
@@ -154,6 +160,8 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
       /** Without a command of the project: the ones that worked in this copy, in order. */
       const worked = new Set(!known && ready && guess ? [guess] : []);
       const now = await repositoryNow(ctx, dir, { branch, release: input.releaseBranch, start, kept });
+      const suite = input.commands.test?.trim() || (await findTestCommand(reader(ctx, dir))) || undefined;
+      const asked = !task.suite && asksForSuite([task.title, task.description, ...task.acceptance].join("\n"), suite);
       const prompt = [
         `You are the implementer of Auto Pilot. Build task ${task.key} of milestone ${input.milestone.label} (${input.milestone.title}).`,
         input.milestone.goal ? `Milestone goal: ${input.milestone.goal}` : "",
@@ -175,7 +183,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
             ]
           : [
               "Write automated tests for the acceptance criteria and run them, plus the build, until they pass.",
-              task.suite ? SUITE_TESTS : TARGETED_TESTS,
+              task.suite ? SUITE_TESTS : asked ? SUITE_ASKED : TARGETED_TESTS,
               "Keep the docs in step with what you changed: the README (purpose, setup, how to run and test, environment variables) and CHANGELOG.md (a line under \"## Unreleased\" naming the task key). Create them if they do not exist.",
               CHECK_BEFORE_DONE,
             ]),
@@ -196,7 +204,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         cwd: dir,
         allowBash: true,
         commands: input.commands,
-        testScopes: taskScopes(task),
+        testScopes: taskScopes(task, asked),
         changedSince: start,
         installed: (command) => worked.add(command),
         role: [ROLE_TEXT.implement, task.kind === "fix" ? ROLE_TEXT.fix : ""].filter(Boolean).join(" "),
@@ -243,7 +251,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
           cwd: dir,
           allowBash: true,
           commands: input.commands,
-          testScopes: taskScopes(task),
+          testScopes: taskScopes(task, asked),
           changedSince: step.release,
         });
         usage = addUsage(usage, fix.usage);

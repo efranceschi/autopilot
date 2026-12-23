@@ -120,6 +120,15 @@ export interface SuiteCheck {
   suite?: CommandRun & { at?: Date };
 }
 
+/** Reads a file of the project in `dir`; null when it is not there. */
+export const reader = (ctx: StepContext, dir: string) => async (rel: string) => {
+  try {
+    return (await ctx.machine.call("read_file", { path: ctx.path.join(dir, rel), maxBytes: 5_000_000 }, { signal: ctx.signal })).content;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * The build and the suite in `dir`. Undefined when Auto Pilot cannot run them by
  * itself (an old agent, no command known, a command the machine wants a person
@@ -127,13 +136,7 @@ export interface SuiteCheck {
  */
 export async function checkSuite(ctx: StepContext, dir: string, commands: { build?: string; test?: string }): Promise<SuiteCheck | undefined> {
   if (!ctx.follow) return;
-  const read = async (rel: string) => {
-    try {
-      return (await ctx.machine.call("read_file", { path: ctx.path.join(dir, rel), maxBytes: 5_000_000 }, { signal: ctx.signal })).content;
-    } catch {
-      return null;
-    }
-  };
+  const read = reader(ctx, dir);
   try {
     const test = commands.test?.trim() || (await findTestCommand(read));
     if (!test) return;

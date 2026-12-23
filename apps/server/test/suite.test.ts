@@ -6,6 +6,7 @@ import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { StepContext } from "../src/runner/executor.js";
 import { remoteTools, RunState } from "../src/runner/remote-tools.js";
+import { asksForSuite } from "../src/runner/suite-command.js";
 import { checkSuite, runToEnd, suiteBlock, treeOf, type CommandRun, type SuiteMemory } from "../src/runner/suite.js";
 import { timingOf } from "../src/step-timing.js";
 import { agentBuilt, localMachine } from "./agent.js";
@@ -143,5 +144,16 @@ describe.skipIf(!agentBuilt())("the suite run by Auto Pilot", () => {
     writeFileSync(join(ws, "a.txt"), "bom de novo\n");
     await run();
     expect(times(ws)).toBe(3);
+  });
+});
+
+describe("a task that asks for the whole suite", () => {
+  it("is one that says so or names the suite's script, not one that wants tests to pass", () => {
+    const script = "bash scripts/test-all.sh";
+    for (const t of ["Run the full test suite and record it", "Record the result of the pipeline in status.md", "Rodar a suíte inteira", "Registrar o resultado da suíte", "A suite completa passa", "Run test-all.sh and keep its end"])
+      expect(asksForSuite(t, script), t).toBe(true);
+    for (const t of ["All tests pass", "Todos os testes passam", "Add tests to the suite", "Fix the pipeline of deploys", "npm test passes"])
+      expect(asksForSuite(t, script), t).toBe(false);
+    expect(asksForSuite("npm test passes", "npm test")).toBe(false);
   });
 });

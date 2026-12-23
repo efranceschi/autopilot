@@ -59,7 +59,8 @@ const Query = z.object({
   context: z.number().int().min(0).max(20).optional().describe("With text: lines to show around each match"),
 });
 const GitOp = z.object({
-  op: z.enum(["status", "log", "diff", "show", "blame", "branches", "remotes", "fetch", "restore"]),
+  op: z.enum(["status", "log", "diff", "show", "blame", "branches", "remotes", "remote_refs", "fetch", "restore"]),
+  match: z.array(z.string()).optional().describe('With remote_refs: branch or tag names or patterns ("main", "v1.*"); all without it'),
   ref: z.string().optional().describe("A commit, a branch or a range (main..HEAD)"),
   paths: z.array(z.string()).optional(),
   stat: z.boolean().optional().describe("Only the files and how many lines changed"),
@@ -70,7 +71,7 @@ const GitOp = z.object({
 });
 /** What a run may ask of git: it brings from the remote only where it runs commands, and changes files only in a copy of its own. */
 const gitOps = (can: { fetch: boolean; restore: boolean }) =>
-  GitOp.omit(can.restore ? {} : { except: true }).extend({ op: GitOp.shape.op.exclude([...(can.fetch ? [] : (["fetch"] as const)), ...(can.restore ? [] : (["restore"] as const))]) });
+  GitOp.omit({ ...(can.restore ? {} : { except: true as const }), ...(can.fetch ? {} : { match: true as const }) }).extend({ op: GitOp.shape.op.exclude([...(can.fetch ? [] : (["fetch", "remote_refs"] as const)), ...(can.restore ? [] : (["restore"] as const))]) });
 export const EditItem = z.object({
   action: z.enum(["replace", "create", "overwrite", "move", "delete"]),
   path: z.string(),
@@ -165,7 +166,7 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
   if (check) return { tool: "run_check", call: JSON.stringify(check) };
   const machine: MachineAsk = {};
   // Bringing the remote up to date changes no file, and neither does a look at the machine.
-  const rest = command.replace(/\bgit (--no-pager |-C \S+ )*fetch\b[^;&|<>\n]*/g, "true ").replace(/(^|[;&|(\n]\s*)(?:(?:lsof|ps)\b[^;&|()<>\n]*|[\w.+-]+ (?:--version|-v|-V)(?=\s*(?:$|[;&|)\n])))/g, "$1true ");
+  const rest = command.replace(/\bgit (--no-pager |-C \S+ )*(?:fetch|ls-remote)\b[^;&|<>\n]*/g, "true ").replace(/(^|[;&|(\n]\s*)(?:(?:lsof|ps)\b[^;&|()<>\n]*|[\w.+-]+ (?:--version|-v|-V)(?=\s*(?:$|[;&|)\n])))/g, "$1true ");
   if (!isReadOnlyCommand(rest)) return;
   const queries: unknown[] = [];
   const operations: unknown[] = [];
@@ -200,6 +201,13 @@ export function equivalent(command: string, root: string, o: { suite?: string; s
           const more = args.slice(1).filter((x) => !/^(-q|-p|-t|--quiet|--tags|--prune)$/.test(x));
           if (more.length > 1 || /^-|[:/]/.test(more[0] ?? "")) return;
           operations.push({ op, ...(more[0] ? { ref: more[0] } : {}), ...repo });
+          continue;
+        }
+        if (op === "ls-remote") {
+          const more = args.slice(1).filter((x) => !/^(-h|-t|--heads|--tags|--refs|-q|--quiet)$/.test(x));
+          const [remote, ...match] = more;
+          if (more.some((x) => x.startsWith("-")) || /[:/]/.test(remote ?? "")) return;
+          operations.push({ op: "remote_refs", ...(remote ? { ref: remote } : {}), ...(match.length ? { match } : {}), ...repo });
           continue;
         }
         if (!GIT_READS.has(op)) return;
@@ -341,12 +349,31 @@ export function ownTools(
   /** An address may carry a password. */
   const noPassword = (s: string) => s.replace(/(\/\/)[^/@\s]+@/g, "$1");
 
-  const fetchRemote = async (name: string | undefined, dir: string): Promise<ToolAnswer> => {
-    // Only a remote the repository already has: an address here could run a program.
+  /** Only a remote the repository already has: an address here could run a program. */
+  const knownRemote = async (name: string | undefined, dir: string): Promise<{ remote: string } | { problem: string }> => {
     const remotes = (await runGit(["remote"], undefined, dir)).stdout.split("\n").filter(Boolean);
     const remote = name ?? (remotes.includes("origin") ? "origin" : remotes[0]);
-    if (!remote) return fail("This repository has no remote.");
-    if (!remotes.includes(remote)) return fail(`Not a remote of this repository: ${remote}. It has: ${remotes.join(", ") || "none"}.`);
+    if (!remote) return { problem: "This repository has no remote." };
+    if (!remotes.includes(remote)) return { problem: `Not a remote of this repository: ${remote}. It has: ${remotes.join(", ") || "none"}.` };
+    return { remote };
+  };
+
+  const remoteRefs = async (name: string | undefined, match: string[], dir: string): Promise<ToolAnswer> => {
+    const known = await knownRemote(name, dir);
+    if ("problem" in known) return fail(known.problem);
+    const bad = match.find((m) => !/^[\w*?[\]][\w./*?[\]@{}+-]*$/.test(m));
+    if (bad !== undefined) return fail(`Not a branch or tag pattern: ${bad}`);
+    const r = await runGit(["ls-remote", "--heads", "--tags", known.remote, ...match], 2 * 60_000, dir);
+    if (r.code !== 0) return fail(noPassword(r.stderr.trim()) || `git ended with ${r.code}`);
+    const lines = r.stdout.trim().split("\n").filter(Boolean);
+    if (!lines.length) return text(`Nothing in ${known.remote} matches.`);
+    return text(lines.slice(-200).join("\n") + (lines.length > 200 ? `\n(the last 200 of ${lines.length}: give match)` : ""));
+  };
+
+  const fetchRemote = async (name: string | undefined, dir: string): Promise<ToolAnswer> => {
+    const known = await knownRemote(name, dir);
+    if ("problem" in known) return fail(known.problem);
+    const { remote } = known;
     const r = await runGit(["fetch", "--tags", "--no-recurse-submodules", remote], 10 * 60_000, dir);
     const said = noPassword(r.stderr.trim());
     return r.code === 0 ? text(said || `Nothing new in ${remote}.`) : fail(said || `git ended with ${r.code}`);
@@ -391,6 +418,7 @@ export function ownTools(
     const files = paths.length ? ["--", ...paths] : [];
     const refs = ref ? [ref] : [];
     if (g.op === "fetch") return fetchRemote(ref, dir);
+    if (g.op === "remote_refs") return remoteRefs(ref, g.match ?? [], dir);
     if (g.op === "restore") return restore(ref ?? "HEAD", paths, g.except ?? []);
     let args: string[];
     if (g.op === "status") args = ["status", "--short", "--branch", ...files];
