@@ -67,9 +67,12 @@ export function applyChoices(findings: readonly OpenFinding[], dismissed: readon
   return {
     open: findings
       .filter((f) => !by.get(f.id)?.dismiss)
-      .map((f) => {
-        const note = by.get(f.id)?.note?.trim();
-        return note ? { ...f, note } : f;
+      .map((f): OpenFinding => {
+        const said = by.get(f.id)?.note;
+        if (said === undefined) return f;
+        // An empty note takes back the one of an earlier round: the suggestion holds again.
+        const { note: _, ...rest } = f;
+        return said.trim() ? { ...rest, note: said.trim() } : rest;
       }),
     dismissed: [...dismissed, ...out.map((f, i) => ({ ...f, id: `D-${dismissed.length + i + 1}` }))],
     dismissedIds: out.map((f) => f.id),

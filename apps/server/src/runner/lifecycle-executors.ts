@@ -247,6 +247,8 @@ function prompt(type: LifecycleStepType, input: any): string {
         "Severity: critical = blocks building or is unsafe; high = will cause wrong or missing behaviour; medium = should be fixed; low = polish.",
         "Each finding names its dimension, the artifact kind that must change (a source too, when the source is what is wrong or out of date), the section, what is wrong (detail) and a concrete suggestion. Ids are F-1, F-2...",
         "When solving it takes changes in more than one document, report it once: artifact is the document where the contradiction starts and `also` lists the others.",
+        "The person may have to decide how to solve a finding. For each critical, high or medium one, `options` has 2 or 3 real alternatives that lead to different documents, the recommended one (what the suggestion says) first.",
+        "label is the decision in a few plain words; description is one short line with its main consequence. No ids or section numbers in them, no 'other' option (the page adds it), and never an alternative that leaves the problem unsolved. Leave options empty when there is only one sensible way.",
         "Do not invent problems: a document that is good gets few or no findings. Check that previous findings were fixed; repeat them only if they were not, with the previous id in `repeats`.",
         input.changes === undefined
           ? ""

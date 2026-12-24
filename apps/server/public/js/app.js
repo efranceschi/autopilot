@@ -3084,29 +3084,54 @@ function findingDraft(cp) {
   if (!findingDrafts.has(cp.id)) findingDrafts.set(cp.id, new Map());
   return findingDrafts.get(cp.id);
 }
-/** A finding's two icons: say how to solve it, or dismiss it. */
+/** An alternative as the note the author gets. */
+const optionNote = (o) => (o.description ? `${o.label}: ${o.description}` : o.label);
+/**
+ * How to solve a finding: the reviewer's alternatives, the recommended one chosen, and the person's own words last.
+ * An icon dismisses the finding. Without alternatives, the suggestion is the only one.
+ */
 function findingChoice(cp, f) {
+  const list = f.options && f.options.length ? f.options : f.suggestion ? [{ label: f.suggestion }] : [];
   const drafts = findingDraft(cp);
-  const d = drafts.get(f.id) || { note: f.note || "", dismiss: false, open: !!f.note };
-  drafts.set(f.id, d);
-  const note = h("textarea", { class: "textarea", rows: 2, maxlength: "4000", placeholder: _t("Como resolver"), "aria-label": _t("Como resolver: {0}", f.title) });
-  note.value = d.note;
-  note.addEventListener("input", () => { d.note = note.value; });
-  const edit = btn("", () => { d.open = !d.open; draw(); if (d.open) note.focus(); }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Orientar"), ariaLabel: _t("Orientar: {0}", f.title) });
-  const drop = btn("", () => { d.dismiss = !d.dismiss; draw(); }, { variant: "ghost", size: "sm" });
+  if (!drafts.has(f.id)) {
+    // What the person said in an earlier round comes chosen again.
+    const same = f.note ? list.findIndex((o) => optionNote(o) === f.note) : list.length ? 0 : -1;
+    drafts.set(f.id, { pick: same < 0 ? "own" : same, text: f.note && same < 0 ? f.note : "", dismiss: false });
+  }
+  const d = drafts.get(f.id);
+  d.had = !!f.note;
+  d.notes = list.map(optionNote);
+  const own = h("textarea", { class: "textarea", rows: 2, maxlength: "4000", placeholder: _t("Como resolver"), "aria-label": _t("Como resolver: {0}", f.title) });
+  own.value = d.text;
+  own.addEventListener("input", () => { d.text = own.value; });
+  // Plain words: a link to an item cannot sit inside a button (the finding's text has them).
+  const plain = (t) => String(t || "").replace(/[`*]+/g, "");
+  const option = (id, label, desc) => h("button", { type: "button", class: "option", role: "radio", onclick: () => { d.pick = id; draw(); if (id === "own") own.focus(); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+    h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: label }),
+      id === 0 && list.length > 1 ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), desc ? h("span", { class: "opt-desc", text: desc }) : null));
+  const ids = [...list.map((_, i) => i), "own"];
+  const opts = [...list.map((o, i) => option(i, plain(o.label), plain(o.description))), option("own", _t("Outra"))];
+  const box = h("div", { class: "options finding-options", role: "radiogroup", "aria-label": _t("Como resolver: {0}", f.title) }, ...opts, own);
+  const drop = btn("", () => { d.dismiss = !d.dismiss; draw(); }, { variant: "ghost", size: "sm", ic: "x" });
   const draw = () => {
     const label = d.dismiss ? _t("Voltar a considerar") : _t("Dispensar");
-    drop.replaceChildren(icon(d.dismiss ? "undo" : "x")); drop.classList.add("btn-icon");
+    drop.replaceChildren(icon(d.dismiss ? "undo" : "x"));
     drop.title = label; drop.setAttribute("aria-label", `${label}: ${f.title}`);
-    edit.hidden = d.dismiss; edit.setAttribute("aria-expanded", String(d.open));
-    note.hidden = d.dismiss || !d.open;
+    opts.forEach((b, i) => b.setAttribute("aria-checked", String(ids[i] === d.pick)));
+    own.hidden = d.pick !== "own";
+    box.hidden = d.dismiss;
     const li = drop.closest(".finding"); if (li) li.classList.toggle("finding-off", d.dismiss);
   };
   draw();
-  return { tools: h("span", { class: "finding-tools" }, edit, drop), note, off: d.dismiss };
+  return { tools: h("span", { class: "finding-tools" }, drop), box, off: d.dismiss };
 }
-/** The choices as the server takes them: only the findings the person touched. */
-const findingChoices = (cp) => [...findingDraft(cp)].filter(([, d]) => d.dismiss || d.note.trim()).map(([id, d]) => (d.dismiss ? { id, dismiss: true } : { id, note: d.note.trim() }));
+/** The choices as the server takes them: only the findings where the person went another way than the suggestion. */
+const findingChoices = (cp) => [...findingDraft(cp)].flatMap(([id, d]) => {
+  if (d.dismiss) return [{ id, dismiss: true }];
+  const note = d.pick === "own" ? d.text.trim() : d.pick === 0 ? "" : d.notes[d.pick] || "";
+  return note || d.had ? [{ id, note }] : [];
+});
 
 /** Two versions of a document, compared. */
 async function docChangeDialog(pid, { kind, from, to }) {
@@ -3215,9 +3240,9 @@ function roundReview(cp) {
     h("div", { class: "row" }, h("span", { class: `badge badge-${SEV_BADGE[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
       h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), choice ? choice.tools : null, h("strong", { class: "small", text: f.title })),
     f.detail ? h("div", { class: "small prose md" }, mdBlocks(f.detail)) : null,
-    f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), mdInline(f.suggestion)) : null,
+    !choice && f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), mdInline(f.suggestion)) : null,
     (f.file || f.section) ? h("span", { class: "xs muted mono" }, f.file || null, f.file && f.section ? " · " : null, f.section ? mdInline(f.section) : null) : null,
-    choice ? choice.note : null);
+    choice ? choice.box : null);
   };
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
