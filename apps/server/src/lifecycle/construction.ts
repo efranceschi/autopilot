@@ -16,7 +16,7 @@ import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { currentPayer } from "../payer.js";
 import { autonomyPolicy } from "./autonomy.js";
-import { applyOrganize, organizeInput } from "./planning.js";
+import { applyOrganize, nextPlanned, organizeInput, releaseUnderWay } from "./planning.js";
 import { dimensionMin, GATE_DIMENSIONS, RELEASE_GATE_DIMENSIONS, scoreReview, UI_DIMENSIONS, type Preset } from "./scoring.js";
 import { fixGroups } from "./fix-groups.js";
 import { strategyFrom } from "../tuning.js";
@@ -99,17 +99,22 @@ export class Construction {
   async act(c: Client, p: ConstructionProject): Promise<ActResult> {
     const release = (
       await c.query(
-        "SELECT * FROM releases WHERE project_id = $1 AND status <> 'released' ORDER BY (kind = 'hotfix') DESC, seq LIMIT 1",
+        `SELECT * FROM releases WHERE project_id = $1 AND status <> 'released' AND (kind = 'hotfix' OR status <> 'planned' OR start_confirmed_at IS NOT NULL)
+          ORDER BY (kind = 'hotfix') DESC, seq LIMIT 1`,
         [p.id],
       )
     ).rows[0];
     if (!release) {
-      // Queued maintenance work: unattended projects open the maintenance release themselves.
-      const queued = await queuedIssues(c, p.id);
-      if (queued.length && autonomyPolicy(p.autonomy).maintenance) {
-        await this.openMaintenance(c, p.id, null);
-        return { dispatch: [], stop: false };
+      // The next release is being planned: it takes new items until a person starts it.
+      const next = await nextPlanned(c, p.id);
+      if (next) {
+        const moved = await c.query("UPDATE projects SET phase = 'planning' WHERE id = $1 AND phase <> 'planning'", [p.id]);
+        if (moved.rowCount) await audit(c, p.id, "lifecycle.phase", { target: p.id, detail: { phase: "planning" } });
+        await c.query("UPDATE releases SET awaiting_since = coalesce(awaiting_since, now()) WHERE id = $1", [next.id]);
+        await this.host.setEngine(c, p.id, "waiting", `Aguardando: começar a release R${next.seq}`);
+        return { dispatch: [], stop: true };
       }
+      const queued = await queuedIssues(c, p.id);
       await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [p.id]);
       const any = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 LIMIT 1", [p.id])).rowCount;
       const head = any ? "Todas as releases foram entregues." : "Pronto para issues e hotfixes.";
@@ -134,7 +139,7 @@ export class Construction {
             return this.started(id);
           }
         }
-        // A release emptied on the board is not built.
+        // A release left without items is not built.
         await c.query("DELETE FROM milestones m WHERE m.release_id = $1 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.milestone_id = m.id)", [release.id]);
         if (!(await c.query("SELECT 1 FROM milestones WHERE release_id = $1 LIMIT 1", [release.id])).rowCount) {
           await c.query("UPDATE issues SET release_id = NULL WHERE release_id = $1", [release.id]);
@@ -513,16 +518,20 @@ export class Construction {
     await audit(c, projectId, "release.hotfix_opened", { target: rid, detail: { issue: issue.key } });
   }
 
-  /** A maintenance release with the queued standard and intangible issues, one milestone. Returns null when the queue is empty. */
+  /**
+   * A maintenance release with the queued standard and intangible issues, one milestone. Who opens it starts it,
+   * unless another release comes first: then it is planned like the others. Returns null when the queue is empty.
+   */
   async openMaintenance(c: Client, projectId: string, userId: string | null) {
     const queued = await queuedIssues(c, projectId);
     if (!queued.length) return null;
+    const starts = !(await releaseUnderWay(c, projectId)) && !(await nextPlanned(c, projectId));
     const seq = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
     const plan = (await c.query("SELECT coalesce(max(plan_version), 1) AS v FROM releases WHERE project_id = $1", [projectId])).rows[0].v as number;
     const rid = (
       await c.query(
-        "INSERT INTO releases(project_id, seq, title, goal, plan_version, kind) VALUES ($1,$2,'Manutenção',$3,$4,'maintenance') RETURNING id",
-        [projectId, seq, `${queued.length} issue(s) da fila`, plan],
+        "INSERT INTO releases(project_id, seq, title, goal, plan_version, kind, start_confirmed_at) VALUES ($1,$2,'Manutenção',$3,$4,'maintenance', CASE WHEN $5 THEN now() END) RETURNING id",
+        [projectId, seq, `${queued.length} issue(s) da fila`, plan, starts],
       )
     ).rows[0].id as string;
     const ms = (

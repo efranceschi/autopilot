@@ -38,11 +38,12 @@ type Lang = "en" | "pt-BR";
 /** Minutes after the first notice when what still waits is told again. Then it stops: the app has it. */
 export const REMIND_AFTER_MIN = [30, 120, 480];
 /** What stops work until a person answers. */
-const REMINDED = new Set(["decision", "question", "permission", "blocked"]);
+const REMINDED = new Set(["decision", "release_start", "question", "permission", "blocked"]);
 const reminderKey = (key: string, i: number) => `${key}|lembrete${i + 1}`;
 const TEXT: Record<string, Record<Lang, string>> = {
   decision: { "pt-BR": "Uma decisão espera por você", en: "A decision is waiting for you" },
   release: { "pt-BR": "Uma release espera a sua aprovação", en: "A release is waiting for your approval" },
+  release_start: { "pt-BR": "A próxima release espera você começar", en: "The next release is waiting for you to start it" },
   mockup: { "pt-BR": "O mockup está pronto para você ver", en: "The mockup is ready for you to see" },
   question: { "pt-BR": "Responder perguntas", en: "Answer questions" },
   permission: { "pt-BR": "Autorizar um comando", en: "Authorize a command" },
@@ -70,12 +71,12 @@ export function pushMessage(n: Omit<Notification, "read">, lang: string, count: 
   const url =
     n.type === "decision" ? `/#/inbox/${pid}/decision/`
     : n.type === "question" || n.type === "permission" ? `/#/inbox/${pid}/${n.type}/${d.stepId ?? ""}`
-    : n.type === "blocked" ? `/#/p/${pid}/overview`
+    : n.type === "blocked" || n.type === "release_start" ? `/#/p/${pid}/overview`
     : n.type === "machines_offline" ? "/#/machines"
     : n.type.startsWith("credential") || n.type === "provider_paused" ? "/#/claude"
     : "/#/";
   const note = n.type === "blocked" && typeof d.note === "string" ? d.note.split("\n")[0]!.slice(0, 140) : "";
-  const stopped = !reminder ? "" : (n.type === "decision" ? TEXT.stopped! : n.type === "blocked" ? null : TEXT.stepStopped!)?.[l];
+  const stopped = !reminder ? "" : (n.type === "decision" || n.type === "release_start" ? TEXT.stopped! : n.type === "blocked" ? null : TEXT.stepStopped!)?.[l];
   const body = [n.projectName, stopped, note].filter(Boolean).join(" · ");
   return { title, body, url, tag: n.key, count };
 }

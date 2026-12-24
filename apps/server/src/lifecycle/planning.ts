@@ -52,24 +52,55 @@ async function resolve(c: Client, projectId: string, key: string): Promise<Sourc
 async function resolveTask(c: Client, projectId: string, by: "id" | "key", value: string): Promise<Source> {
   const t = (
     await c.query(
-      `SELECT t.id, t.key, t.status, t.milestone_id, t.issue_id, m.release_id, r.status AS release_status
+      `SELECT t.id, t.key, t.status, t.milestone_id, t.issue_id, m.release_id, r.status AS release_status, r.start_confirmed_at
          FROM tasks t LEFT JOIN milestones m ON m.id = t.milestone_id LEFT JOIN releases r ON r.id = m.release_id
         WHERE t.project_id = $1 AND t.${by} = $2`,
       [projectId, value],
     )
   ).rows[0];
   if (!t) throw new PlanningError("item não encontrado", 404);
-  if (t.status !== "todo" || (t.milestone_id && t.release_status !== "planned")) {
+  if (t.status !== "todo" || (t.milestone_id && (t.release_status !== "planned" || t.start_confirmed_at))) {
     throw new PlanningError("só itens de releases que ainda não começaram podem ser movidos");
   }
   return { kind: "task", task: t };
 }
 
+/** Work on a release is going on: started, or told to start and still being organized (hotfixes too). */
+const STARTED = "(r.status NOT IN ('planned', 'released') OR (r.status = 'planned' AND (r.start_confirmed_at IS NOT NULL OR r.kind = 'hotfix')))";
+
+export async function releaseUnderWay(c: Client, projectId: string) {
+  return !!(await c.query(`SELECT 1 FROM releases r WHERE r.project_id = $1 AND ${STARTED} LIMIT 1`, [projectId])).rowCount;
+}
+
+/** The release a person starts next: the first planned one with something in it. An empty one does not hold the project. */
+export async function nextPlanned(c: Client, projectId: string) {
+  return (
+    await c.query(
+      `SELECT r.id, r.seq, r.title, r.awaiting_since FROM releases r
+        WHERE r.project_id = $1 AND r.status = 'planned' AND r.kind <> 'hotfix' AND r.start_confirmed_at IS NULL
+          AND EXISTS (SELECT 1 FROM milestones m JOIN tasks t ON t.milestone_id = m.id WHERE m.release_id = r.id)
+        ORDER BY r.seq LIMIT 1`,
+      [projectId],
+    )
+  ).rows[0] as { id: string; seq: number; title: string; awaiting_since: Date | null } | undefined;
+}
+
+/** The release being planned, which waits for a person to start it; null when the project does something else. */
+export async function awaitingStart(c: Client, projectId: string) {
+  const waits = await c.query(
+    `SELECT 1 FROM projects p WHERE p.id = $1 AND p.engine = 'waiting'
+        AND NOT EXISTS (SELECT 1 FROM checkpoints k WHERE k.project_id = p.id AND k.status = 'open')`,
+    [projectId],
+  );
+  if (!waits.rowCount || (await releaseUnderWay(c, projectId))) return null;
+  return (await nextPlanned(c, projectId)) ?? null;
+}
+
 /** A release that has not started yet (planned, not a hotfix). */
 async function plannedRelease(c: Client, projectId: string, seq: number) {
-  const r = (await c.query("SELECT id, seq, title, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
+  const r = (await c.query("SELECT id, seq, title, status, kind, start_confirmed_at FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
   if (!r) throw new PlanningError("release não encontrada", 404);
-  if (r.status !== "planned" || r.kind === "hotfix") throw new PlanningError(`a release R${seq} já começou: abra uma issue para pedir algo nela`);
+  if (r.status !== "planned" || r.kind === "hotfix" || r.start_confirmed_at) throw new PlanningError(`a release R${seq} já começou: abra uma issue para pedir algo nela`);
   return r as { id: string; seq: number; title: string };
 }
 

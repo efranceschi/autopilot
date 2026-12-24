@@ -2,7 +2,8 @@
  * How much a project decides without a person. One level, four stops; each
  * stop adds what the engine may settle by its recommendation. Risky commands
  * (sudo, git push, ssh…) ask a person at every level: only that task waits,
- * the others go on.
+ * the others go on. Starting a release is also a person's at every level: until
+ * they do, it is being planned and takes new items (a hotfix starts by itself).
  */
 export type Autonomy = 1 | 2 | 3 | 4;
 export const AUTONOMY_MIN = 1;
@@ -17,8 +18,6 @@ export interface AutonomyPolicy {
   interview: boolean;
   /** Brief, PRD, plan and their review rounds: approved by the policy. */
   documents: boolean;
-  /** Queued issues: the maintenance release opens by itself. */
-  maintenance: boolean;
   /** A release whose milestones all passed their gates: approved by the policy. */
   releases: boolean;
 }
@@ -29,7 +28,6 @@ export function autonomyPolicy(level: number): AutonomyPolicy {
     gateRounds: level >= 2,
     interview: level >= 3,
     documents: level >= 3,
-    maintenance: level >= 3,
     releases: level >= 4,
   };
 }

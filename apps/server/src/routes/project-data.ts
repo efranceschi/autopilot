@@ -10,6 +10,7 @@ import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
 import { projectAccess, type Req } from "./projects.js";
+import { awaitingStart } from "../lifecycle/planning.js";
 import { likeAny } from "./search.js";
 
 /**
@@ -35,6 +36,7 @@ export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "r
  */
 export const CURRENT_RELEASE = `SELECT id, seq FROM releases WHERE project_id = $1
   ORDER BY (kind = 'hotfix' AND status <> 'released') DESC, (status <> 'released') DESC,
+           (status NOT IN ('planned', 'released') OR (status = 'planned' AND start_confirmed_at IS NOT NULL)) DESC,
            CASE WHEN status <> 'released' THEN seq END, seq DESC
   LIMIT 1`;
 
@@ -182,7 +184,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
 
       const planned = (
         await c.query(
-          `SELECT id, seq, title, goal, kind, count(*) OVER ()::int AS total FROM releases
+          `SELECT id, seq, title, goal, kind, start_confirmed_at IS NOT NULL AS starting, count(*) OVER ()::int AS total FROM releases
             WHERE project_id = $1 AND status = 'planned' AND kind <> 'hotfix' ORDER BY seq LIMIT ${PLAN_RELEASES}`,
           [projectId],
         )
@@ -217,6 +219,8 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
         goal: r.goal,
         kind: r.kind,
         organizing: organizing.has(r.id),
+        /** Started by a person: closed to new items while its milestones are put together. */
+        starting: r.starting,
         milestones: milestones
           .filter((m) => m.release_id === r.id)
           .map((m) => ({
@@ -226,13 +230,12 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
             items: items.filter((t) => t.milestone_id === m.id).map(({ milestone_id: _, ...t }) => t),
           })),
       }));
-      const engine = (await c.query("SELECT engine FROM projects WHERE id = $1", [projectId])).rows[0]?.engine as string;
       return {
         pool: { items: pool.map(({ at: _, ...x }) => x), total: poolTotal, offset, limit: PLAN_POOL_PAGE },
         current,
         releases,
         releasesTotal: planned[0]?.total ?? 0,
-        canStart: engine === "done" && releases.length > 0,
+        canStart: !!(await awaitingStart(c, projectId)),
       };
     });
   });

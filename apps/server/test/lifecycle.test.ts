@@ -498,8 +498,9 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     expect((await dev.post(`${base}/lifecycle/resume`)).status).toBe(200);
     await until(async () => (await life()).project.phase === "construction", 15000);
     const steps = await env.db.tx(id, async (c) =>
-      (await c.query("SELECT type, input->>'kind' AS kind, state, created_by FROM steps WHERE project_id = $1 ORDER BY created_at", [id])).rows,
+      (await c.query("SELECT type, input->>'kind' AS kind, state, created_by FROM steps WHERE project_id = $1 AND created_at < (SELECT min(start_confirmed_at) FROM releases WHERE project_id = $1) ORDER BY created_at", [id])).rows,
     );
+    // Up to the start of the release, which the owner confirms (and pays for) in these tests.
     const failedAt = steps.findIndex((s) => s.kind === "architecture" && s.state === "failed");
     expect(failedAt).toBeGreaterThan(0);
     expect(steps.slice(0, failedAt + 1).every((s) => s.created_by === ownerId)).toBe(true);

@@ -144,12 +144,16 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     await settled();
   });
 
-  it("standard issues wait for a maintenance release, opened at once when the project runs unattended", async () => {
+  it("standard issues wait for a maintenance release, which only a person opens", async () => {
     const b = await dev.post(`${base}/issues`, { title: "Erro de digitação no rodapé", kind: "bug", severity: "low" });
     expect(b.body.class).toBe("standard");
     // Only the product owner rejects, reclassifies or opens maintenance by hand.
     expect((await dev.patch(`${base}/issues/${b.body.id}`, { reject: true })).status).toBe(403);
     expect((await dev.post(`${base}/maintenance`)).status).toBe(403);
+    // Even unattended, nothing starts by itself.
+    await new Promise((ok) => setTimeout(ok, 300));
+    expect((await life()).project.engine).toBe("done");
+    expect((await owner.post(`${base}/maintenance`)).status).toBe(201);
     await approveRelease();
     const l = await settled();
     const m = l.releases.find((x: any) => x.title === "Manutenção");
