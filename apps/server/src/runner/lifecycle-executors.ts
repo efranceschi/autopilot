@@ -176,18 +176,18 @@ function brownfieldInterview(input: any) {
 
 /** For the documents written after the person approved a mockup. */
 const APPROVED_MOCKUP = [
-  "The sources include the mockup the product owner saw and approved: its screens, flow and look are a decision, so keep them, and say so explicitly where you depart from them.",
-  "Where it disagrees with the brief, the mockup wins. It is a picture with made-up data, not code: never treat its HTML as something to build on.",
+  "The sources include the mockup the product owner tried and confirmed. It was made to test whether the idea works in real life, so what it settles is what the product does: the flow, what each screen lets a person do and see, and everything under the decisions of the product owner. Keep those, and say so explicitly where you depart from them. Where it disagrees with the brief, the mockup wins.",
+  "It is a prototype, not the final design: its look and the details nobody asked for may change for a better solution, and its made-up data is not a requirement. Never treat its HTML as code to build on.",
 ].join(" ");
 
 function mockupPrompt(input: any) {
   return [
-    "You are the product designer of Auto Pilot. Make a clickable mockup of the product in the brief, so the product owner and the people who will use it can tell whether the idea is worth building, before anything is specified.",
+    "You are the product designer of Auto Pilot. Make a clickable mockup of the product in the brief. It is a prototype: the product owner and the people who will use it try it to find out whether it would work in real life, before anything is specified. The final product may look different.",
     [
       "What to make:",
       "- 3 to 5 screens of the ONE main flow, in the order a person goes through them, from arriving to getting the value. No sign-in, settings or admin screens unless they are the point of the product.",
       "- Real-looking, made-up data in every screen (names, dates, amounts that fit the domain); never lorem ipsum, never real people or companies.",
-      "- Looks like a finished product: a clear hierarchy, consistent spacing, one accent colour that fits the domain, readable contrast.",
+      "- Put the effort in what a person has to see and do at each step, in realistic situations. The look is a clean draft: a clear hierarchy, consistent spacing, one accent colour, readable contrast, no decoration.",
       "- Works on a phone (390px) and on a computer (1280px): fluid layout and media queries, no horizontal scrolling.",
     ].join("\n"),
     [
@@ -198,18 +198,20 @@ function mockupPrompt(input: any) {
       "- It runs in a sealed page: no scripts, no event handlers, no external files, fonts or images. Draw pictures and icons with inline SVG or CSS.",
       "- Keep it light: write only the markup the screen needs.",
     ].join("\n"),
-    `content_markdown describes the mockup for the authors of the next documents: the flow; each screen with its purpose, what it shows and what the person can do; and the look (exact colours, type, spacing, shapes). ${MARKDOWN_DOC}`,
-    "summary: 2 or 3 short Markdown bullet points (`- `) for the product owner: what the flow shows and what to check in it. No headings.",
+    `content_markdown describes the mockup for the authors of the next documents: the flow; each screen with its purpose, what it shows and what the person can do; the look in one short paragraph; and a section with the decisions of the product owner: everything they asked for in the change requests so far, one per line. ${MARKDOWN_DOC}`,
+    "summary: 2 or 3 short Markdown bullet points (`- `) for the product owner: what the flow lets a person do, and what to test in it to know whether it would work in real life. No headings.",
+    "changes: only in a revision. Answer the product owner in 1 to 3 short sentences: what you changed for each thing they asked and, if something was not done as asked, why.",
     "Do not create or edit files: return everything in the structured output.",
     LANGUAGE(input.language),
     input.previous
       ? [
-          `This is a revision of version ${input.previous.version}. Change what the product owner asks and keep the rest as it is, the screen ids too. Return every screen, the unchanged ones included.`,
-          `## Change request from the product owner\n${input.changeRequest ?? ""}`,
+          `This is a revision of version ${input.previous.version}. Do everything the product owner asks, layout included (where a button goes, how many columns), and keep the rest as it is, the screen ids too. Return every screen, the unchanged ones included.`,
+          `## Change request from the product owner\nThe name in bold is the screen that was open when they wrote; the request may be about others too.\n\n${input.changeRequest ?? ""}`,
+          input.history.length ? `## What they asked before (already done: do not undo it, unless the request above says so)\n${input.history.map((t: string) => `- ${t}`).join("\n")}` : "",
           `## Current version\n${input.previous.content}`,
           `<styles>\n${input.previous.styles}\n</styles>`,
           ...input.previous.screens.map((s: MockupScreen) => `<screen id="${s.id}" title="${s.title}">\n${s.html}\n</screen>`),
-        ].join("\n\n")
+        ].filter(Boolean).join("\n\n")
       : "",
     docsBlock("Sources", input.sources),
   ]
@@ -303,7 +305,7 @@ function prompt(type: LifecycleStepType, input: any): string {
           : "This round verifies the previous one: check each previous finding, then what changed since (below). Judge a finding that carries a decision of the product owner by that decision. Set `unchanged` to true on a new problem in text that did not change; report one only if it matters.",
         "detail and suggestion are short Markdown (a sentence or a short list; `inline code` for paths and ids). summary, if any, is 2-4 Markdown bullet points.",
         LANGUAGE(input.language),
-        input.sources?.some((d: SourceDoc) => d.kind === "mockup") ? "The mockup is what the product owner saw and approved: where it disagrees with the brief, it wins. It cannot be changed by a finding." : "",
+        input.sources?.some((d: SourceDoc) => d.kind === "mockup") ? "The mockup is the prototype the product owner tried and confirmed: where what it does disagrees with the brief, it wins; its look is not a requirement. It cannot be changed by a finding." : "",
         docsBlock("Documents under review", input.artifacts),
         scopeBlock(input.scope),
         docsBlock("Sources", input.sources ?? []),
