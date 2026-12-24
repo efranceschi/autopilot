@@ -1,4 +1,4 @@
-/** Configurações › Convenções: the project's documents by subject, and the rules waiting for a person. */
+/** Convenções: the project's documents by subject, and the rules waiting for a person. */
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
 import { conventionVersion, decideRule, isSubject, loadConventions, MAX_DOC, pendingRules, saveConvention } from "../conventions.js";

@@ -1,7 +1,7 @@
 /**
  * The project's conventions (Torre de Comando): standard documents from the start, on by default; steps get the
  * rules and the list of subjects, note facts by themselves and propose rules, which hold only after a person accepts.
- * With SHOTS=<dir> (and PW_PATH), also uses Configurações › Convenções in a browser and takes screenshots of it.
+ * With SHOTS=<dir> (and PW_PATH), also uses the Convenções page in a browser and takes screenshots of it.
  */
 import { join, posix } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -189,7 +189,7 @@ describe.skipIf(!pgUp)("the project's conventions", () => {
       await ctx.addInitScript((l: string) => localStorage.setItem("autopilot.lang", l), lang);
       const page = await ctx.newPage();
       page.on("pageerror", (e: Error) => errors.push(e.message));
-      await page.goto(`${srv.base}/#/p/${p.id}/settings/conventions`);
+      await page.goto(`${srv.base}/#/p/${p.id}/conventions`);
       await page.waitForSelector(".convention-row");
       return page;
     };
