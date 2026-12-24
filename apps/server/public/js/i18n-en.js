@@ -1001,6 +1001,8 @@ window.I18N_EN = {
   "Organizar release": "Organize release",
   "Testes de {0}": "Tests for {0}",
   "Escrever {0}": "Write {0}",
+  "Corrigir {0}": "Fix {0}",
+  "corrigindo {0}": "fixing {0}",
   "Revisar {0}": "Review {0}",
   "Execução de {0}": "Run of {0}",
   "Esperando o agente começar…": "Waiting for the agent to start…",

@@ -15,16 +15,22 @@ const ok = (o: object) => ({ output: o });
 let interview: () => void = () => {};
 const talking = new Promise<void>((r) => (interview = r));
 let replan = false, replanned: () => void = () => {};
+let fixed: () => void = () => {};
+const fixing = new Promise<void>((r) => (fixed = r));
 const replanning = new Promise<void>((r) => (replanned = r));
 let run: StepContext | null = null;
 let finish: (o: { output: object }) => void = () => {};
 const executors: Record<string, Executor> = {
   interview: async (c) => { c.emit("tool_use", "bash: ls"); await talking; return ok({ title: "Loja", brief_markdown: "# Brief", has_ui: false }); },
   write_artifact: async (c) => {
-    if (replan) { c.emit("tool_use", "bash: ls"); await replanning; }
+    if (replan) { c.emit("tool_use", "bash: ls"); await ((c.step.input as any).findings?.length ? fixing : replanning); }
     return ok({ title: "doc", content_markdown: "# doc", summary: "s", ...((c.step.input as any).kind === "prd" ? { has_ui: false } : {}) });
   },
-  review_artifact: async () => ok({ findings: [], summary: "" }),
+  review_artifact: async (c) => {
+    const i = c.step.input as any;
+    const wrong = replan && i.target === "design" && !i.previousFindings.length;
+    return ok({ findings: wrong ? [{ id: "F-1", dimension: "spec", severity: "critical", artifact: "prd", title: "falta o cancelamento" }] : [], summary: "" });
+  },
   write_plan: async () => ok({ plan_markdown: "# Plano", releases: [{ title: "MVP", milestones: [{ title: "Base", tasks: [{ title: "Login" }] }, { title: "Catálogo", tasks: [{ title: "Listar produtos" }] }] }] }),
   implement_task: async (c) => ok({ summary: "feito", commit: `c-${(c.step.input as any).task.key}`, files: [] }),
   qa_gate: async (c) => {
@@ -59,6 +65,7 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running
   afterAll(async () => {
     interview();
     replanned();
+    fixed();
     finish(ok({}));
     agent?.stop();
     await srv?.app.close();
@@ -150,8 +157,22 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running
       expect((await life()).project.phase).toBe("conception");
       expect(await page.locator(".board-card").count()).toBe(0);
       if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "05-nova-concepcao.png") });
-      // The new release takes the board once its plan is written.
+
+      // The design review sends the requirements back: both sides say so, and the item opens that run.
       replanned();
+      await page.waitForSelector(".now-running:has-text('Corrigir Requisitos')", { timeout: 60_000 });
+      await page.waitForSelector(".rail-stage.st-done:has-text('Arquitetura')");
+      expect(await page.locator(".rail-stage.st-running .st-label").allTextContents()).toEqual(["Requisitos"]);
+      expect(await page.textContent(".rail-stage.st-pending .st-label")).toBe("Revisão de design");
+      expect(await page.textContent(".rwy")).toContain("Requisitos");
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector(".ov-side")!).scrollbarWidth)).toBe("none");
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "06-corrigindo.png") });
+      await page.click(".rail-stage.st-running .btn");
+      await page.waitForSelector("#stepsDialog[open] :text('Corrigir Requisitos')");
+      await page.click("#stepsDialog .dialog-x");
+      fixed();
+
+      // The new release takes the board once its plan is written.
       await page.waitForSelector(".board-card", { timeout: 60_000 });
       expect(await page.textContent(".board-card .eyebrow")).toBe("Release 2");
     } finally { await browser.close(); }

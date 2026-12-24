@@ -51,8 +51,8 @@ function runwayModel(l) {
     let from = (l.phases && l.phases[pr.phase] && l.phases[pr.phase].start) || null;
     for (const s of l.stages.filter((x) => x.phase === pr.phase && x.status !== "skipped")) {
       const done = s.status === "done";
-      out.marks.push({ key: s.key, code: "", name: (proto && PROTO_LABELS[s.key]) || s.label, n: 1, d: done ? 1 : 0, closed: done, from, to: done ? s.updatedAt : null });
-      if (done) from = s.updatedAt;
+      out.marks.push({ key: s.key, code: "", name: (proto && PROTO_LABELS[s.key]) || s.label, n: 1, d: done ? 1 : 0, closed: done, from: s.fixingSince || from, to: done ? s.updatedAt : null });
+      if (done || s.fixingSince) from = s.updatedAt;
     }
     stage = out.marks.find((m) => !m.closed) || null;
     if (b) { out.marks = []; out.end = _t("Decolagem"); }

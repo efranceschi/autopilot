@@ -9,7 +9,7 @@ import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget }
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
-import { STAGES } from "../lifecycle/flow.js";
+import { showFix, STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { CHAT_START, EngineError, checkpointOptions, confirmedChange } from "../lifecycle/engine.js";
@@ -89,6 +89,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         const def = STAGES.find((s) => s.key === r.stage)!;
         return { key: r.stage, label: def.label, phase: def.phase, kind: def.kind, status: r.status, round: r.round, error: r.data.error, forced: !!r.data.forced, updatedAt: r.updated_at };
       });
+      const fix = (
+        await c.query(
+          `SELECT stage, stage_meta->>'revise' AS doc, created_at AS since FROM steps
+            WHERE project_id = $1 AND stage_meta->>'revise' IS NOT NULL AND state IN ('queued','dispatched','waiting') ORDER BY created_at DESC LIMIT 1`,
+          [projectId],
+        )
+      ).rows[0] ?? null;
       const checkpoints = (
         await c.query(
           `SELECT c.id, c.stage, c.kind, c.summary, c.options, c.status, c.decision, c.note, c.decided_by_policy AS "byPolicy",
@@ -193,7 +200,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       // One level up, down or back, from the milestones that just closed (calibration.ts).
       const calibrationOffer = await calibration(c, projectId);
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages, openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages: showFix(stages, fix), openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, maxParallel: serverSettings.maxParallel };
     });
   });
 

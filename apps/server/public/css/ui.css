@@ -1089,6 +1089,9 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 .ov { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: var(--space-5); align-items: start; }
 .ov-side { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .ov-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+/* Taller than the screen, the column scrolls without a bar over it. */
+.ov-side { scrollbar-width: none; }
+.ov-side::-webkit-scrollbar { display: none; }
 @media (min-width: 1024px) { .ov-side { position: sticky; top: calc(var(--stick-h) + var(--space-5)); max-height: calc(100dvh - var(--topbar-h) - var(--rwy-now, 0px) - 2 * var(--space-5)); overflow-y: auto; overscroll-behavior: contain; } }
 .now-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-card); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-1); }
 .now-danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
