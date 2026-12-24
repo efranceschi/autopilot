@@ -2970,7 +2970,7 @@ function engineBadge(engine) {
   return badge(key, ENGINE[engine] || engine);
 }
 
-const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), pilot_chat: _t("Conversa com o Cap. Tom"), avulso: _t("Passos avulsos") };
+const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), diagnose_gate: _t("Investigação de falhas"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), pilot_chat: _t("Conversa com o Cap. Tom"), avulso: _t("Passos avulsos") };
 /** A stage's name for people (never its key). */
 function stageName(l, key) {
   if (!key) return "–";
@@ -3478,6 +3478,7 @@ function mockupCard(pid, cp) {
 function renderCheckpoint(pid, cp) {
   if (cp.mockup) return mockupCard(pid, cp);
   if (cp.review && cp.review.decide.length) return reviewDecision(pid, cp);
+  if (cp.kind === "rounds_exhausted" && cp.stage.startsWith("gate:")) return gateDecision(pid, cp);
   const title = { confirm: _t("Sua confirmação"), rounds_exhausted: _t("As rodadas de revisão acabaram: decida"), release: _t("Aprovação da release") }[cp.kind] || _t("Decisão pendente");
   const allowed = canDecide(cp);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
@@ -3492,7 +3493,6 @@ function renderCheckpoint(pid, cp) {
   // The note opens only for a decision that needs it (send back with changes); approving takes one click.
   const noteField = cp.kind !== "rounds_exhausted" ? field(cp.kind === "release" ? _t("O que precisa mudar") : _t("Mudanças pedidas"), note) : null;
   if (noteField) noteField.hidden = true;
-  if (cp.raise) { c.append(raiseChoice(pid, cp)); return c; }
   const buttons = cp.options.map((o, i) => {
     const needsNote = noteField && i > 0;
     const b = btn(o.label, () => {
@@ -3509,36 +3509,76 @@ function renderCheckpoint(pid, cp) {
   return c;
 }
 
+/** What the person was choosing on each gate's decision: the card is drawn again while the diagnosis comes. */
+const gateDrafts = new Map();
 /**
- * After the rounds ran out: the next try with a stronger model, with more effort, or as it is. Only what can
- * still go up is offered; the recommended one comes chosen.
+ * A milestone that keeps failing its tests: why (found out by the AI), the ways out it proposes, and the
+ * person's own. Without a diagnosis, the next try as it is or, when something can still go up, stronger.
  */
-function raiseChoice(pid, cp) {
-  const r = cp.raise;
+function gateDecision(pid, cp) {
+  const r = cp.review, dx = cp.diagnosis, found = dx && dx.state === "done" ? dx : null, looking = !!dx && dx.state === "running";
+  const allowed = canDecide(cp);
+  const failures = (r && r.failures) || [];
+  const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
+    h("div", { class: "decision-top" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: _t("O marco não passou nos testes") })),
+      dx ? execButton({ title: _t("Investigação"), stepId: dx.stepId }) : null,
+      allowed ? moreMenu([
+        [_t("Aceitar como está"), async (b) => { if (await confirmDialog({ title: _t("Aceitar sem passar nos testes?"), text: _t("O próximo marco começa com o problema em aberto."), ok: _t("Aceitar como está"), danger: false })) return decide(b, "accept"); }],
+        [_t("Parar"), (b) => decide(b, "stop")],
+      ]) : null),
+    looking ? tomWait(h("p", { text: _t("Investigando por que não passou…") }))
+      : found ? h("div", { class: "decision-context prose md" }, mdBlocks(found.cause))
+      : haikuSummary("checkpoint", cp.id));
+  // With the build or the tests failing nobody scored anything: what failed says more than a zero.
+  const details = r && r.failures
+    ? failures.length ? disclosure(failures.length === 1 ? _t("1 teste falhou") : _t("{0} testes falharam", failures.length), h("ul", { class: "small stack-sm" }, ...failures.map((f) => h("li", { class: "mono", text: f })))) : null
+    : r ? (found ? disclosure(_t("Detalhes"), roundReview(cp)) : roundReview(cp)) : null;
+  if (details) c.append(details);
+  if (!allowed) { c.append(tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
+
+  const up = !found && cp.raise;
   const step = (from, to) => h("span", { class: "opt-desc row raise-step" }, from, icon("chevron-right", "icon-sm"), h("strong", { text: to }));
+  const desc = (text) => (text ? h("span", { class: "opt-desc", text }) : null);
   const list = [
-    r.model && { id: "raise_model", label: _t("Subir o modelo"), desc: step(levelLabel(r.now.model), levelLabel(r.model)) },
-    r.effort && { id: "raise_effort", label: _t("Subir o esforço"), desc: step(EFFORT_NAMES[r.now.effort], EFFORT_NAMES[r.effort]) },
-    { id: "another_round", label: _t("Tentar mais uma vez"), desc: h("span", { class: "opt-desc", text: _t("Sem mudar nada") }) },
+    ...(found ? found.options.map((o, i) => ({ id: `found-${i}`, label: o.label, desc: desc(o.description), decision: o.action === "rerun" ? "rerun" : "guide",
+      note: [o.description ? `${o.label}: ${o.description}` : o.label, o.guidance].filter(Boolean).join("\n\n") })) : []),
+    up && up.model && { id: "raise_model", label: _t("Subir o modelo"), desc: step(levelLabel(up.now.model), levelLabel(up.model)) },
+    up && up.effort && { id: "raise_effort", label: _t("Subir o esforço"), desc: step(EFFORT_NAMES[up.now.effort], EFFORT_NAMES[up.effort]) },
+    found ? null : { id: "another_round", label: _t("Tentar mais uma vez"), desc: desc(_t("Sem mudar nada")) },
+    found && found.options.some((o) => o.action === "rerun") ? null : { id: "rerun", label: _t("Já corrigi: testar de novo") },
+    { id: "own", label: _t("Dizer como corrigir"), decision: "guide" },
   ].filter(Boolean);
-  let chosen = r.recommended;
-  const opts = list.map((o) => h("button", { type: "button", class: "option", role: "radio", "aria-checked": String(o.id === chosen), onclick: () => {
-    chosen = o.id;
-    opts.forEach((b, i) => b.setAttribute("aria-checked", String(list[i].id === chosen)));
-  } }, h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+  const best = found ? "found-0" : up ? up.recommended : null;
+  let d = gateDrafts.get(cp.id);
+  if (!d) gateDrafts.set(cp.id, d = { pick: null, text: "" });
+  // A choice the person made stays when the diagnosis arrives, unless it is no longer offered.
+  if (!list.some((o) => o.id === d.pick)) d.pick = null;
+  const picked = () => list.find((o) => o.id === (d.pick || best));
+  const own = h("textarea", { class: "textarea", rows: 3, maxlength: "4000", placeholder: _t("O que a correção deve fazer?"), "aria-label": _t("O que a correção deve fazer?") });
+  own.value = d.text;
+  own.addEventListener("input", () => { d.text = own.value; sync(); });
+  const opts = list.map((o) => h("button", { type: "button", class: "option", role: "radio", onclick: () => { d.pick = o.id; sync(); if (o.id === "own") own.focus(); } },
+    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
     h("span", { class: "stack-sm raise-opt" }, h("span", { class: "row" }, h("span", { class: "opt-label", text: o.label }),
-      o.id === r.recommended ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), o.desc)));
-  const decide = (b, decision) => act(b, async () => {
-    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision });
+      o.id === best ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), o.desc || null)));
+  const decide = (b, decision, note) => act(b, async () => {
+    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision, note });
+    gateDrafts.delete(cp.id);
     await refreshLifecycle();
   }, _t("Decisão registrada."));
-  const go = btn(_t("Continuar"), () => decide(go, chosen), { variant: "primary" });
-  const accept = btn(_t("Aceitar como está"), () => decide(accept, "accept"), { variant: "secondary" });
-  const stop = btn(_t("Parar"), () => decide(stop, "stop"), { variant: "secondary" });
-  return h("div", { class: "stack" },
-    h("h3", { id: "raiseTitle", text: _t("Como tentar de novo neste marco?") }),
-    h("div", { class: "options raise-options", role: "radiogroup", "aria-labelledby": "raiseTitle" }, ...opts),
-    h("div", { class: "btn-group" }, go, accept, stop, explainButton("checkpoint", cp.id)));
+  const go = btn(_t("Continuar"), () => { const o = picked(); return decide(go, o.decision || o.id, o.id === "own" ? d.text.trim() : o.note && o.note.slice(0, 4000)); }, { variant: "primary" });
+  const sync = () => {
+    const o = picked();
+    opts.forEach((b, i) => b.setAttribute("aria-checked", String(list[i] === o)));
+    own.hidden = !o || o.id !== "own";
+    go.disabled = !o || (o.id === "own" && !d.text.trim());
+  };
+  sync();
+  const ask = !looking && !found ? btn(_t("Investigar com o Cap. Tom"), () => act(ask, async () => { await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/diagnose`, {}); await refreshLifecycle(); }), { variant: "secondary", ic: "sparkle" }) : null;
+  c.append(h("h3", { id: "gateAsk", text: _t("Como seguir?") }),
+    h("div", { class: "options raise-options", role: "radiogroup", "aria-labelledby": "gateAsk" }, ...opts, own),
+    h("div", { class: "decision-foot" }, ask || explainButton("checkpoint", cp.id), go));
+  return c;
 }
 
 const SEV_BADGE = { critical: "danger", high: "danger", medium: "warning", low: "muted" };
@@ -3568,7 +3608,7 @@ function roundReview(cp) {
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
-    h("p", { class: "small muted", text: cp.raise ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
+    h("p", { class: "small muted", text: cp.stage.startsWith("gate:") ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
       : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
     h("div", { class: "meters" },
       meter(_t("Nota geral"), r.overall, r.cutoff, r.overall >= r.cutoff),
@@ -5805,7 +5845,7 @@ function holdText(hold) {
   return _t("O provedor de modelos recusou os pedidos (por exemplo, o limite acabou). Ele é conferido sozinho a cada 10 minutos e o passo segue de onde parou.");
 }
 const STUCK_MS = 5 * 60 * 1000;
-const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_mockup: _t("Desenhar o mockup"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), import_conventions: _t("Importar convenções"), pilot_chat: _t("Conversa com o Cap. Tom") };
+const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_mockup: _t("Desenhar o mockup"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), diagnose_gate: _t("Investigar a falha"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), import_conventions: _t("Importar convenções"), pilot_chat: _t("Conversa com o Cap. Tom") };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};

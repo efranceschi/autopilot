@@ -407,17 +407,29 @@ export class Construction {
         await c.query("UPDATE milestones SET status = 'closed', forced = true, closed_at = now() WHERE id = $1", [id]);
         await audit(c, p.id, "milestone.closed", { target: id, detail: { forced: true } });
         await afterMilestone(c, p.id, id);
-      } else if (decision === "another_round" || decision === "raise_model" || decision === "raise_effort") {
-        if (decision !== "another_round") {
+      } else if (decision === "another_round" || decision === "guide" || decision === "raise_model" || decision === "raise_effort") {
+        if (decision === "raise_model" || decision === "raise_effort") {
           const offer = (await raiseOffer(c, p.id, stage))!;
           const what = decision === "raise_model" ? "model" : "effort";
           await c.query(`UPDATE milestones SET raised_${what} = $2 WHERE id = $1`, [id, offer[what]]);
           await audit(c, p.id, "milestone.raised", { target: id, detail: { what, from: offer.now[what], to: offer[what] } });
         }
-        const gate = (await c.query("SELECT * FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [id])).rows[0];
+        const gate = (
+          await c.query(
+            `SELECT g.*, coalesce((s.output->>'suite_failed')::boolean, false) AS "exitUnchecked" FROM gates g LEFT JOIN steps s ON s.id = g.step_id
+              WHERE g.milestone_id = $1 ORDER BY g.round DESC LIMIT 1`,
+            [id],
+          )
+        ).rows[0];
         await c.query("UPDATE milestones SET extra_rounds = extra_rounds + 1 WHERE id = $1", [id]);
-        await this.createFixTasks(c, p.id, id, gate);
+        await this.createFixTasks(c, p.id, id, gate, decision === "guide" ? note?.trim() : undefined);
+      } else if (decision === "rerun") {
+        // Something was put right by hand: the next round tests it, with no correction before.
+        await this.nextRound(c, id);
+        await c.query("UPDATE milestones SET extra_rounds = extra_rounds + 1 WHERE id = $1", [id]);
       } else {
+        // Going on after the stop tests again, as a round of its own.
+        await this.nextRound(c, id);
         await this.blockOn(c, p.id, "parado por decisão após esgotar as rodadas do gate");
       }
       return;
@@ -797,16 +809,47 @@ export class Construction {
   }
 
   /** Fix tasks for a failed gate: the findings in groups (fix-groups.ts), and one per hard-floor failure. */
-  private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number; exitUnchecked?: boolean }) {
+  private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number; exitUnchecked?: boolean }, guidance?: string) {
     const fixes: { title: string; description: string; findings: Finding[]; suite?: true }[] = fixGroups(gate.findings);
     const hf = gate.hard_floor;
     if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: "Fazer o build e os testes passarem", description: hf.evidence, findings: [], suite: true });
     if (hf.secrets_found) fixes.push({ title: "Remover segredos do código", description: hf.evidence, findings: [] });
     if (!gate.exit_check.passed && !gate.exitUnchecked) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
     if (!fixes.length) fixes.push({ title: "Subir a nota do gate", description: "O gate não passou no corte; veja os achados.", findings: gate.findings });
-    for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: f.description, kind: "fix", origin: { gateRound: gate.round, findings: f.findings, ...(f.suite ? { suite: true } : {}) } });
+    // What the person decided comes first, whole; what is cut to fit is the evidence.
+    const told = (d: string) => (guidance ? `Decisão de quem cuida do projeto, que vale mais que o resto:\n${guidance}\n\n${d}`.slice(0, 8000) : d);
+    for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: told(f.description), kind: "fix", origin: { gateRound: gate.round, findings: f.findings, ...(f.suite ? { suite: true } : {}) } });
     await c.query("UPDATE milestones SET status = 'active', fix_round = $2 WHERE id = $1", [msId, gate.round]);
     await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
+  }
+
+  /** The milestone's next gate is a new round, not the last one again. */
+  private async nextRound(c: Client, msId: string) {
+    await c.query("UPDATE milestones SET fix_round = greatest(fix_round, (SELECT coalesce(max(round), 0) FROM gates WHERE milestone_id = $1)) WHERE id = $1", [msId]);
+  }
+
+  /** What the AI needs to find out why a milestone does not pass its gate. */
+  async diagnoseInput(c: Client, p: ConstructionProject, msId: string) {
+    const ms = (await c.query("SELECT m.*, r.seq AS release_seq FROM milestones m JOIN releases r ON r.id = m.release_id WHERE m.id = $1", [msId])).rows[0];
+    const gate = (await c.query("SELECT * FROM gates WHERE milestone_id = $1 ORDER BY round DESC LIMIT 1", [msId])).rows[0];
+    if (!ms || !gate) return null;
+    const tried = (await c.query("SELECT key, title, summary FROM tasks WHERE milestone_id = $1 AND kind = 'fix' AND status = 'done' ORDER BY seq DESC LIMIT 30", [msId])).rows.reverse();
+    const evidence = [gate.hard_floor?.evidence, gate.exit_check?.passed === false ? gate.exit_check.evidence : ""].filter(Boolean).join("\n\n");
+    return {
+      language: p.language,
+      autoAnswer: true,
+      ...baseOf(p),
+      releaseBranch: releaseBranch(ms.release_seq),
+      milestone: { label: ms.label ?? "", title: ms.title, goal: ms.goal, exit_check: ms.exit_check },
+      round: gate.round,
+      reasons: ((gate.reasons ?? []) as string[]).slice(0, 40).map((r) => r.slice(0, 1000)),
+      evidence: evidence.slice(-8000),
+      findings: gate.findings ?? [],
+      tried: tried.map((t) => ({ key: t.key, title: t.title, summary: t.summary ?? "" })),
+      sources: await this.host.sources(c, p.id),
+      commands: p.settings.commands ?? {},
+      decisions: await decisionsOf(c, p.id),
+    };
   }
 
   private async gateDimensions(c: Client, p: { id: string; quality_preset: Preset }, floorGate: boolean, release: { id: string; kind: string }, ms: { kind: string }) {
@@ -1051,7 +1094,15 @@ export async function decisionsOf(c: Client, projectId: string): Promise<Decisio
   ).rows;
   const byQuestion = new Map<string, Decision>();
   for (const { d } of rows as { d: Decision }[]) if (!byQuestion.has(d.question)) byQuestion.set(d.question, d);
-  return [...byQuestion.values()].slice(0, 30);
+  // What a person decided about a milestone that did not pass wins over the documents too: the next gates do not ask for the opposite.
+  const guided = (
+    await c.query(
+      `SELECT k.note, m.label, m.title FROM checkpoints k JOIN milestones m ON k.stage = 'gate:' || m.id
+        WHERE k.project_id = $1 AND k.decision = 'guide' AND k.note IS NOT NULL ORDER BY k.decided_at DESC LIMIT 10`,
+      [projectId],
+    )
+  ).rows.map((r): Decision => ({ question: `Como resolver o que reprovou o marco ${r.label ?? ""} (${r.title})?`.slice(0, 500), answer: String(r.note).slice(0, 2000) }));
+  return [...guided, ...byQuestion.values()].slice(0, 30);
 }
 
 /** The dimensions with a finding of medium or worse in both of the last two milestones that went through a gate, with what was found last. */
