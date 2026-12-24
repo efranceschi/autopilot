@@ -64,7 +64,8 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .globalnav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* Top bar controls on the dark bar */
 .topbar .btn-ghost { color: var(--nav-muted); }
-.topbar .btn-ghost:hover:not(:disabled), .topbar .notif-btn[aria-expanded="true"] { background: var(--nav-hover); color: var(--nav-text); }
+.topbar .notif-panel .btn-ghost, .topbar .notif-panel .btn-ghost:hover:not(:disabled) { color: var(--text); }
+.topbar .btn-ghost:hover:not(:disabled), .topbar .notif-btn[aria-expanded="true"], .topbar .live-btn[aria-expanded="true"] { background: var(--nav-hover); color: var(--nav-text); }
 .topbar .live-btn[data-state="busy"] { color: var(--nav-text); }
 .topbar .live-btn[data-state="busy"] .icon { color: var(--success); animation: pulse 1.6s ease-in-out infinite; }
 .topbar .live-btn[data-state="off"] .icon { color: var(--danger); }
@@ -664,7 +665,7 @@ a.dash-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset:
 .bcard-tag-danger { background: var(--danger-soft); color: var(--danger); }
 .bcard-blocked { border-left: 3px solid var(--danger); }
 .bcard-doing { border-left: 3px solid var(--info); }
-.bcard-gate { border-style: dashed; }
+.bcard-gate:not(.bcard-doing) { border-style: dashed; }
 .bcol-done .bcard { box-shadow: none; }
 .bcol-done .bcard-title { color: var(--text-muted); }
 .dialog-wide { width: min(1120px, calc(100vw - 2 * var(--space-3))); }
@@ -1098,7 +1099,6 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 .now-success .now-text .icon { color: var(--success); }
 .now-attention .now-text .icon { color: var(--attention); }
 .now-card .ask-explain { margin: 0; }
-.now-running .btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .now-actions { display: flex; flex-direction: column; gap: var(--space-2); }
 .now-actions > .btn { width: 100%; justify-content: center; }
 /* Side by side when both labels fit, one per line when not (a longer translation never spills out). */
