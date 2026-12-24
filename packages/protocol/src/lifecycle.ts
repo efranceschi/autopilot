@@ -40,8 +40,21 @@ export type Finding = z.infer<typeof Finding>;
 /** One way to solve a finding, for the person to pick. */
 export const FindingOption = z.object({ label: z.string().min(1).max(200), description: z.string().max(500).default("") });
 
-/** A finding of a document review, as the reviewer reports it. */
+/** A finding told as a question to a person who is busy with other things: where in the product it is, and an example. */
+export const FindingFrame = z.object({
+  /** The part of the product and the feature in it, in the user's words ("Conta", "Esqueci a senha"). */
+  area: z.string().max(120).default(""),
+  feature: z.string().max(120).default(""),
+  /** What the person decides, by its effect on who uses the product. */
+  question: z.string().max(400).default(""),
+  /** A short example that leads to the question, moment by moment. */
+  scene: z.array(z.object({ when: z.string().max(80), what: z.string().max(300) })).max(4).default([]),
+});
+export type FindingFrame = z.infer<typeof FindingFrame>;
+
+/** A finding of a document review, as the reviewer reports it. Only one that takes a person's choice has a `question`. */
 export const ReviewFinding = Finding.extend({
+  ...FindingFrame.shape,
   /** Other documents that must change with `artifact` for it to be solved. */
   also: z.array(DocKind).max(7).default([]),
   /** Ways to solve it, the recommended one (what `suggestion` says) first. */
@@ -55,6 +68,7 @@ export type ReviewFinding = z.infer<typeof ReviewFinding>;
 
 /** A finding of a document review as it is kept until it is solved. */
 export const OpenFinding = Finding.extend({
+  ...FindingFrame.partial().shape,
   also: z.array(DocKind).max(7).optional(),
   options: z.array(FindingOption).max(4).optional(),
   /** What the person said about how to solve it. */

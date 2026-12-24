@@ -52,6 +52,19 @@ export function settleFindings(found: readonly ReviewFinding[], o: { kinds: read
 /** The findings that count for the score. */
 export const counted = (findings: readonly OpenFinding[]) => findings.filter((f) => !f.advisory);
 
+/** Takes a choice only the person can make, and they have not made it yet. */
+const asksPerson = (f: OpenFinding) => !f.advisory && !f.note && f.severity !== "low" && !!f.question && (f.options?.length ?? 0) > 1;
+
+/** The findings to put to the person as soon as they appear; the author fixes the others alone. */
+export const questions = (findings: readonly OpenFinding[]) => findings.filter(asksPerson);
+
+/** What a decision shows, one at a time: the open questions or, when the rounds ran out without any, what still fails the review. */
+export function toDecide(findings: readonly OpenFinding[]): OpenFinding[] {
+  const open = counted(findings);
+  const groups = [questions(findings), open.filter((f) => f.severity === "critical" || f.severity === "high"), open.filter((f) => f.severity !== "low"), open];
+  return groups.find((g) => g.length) ?? [];
+}
+
 /** The documents to revise: those with a finding that costs points or that the person wrote about; all under review when there is none. */
 export function toRevise(stage: ReviewStage, findings: readonly OpenFinding[], present: readonly DocKind[]): DocKind[] {
   const due = counted(findings).filter((f) => f.severity !== "low");

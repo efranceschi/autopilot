@@ -508,15 +508,25 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .findings { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .finding { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border); border-left: 3px solid var(--danger); border-radius: var(--radius-control); background: var(--surface); }
 .disclosure .finding { border-left-color: var(--warning); }
-.finding-tools { display: inline-flex; margin-left: auto; }
-.finding-tools + strong { flex-basis: 100%; }
-/* The person reads down a list of findings: options closer together than on a question of its own. */
-.finding-options { gap: var(--space-1); margin-top: var(--space-2); }
-.finding-options .option { padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }
-.finding-options .opt-label { font-weight: var(--weight-medium); }
-.finding-off { border-left-color: var(--border); }
-.finding-off > :not(.row), .finding-off > .row > :not(.finding-tools) { opacity: .5; }
-.finding-off > .row strong { text-decoration: line-through; }
+
+/* ── A review decision: one question at a time ── */
+.decision-top { display: flex; align-items: center; gap: var(--space-2); }
+.decision-top > p { flex: 1; min-width: 0; }
+.decision-top strong { color: var(--text); }
+/* The project's runway stays on top: moving to the next question must not leave the title under it. */
+#decisao #cpTitle { scroll-margin-top: 180px; outline: none; }
+.decision-count { color: var(--attention); font-size: var(--text-sm); font-weight: var(--weight-semibold); white-space: nowrap; }
+.more-menu { position: relative; margin: calc(var(--space-2) * -1) calc(var(--space-2) * -1) calc(var(--space-2) * -1) 0; }
+.decision-top + h2 { font-size: var(--text-xl); line-height: var(--lh-xl); text-wrap: balance; }
+.decision-scene { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: var(--space-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.decision-scene li { display: grid; gap: var(--space-1); align-content: start; padding: var(--space-3); border-radius: var(--radius-control); background: var(--surface-sunken); }
+.decision-scene strong { color: var(--info); }
+.decision-foot { display: flex; justify-content: space-between; gap: var(--space-2); }
+.decision-foot > :only-child { margin-left: auto; }
+.decision-list { list-style: none; margin: 0; padding: 0; }
+.decision-list li { padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+.decision-answer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.decision-answer > div { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 
 /* ── Pager (activity) ── */
 .pager { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); flex-wrap: wrap; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }

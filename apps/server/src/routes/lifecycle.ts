@@ -11,17 +11,18 @@ import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { MOCKUP_STAGES, showFix, STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
-import { AGENT_LINE_STYLE, COMMAND_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
+import { AGENT_LINE_STYLE, COMMAND_STYLE, FINDING_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupPages, mockupVersions } from "../lifecycle/engine.js";
 import { mockupPage } from "../lifecycle/mockup-page.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit, EVENT_TAIL_LIST, loadStep } from "../steps-repo.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
+import { toDecide } from "../lifecycle/review.js";
 import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
-import { MAX_COMMAND, MAX_DIFF } from "@auto-pilot/protocol";
+import { FindingFrame, MAX_COMMAND, MAX_DIFF, type OpenFinding } from "@auto-pilot/protocol";
 import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensureRepo, folderChanges, GitError, NEW_BRANCH, pruneOwnBranches, quitOperation, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
@@ -582,6 +583,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const language = lang === "en" ? "English" : "Brazilian Portuguese";
       return { text: oneLineOf(await summaries.get(projectId, `${kind}:${ref}:${lang}`, { ask: SUMMARY_ASK[kind], material: built.material, language, style: AGENT_LINE_STYLE(kind, language) }, payer)) };
     }
+    // Fields for the card, not text: a reply that is not what was asked counts as none.
+    if (kind === "finding") return { text: frameOf(await summaries.get(projectId, `finding:${ref}`, { ask: SUMMARY_ASK.finding, ...built, style: FINDING_STYLE(built.language) }, payer)) };
     const detailed = req.query.detail === "1";
     return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, payer) };
   });
@@ -636,6 +639,18 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
             .filter(Boolean)
             .join("\n\n"),
         };
+      });
+    }
+    if (kind === "finding") {
+      // ref is "<checkpointId>/<findingId>": a finding whose review did not put it as a question.
+      const at = ref.indexOf("/");
+      if (at < 0) return null;
+      return db.tx(projectId, async (c) => {
+        const cp = (await c.query("SELECT stage FROM checkpoints WHERE project_id = $1 AND id::text = $2 AND status = 'open' AND kind = 'rounds_exhausted'", [projectId, ref.slice(0, at)])).rows[0];
+        const f = cp && (await lastRound(c, projectId, cp.stage))?.findings.find((x) => x.id === ref.slice(at + 1));
+        if (!f) return null;
+        const options = f.options?.length ? f.options : f.suggestion ? [{ label: f.suggestion, description: "" }] : [];
+        return { language, material: [f.title, f.detail, f.section ? `Section: ${f.section}` : "", options.length ? `Options:\n${options.map((o: { label: string; description?: string }) => `- ${o.label}${o.description ? `: ${o.description}` : ""}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
       });
     }
     if (kind === "command") {
@@ -1471,6 +1486,18 @@ const FindingChoices = z.array(z.object({ id: z.string().min(1).max(40), note: z
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
 
+/** The question a small model wrote about a finding, as JSON for the page; null when it is not one. */
+function frameOf(text: string | null): string | null {
+  const json = text && /\{[\s\S]*\}/.exec(text)?.[0];
+  if (!json) return null;
+  try {
+    const frame = FindingFrame.safeParse(JSON.parse(json));
+    return frame.success && frame.data.question ? JSON.stringify(frame.data) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Scores and findings of the last round behind a checkpoint: a document review, or the QA gate of a milestone ("gate:<id>"). */
 async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows: any[] }> }, projectId: string, stage: string) {
   const gate = stage.startsWith("gate:");
@@ -1485,8 +1512,9 @@ async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows
     const min = dimensionMin(dimension);
     return { dimension, score, min, ok: score >= min };
   });
-  const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string; note?: string; advisory?: boolean; options?: { label: string; description?: string }[] }[])
+  const findings = ((row.findings ?? []) as OpenFinding[])
     .slice()
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
-  return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings };
+  // The findings the card puts to the person, one at a time (a gate's become tasks by themselves).
+  return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings, decide: gate ? [] : toDecide(findings).map((f) => f.id) };
 }

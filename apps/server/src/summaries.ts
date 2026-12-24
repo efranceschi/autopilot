@@ -11,7 +11,7 @@ import type { ModelProviders } from "./model-provider.js";
 import { DETAILED, PLAIN, type Haiku } from "./runner/explain.js";
 import { projectStrategy } from "./tuning.js";
 
-export type SummaryKind = "blocked" | "checkpoint" | "conflict" | "ask" | "command" | "agent" | "agent_result";
+export type SummaryKind = "blocked" | "checkpoint" | "finding" | "conflict" | "ask" | "command" | "agent" | "agent_result";
 
 export interface SummaryMaterial {
   /** What the model is asked to do with the material. */
@@ -79,6 +79,8 @@ export const SUMMARY_ASK: Record<SummaryKind, string> = {
     "An automatic software-development project stopped. Explain to its owner what went wrong, the most likely cause, and what they can do now with the options on the screen.",
   checkpoint:
     "An automatic software-development project waits for a person's decision (a document to confirm, a release to approve, or a review that ran out of rounds without reaching the minimum score). Explain to the person who must decide what is being decided, what is still missing or at stake, and what each option on the screen would mean. Do not choose for them.",
+  finding:
+    "A review of a software project's documents found a problem and a person must choose how to solve it. The person handles many subjects and does not remember this one. Turn the problem into one plain question, with where it is in the product and a concrete example.",
   ask: "A coding agent paused its task and asks a person to answer a question or to allow an action. Explain to that person what is being asked and what each answer would lead to.",
   command:
     "A coding agent ran a shell command on the project's machine while working on a task. Explain to a person who may not read shell or code what the command does and why the agent most likely ran it for this task.",
@@ -88,6 +90,16 @@ export const SUMMARY_ASK: Record<SummaryKind, string> = {
   conflict:
     "Two pieces of work changed the same parts of the code and could not be merged automatically. Explain to the person what each side did in the conflicting parts and what each option on the screen would mean. Do not choose for them.",
 };
+
+/** How a finding becomes a question: the fields of FindingFrame. */
+export const FINDING_STYLE = (language = "pt-BR") =>
+  [
+    `Answer with one JSON object and nothing else, its texts in ${language}: {"area": "", "feature": "", "question": "", "scene": [{"when": "", "what": ""}]}.`,
+    `area and feature: the part of the product and the feature in it, as its users call them, 1 to 4 words each.`,
+    `question: one sentence, at most 16 words, about what happens to who uses the product; the options in the material must answer it.`,
+    `scene: 2 or 3 moments of a concrete example that leads to the question; when is a time or one word, what is one short sentence.`,
+    `No ids, document names, version numbers or technical terms. Never invent rules that are not in the material.`,
+  ].join(" ");
 
 /** How a command is explained ("Me explique" on a step's command): its purpose, then its parts. */
 export const COMMAND_STYLE = (language = "pt-BR") =>
