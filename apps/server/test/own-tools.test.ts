@@ -358,6 +358,75 @@ describe.skipIf(!agentBuilt())("own tools on the machine", () => {
     expect(await strict.call("bash", { command: "cat a.txt", reason: "x" })).toEqual({ isError: false, text: '(next time: inspect with {"queries":[{"file":"a.txt"}]})\noi\n' });
     expect(await strict.call("bash", { command: "./all.sh", reason: "x" })).toMatchObject({ isError: true, text: expect.stringMatching(/^Não executado: run_tests covers this/) });
     expect((await strict.call("bash", { command: "for i in 1 2; do echo $i; done", reason: "x" })).text).toBe("1\n2\n");
+    // Taught once: the same kind of look is then refused, with its own call; one the tool does not do the same way still runs.
+    expect(await strict.call("bash", { command: "grep -n oi a.txt", reason: "x" })).toEqual({ isError: true, text: 'Não executado: inspect covers this. Call inspect with: {"queries":[{"text":"oi","in":"a.txt"}]}' });
+    expect(await strict.call("bash", { command: "tail -5 a.txt", reason: "x" })).toEqual({ isError: false, text: "(next time: inspect)\noi\n" });
+    expect((await guide.call("bash", { command: "cat a.txt", reason: "x" })).isError).toBe(false);
+  });
+
+  it("the call given for a real search finds what the search found", async () => {
+    const js = "function answerErrorsOf(x) {\n  if (node.step === 'cloud') {\n    return x.quick;\n  }\n}\nconst m = \"quick\";\n";
+    const files = { "deploy/js/state.js": js, "deploy/js/other.js": js, "deploy/js/deep/a.js": "setEntry()\n", "scripts/run.sh": "x.quick\nquickly\n", "docs/a.md": "x.quick a|b\n" };
+    const { ws, call } = setup(files);
+    const commands = [
+      String.raw`cd ${ws} && grep -rnE "answerErrorsOf|setEntry|'quick'|\"quick\"|\.quick\b" deploy/js scripts 2>/dev/null | grep -v "^deploy/js/state.js" | cut -c1-220`,
+      `cd ${ws} && grep -n "function answerErrorsOf" -B2 -A2 deploy/js/state.js; grep -n "if (node.step === 'cloud') {" -B1 -A1 deploy/js/state.js`,
+      "grep -rn 'answerErrorsOf\\|setEntry' deploy | sort -u",
+      "grep -rnF 'a|b' .",
+      "grep -rn 'a|b' docs scripts",
+      "cd deploy && grep -rn quick js --include=*.js --exclude=other.js",
+      "cat deploy/js/state.js | grep -n -C1 quick",
+      "grep -rnw quick scripts deploy/js/state.js",
+    ];
+    const found = (t: string) => new Set(t.replaceAll(`${ws}/`, "").split("\n").map((l) => /(?:^|[:-])(\d+)[:-](.*)$/.exec(l)?.slice(1).join(" ")).filter(Boolean));
+    for (const c of commands) {
+      const e = equivalent(c, ws)!;
+      expect([c, e?.tool, e?.loose]).toEqual([c, "inspect", undefined]);
+      const [mine, shell] = [await call("inspect", JSON.parse(e.call)), sh(ws, "bash", "-c", c)];
+      expect(shell.length, c).toBeGreaterThan(5);
+      expect([c, [...found(mine.text)].sort()]).toEqual([c, [...found(shell)].sort()]);
+    }
+  });
+
+  it("inspect searches many places, leaves files out, and takes text as written", async () => {
+    const { call } = setup({ "a/x.js": "uma f(x) {\nfim\n", "a/old/y.js": "uma f(x) {\n", "b/z.js": "uma f(x) {\n", "c.js": "uma f(x) {\n", "d/z.js": "uma\n" });
+    const names = (t: string) => [...t.matchAll(/(\w+(?:\/\w+)*\.js)[:-]\d/g)].map((x) => x[1]!.replace(/^.*ap-own-\w+\//, "")).sort();
+    const ask = async (q: object) => (await call("inspect", { queries: [q] })).text;
+    expect(names(await ask({ text: "f(x) {", literal: true, in: ["a", "a/old", "c.js"] })).map((n) => n.split("/").pop()).sort()).toEqual(["c.js", "x.js", "y.js"]);
+    expect(await ask({ text: "uma", exclude: ["a/old", "b/", "c.js"] })).not.toMatch(/y\.js|z\.js:1:uma f|c\.js/);
+    expect(await ask({ text: "uma", context: 1, exclude: ["old", "z.js", "c.js"] })).toMatch(/^\S*a\/x\.js:1:uma f\(x\) \{\n\S*a\/x\.js-2-fim$/);
+    // A pattern ripgrep cannot read is looked for as it is, instead of costing a turn.
+    expect(await ask({ text: "f(x) {", in: "b" })).toMatch(/^\(not a valid regular expression: searched exactly as written\)\n.*z\.js:1:/);
+    expect(await ask({ text: "uma", in: ["c.js", "nada"] })).toMatch(/c\.js:1:uma[\s\S]*There is no nada\./);
+    expect(await ask({ text: "nada", in: ["a", "b"] })).toBe('Nothing found for "nada" in a, b.');
+  });
+
+  it("edit changes a block told by where it starts and ends", async () => {
+    const { ws, call } = setup({ "a.js": "um\n// inicio\na\nb\n// fim\ndois\n// fim\n", "w.txt": "um\r\ndois\r\ntres\r\nfim\r\n" });
+    const read = (f: string) => readFileSync(join(ws, f), "utf8");
+    const block = (over: object) => ({ action: "replace", path: "a.js", old_text: "// inicio", until: "// fim\n", new_text: "novo\n", ...over });
+    // The changes before it in the same call count.
+    const r = await call("edit", { changes: [{ action: "replace", path: "a.js", old_text: "a\nb", new_text: "c" }, block({})] });
+    expect(r.text).toMatch(/Edited a\.js \(a block of 3 lines\)\n +1\tum\n +2\tnovo/);
+    expect(read("a.js")).toBe("um\nnovo\ndois\n// fim\n");
+    expect((await call("edit", { changes: [{ action: "replace", path: "w.txt", old_text: "dois\n", until: "tres\n", new_text: "x\ny\n" }] })).isError).toBe(false);
+    expect(read("w.txt")).toBe("um\r\nx\r\ny\r\nfim\r\n");
+    const same = read("a.js");
+    for (const [over, says] of [[{}, /starts, is not in the file/], [{ old_text: "novo", until: "nada" }, /until is not in the file/], [{ old_text: "o", until: "fim" }, /more than once/], [{ old_text: "novo", all: true }, /both until and all/]] as const) {
+      const bad = await call("edit", { changes: [{ action: "create", path: "n.js", content: "" }, block(over)] });
+      expect([bad.isError, bad.text]).toEqual([true, expect.stringMatching(says)]);
+    }
+    expect([read("a.js"), existsSync(join(ws, "n.js"))]).toEqual([same, false]);
+  });
+
+  it("points to edit when a script changed files, whatever its language", async () => {
+    const { ws, call, log } = setup({ "a.txt": "oi\n", "b.txt": "x\n" });
+    repo(ws);
+    expect((await call("bash", { command: "python3 - <<'EOF'\ns=open('a.txt').read()\nopen('a.txt','w').write(s+'mais\\n')\nprint('ok')\nEOF", reason: "x" })).text).toMatch(/^\(this changed a\.txt\. Next time use edit;.*until.*\)\nok\n/);
+    expect((await call("bash", { command: "sed -i.bak s/x/yy/ b.txt && echo z >> b.txt", reason: "x" })).text).toMatch(/^\(this changed b\.txt\./);
+    expect((await call("run_script", { purpose: "x", language: "python", code: "open('a.txt','w').write('1\\n2\\n3\\n')" })).text).toMatch(/^\(this changed a\.txt\./);
+    expect((await call("run_script", { purpose: "x", language: "python", code: "print(1)" })).text).toBe("1\n");
+    expect(log).toContain("log bash editou arquivos: a.txt");
   });
 
   it("the machine refuses a write outside without a person's yes, and takes it with one", async () => {
@@ -455,7 +524,7 @@ describe("own tools: rules", () => {
     expect(call('export PATH=/opt/homebrew/bin:$PATH\nSRC=$HOME/P/Kit npm run --silent pin:check -- --expect-pinned; echo "pin:check exit=$?"')).toBe('{"command":"npm run --silent pin:check -- --expect-pinned","env":{"SRC":"~/P/Kit"}}');
     expect(call("ps -Ao pid,etime,command | grep -E 'playwright|http\\.server' | grep -v grep")).toBe('{"action":"machine","names":["playwright","http.server"]}');
     for (const c of ["ps aux", "lsof /tmp/x", "node -v && npm publish", "reboot -v"]) expect(call(c), c).toBeUndefined();
-    expect(call("cd /w && git fetch --tags -q origin && git log -1 v1")).toBe('{"operations":[{"op":"fetch","ref":"origin"},{"op":"log","ref":"v1"}]}');
+    expect(call("cd /w && git fetch --tags -q origin && git log -1 v1")).toBe('{"operations":[{"op":"fetch","ref":"origin"},{"op":"log","ref":"v1","limit":1}]}');
     expect(call("cd ~/P/Kit && git ls-remote origin refs/heads/main && git ls-remote --tags origin 'blueprints/*' | grep -E 'v0'")).toBeUndefined();
     expect(call("git -C ~/P/Kit ls-remote origin refs/heads/main && git -C ~/P/Kit ls-remote --tags origin 'v0*' | grep -E 'v0'")).toBe('{"operations":[{"op":"remote_refs","ref":"origin","match":["refs/heads/main"],"repo":"~/P/Kit"},{"op":"remote_refs","ref":"origin","match":["v0*"],"repo":"~/P/Kit"}]}');
     for (const c of ["git ls-remote https://x/y.git", "git ls-remote --upload-pack=x origin"]) expect(call(c), c).toBeUndefined();
@@ -470,6 +539,23 @@ describe("own tools: rules", () => {
     expect(eq("git status; cat a.py")?.call).toContain("and git:");
     expect(eq("python -m pytest tests/test_a.py 2>&1 | tail -20")?.tool).toBe("run_tests");
     for (const c of ["cat a | sort | uniq -c", "cat /etc/hosts", "ls ~", "git commit -m x", "cat a > b", "pytest && ./deploy.sh", "for f in *; do cat $f; done", "npm run build", "git stash list", "cat $(ls)"]) expect(eq(c), c).toBeUndefined();
+  });
+
+  it("gives no call, or only a suggestion, when the tool would not look the same", () => {
+    const eq = (c: string, cwd?: string) => equivalent(c, "/w", { cwd });
+    const q = (c: string, cwd?: string) => JSON.parse(eq(c, cwd)!.call).queries;
+    expect(q(String.raw`grep -rn "a\.b(" src lib`)).toEqual([{ text: String.raw`a\.b\(`, in: ["src", "lib"] }]);
+    expect(q("grep -rn x src/*.ts")).toEqual([{ text: "x", in: "src", files: "*.ts" }]);
+    expect(q("head -20 a; sed -n '5p' b; sed -n '5,$p' c; tail -n +7 d")).toEqual([{ file: "a", lines: "1-20" }, { file: "b", lines: "5" }, { file: "c", lines: "5-" }, { file: "d", lines: "7-" }]);
+    // From the folder the shell is in.
+    expect(q("cat a; grep -rn x .", "/w/src")).toEqual([{ file: "src/a" }, { text: "x", in: "src" }]);
+    expect(q("cd src && ls lib")).toEqual([{ folder: "src/lib" }]);
+    expect(eq("cat a", "/fora")).toBeUndefined();
+    expect(eq("cd /w && cat a", "/fora")?.tool).toBe("inspect");
+    expect(eq("grep -rnE 'a|b' src/$X")).toBeUndefined();
+    for (const c of ["grep -v x a", "grep -L x -r .", "grep -f p a", "grep x", "grep -rn x src | awk '{print $1}'", "grep -c x a | sort -n -k2", "cat {a,b}.js", String.raw`grep '\(a\)\1' f`]) expect(eq(c), c).toBeUndefined();
+    for (const c of ["tail -5 a", "ls -lt", "find . -mtime -1 -name a", "find . -maxdepth 2", "wc -c a", "git log -p", "git diff --cached", "git diff a b", "git show HEAD:a.js"]) expect([c, eq(c)?.loose]).toEqual([c, true]);
+    for (const c of ["git log --oneline -5", "git diff --stat main..HEAD", "git show HEAD", "ls src", "cat a"]) expect([c, eq(c)?.loose]).toEqual([c, undefined]);
   });
 
   it("asks a person for what is risky in any tool that runs a command", async () => {
@@ -547,6 +633,8 @@ describe("own tools: rules", () => {
     expect(toolSummary("http_request", { requests: [{ url: "http://x/?token=1" }] })).toBe("http_request: GET http://x/");
     expect(resultSummary("start_service", "Rodando em segundo plano: job_1. Ready at http://x\nlog", false)).toBe("Rodando em segundo plano: job_1. Ready at http://x");
     const input = { changes: [{ action: "replace", path: "a.py", old_text: "1", new_text: "2" }, { action: "delete", path: "z" }, { action: "replace", path: "a.py", old_text: "x", new_text: "y\nz", all: true }, { action: "create", path: "/w/b.py", content: "b\n" }] };
+    // A block told by its two ends: how many lines it had comes from the answer.
+    expect(changeEvents("edit", { changes: [{ action: "replace", path: "a.py", old_text: "def a", until: "end", new_text: "x\ny\n" }] }, "Edited a.py (a block of 12 lines)\n 1\tx", "/w", posix)).toEqual([{ p: "a.py", k: "edit", o: "def a\n⋯\nend", n: "x\ny\n", a: 2, d: 12 }]);
     expect(changeEvents("edit", input, "Edited a.py\n 1\t2\nDeleted z\nEdited a.py (2 times)\nCreated b.py", "/w", posix)).toEqual([
       { p: "a.py", k: "edit", o: "1\n⋯\nx", n: "2\n⋯\ny\nz", a: 5, d: 3 },
       { p: "b.py", k: "new", n: "b\n", a: 1, d: 0 },

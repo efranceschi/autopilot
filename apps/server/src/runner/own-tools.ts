@@ -12,11 +12,12 @@ import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { moduleWord, plainText, readTests, shellQuote, SKIP_WORDS, skippedTests } from "./project-commands.js";
-import { fill, kindOf, matches, testCommand, testStarts, type ProjectMap, type TestKind } from "./project-map.js";
+import { fill, globRe, kindOf, matches, testCommand, testStarts, type ProjectMap, type TestKind } from "./project-map.js";
 import { fail, goesOn, howLong, IDLE_MS, killsItself, PROCESS_SHAPE, REMIND_MS, text, type RunState, BASH_OUTPUT } from "./remote-tools.js";
 import { machineAsk, machineState, type MachineAsk } from "./machine-state.js";
 import { NO_SLEEP, waitsBySleeping } from "./waits.js";
 import { checkCall, runsSuite, runsWholeSuite, suiteCall } from "./suite-command.js";
+import { leftOut, plainPattern, searchOf, withoutFiles } from "./search-words.js";
 import { ago, remember, treeOf } from "./suite.js";
 import { TOOL_TEXT, type OwnTool, type TestScope } from "./tool-texts.js";
 
@@ -56,7 +57,9 @@ const Query = z.object({
   file: z.string().optional(),
   folder: z.string().optional(),
   lines: z.string().optional().describe('With file: "160-190", "160-" or "160"'),
-  in: z.string().optional().describe("With text: the file or folder to search"),
+  literal: z.boolean().optional().describe("With text: look for it exactly as written, not as a regular expression"),
+  in: z.union([z.string(), z.array(z.string())]).optional().describe("With text: the file or folder to search, or a list of them"),
+  exclude: z.array(z.string()).optional().describe("With text: files, folders or patterns to leave out"),
   files: z.string().optional().describe("With text or folder: a file pattern, such as *.py or **/*.ts"),
   ignore_case: z.boolean().optional(),
   context: z.number().int().min(0).optional().describe("With text: lines to show around each match, up to 20"),
@@ -81,6 +84,7 @@ export const EditItem = z.object({
   old_text: z.string().optional(),
   new_text: z.string().optional(),
   all: z.boolean().optional(),
+  until: z.string().optional().describe("With replace: old_text is only where the block starts, and this is where it ends; everything from one to the other, both included, becomes new_text"),
   content: z.string().optional(),
   to: z.string().optional(),
 });
@@ -168,17 +172,38 @@ export const httpKey = (input: Record<string, unknown>) => `http ${JSON.stringif
 
 const LOOK = new Set("cat head tail nl sed grep egrep fgrep rg ls find tree wc cd pwd echo printf true".split(" "));
 const GIT_READS = new Set(["status", "log", "diff", "show", "blame", "branch", "remote"]);
+const SEARCH = /^([ef]?grep|rg)$/;
+/** Flags of git that change only how the answer looks. */
+const GIT_LOOKS = /^(--oneline|--stat|--name-only|--name-status|--short|-s|-sb|-b|--branch|--porcelain|--decorate|--no-color|--no-pager|--graph|-v|-vv|-a|--all|--show-current|--no-decorate|--)$/;
 
 const isPattern = (f: string) => /[*?[]/.test(f);
 
+/** A command that another tool does. `loose`: the call answers the same question but is not the same look, so it is only a suggestion. */
+export interface Equivalent {
+  tool: OwnTool;
+  call: string;
+  loose?: true;
+}
+
+/** What only cuts or orders the lines a command prints; the tools' answers do without it. */
+function onlyTrims(words: readonly string[], first: string): boolean {
+  const name = words[0]!.split("/").pop()!;
+  const flags = words.slice(1).filter((x) => x.startsWith("-"));
+  if (name === "cut") return /^-[cb]/.test(words[1] ?? "");
+  const list = SEARCH.test(first) || /^(ls|find)$/.test(first);
+  if (name === "sort") return list && words.length - 1 === flags.length && flags.every((f) => /^-[urfV]+$/.test(f));
+  return name === "uniq" && list && words.length === 1;
+}
+
 /**
  * The tool that does the whole of a shell command, with the call to make.
- * Undefined when bash does something the tools do not.
+ * Undefined when bash does something the tools do not. `cwd`: the folder the
+ * shell is in, when it is not the root.
  */
-export function equivalent(command: string, root: string, o: { suite?: string; own?: readonly (string | undefined)[]; scopes?: readonly TestScope[] } = {}): { tool: OwnTool; call: string } | undefined {
+export function equivalent(command: string, root: string, o: { suite?: string; own?: readonly (string | undefined)[]; scopes?: readonly TestScope[]; cwd?: string } = {}): Equivalent | undefined {
   const whole = suiteCall(command, o.suite, root);
   if (whole) return { tool: "run_tests", call: JSON.stringify(!o.scopes || o.scopes.includes("all") ? whole : { scope: "changed" }) };
-  if (/\$\(|`|<<|\bfor\b|\bwhile\b/.test(command)) return;
+  if (/\$\(|`|<<|\bfor\b|\bwhile\b/.test(command.replace(/'[^']*'|"(?:[^"\\$`]|\\.|\$(?!\())*"/g, "''"))) return;
   const kind = commandKind(command, o.own);
   const parsed = parseShell(command);
   if (!parsed?.length) return;
@@ -198,7 +223,56 @@ export function equivalent(command: string, root: string, o: { suite?: string; o
   const operations: unknown[] = [];
   const counts: unknown[] = [];
   const plain = (w: string[]) => w.slice(1).filter((x) => !x.startsWith("-"));
+  let loose = false;
+  /** The folder the shell is in, from the root; null when it is outside. */
+  let dir = !o.cwd || o.cwd === root ? "" : o.cwd.startsWith(`${root}/`) ? o.cwd.slice(root.length + 1) : null;
+  const here = (f: string) => (f.startsWith("/") || !dir ? f : f === "." ? dir : `${dir}/${f.replace(/^\.\//, "")}`);
   for (const pipeline of parsed) {
+    const first = pipeline[0]![0]!.split("/").pop()!;
+    if (first === "cd") {
+      const to = pipeline[0]![1];
+      if (pipeline.length > 1 || !to || /^[~-]|\$|^\.\./.test(to)) return;
+      if (to.startsWith("/")) {
+        if (to !== root && !to.startsWith(`${root}/`)) return;
+        dir = to.slice(root.length + 1).replace(/\/$/, "");
+      } else if (dir === null) return;
+      else dir = here(to).replace(/\/$/, "").replace(/^\.$/, "");
+      continue;
+    }
+    if (dir === null && first !== "git" && !/^(echo|printf|true|pwd)$/.test(first)) return;
+    // cat file | grep x is a search in the file.
+    const search = SEARCH.test(first) ? pipeline[0]! : first === "cat" && pipeline[1] && SEARCH.test(pipeline[1][0]!) && !pipeline[1].some((w) => /^-[a-zA-Z]*v/.test(w)) ? [...pipeline[1], ...plain(pipeline[0]!)] : undefined;
+    if (search) {
+      const q = searchOf(search);
+      if (!q || (!q.paths.length && !q.recursive)) return;
+      const { query } = q;
+      if (q.paths.some((f) => /[${}]/.test(f) || (f.startsWith("/") && f !== root && !f.startsWith(`${root}/`)) || /^(~|\.\.)/.test(f))) return;
+      // $name may be the shell's or the pattern's own.
+      if (/\$[A-Za-z_{]/.test(query.text)) loose = true;
+      const globs = q.paths.filter(isPattern);
+      if (globs.length) {
+        if (q.paths.length > 1 || query.files) return;
+        const f = globs[0]!;
+        const at = f.lastIndexOf("/");
+        if (isPattern(f.slice(0, Math.max(0, at)))) return;
+        q.paths = at < 0 ? [] : [f.slice(0, at)];
+        query.files = f.slice(at + 1);
+      }
+      const exclude = [...(query.exclude ?? [])];
+      for (const words of pipeline.slice(search === pipeline[0] ? 1 : 2)) {
+        const out = leftOut(words);
+        if (out) exclude.push(here(out));
+        else if (!onlyTrims(words, "grep") && !LOOK.has(words[0]!.split("/").pop()!)) return;
+      }
+      const places = [...new Set(q.paths.map((f) => here(f.replace(/(.)\/$/, "$1"))))];
+      if (!places.length && dir) places.push(dir);
+      const { text, literal, files, ignore_case, context } = query;
+      queries.push({
+        text, ...(literal ? { literal } : {}), ...(places.length && !places.includes(".") ? { in: places.length > 1 ? places : places[0] } : {}), ...(files ? { files } : {}),
+        ...(exclude.length ? { exclude } : {}), ...(ignore_case ? { ignore_case } : {}), ...(context ? { context } : {}),
+      });
+      continue;
+    }
     for (const [i, words] of pipeline.entries()) {
       const name = words[0]!.split("/").pop()!;
       if (i === 0 && /^(lsof|ps)$/.test(name) || /^(--version|-v|-V)$/.test(words[1] ?? "") && words.length === 2) {
@@ -210,6 +284,7 @@ export function equivalent(command: string, root: string, o: { suite?: string; o
       if (other?.includes("$")) return;
       const files = plain(other ? words.filter((_, k) => k !== at && k !== at + 1) : words);
       // Outside the project the tools do not look.
+      if (i === 0 && !/^(echo|printf|sed)$/.test(name) && files.some((f) => /[${}]/.test(f))) return;
       if (files.some((f) => (f.startsWith("/") && f !== "/dev/null" && f !== root && !f.startsWith(`${root}/`)) || f.startsWith("~") || f.startsWith(".."))) return;
       if (name === "git") {
         const args = words.slice(1);
@@ -237,29 +312,47 @@ export function equivalent(command: string, root: string, o: { suite?: string; o
           continue;
         }
         if (!GIT_READS.has(op)) return;
+        const many = op === "log" ? args.findIndex((x) => /^(-\d+|-n\d*|--max-count=\d+)$/.test(x)) : -1;
+        const limit = many < 0 ? 0 : Number((args[many] === "-n" ? args[many + 1] : args[many]!.replace(/^\D+/, "")) ?? 0);
+        if (many >= 0) args.splice(many, args[many] === "-n" ? 2 : 1);
         const cut = args.indexOf("--");
-        const ref = args.slice(1, cut < 0 ? undefined : cut).find((x) => !x.startsWith("-"));
-        const paths = cut < 0 ? [] : args.slice(cut + 1).filter((x) => x !== ".");
-        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(paths.length ? { paths } : {}), ...(args.some((x) => /^--(stat|name-only|name-status)\b/.test(x)) ? { stat: true } : {}), ...repo });
-      } else if (!LOOK.has(name)) return;
+        const refs = args.slice(1, cut < 0 ? undefined : cut).filter((x) => !x.startsWith("-"));
+        const ref = refs[0];
+        const paths = cut < 0 ? [] : args.slice(cut + 1).filter((x) => x !== "." || dir).map((x) => (other ? x : here(x)));
+        // Another way to look (-p, --cached, --since...), two commits, or what may be a file.
+        if (refs.length > 1 || (ref && !/^(log|diff|show)$/.test(op)) || /[^.]\.[a-z]\w*$|:/i.test(ref ?? "") || args.slice(1, cut < 0 ? undefined : cut).some((x) => x.startsWith("-") && !GIT_LOOKS.test(x) && !/^--(stat|format|pretty|abbrev|date)\b/.test(x))) loose = true;
+        operations.push({ op: op === "branch" ? "branches" : op === "remote" ? "remotes" : op, ...(ref && /^(log|diff|show)$/.test(op) ? { ref } : {}), ...(paths.length ? { paths } : {}), ...(args.some((x) => /^--(stat|name-only|name-status)\b/.test(x)) ? { stat: true } : {}), ...(limit ? { limit: Math.min(500, limit) } : {}), ...repo });
+      } else if (i > 0 && onlyTrims(words, first)) continue;
+      else if (!LOOK.has(name)) return;
       else if (i > 0) continue; // what cuts or filters the first command's output
       else if (/^(cat|head|tail|nl|wc)$/.test(name) && files.some(isPattern)) return;
-      else if (/^(cat|head|tail|nl)$/.test(name)) queries.push(...files.filter((f) => !/^\d+$/.test(f)).map((file) => ({ file })));
-      else if (name === "sed") {
-        const lines = /^(\d+),(\d+)p$/.exec(files[0] ?? "");
-        queries.push(...files.slice(1).map((file) => ({ file, ...(lines ? { lines: `${lines[1]}-${lines[2]}` } : {}) })));
-      } else if (/^([ef]?grep|rg)$/.test(name) && files.length) queries.push({ text: files[0], ...(files[1] ? { in: files[1] } : {}) });
-      else if (/^(ls|tree|find)$/.test(name)) {
+      else if (/^(cat|head|tail|nl)$/.test(name)) {
+        // The first lines are asked for as such; the last ones cannot be, without knowing how many there are.
+        const n = name === "head" ? Number(/^-n?(\d+)$/.exec(words[1] ?? "")?.[1] ?? (words[1] === "-n" ? words[2] : NaN)) : NaN;
+        const from = name === "tail" ? /^-n\s?\+(\d+)$/.exec(words.slice(1, 3).join(" ").replace(/^(-n\+\d+) .*/, "$1"))?.[1] : undefined;
+        if ((name === "tail" && !from) || words.some((w) => /^-c/.test(w))) loose = true;
+        const lines = n > 0 ? `1-${n}` : name === "head" ? "1-10" : from ? `${from}-` : undefined;
+        queries.push(...files.filter((f) => !/^\+?\d+$/.test(f)).map((f) => ({ file: here(f), ...(lines ? { lines } : {}) })));
+      } else if (name === "sed") {
+        const lines = /^(\d+)(?:,(\d+|\$))?p$/.exec(files[0] ?? "");
+        if (!lines) loose = true;
+        queries.push(...files.slice(1).map((f) => ({ file: here(f), ...(lines ? { lines: !lines[2] ? lines[1] : lines[2] === "$" ? `${lines[1]}-` : `${lines[1]}-${lines[2]}` } : {}) })));
+      } else if (/^(ls|tree|find)$/.test(name)) {
         const byName = name === "find" ? words[words.findIndex((w) => /^-i?name$/.test(w)) + 1] : undefined;
-        if (name === "find" && words.some((w) => /^-i?name$/.test(w))) queries.push({ folder: files[0] === byName ? "." : files[0], files: `**/${byName}` });
-        else if (name === "find") queries.push({ folder: files[0] ?? "." });
+        // Dates, sizes, depth, other conditions: the folder is the same, what is told about it is not.
+        if (name === "tree" || (name === "ls" && words.some((w) => /^-[a-zA-Z]*[ltRSd]/.test(w))) || (name === "find" && (!byName || words.filter((w) => w.startsWith("-")).some((w) => !/^-(i?name|type)$/.test(w)) || words.filter((w) => /^-i?name$/.test(w)).length > 1))) loose = true;
+        if (name === "find" && words.some((w) => /^-i?name$/.test(w))) queries.push({ folder: files[0] === byName ? here(".") : here(files[0]!), files: `**/${byName}` });
+        else if (name === "find") queries.push({ folder: here(files[0] ?? ".") });
         else for (const f of files.length ? files : ["."]) {
           const at = f.lastIndexOf("/");
-          queries.push(isPattern(f) ? { folder: at < 0 ? "." : f.slice(0, at), files: f.slice(at + 1) } : { folder: f });
+          queries.push(isPattern(f) ? { folder: here(at < 0 ? "." : f.slice(0, at)), files: f.slice(at + 1) } : { folder: here(f) });
         }
       }
       // One line of a file comes with how many it has.
-      else if (name === "wc" && files.length) counts.push(...files.map((file) => ({ file, lines: "1-1" })));
+      else if (name === "wc" && files.length) {
+        if (words.some((w) => /^-[a-z]*[cwmL]/.test(w))) loose = true;
+        counts.push(...files.map((f) => ({ file: here(f), lines: "1-1" })));
+      }
     }
   }
   // Next to other questions, the size of a file was only a help to cut the answer.
@@ -270,11 +363,12 @@ export function equivalent(command: string, root: string, o: { suite?: string; o
   const calls = ([["inspect", inspect], ["git", git], ["process", state]] as [OwnTool, string][]).filter(([, call]) => call);
   if (!calls.length) return;
   const [[tool, call], ...more] = calls as [[OwnTool, string], ...[OwnTool, string][]];
-  return { tool, call: [call, ...more.map(([t, c]) => `${t}: ${c}`)].join(" and ") };
+  if (queries.length > 20 || operations.length > 20) loose = true;
+  return { tool, call: [call, ...more.map(([t, c]) => `${t}: ${c}`)].join(" and "), ...(loose ? { loose } : {}) };
 }
 
 /** As `equivalent`, and also the tool to prefer when the code does more than one call says: then without the call. */
-function covers(command: string, o: { suite?: string; own?: readonly (string | undefined)[]; scopes?: readonly TestScope[] }, root: string): { tool: OwnTool; call?: string } | undefined {
+function covers(command: string, o: { suite?: string; own?: readonly (string | undefined)[]; scopes?: readonly TestScope[]; cwd?: string }, root: string): { tool: OwnTool; call?: string; loose?: true } | undefined {
   const same = equivalent(command, root, o);
   if (same) return same;
   // What a loop repeats is what counts.
@@ -334,6 +428,55 @@ export function ownTools(
     return { content, isError: all.every((a) => a.isError) };
   }
 
+  /** A search in one or many places; null when nothing was found. */
+  const searchText = async (q: z.infer<typeof Query> & { text: string }): Promise<ToolAnswer | null> => {
+    const LINES = 300;
+    const sep = ctx.path.sep;
+    const rel = (p: string) => (ctx.path.isAbsolute(p) ? ctx.path.relative(root, abs(p)) : ctx.path.normalize(p)).split(sep).join("/").replace(/(.)\/$/, "$1");
+    const out = (q.exclude ?? []).map((x) => rel(x));
+    const excluded = (path: string) => {
+      const p = rel(path);
+      return out.some((x) => p === x || p.startsWith(`${x}/`) || globRe(x).test(p) || (!x.includes("/") && p.split("/").some((part) => globRe(x).test(part))));
+    };
+    const asked = [...new Set([q.in ?? []].flat().filter(Boolean))];
+    // A folder inside another one of the list would come twice.
+    const places = asked.filter((p) => !asked.some((other) => other !== p && (abs(p).startsWith(abs(other) + sep) || (abs(p) === abs(other) && asked.indexOf(other) < asked.indexOf(p)))));
+    const find = async (pattern: string, place: string | undefined) => {
+      const r = await m.call(
+        "grep",
+        // What is left out is taken from the answer, so more is asked for.
+        { pattern, path: abs(place), glob: q.files, mode: "content", ignoreCase: q.ignore_case ?? false, context: Math.min(20, q.context ?? 0), limit: out.length ? 10_000 : LINES, ...(out.length ? { maxBytes: 5_000_000 } : {}) },
+        { signal },
+      );
+      let lines = r.output ? r.output.split("\n") : [];
+      // One file alone comes without its name.
+      if (place && places.length > 1 && lines.length && !lines.some((l) => l.startsWith(abs(place)))) lines = lines.map((l) => (l === "--" ? l : `${abs(place)}${/^\d+-/.test(l) ? "-" : ":"}${l}`));
+      return { lines: out.length ? withoutFiles(lines, excluded) : lines, cut: r.truncated };
+    };
+    const all = async (pattern: string) => {
+      const list = places.length ? places.filter((p) => !excluded(p)) : [undefined];
+      return Promise.all(
+        list.map((p) =>
+          find(pattern, p).catch((e: Error) => {
+            // One place that is not there does not take the others with it.
+            if (list.length === 1 || !/no such file|not found|cannot find/i.test(e.message)) throw e;
+            return { lines: [`There is no ${p}.`], cut: false };
+          }),
+        ),
+      );
+    };
+    let note = "";
+    const found = await all(q.literal ? plainPattern(q.text) : q.text).catch((e: Error) => {
+      if (q.literal || !/regex parse error|invalid pattern|error parsing regexp/i.test(e.message)) throw e;
+      note = "(not a valid regular expression: searched exactly as written)\n";
+      return all(plainPattern(q.text));
+    });
+    const lines = found.flatMap((f) => f.lines);
+    if (!lines.length) return found.some((f) => f.cut) ? text("Too many matches in what is left out: narrow it with in.") : null;
+    const cut = lines.length > LINES || found.some((f) => f.cut);
+    return text(`${note}${lines.slice(0, LINES).join("\n")}${cut ? "\n(resultado cortado)" : ""}`);
+  };
+
   const inspectOne = async (q: z.infer<typeof Query>): Promise<ToolAnswer> => {
     const kinds = [q.symbol, q.text, q.file, q.folder].filter((x) => x !== undefined && x !== "");
     if (kinds.length !== 1) return fail("Each query has exactly one of symbol, text, file or folder.");
@@ -345,8 +488,9 @@ export function ownTools(
       return said(r) === "Nada encontrado." ? text(`Nothing found for ${q.symbol}.`) : r;
     }
     if (q.text) {
-      const r = await basic("grep", { pattern: q.text, path: q.in, glob: q.files, output_mode: "content", case_insensitive: q.ignore_case, context: q.context === undefined ? undefined : Math.min(20, q.context), head_limit: 300 });
-      return !r.isError && said(r) === "Nada encontrado." ? text(`Nothing found for "${q.text}"${q.in ? ` in ${q.in}` : ""}${q.files ? ` (${q.files})` : ""}.`) : r;
+      const r = await searchText(q as typeof q & { text: string });
+      const where = [q.in ?? []].flat().join(", ");
+      return r ?? text(`Nothing found for "${q.text}"${where ? ` in ${where}` : ""}${q.files ? ` (${q.files})` : ""}.`);
     }
     if (q.file) {
       if (!q.lines) return basic("read", { file_path: q.file });
@@ -562,19 +706,93 @@ export function ownTools(
 
   const CHECKS: readonly ["install", "build", "types", "lint"] = ["install", "build", "types", "lint"];
 
-  /** A look or a check runs as it was asked: refusing it would cost a turn to get the same answer. Tests do not: run_tests picks which ones. */
-  const runsAsIs = (tool: OwnTool) => tool !== "run_tests";
-  /** The tool to prefer, with the whole call only the first time. */
+  /** The tools this run was already pointed to, each with the whole call. */
   const told = new Set<OwnTool>();
+  /** The tool to prefer, with the whole call only the first time. */
   const nextTime = (tool: OwnTool, call?: string) => {
     const whole = call && !told.has(tool);
     if (whole) told.add(tool);
     return `(next time: ${tool}${whole ? ` with ${call}` : ""})`;
   };
+  /**
+   * With restricted bash, tests always go to run_tests, which picks them. A
+   * look runs the first time, with the call to make instead; from then on it
+   * is refused, when the call is the same look. A check always runs.
+   */
+  const refused = (e: { tool: OwnTool; call?: string; loose?: true }) =>
+    strict && e.call && (e.tool === "run_tests" || (/^(inspect|git)$/.test(e.tool) && !e.loose && told.has(e.tool))) ? fail(`Não executado: ${e.tool} covers this. Call ${e.tool} with: ${e.call}`) : undefined;
+
+  /** How much each file git keeps differs from the last commit. */
+  const changedNow = async () => new Set(names.includes("edit") ? await gitList("diff", "--numstat", "--no-renames", "-z", "HEAD").catch(() => []) : []);
+  /** Runs code written for the moment, and says when it did what edit is for. */
+  const noticingEdits = async (from: "bash" | "run_script", run: () => Promise<ToolAnswer>): Promise<ToolAnswer> => {
+    const before = await changedNow();
+    const r = await run();
+    if (said(r).startsWith("Rodando em")) return r;
+    const files = [...(await changedNow())].filter((x) => !before.has(x)).map((x) => x.split("\t").slice(2).join("\t"));
+    if (!files.length) return r;
+    ctx.emit("log", `${from} editou arquivos: ${files.slice(0, 10).join(", ")}`);
+    const note = `(this changed ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}. Next time use edit; to change a whole block, replace with until, without repeating the old text)`;
+    return { ...r, content: [{ type: "text", text: `${note}\n${said(r)}` }] };
+  };
+  /** Code typed in the command, or a program that rewrites files: what may be an edit. */
+  const mayEdit = (command: string) => {
+    const kind = commandKind(command, mine);
+    return kind === "script" ? /<<|\s-\w*[ce]\b/.test(command) : kind === "files" && !isReadOnlyCommand(command);
+  };
+
+  /**
+   * The whole old text of the changes that only say where it starts and ends,
+   * by their place in the list, or what is wrong. The machine then replaces
+   * it as any other text: only if the file still has it.
+   */
+  const blockTexts = async (changes: readonly z.infer<typeof EditItem>[]): Promise<Map<number, string> | string> => {
+    const blocks = new Map<number, string>();
+    if (!changes.some((c) => c.action === "replace" && c.until)) return blocks;
+    /** The files as the changes before leave them. */
+    const now = new Map<string, string>();
+    const load = async (path: string) => {
+      if (!now.has(path)) now.set(path, (await m.call("read_file", { path } as OpArgs<"read_file">, { signal })).content.replace(/\r\n/g, "\n"));
+      return now.get(path)!;
+    };
+    const ends = new Set(changes.filter((c) => c.action === "replace" && c.until).map((c) => abs(c.path)));
+    for (const [i, c] of changes.entries()) {
+      const path = abs(c.path);
+      const which = `Change ${i + 1} (replace ${c.path})`;
+      if (c.action === "move" || c.action === "delete") {
+        const touched = [path, ...(c.to ? [abs(c.to)] : [])];
+        if ([...ends].some((e) => touched.some((t) => e === t || e.startsWith(t + ctx.path.sep)))) return `Change ${i + 1} (${c.action} ${c.path}) touches a file that another change edits with until: send them in separate calls.`;
+        continue;
+      }
+      if (!ends.has(path)) continue;
+      if (c.action !== "replace") {
+        now.set(path, c.content!.replace(/\r\n/g, "\n"));
+        continue;
+      }
+      const old = c.old_text!.replace(/\r\n/g, "\n");
+      const file = await load(path);
+      const at = file.indexOf(old);
+      if (!c.until) {
+        // One that does not match is told by the machine, with the closest text.
+        if (at >= 0) now.set(path, c.all ? file.split(old).join(c.new_text!) : file.slice(0, at) + c.new_text! + file.slice(at + old.length));
+        continue;
+      }
+      if (c.all) return `${which} has both until and all: a block is changed one at a time.`;
+      if (at < 0) return `${which}: old_text, where the block starts, is not in the file.`;
+      if (file.indexOf(old, at + 1) >= 0) return `${which}: old_text, where the block starts, appears more than once. Include a neighbouring line to make it unique.`;
+      const until = c.until.replace(/\r\n/g, "\n");
+      const end = file.indexOf(until, at + old.length);
+      if (end < 0) return `${which}: until is not in the file after old_text.`;
+      const block = file.slice(at, end + until.length);
+      blocks.set(i, block);
+      now.set(path, file.slice(0, at) + c.new_text! + file.slice(at + block.length));
+    }
+    return blocks;
+  };
 
   const all = {
     inspect: tool("inspect", TOOL_TEXT.inspect, { queries: z.array(Query).min(1).max(20) }, async (a) =>
-      each(a.queries, (q) => (q.symbol ? `symbol ${q.symbol}` : q.text ? `text "${q.text}"${q.in ? ` in ${q.in}` : ""}` : q.file ? `file ${q.file}${q.lines ? ` ${q.lines}` : ""}` : `folder ${q.folder ?? ""}`), inspectOne) as never,
+      each(a.queries, (q) => (q.symbol ? `symbol ${q.symbol}` : q.text ? `text "${q.text}"${q.in ? ` in ${[q.in].flat().join(", ")}` : ""}` : q.file ? `file ${q.file}${q.lines ? ` ${q.lines}` : ""}` : `folder ${q.folder ?? ""}`), inspectOne) as never,
     ),
     git: tool("git", TOOL_TEXT.git(can), { operations: z.array(gitOps(can)).min(1).max(20) }, async (a) =>
       each(a.operations as z.infer<typeof GitOp>[], (g) => [g.op, g.ref, ...(g.paths ?? [])].filter(Boolean).join(" "), gitOne) as never,
@@ -590,12 +808,14 @@ export function ownTools(
         }
         const unseen = a.changes.find((c) => c.action === "overwrite" && !state.hashes.has(abs(c.path)));
         if (unseen) return fail(`You have not seen ${unseen.path} in this run: look at it whole with inspect before overwriting it, or use replace. Nothing was changed.`);
+        const blocks = await blockTexts(a.changes);
+        if (typeof blocks === "string") return fail(`${blocks} Nothing was changed.`);
         const r = await m.call(
           "edit_files",
           {
-            changes: a.changes.map((c) => ({
+            changes: a.changes.map((c, i) => ({
               kind: c.action, path: abs(c.path),
-              ...(c.action === "replace" ? { old: c.old_text, new: c.new_text, all: c.all ?? false } : {}),
+              ...(c.action === "replace" ? { old: blocks.get(i) ?? c.old_text, new: c.new_text, all: c.all ?? false } : {}),
               ...(c.action === "create" || c.action === "overwrite" ? { content: c.content } : {}),
               ...(c.action === "overwrite" ? { expectedSha256: state.hashes.get(abs(c.path)) } : {}),
               ...(c.action === "move" ? { to: abs(c.to) } : {}),
@@ -615,7 +835,8 @@ export function ownTools(
           if (x.sha256 && (c.action !== "replace" || state.hashes.has(path))) state.hashes.set(path, x.sha256);
           if (c.action !== "replace") return `${c.action === "create" ? "Created" : "Overwrote"} ${c.path}`;
           const shown = (x.excerpts ?? []).map((e) => e.text.split("\n").map((l, j) => `${String(e.line + j).padStart(6)}\t${l.slice(0, 500)}`).join("\n"));
-          return `Edited ${c.path}${(x.replacements ?? 1) > 1 ? ` (${x.replacements} times)` : ""}\n${shown.join("\n   ...\n")}`;
+          const block = blocks.get(i);
+          return `Edited ${c.path}${block !== undefined ? ` (a block of ${block.replace(/\n$/, "").split("\n").length} lines)` : (x.replacements ?? 1) > 1 ? ` (${x.replacements} times)` : ""}\n${shown.join("\n   ...\n")}`;
         });
         return text(lines.join("\n"));
       }) as never,
@@ -813,11 +1034,13 @@ export function ownTools(
         if (!command) return fail("Give the project's script in file, or the code in code.");
         if (a.code && ctx.path.sep === "\\") return fail("This machine runs Windows: write the code to a file with edit and give it in file.");
         // Shell code and scripts of the project may be what another tool does.
-        const same = a.code && a.language !== "sh" ? undefined : covers(command, { suite: o.commands?.test?.trim(), own: mine, scopes }, root);
+        const same = a.code && a.language !== "sh" ? undefined : covers(command, { suite: o.commands?.test?.trim(), own: mine, scopes, cwd: root }, root);
         const other = same && names.includes(same.tool) ? same : undefined;
         if (other) ctx.emit("log", `run_script com equivalente: ${other.tool}`);
-        if (other?.call && strict && !runsAsIs(other.tool)) return fail(`Não executado: ${other.tool} covers this. Call ${other.tool} with: ${other.call}`);
-        const r = answer(command, await project(command));
+        const no = other && refused(other);
+        if (no) return no;
+        const run = async () => answer(command, await project(command));
+        const r = a.code && !other ? await noticingEdits("run_script", run) : await run();
         return other ? { ...r, content: [{ type: "text", text: `${nextTime(other.tool, other.call)}\n${said(r)}` }] } : r;
       }) as never,
     ),
@@ -829,12 +1052,14 @@ export function ownTools(
         guard(async () => {
           if (killsItself(a.command)) return fail("Não executado: pkill -f also ends the command that calls it. To stop what you started, use process: list, then stop.");
           if (ctx.follow && waitsBySleeping(a.command)) return fail(NO_SLEEP);
-          const same = equivalent(a.command, root, { suite: o.commands?.test?.trim(), own: mine, scopes });
+          const same = equivalent(a.command, root, { suite: o.commands?.test?.trim(), own: mine, scopes, cwd: state.shellCwd });
           if (same && names.includes(same.tool)) {
             ctx.emit("log", `bash com equivalente: ${same.tool}`);
-            if (strict && !runsAsIs(same.tool)) return fail(`Não executado: ${same.tool} covers this. Call ${same.tool} with: ${same.call}`);
+            const no = refused(same);
+            if (no) return no;
           }
-          const r = answer(a.command, await shell(a.command, { background: a.run_in_background, max: BASH_OUTPUT }), a.run_in_background);
+          const run = async () => answer(a.command, await shell(a.command, { background: a.run_in_background, max: BASH_OUTPUT }), a.run_in_background);
+          const r = !a.run_in_background && mayEdit(a.command) ? await noticingEdits("bash", run) : await run();
           if (!same || !names.includes(same.tool)) return r;
           // Before the last line: how the command ended is read from it.
           return { ...r, content: [{ type: "text", text: said(r).startsWith("Rodando em") ? said(r) : `${nextTime(same.tool, same.call)}\n${said(r)}` }] };
