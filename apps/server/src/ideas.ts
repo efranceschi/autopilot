@@ -57,7 +57,7 @@ export async function attachToIssue(c: Client, projectId: string, userId: string
     const filed = await c.query(
       `UPDATE ideas i SET status = 'filed', issue_id = $3
         WHERE i.project_id = $1 AND i.id = $2 AND i.status = 'open' AND EXISTS (SELECT 1 FROM idea_versions v WHERE v.idea_id = i.id)
-          AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.project_id = $1 AND s.stage = 'idea' AND s.stage_meta->>'ideaId' = i.id::text AND s.state IN ('queued','dispatched','waiting'))`,
+          AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.project_id = $1 AND s.stage = 'idea' AND s.stage_meta->>'ideaId' = i.id::text AND (s.state IN ('queued','dispatched','waiting') OR (s.state = 'succeeded' AND s.stage_meta->>'version' IS NULL)))`,
       [projectId, from.ideaId, issueId],
     );
     if (!filed.rowCount) return false;
@@ -76,10 +76,12 @@ export async function shownWith(c: Client, issueId: string) {
   return { images: await imageIds(c, { issue: issueId }), idea: idea ?? null };
 }
 
-const LAST_STEP = `LEFT JOIN LATERAL (SELECT s.id, s.state, s.stage_meta->>'request' AS request FROM steps s
+const LAST_STEP = `LEFT JOIN LATERAL (SELECT s.id, s.state || CASE WHEN s.state = 'succeeded' THEN coalesce(':' || (s.stage_meta->>'version'), '') ELSE '' END AS state, s.stage_meta->>'request' AS request FROM steps s
    WHERE s.project_id = i.project_id AND s.stage = 'idea' AND s.stage_meta->>'ideaId' = i.id::text ORDER BY s.created_at DESC LIMIT 1) s ON true`;
 /** drawing: a version is on its way; failed: the last one did not come; ready: there is one to try. */
-const stateOf = (step: string | null) => (step && ["queued", "dispatched", "waiting"].includes(step) ? "drawing" : step === "succeeded" ? "ready" : "failed");
+// A drawing that ended counts as on its way until its version is written (the step then says which: "succeeded:2");
+// version 0 is one that could not be used.
+const stateOf = (step: string | null) => (step && ["queued", "dispatched", "waiting", "succeeded"].includes(step) ? "drawing" : step && /^succeeded:[1-9]/.test(step) ? "ready" : "failed");
 
 /** The ideas still being tried, for the Backlog. */
 export async function openIdeas(c: Client, projectId: string) {

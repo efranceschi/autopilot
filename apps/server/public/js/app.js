@@ -2909,8 +2909,8 @@ async function refreshLifecycle() {
     mockupSync();
     // An idea being drawn is not part of the lifecycle: its card in the Backlog follows it.
     const plan = tabCache.get(`${pid}|backlog:plan`);
-    const drawing = state.route.tab === "backlog" && plan && plan.data && (plan.data.ideas || []).some((i) => i.state === "drawing");
-    if (!same || drawing) scheduleRender();
+    if (!same) scheduleRender();
+    else if (state.route.tab === "backlog" && plan) tabData("backlog:plan", plan.path);
   } catch (e) { fail(e); }
 }
 // A burst of changes on the server (a task finishing moves the task, the milestone and the
@@ -3401,10 +3401,17 @@ async function mockupWindow(pid, o) {
   if (!d.open) d.showModal();
   const load = () => api("GET", `/api/projects/${pid}/${o.path}`);
   let talk;
+  // A change that comes while the window loads is not lost: it loads again.
+  let moved = false;
+  const opening = { async sync() { moved = true; } };
+  mockupOpen = opening;
   // While an idea has no version yet, the window waits for the first one.
   const waiting = { async sync() { if (state.project && state.project.id === pid && mockupOpen === waiting) await o.reopen(); } };
   try {
-    talk = await load();
+    do { moved = false; talk = await load(); } while (moved && mockupOpen === opening);
+    // Closed, or opened again, meanwhile.
+    if (mockupOpen !== opening) return;
+    if (!d.open) { mockupOpen = null; return; }
     if (!talk.versions.length) {
       const st = o.status(talk);
       if (!st.working && !st.failed) throw new Error(_t("documento não encontrado"));
@@ -3412,12 +3419,11 @@ async function mockupWindow(pid, o) {
       const drop = st.mine ? btn(o.stop.label, () => o.stop.go(drop, () => d.close(), talk), { variant: "ghost" }) : null;
       body.replaceChildren(st.failed ? card({}, empty("alert", _t("O desenho falhou."), "")) : tomWait(h("p", { text: _t("O Cap. Tom está desenhando o protótipo. Você pode fechar e voltar depois.") }), { mood: "tom-working", size: "lg" }));
       d.append(h("div", { class: "dialog-actions" }, drop, st.failed && st.retry ? again : null));
-      if (mockupOpen && mockupOpen.stop) mockupOpen.stop();
       mockupOpen = waiting;
       d.addEventListener("close", () => { if (mockupOpen === waiting) mockupOpen = null; }, { once: true });
       return;
     }
-  } catch (e) { body.replaceChildren(errorCard(e, () => o.reopen())); return; }
+  } catch (e) { if (mockupOpen === opening) mockupOpen = null; body.replaceChildren(errorCard(e, () => o.reopen())); return; }
 
   const latest = () => talk.versions[talk.versions.length - 1];
   let shown = latest(), current = shown.screens[0].id;

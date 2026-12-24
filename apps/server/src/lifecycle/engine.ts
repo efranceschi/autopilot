@@ -940,7 +940,7 @@ export class Engine {
       if (s.stage === "idea") {
         const o = s.state === "succeeded" ? WriteMockupOutput.safeParse(s.output) : null;
         // The same end told twice adds nothing: the version is written once.
-        if (o?.success && !s.stage_meta?.version) {
+        if (o?.success && s.stage_meta?.version == null) {
           const { title, content_markdown, summary, changes, styles, screens } = o.data;
           const v = (
             await c.query(
@@ -949,8 +949,8 @@ export class Engine {
               [s.project_id, s.stage_meta.ideaId, title, content_markdown, summary, s.stage_meta.request ?? "", changes, JSON.stringify({ styles, screens })],
             )
           ).rows[0]?.version as number | undefined;
-          if (v) await c.query("UPDATE steps SET stage_meta = stage_meta || $2 WHERE id = $1", [s.id, JSON.stringify({ version: v })]);
-        }
+          await c.query("UPDATE steps SET stage_meta = stage_meta || $2 WHERE id = $1", [s.id, JSON.stringify({ version: v ?? 0 })]);
+        } else if (s.state === "succeeded" && s.stage_meta?.version == null) await c.query("UPDATE steps SET stage_meta = stage_meta || $2 WHERE id = $1", [s.id, JSON.stringify({ version: 0 })]);
         drawn = true;
         return null;
       }
