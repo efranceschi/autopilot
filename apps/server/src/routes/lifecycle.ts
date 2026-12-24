@@ -22,7 +22,7 @@ import { toDecide } from "../lifecycle/review.js";
 import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
-import { FindingFrame, MAX_COMMAND, MAX_DIFF, type OpenFinding } from "@auto-pilot/protocol";
+import { FindingRetold, MAX_COMMAND, MAX_DIFF, type OpenFinding } from "@auto-pilot/protocol";
 import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensureRepo, folderChanges, GitError, NEW_BRANCH, pruneOwnBranches, quitOperation, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
@@ -1491,8 +1491,8 @@ function frameOf(text: string | null): string | null {
   const json = text && /\{[\s\S]*\}/.exec(text)?.[0];
   if (!json) return null;
   try {
-    const frame = FindingFrame.safeParse(JSON.parse(json));
-    return frame.success && frame.data.question ? JSON.stringify(frame.data) : null;
+    const frame = FindingRetold.safeParse(JSON.parse(json));
+    return frame.success && frame.data.question && frame.data.context ? JSON.stringify(frame.data) : null;
   } catch {
     return null;
   }
