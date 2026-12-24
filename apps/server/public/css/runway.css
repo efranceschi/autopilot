@@ -1,6 +1,6 @@
 /* ── The project's runway (js/runway.js): large on the overview, a strip elsewhere ── */
 .shell { --stick-h: var(--topbar-h); }
-.shell[data-runway] { --rwy-slim: 92px; --stick-h: calc(var(--topbar-h) + var(--rwy-slim)); grid-template-rows: var(--topbar-h) auto 1fr; grid-template-areas: "top top" "rwy rwy" "nav main"; }
+.shell[data-runway] { --rwy-slim: 92px; --stick-h: calc(var(--topbar-h) + var(--rwy-slim)); }
 html:has(.shell[data-runway]) { scroll-padding-top: calc(var(--topbar-h) + 92px + var(--space-3)); }
 .rwy { --rwy-h: 256px; --h: var(--rwy-h); --pw: 156px; --slab: 50px; --sb: 38px; --l: calc(var(--pw) * .52); --r: calc(var(--pw) * .6 + 84px);
   /* The runway is dark in both themes, so what is painted on it has one colour. */
@@ -139,9 +139,6 @@ html:has(.shell[data-runway]) { scroll-padding-top: calc(var(--topbar-h) + 92px 
 .rwy-slim .rwy-air { bottom: 14px; }
 
 @media (max-width: 767px) {
-  .shell[data-runway], .shell[data-runway][data-local="true"] { grid-template-rows: var(--topbar-h) auto auto 1fr; grid-template-areas: "top" "rwy" "nav" "main"; }
-  /* The strip stays; the sections scroll with the page, so the work keeps the screen. */
-  .shell[data-runway] .localnav { position: relative; top: auto; z-index: auto; }
   .rwy { --rwy-h: 226px; }
   .rwy:not(.rwy-slim) { --pw: 104px; --r: calc(var(--pw) * .6 + 46px); }
   .rwy:not(.rwy-slim) .rwy-tower { height: 78px; right: 10px; }

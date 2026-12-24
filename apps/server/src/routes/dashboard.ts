@@ -7,8 +7,8 @@
 import { requireUser, type AppContext } from "../app.js";
 import { canProject, policyOf, type ProjectRole } from "../permissions.js";
 
-/** Projects the dashboard table lists at most. */
-const DASH_PROJECTS = 20;
+/** Rows of each kind the dashboard lists at most: one strip per project, for dozens of them. */
+const DASH_ROWS = 200;
 const DAY = 24 * 60 * 60 * 1000;
 
 export function registerDashboardRoutes({ app, db, relay }: AppContext) {
@@ -81,11 +81,12 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       machines = rows.map((m) => ({ ...m, online: relay.isOnline(m.id) }));
     }
     const away = machines ? machines.filter((m) => !m.online) : null;
-    // The table lists the projects where something is going on (a decision, a question, a run, a failure,
-    // a stop), the most recently active first; the projects page has them all.
+    // Projects where something is going on (a decision, a question, a run, a failure, a stop) come first,
+    // the most recently active on top, and then the quiet ones.
     const busy = (p: Record<string, any>) => !!(p.decision || p.questions || p.running || p.queued || p.failed7d || p.engine === "blocked");
     const recent = (a: Record<string, any>, b: Record<string, any>) => +new Date(b.lastActivity ?? 0) - +new Date(a.lastActivity ?? 0);
     const active = projects.filter(busy).sort(recent);
+    const quiet = projects.filter((p) => !busy(p)).sort(recent);
     const sum = (k: "queued" | "running" | "failed7d" | "succeeded7d" | "cost7d" | "openIssues") => projects.reduce((n, p) => n + (Number(p[k]) || 0), 0);
     return {
       at: new Date().toISOString(),
@@ -102,10 +103,10 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
         machines: machines ? machineCount : null,
         quietProjects: projects.length - active.length,
       },
-      needsYou: needsYou.slice(0, 20),
-      inFlight: inFlight.slice(0, 20),
+      needsYou: needsYou.slice(0, DASH_ROWS),
+      inFlight: inFlight.slice(0, DASH_ROWS),
       failures: failures.filter((f) => +new Date() - +new Date(f.finishedAt) < 7 * DAY).slice(0, 10),
-      projects: active.slice(0, DASH_PROJECTS),
+      projects: [...active, ...quiet].slice(0, DASH_ROWS),
       machines: away ? away.slice(0, 10) : null,
     };
   });

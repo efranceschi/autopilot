@@ -73,6 +73,8 @@
   --nav-muted: light-dark(#A3ACBE, #9AA3B4);          /* 6.6:1 */
   --nav-hover: light-dark(#2A3349, #1A1F2A);
   --nav-active: light-dark(#323C55, #232A38);
+  --nav-accent: #A99CFF;                              /* the current item and the focus on the dark menu */
+  --nav-wait: #FDB022; --nav-run: #7DB0FF; --nav-stop: #FF8A80; --nav-air: #3DDC97;
 
   /* ── Color: 10% accent (actions only) ── */
   --accent: light-dark(#5B47E0, #9A8CFF);         /* white text 6.1:1; as text on surface 6.0:1 */

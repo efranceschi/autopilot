@@ -1,0 +1,94 @@
+/* ── The Painel as a control tower ──
+   The instruments on top, then a bay for each situation, with one strip per project. Lines divide everything. */
+.tower { display: flex; flex-direction: column; }
+.gauges { display: flex; align-items: stretch; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: var(--topbar-h); z-index: 6; }
+.gauge { display: flex; align-items: center; gap: var(--space-2); min-height: 64px; padding: 0 var(--space-5); border: 0; border-right: 1px solid var(--border); background: none; color: var(--text); font: inherit; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.gauge strong { font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-semibold); }
+.gauge:hover { background: var(--bg-hover); }
+.gauge:focus-visible, .fstrip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.gauge[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 -3px var(--accent); }
+.gauge .icon { color: var(--text-muted); }
+.gauge-wait .icon { color: var(--attention); } .gauge-run .icon { color: var(--info); } .gauge-stop .icon, .gauge-off .icon, .gauge-off strong { color: var(--danger); }
+.gauge-zero .icon, .gauge-zero strong { color: var(--text-muted); }
+.gauge-end { border-right: 0; border-left: 1px solid var(--border); font-weight: var(--weight-semibold); }
+.tower .since { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; box-shadow: none; padding: var(--space-3) var(--space-5); }
+.tower-none { margin: 0; padding: var(--space-5); }
+
+.bay { border-bottom: 1px solid var(--border); background: var(--surface); }
+.bay > h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--space-5); background: var(--bg); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); }
+.bay > h2 .num { font-weight: var(--weight-regular); }
+.bay ul { list-style: none; margin: 0; padding: 0; }
+.fstrip { display: grid; grid-template-columns: 6px minmax(0, 1.1fr) 230px minmax(0, 1.3fr) 104px 44px; align-items: stretch; min-height: 58px; border-top: 1px solid var(--border); color: var(--text); text-decoration: none; }
+.fstrip:hover, .fstrip[aria-expanded="true"] { background: var(--bg-hover); }
+.fstrip > * { display: flex; align-items: center; min-width: 0; padding: 0 var(--space-3); }
+.fstrip > * + * + * { border-left: 1px solid var(--border); }
+.fstrip > .fstrip-tone { padding: 0; }
+.fstrip > .fstrip-name { padding-left: calc(var(--space-5) - 6px); }
+.fstrip-name strong, .fstrip-name .fstrip-sub, .fstrip-now > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fstrip .fstrip-sub { display: none; }
+.fstrip-tone, .dot.fstrip-idle { background: var(--text-subtle); }
+.fstrip-wait { background: var(--attention); } .fstrip-run { background: var(--info); } .fstrip-stop { background: var(--danger); } .fstrip-air { background: var(--success); }
+.fstrip-line { position: relative; flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--bg-active); }
+.fstrip-done { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--accent); }
+.fstrip-line img { position: absolute; bottom: 0; width: 44px; margin-left: -22px; }
+.bay-stop .fstrip-line img, .bay-idle .fstrip-line img { filter: grayscale(1); }
+.fstrip-when { white-space: nowrap; }
+.fstrip-go { justify-content: center; color: var(--text-muted); }
+.fstrip-open { padding: var(--space-3) var(--space-5) var(--space-5); border-top: 1px solid var(--border); background: var(--bg); }
+.fstrip-pane { max-width: 960px; }
+.fstrip-tabs { max-width: 960px; min-height: var(--touch-min); }
+.fstrip-tabs .chip { min-height: 32px; max-width: none; gap: var(--space-1); font-family: var(--font-sans); text-decoration: none; }
+.fstrip-tabs .chip[aria-current] { background: var(--attention-soft); color: var(--attention); }
+
+@media (max-width: 1023px) {
+  .gauge { padding: 0 var(--space-4); }
+  .fstrip { grid-template-columns: 6px minmax(0, 1fr) 150px minmax(0, 1.2fr) 44px; }
+  .fstrip-when { display: none; }
+}
+@media (max-width: 767px) {
+  .gauges { position: static; overflow-x: auto; scrollbar-width: none; }
+  .gauges .grow { display: none; }
+  .gauge { flex: none; padding: 0 var(--space-3); }
+  .bay > h2 { padding-inline: var(--space-3); }
+  /* A narrow strip: the project, and under it what happens now. */
+  .fstrip { grid-template-columns: 6px minmax(0, 1fr) 44px; }
+  .fstrip > .fstrip-name { flex-direction: column; align-items: flex-start; justify-content: center; padding: var(--space-2) var(--space-3); }
+  .fstrip .fstrip-name > * { max-width: 100%; }
+  .fstrip .fstrip-sub { display: block; }
+  .fstrip-route, .fstrip-now { display: none; }
+  .fstrip > .fstrip-go { border-left: 0; }
+  .fstrip-open { padding: var(--space-2) var(--space-3) var(--space-4); }
+  /* One column: what happens now first, then the timeline. */
+  .ov { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .ov-main { order: -1; }
+  .ov-side { border-right: 0; border-top: 1px solid var(--border); }
+  .ov-main > * { margin-inline: var(--space-3); }
+  .ov-main > .card:not(.card-attention), .ov-main > .ov-bar { padding-inline: var(--space-3); }
+  .ov-main .board { margin-inline: calc(-1 * var(--space-3)); }
+}
+
+/* ── Administração: an index with the value of each setting, and a page of its own for each ── */
+.adm { width: 100%; max-width: 1080px; margin: 0 auto; padding-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-4); }
+.shell[data-page="settings"] .adm > .page-head { padding-bottom: var(--space-4); border-bottom: 1px solid var(--border); }
+.adm-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--touch-min); margin: 0 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-1)); padding-right: var(--space-2); color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--weight-medium); text-decoration: none; }
+.adm-back:hover { color: var(--text); }
+.adm-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: calc(-1 * var(--space-4)); }
+.adm-groups.adm-one { grid-template-columns: minmax(0, 1fr); max-width: 560px; }
+.adm-groups section { padding: var(--space-5) 0; }
+.adm-groups section + section { padding-left: var(--space-6); border-left: 1px solid var(--border); }
+.adm-groups section:not(:last-child) { padding-right: var(--space-6); }
+.adm-groups h2 { margin: 0 0 var(--space-3); font-size: var(--text-md); line-height: var(--lh-md); }
+.adm-list { list-style: none; margin: 0; padding: 0; }
+.adm-row { display: flex; align-items: center; gap: var(--space-3); min-height: 72px; padding: var(--space-2); border-top: 1px solid var(--border); color: var(--text); text-decoration: none; }
+.adm-row:hover { background: var(--bg-hover); }
+.adm-row:focus-visible, .adm-back:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.adm-row > .icon { color: var(--text-muted); }
+.adm-tile { width: 40px; height: 40px; border-radius: var(--radius-card); display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent); }
+.adm-text { display: grid; flex: 1; min-width: 0; }
+.adm-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adm-value.adm-bad { color: var(--danger); font-weight: var(--weight-medium); }
+@media (max-width: 767px) {
+  .adm-groups { grid-template-columns: minmax(0, 1fr); }
+  .adm-groups section:not(:last-child) { padding-right: 0; }
+  .adm-groups section + section { padding-left: 0; border-left: 0; border-top: 1px solid var(--border); }
+}

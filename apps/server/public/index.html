@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="/css/course.css">
 <link rel="stylesheet" href="/css/git.css">
 <link rel="stylesheet" href="/css/runway.css">
+<link rel="stylesheet" href="/css/tower.css">
 <script src="/js/theme.js"></script>
 </head>
 <body>
@@ -92,13 +93,8 @@
 <!-- App shell -->
 <div id="appView" class="shell" hidden>
   <header class="topbar">
-    <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="globalnav"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
-    <a class="brand" href="#/" aria-label="Auto Pilot, início"><img class="brand-mark" src="/brand/logo-wings.webp" alt="" width="78" height="28"><span class="brand-name">Auto Pilot</span></a>
-    <span class="topbar-sep topbar-sep-brand" aria-hidden="true"></span>
-    <nav class="globalnav" id="globalnav" aria-label="Principal">
-      <a href="#/" data-nav="dashboard"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-dashboard"/></svg><span class="nav-label">Painel</span></a>
-      <a href="#/projects" data-nav="projects"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
-    </nav>
+    <button class="btn btn-ghost btn-icon menu-btn" id="menuBtn" aria-label="Abrir menu" aria-expanded="false" aria-controls="side"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-menu"/></svg></button>
+    <a class="brand brand-top" href="#/" aria-label="Auto Pilot, abrir o painel" title="Painel"><img class="brand-mark" src="/brand/logo-wings.webp" alt="" width="78" height="28"></a>
     <span class="grow"></span>
     <div class="usage" id="usage" hidden>
       <button class="btn btn-ghost usage-btn" id="usageBtn" aria-expanded="false" aria-controls="usagePanel" aria-label="Uso" data-tone="none">
@@ -137,6 +133,7 @@
       </section>
     </div>
     <span class="visually-hidden" id="liveText" role="status" aria-live="polite">Conectando</span>
+    <span class="topbar-sep" aria-hidden="true"></span>
     <div class="notif" id="notif">
       <button class="btn btn-ghost btn-icon notif-btn" id="bellBtn" aria-expanded="false" aria-controls="notifPanel" aria-label="Notificações">
         <svg class="icon" aria-hidden="true"><use href="/icons.svg#i-bell"/></svg>
@@ -166,7 +163,6 @@
           <button role="menuitem" id="installBtn" hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-smartphone"/></svg>Instalar o app</button>
           <button role="menuitem" id="passkeyBtn" hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-fingerprint"/></svg>Login com digital</button>
           <button role="menuitemcheckbox" id="pushBtn" aria-checked="false" hidden tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-bell-off"/></svg>Avisos neste aparelho</button>
-          <a href="#/settings" role="menuitem" data-nav="settings" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg>Administração</a>
           <button role="menuitem" id="tipsBtn" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sparkle"/></svg>Rever as dicas</button>
         </div>
         <div class="menu-group" role="group" aria-label="Sessão" data-login>
@@ -177,13 +173,20 @@
   </header>
   <!-- The open project: its name, its runway and the throttle (js/runway.js). Hidden on the other pages. -->
   <section class="rwy" id="runway" aria-label="Pista do projeto" hidden></section>
-  <!-- Sections of the open page (project, settings). Empty and hidden on pages without sections. -->
-  <nav class="localnav" id="localnav" aria-label="Seções">
-    <div class="localnav-head" id="localnavHead"></div>
-    <div class="localnav-links" id="localnavLinks"></div>
-    <span class="grow"></span>
-    <button class="nav-toggle" id="navToggle" aria-controls="localnav" aria-expanded="true" title="Recolher menu" aria-label="Recolher menu"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sidebar"/></svg><span class="visually-hidden" id="navToggleLabel">Recolher menu</span></button>
-  </nav>
+  <!-- The side menu, as tall as the window: the logo opens the Painel, Administração stays at the bottom. The middle
+       holds the open project's sections, or the recent projects on the other pages. -->
+  <div class="side" id="side">
+    <a class="brand" href="#/" data-nav="dashboard" aria-label="Auto Pilot, abrir o painel" title="Painel"><img class="brand-mark" src="/brand/logo-wings.webp" alt="" width="78" height="28"><span class="brand-name">Auto Pilot</span></a>
+    <nav class="side-top" aria-label="Principal">
+      <a class="side-link" href="#/projects" data-nav="projects" title="Projetos"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-folder"/></svg><span class="nav-label">Projetos</span></a>
+    </nav>
+    <nav class="localnav" id="localnav" aria-label="Seções"></nav>
+    <div class="side-foot">
+      <a class="side-link" href="#/settings" data-nav="settings" title="Administração"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-shield"/></svg><span class="nav-label">Administração</span></a>
+      <button class="nav-toggle" id="navToggle" aria-controls="side" aria-expanded="true" title="Recolher menu" aria-label="Recolher menu"><svg class="icon" aria-hidden="true"><use href="/icons.svg#i-sidebar"/></svg></button>
+    </div>
+  </div>
+  <div class="side-scrim" id="sideScrim"></div>
   <main class="main" id="main" tabindex="-1">
     <!-- A restart of the server on its way (filled by app.js). -->
     <div class="restart-bar" id="restartBar" role="status" hidden></div>

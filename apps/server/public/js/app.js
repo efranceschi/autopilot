@@ -1050,7 +1050,8 @@ function parseRoute() {
   // Server settings live under #/settings/<section>; the old addresses (#/people, #/claude, #/updates) still work.
   // One person, opened from Pessoas.
   if (isAdmin() && parts[0] === "settings" && parts[1] === "people" && /^[0-9a-f-]{36}$/.test(parts[2] || "")) return { page: "people", settings: true, personId: parts[2] };
-  const section = parts[0] === "settings" ? (parts[1] || adminSections()[0].id) : parts[0];
+  if (parts[0] === "settings" && !parts[1]) return { page: "settings", settings: true };
+  const section = parts[0] === "settings" ? parts[1] : parts[0];
   if ((parts[0] === "settings" || SETTINGS.some((x) => x.id === parts[0])) && adminSections().some((x) => x.id === section)) return { page: section, settings: true };
   return { page: "dashboard" };
 }
@@ -1062,7 +1063,7 @@ async function route() {
   // A dialog belongs to the page it opened on.
   for (const d of document.querySelectorAll("dialog[open]")) if (d.id !== "confirmDialog") d.close();
   for (const a of document.querySelectorAll("[data-nav]")) {
-    const on = a.dataset.nav === (r.page === "project" ? "projects" : r.settings ? "settings" : r.page);
+    const on = a.dataset.nav === (r.settings ? "settings" : r.page);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   closeMenu(); closeUserMenu(false);
@@ -1079,6 +1080,7 @@ async function route() {
   if (r.page === "language") return renderLanguage();
   if (r.page === "theme") return renderTheme();
   if (r.page === "claude") return renderClaude();
+  if (r.page === "settings") return renderSettings();
   if (sameProject) { renderProject(true); return openRouteStep(r); }
   await openProject(r.id);
   openRouteStep(r);
@@ -1096,38 +1098,49 @@ function setView(...nodes) {
   nodes = nodes.filter(Boolean);
   const r = state.route;
   if (r && r.settings) nodes = settingsFrame(nodes);
-  else if (!r || r.page !== "project") setLocalNav(null);
+  if (!r || r.page !== "project") recentNav();
+  $("appView").dataset.page = r ? r.page === "project" ? `project-${r.tab}` : r.settings ? "settings" : r.page : "";
   // The runway belongs to the project on screen: gone on other pages and while another project loads.
   if (!r || r.page !== "project" || !state.project || state.project.id !== r.id) runwayHide();
-  const view = $("view");
+  const view = $("view"), page = r && r.page === "dashboard" ? "dashboard" : location.hash;
   view.replaceChildren(...nodes);
-  // A new page fades in once; live redraws of the same page don't move.
-  if (view.dataset.page !== location.hash) {
-    view.dataset.page = location.hash;
+  // A new page fades in once; live redraws of the same page (or a strip opening on the Painel) don't move.
+  if (view.dataset.page !== page) {
+    view.dataset.page = page;
     view.classList.remove("view-enter"); void view.offsetWidth; view.classList.add("view-enter");
     clearTimeout(setView.enter);
     setView.enter = setTimeout(() => view.classList.remove("view-enter"), 400);
   }
 }
 /**
- * The side menu holds the sections of the open page (project, settings); pages without sections have none.
- * spec: { head: Node|null, items: [{ key, href, label, ic, current, count }] }. Rebuilt only when something changed,
+ * The middle of the side menu: the sections of the open project, or the recent projects on the other pages.
+ * spec: { items: [{ key, href, label, ic | dot, current, count }] }. Rebuilt only when something changed,
  * so live updates keep the focus where it is.
  */
 function setLocalNav(spec) {
-  const nav = $("localnav"), shell = $("appView");
-  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.heading ?? x.href, x.label, !!x.current, x.count || 0])]) : "";
+  const nav = $("localnav");
+  const sig = JSON.stringify([LANG, spec.sig || "", spec.items.map((x) => [x.heading ?? x.href, x.label, !!x.current, x.count || 0, x.dot || ""])]);
   if (nav.dataset.sig === sig) return;
   nav.dataset.sig = sig;
-  shell.dataset.local = String(!!spec);
-  $("localnavHead").replaceChildren(...(spec && spec.head ? [spec.head] : []));
-  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => x.heading !== undefined ? h("span", { class: x.heading ? "nav-group" : "nav-group nav-line", role: "presentation", text: x.heading }) : h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
-    icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)) : []));
-  // Phones: the current section stays visible in the strip.
-  const cur = spec && nav.querySelector('[aria-current="page"]');
-  if (cur && matchMedia("(max-width: 767px)").matches) cur.scrollIntoView({ block: "nearest", inline: "nearest" });
+  $("appView").dataset.local = String(!!spec.project);
+  nav.setAttribute("aria-label", spec.project ? _t("Seções do projeto") : _t("Projetos recentes"));
+  nav.replaceChildren(...spec.items.map((x) => x.heading !== undefined ? h("span", { class: x.heading ? "nav-group" : "nav-group nav-line", role: "presentation", text: x.heading })
+    : h("a", { href: x.href, title: x.title || x.label, class: `side-link${x.sub ? " nav-sub" : ""}`, "data-section": x.key, "aria-current": x.current ? "page" : null },
+      x.dot ? h("span", { class: `side-dot side-dot-${x.dot}`, "aria-hidden": "true" }) : icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)));
 }
-// Settings: one page with a section menu. Each section keeps its own renderer; its title becomes a second-level heading.
+const RECENT_PROJECTS = 8;
+/** The projects with the latest activity, each with the color of its state. */
+function recentNav() {
+  // The Painel's data is fresher than the list loaded at the start.
+  const now = new Map(((dash.data && dash.data.projects) || []).map((p) => [p.id, p]));
+  const list = (state.projects || []).map((p) => ({ ...p, ...(now.get(p.id) || {}) }))
+    .sort((a, b) => +new Date(b.lastActivity || b.created_at || 0) - +new Date(a.lastActivity || a.created_at || 0)).slice(0, RECENT_PROJECTS);
+  setLocalNav({ sig: "recent", items: list.length ? [{ heading: _t("Recentes") }, ...list.map((p) => {
+    const st = projectTone(p);
+    return { key: p.id, href: `#/p/${p.id}/overview`, label: p.name, title: `${p.name} · ${st.label}`, dot: st.tone };
+  })] : [] });
+}
+// Administração: an index of settings, and one page for each. It has a layout of its own, never the shape of a project.
 const SETTINGS = [
   { id: "claude", label: _t("Provedor de modelos"), ic: "key", personal: true },
   { id: "theme", label: _t("Tema"), ic: "sun", personal: true },
@@ -1141,19 +1154,37 @@ const SETTINGS = [
 /** Sections the person sees: administrators all; everyone else only their own (provider, theme, language). */
 const adminSections = () => SETTINGS.filter((x) => x.personal || isAdmin());
 function settingsFrame(nodes) {
-  for (const n of nodes) for (const h1 of n.querySelectorAll ? [...(n.matches("h1") ? [n] : []), ...n.querySelectorAll("h1")] : []) {
-    const h2 = h("h2", { class: "h-section", text: h1.textContent }); h1.replaceWith(h2);
-  }
-  const cur = state.route.page;
-  // Administrators see two groups, their own account and the server; everyone else only the first, with no heading.
-  const items = adminSections().map((x) => ({ key: x.id, href: `#/settings/${x.id}`, label: x.label, ic: x.ic, current: x.id === cur }));
-  if (isAdmin()) {
-    items.splice(SETTINGS.filter((x) => x.personal).length, 0, { heading: _t("Servidor") });
-    items.unshift({ heading: _t("Sua conta") });
-  }
-  setLocalNav({ sig: "settings", items });
-  return [h("div", { class: "page-head" }, h("h1", { text: _t("Administração") })),
-    h("div", { class: "stack-lg" }, ...nodes)];
+  const r = state.route;
+  // One person goes back to Pessoas by the page's own button.
+  const back = r.page === "settings" || r.personId ? null : h("a", { class: "adm-back", href: "#/settings" }, icon("chevron-left", "icon-sm"), _t("Administração"));
+  return [h("div", { class: "adm" }, back, ...nodes)];
+}
+/** What each setting is worth now, read when the index opens: id → { text, bad }. */
+const settingsValues = {
+  claude: async () => state.me.provider ? { text: _t("Configurado") } : { text: _t("Falta configurar"), bad: true },
+  theme: async () => ({ text: { light: _t("Claro"), dark: _t("Escuro") }[document.documentElement.dataset.theme] || _t("Automático") }),
+  language: async () => ({ text: LANGS.find(([id]) => id === LANG)[1] }),
+  machines: async () => {
+    const ms = (await api("GET", "/api/machines")).filter((m) => !m.revoked_at), off = ms.filter((m) => !m.online).length;
+    return !ms.length ? { text: _t("Nenhum agente"), bad: true } : off ? { text: _t("{0} de {1} offline", off, ms.length), bad: true } : { text: ms.length === 1 ? _t("1 online") : _t("{0} online", ms.length) };
+  },
+  people: async () => { const n = (await api("GET", "/api/users?offset=0")).counts.all; return { text: n === 1 ? _t("1 pessoa") : _t("{0} pessoas", n) }; },
+  tuning: async () => { const s = await api("GET", "/api/admin/tuning"); return { text: DIMENSION_NAMES.some(([k]) => s.value.minimums[k] !== s.defaults.minimums[k]) ? _t("Ajustadas") : _t("Padrão") }; },
+  execution: async () => { const n = (await api("GET", "/api/admin/execution")).maxParallel; return { text: n === 1 ? _t("1 passo por vez") : _t("{0} passos ao mesmo tempo", n) }; },
+  updates: async () => { const s = await api("GET", "/api/admin/update"); return { text: !s.available ? _t("Indisponível") : !$("updateBtn").hidden ? _t("Nova versão") : s.current ? _t("Versão de {0}", fmtDate(s.current.date)) : "" }; },
+};
+function renderSettings() {
+  const row = (x) => {
+    const value = h("span", { class: "small muted adm-value", text: "\u00a0" });
+    settingsValues[x.id]().then((v) => { value.textContent = v.text; if (v.bad) value.className = "small adm-value adm-bad"; }).catch(() => {});
+    return h("li", {}, h("a", { class: "adm-row", href: `#/settings/${x.id}` }, h("span", { class: "adm-tile", "aria-hidden": "true" }, icon(x.ic)),
+      h("span", { class: "adm-text" }, h("strong", { text: x.label }), value), icon("chevron-right", "icon-sm")));
+  };
+  const group = (title, items) => h("section", {}, h("h2", { text: title }), h("ul", { class: "adm-list" }, ...items.map(row)));
+  const mine = SETTINGS.filter((x) => x.personal), server = SETTINGS.filter((x) => !x.personal);
+  setView(h("div", { class: "page-head" }, h("h1", { text: _t("Administração") })),
+    h("div", { class: `adm-groups${isAdmin() ? "" : " adm-one"}` }, group(_t("Sua conta"), mine), isAdmin() ? group(_t("Servidor"), server) : null));
+  focusMain();
 }
 function focusMain() { $("main").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 
@@ -1173,8 +1204,8 @@ async function loadDashboard() {
 }
 async function renderDashboard(again) {
   stopDashboard();
-  if (state.route.sel) dash.sel = state.route.sel;
-  if (!again || !dash.data) setView(h("div", { class: "page-head" }, h("h1", { text: _t("Painel") })), h("div", { class: "tiles" }, ...Array.from({ length: 4 }, () => card({}, skeleton(1)))), card({}, skeleton(4)));
+  dash.sel = state.route.sel || null;
+  if (!again || !dash.data) setView(h("h1", { class: "visually-hidden", text: _t("Painel") }), skeleton(5));
   await loadDashboard();
   dash.timer = setInterval(loadDashboard, 30_000);
   if (!again) focusMain();
@@ -1242,88 +1273,124 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
   if (document.querySelector("dialog[open]")) return;
-  const list = dash.data.needsYou;
+  // In the order of the strips on screen.
+  const list = towerBays(dash.data).wait.flatMap((x) => x.needs);
   if (!list.length || (e.key !== "j" && e.key !== "k")) return;
-  const i = Math.max(0, list.findIndex((n) => needKey(n) === dash.sel));
+  const i = list.findIndex((n) => needKey(n) === dash.sel);
   const next = list[Math.min(list.length - 1, Math.max(0, i + (e.key === "j" ? 1 : -1)))];
   e.preventDefault();
   location.hash = needHref(next);
 });
 
-/** The text of a Painel row: the project first (there can be dozens), then what it is about. */
-function dashRowMain(project, when, what) {
-  return h("span", { class: "dash-row-main" },
-    h("span", { class: "dash-row-top" }, h("strong", { class: "dash-row-proj", title: project, text: project }), h("span", { class: "xs muted num", text: when })),
-    h("span", { class: "small", text: what }));
+/** How far each phase is along the strip's route, in percent. */
+const ROUTE_AT = { conception: 12, planning: 31, construction: 50, quality: 69, stable: 88, operate: 88 };
+/**
+ * The projects sorted into the bays of the control tower. What waits for the person comes first, whatever else the
+ * project does; then what stopped, what moves, what is in the air (nothing left to do) and what never took off.
+ */
+function towerBays(d) {
+  const bays = { wait: [], stop: [], run: [], air: [], idle: [] };
+  const by = (list) => { const m = new Map(); for (const x of list) { if (!m.has(x.projectId)) m.set(x.projectId, []); m.get(x.projectId).push(x); } return m; };
+  const needs = by(d.needsYou), flights = by(d.inFlight);
+  for (const p of d.projects) {
+    const x = { p, needs: needs.get(p.id) || [], flights: flights.get(p.id) || [] };
+    bays[x.needs.length ? "wait" : p.running || p.queued ? "run" : p.paused || p.engine === "blocked" ? "stop"
+      : !p.engine || p.engine === "idle" ? "idle" : p.engine === "done" ? "air" : "run"].push(x);
+  }
+  // The most urgent wait on top (the server's order); the other bays keep the latest activity first.
+  const at = new Map(d.needsYou.map((n, i) => [needKey(n), i]));
+  bays.wait.sort((a, b) => at.get(needKey(a.needs[0])) - at.get(needKey(b.needs[0])));
+  return bays;
+}
+/** What the project does now, in a few words, and since when. */
+function stripNow({ p, needs, flights }) {
+  if (needs.length) return { text: needs.length > 1 ? _t("{0} e mais {1}", NEED[needs[0].kind](needs[0]).title, needs.length - 1) : NEED[needs[0].kind](needs[0]).title, when: needs[0].createdAt };
+  const s = flights.find((f) => f.state !== "queued") || flights[0];
+  if (s) { const what = s.taskKey ? (s.taskTitle || s.taskKey) : STEP_TYPE[s.type] || s.type; return { text: s.state === "queued" ? _t("Na fila: {0}", what) : what, when: s.createdAt }; }
+  if (p.paused) return { text: _t("Pausado"), when: p.lastActivity };
+  if (p.engine === "blocked") return { text: p.note ? humanFailure(p.note) : _t("Um passo falhou."), when: p.lastActivity };
+  if (!p.engine || p.engine === "idle") return { text: "", when: null };
+  if (p.engine === "done") return { text: _t("Pronto"), when: p.lastActivity };
+  return { text: p.decision || p.questions ? _t("Esperando outra pessoa") : PHASE_VERB[p.phase] || _t("Construindo"), when: p.lastActivity };
+}
+/** One project, one strip. A strip that waits for the person opens its answer right under it; the others open the project. */
+function strip(x, tone) {
+  const { p, needs } = x, now = stripNow(x), at = p.engine && p.engine !== "idle" ? ROUTE_AT[p.phase] || 12 : 0;
+  const open = needs.some((n) => needKey(n) === dash.sel);
+  const row = h("a", { class: "fstrip", "data-strip": p.id, href: open ? "#/" : needs.length ? needHref(needs[0]) : `#/p/${p.id}/overview`, "aria-expanded": needs.length ? String(open) : null },
+    h("span", { class: `fstrip-tone fstrip-${tone}`, "aria-hidden": "true" }),
+    h("span", { class: "fstrip-name" }, h("strong", { title: p.name, text: p.name }), h("span", { class: "small muted fstrip-sub", text: now.text })),
+    h("span", { class: "fstrip-route", title: at ? PHASES[p.phase] || _t("Pronto") : _t("Não iniciado") }, h("span", { class: "fstrip-line" }, h("span", { class: "fstrip-done", style: `width:${at}%` }),
+      h("img", { src: "/brand/ill/runway-plane.webp", alt: "", style: `left:${at || 9}%` }))),
+    h("span", { class: "fstrip-now small", title: now.text }, h("span", { text: now.text })),
+    h("span", { class: "fstrip-when xs muted num", text: now.when ? ago(now.when) : "" }),
+    h("span", { class: "fstrip-go" }, icon(needs.length ? (open ? "chevron-up" : "chevron-down") : "chevron-right", "icon-sm")));
+  if (!open) return h("li", {}, row);
+  const current = needs.find((n) => needKey(n) === dash.sel);
+  const pane = h("div", { class: "fstrip-pane", "aria-live": "polite" });
+  if (inbox.key === needKey(current) && inbox.node) pane.append(inbox.node);
+  else {
+    pane.append(card({}, skeleton(3)));
+    loadInboxItem(current).then((node) => { if (node && pane.isConnected && inbox.key === needKey(current)) pane.replaceChildren(node); });
+  }
+  return h("li", {}, row, h("div", { class: "fstrip-open" },
+    h("div", { class: "row fstrip-tabs" },
+      ...(needs.length > 1 ? needs.map((n) => h("a", { class: "chip", href: needHref(n), "aria-current": n === current ? "true" : null }, icon(NEED[n.kind](n).ic, "icon-sm"), NEED[n.kind](n).title)) : []),
+      h("span", { class: "grow" }), iconLink(`#/p/${p.id}/overview`, "folder", _t("Abrir projeto"))),
+    pane));
 }
 
 function drawDashboard() {
   const d = dash.data;
   if (!d) return setView(h("div", { class: "page-head" }, h("h1", { text: _t("Painel") })), errorCard(dash.error, () => loadDashboard()));
   const t = d.totals;
-  // One line of numbers; failures and agents away only when they happen.
-  const facts = [t.running ? _t("{0} executando{1}", t.running, t.queued ? _t(" · {0} na fila", t.queued) : "") : _t("Nada executando"), _t("{0} em 7 dias", money(t.cost7d))];
-  const alerts = [
-    t.failed7d ? h("a", { class: "badge badge-danger", href: d.failures[0] ? `#/p/${d.failures[0].projectId}/step/${d.failures[0].stepId}` : "#/" }, icon("x-circle"), _t("{0} {1} em 7 dias", t.failed7d, t.failed7d === 1 ? _t("falha") : _t("falhas"))) : null,
-    t.machines !== null && t.machines && t.machinesOnline < t.machines ? h("a", { class: "badge badge-danger", href: "#/machines" }, icon("server"), t.machinesOnline ? (t.machines - t.machinesOnline === 1 ? _t("1 agente offline") : _t("{0} agentes offline", t.machines - t.machinesOnline)) : _t("Nenhum agente online")) : null,
-  ].filter(Boolean);
-  const head = h("div", { class: "page-head" },
-    h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: t.projects ? greeting() : _t("Painel") }),
-      h("div", { class: "row" }, h("span", { class: "muted small num", text: facts.join(" · ") }), ...alerts)));
   // Nothing yet: the pre-flight checklist (model, machine, first project) instead of an empty page.
   if (!t.projects && (isAdmin() || !(state.me && state.me.provider))) {
     const left = (state.me && state.me.provider ? 0 : 1) + (isAdmin() ? (t.machinesOnline ? 0 : 1) + 1 : 0);
     return setView(h("div", { class: "page-head" }, h("div", { class: "stack-sm", style: "gap:var(--space-1)" }, h("h1", { text: greeting() }),
       h("span", { class: "muted", text: left === 1 ? _t("Falta um passo para o primeiro voo.") : _t("Faltam {0} passos para o primeiro voo.", left) }))), preflightCard(t));
   }
-  if (!t.projects) return setView(head, card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"),
-    isAdmin() ? _t("Comece pelo que você quer construir.") : _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui."),
-    isAdmin() ? h("a", { class: "btn btn-primary", href: "#/projects/new" }, icon("plus"), _t("Novo projeto")) : null)));
+  if (!t.projects) return setView(h("h1", { class: "visually-hidden", text: _t("Painel") }), card({}, topEmpty("ill:empty-projects", _t("Nenhum projeto ainda"), _t("Quando alguém adicionar você a um projeto, o andamento aparece aqui."))));
 
-  // The inbox: what needs the person, answered right here (list on the left, the item itself on the right).
-  let inboxEl;
-  if (d.needsYou.length) {
-    if (!d.needsYou.some((n) => needKey(n) === dash.sel)) dash.sel = needKey(d.needsYou[0]);
-    const current = d.needsYou.find((n) => needKey(n) === dash.sel);
-    const list = h("ul", { class: "dash-list inbox-list", "aria-label": _t("Precisa de você") }, ...d.needsYou.map((n) => {
-      const x = NEED[n.kind](n), on = needKey(n) === dash.sel;
-      return h("li", {}, h("a", { class: "dash-row", href: needHref(n), "aria-current": on ? "true" : null },
-        icon(x.ic), dashRowMain(n.projectName, n.stopped ? _t("projeto parado {0}", ago(n.createdAt)) : ago(n.createdAt), x.title)));
-    }));
-    const pane = h("div", { class: "inbox-pane", "aria-live": "polite" });
-    const fresh = inbox.key === needKey(current) && inbox.node;
-    if (fresh) pane.append(inbox.node);
-    else {
-      pane.append(card({}, skeleton(3)));
-      loadInboxItem(current).then((node) => { if (node && pane.isConnected && inbox.key === needKey(current)) pane.replaceChildren(node); });
-    }
-    inboxEl = h("section", { class: "inbox", "aria-labelledby": "inboxTitle" },
-      h("div", { class: "card card-flush card-attention inbox-side" }, cardHead(h("h2", { id: "inboxTitle" }, _t("Precisa de você "), h("span", { class: "count-pill num", text: String(t.needsYou) }))), list,
-        h("p", { class: "xs muted inbox-keys", text: _t("j / k para andar pela lista") })),
-      pane);
-  } else {
-    inbox.key = null; inbox.node = null;
-    inboxEl = h("div", { class: "card dash-calm" }, h("img", { class: "ill dash-calm-ill", src: "/brand/ill/empty-clear-sky.webp", alt: "", width: 160, height: 100 }), h("div", {}, h("h2", { text: _t("Nada esperando por você") }), h("p", { class: "small muted", text: _t("O que precisar de uma decisão aparece aqui.") })));
+  // The open item was answered: the next one of the same project takes its place.
+  if (dash.sel && !d.needsYou.some((n) => needKey(n) === dash.sel)) {
+    const next = d.needsYou.find((n) => n.projectId === dash.sel.split("/")[0]);
+    dash.sel = next ? needKey(next) : null;
+    history.replaceState(null, "", next ? needHref(next) : "#/");
   }
+  if (!dash.sel) { inbox.key = null; inbox.node = null; }
+  // Someone is writing an answer: the page waits for them.
+  const focus = document.activeElement;
+  if (dash.sel && focus && focus.closest(".fstrip-pane") && focus.matches("input, textarea, select") && inbox.key === dash.sel) return;
 
-  const flight = d.inFlight.length ? card({ class: "card-flush" }, cardHead(_t("Em andamento")),
-    h("ul", { class: "dash-list" }, ...d.inFlight.map((s) => h("li", {}, h("a", { class: "dash-row", href: `#/p/${s.projectId}/step/${s.stepId}` },
-      s.state === "queued" ? icon("clock") : h("span", { class: "spinner", "aria-hidden": "true" }),
-      dashRowMain(s.projectName, `${s.state === "queued" ? _t("na fila") : _t("executando")} · ${ago(s.createdAt)}`, s.taskKey ? (s.taskTitle || s.taskKey) : STEP_TYPE[s.type] || s.type),
-      icon("chevron-right", "icon-sm")))))) : null;
-
-  const rows = d.projects.map((p) => h("tr", { class: "row-link", onclick: (e) => { if (!e.target.closest("a")) location.hash = `#/p/${p.id}/overview`; } },
-    td(_t("Projeto"), h("a", { href: `#/p/${p.id}/overview`, class: "dash-proj" }, h("strong", { text: p.name }))),
-    td(_t("Estado"), projectState(p)),
-    td(_t("Agora"), h("span", { class: "small num", text: p.running || p.queued ? _t("{0} executando{1}", p.running, p.queued ? _t(" · {0} na fila", p.queued) : "") : "–" })),
-    td(_t("Custo 7 dias"), h("span", { class: "small num", text: money(p.cost7d) }), "num"),
-    td(_t("Última atividade"), h("span", { class: "xs muted", title: p.lastActivity ? fmtDate(p.lastActivity) : "", text: ago(p.lastActivity) }))));
-  // Only projects with something going on; the projects page has them all.
-  const projects = rows.length ? card({ class: "card-flush" }, cardHead(_t("Projetos em movimento"), iconLink("#/projects", "chevron-right", _t("Ver todos os projetos"))),
-    table([_t("Projeto"), _t("Estado"), _t("Agora"), { label: _t("Custo 7 dias"), num: true }, _t("Última atividade")], rows)) : null;
-  setView(head, sinceCard(), inboxEl, flight, projects);
+  const bays = towerBays(d);
+  // The instruments: how many wait, move and stopped. Each one shows only its bay.
+  const gauge = (id, ic, label) => h("button", { type: "button", class: `gauge gauge-${id}${bays[id].length ? "" : " gauge-zero"}`, "data-gauge": id, "aria-pressed": String(dash.only === id),
+    onclick: () => { dash.only = dash.only === id ? null : id; drawDashboard(); } }, icon(ic), h("strong", { class: "num", text: String(bays[id].length) }), h("span", { class: "small muted", text: label }));
+  const off = t.machines !== null && t.machinesOnline < t.machines;
+  const bar = h("div", { class: "gauges" },
+    gauge("wait", "hand", _t("esperando você")), gauge("run", "activity", _t("em andamento")), gauge("stop", "alert", bays.stop.length === 1 ? _t("parado") : _t("parados")),
+    t.machines !== null ? h("a", { class: `gauge${off || !t.machines ? " gauge-off" : ""}`, href: "#/settings/machines" }, icon("server"), h("strong", { class: "num", text: `${t.machinesOnline}/${t.machines}` }), h("span", { class: "small muted", text: _t("agentes online") })) : null,
+    h("span", { class: "grow" }),
+    t.running ? h("button", { type: "button", class: "gauge gauge-end", onclick: stopAll }, icon("stop"), h("span", { class: "small", text: _t("Parar tudo") })) : null);
+  const bay = (id, title) => bays[id].length && (!dash.only || dash.only === id) ? h("section", { class: `bay bay-${id}` },
+    h("h2", {}, h("span", { class: `dot fstrip-${id}`, "aria-hidden": "true" }), title, h("span", { class: "muted num", text: String(bays[id].length) })),
+    h("ul", {}, ...bays[id].map((x) => strip(x, id)))) : null;
+  const list = [bay("wait", _t("Precisa de você")), bay("stop", _t("Parados")), bay("run", _t("Em andamento")), bay("air", _t("No ar")), bay("idle", _t("Não iniciados"))].filter(Boolean);
+  const key = focus && $("view").contains(focus) ? focus.dataset.strip ? `[data-strip="${focus.dataset.strip}"]` : focus.dataset.gauge ? `[data-gauge="${focus.dataset.gauge}"]` : null : null;
+  setView(h("div", { class: "tower" }, h("h1", { class: "visually-hidden", text: _t("Painel") }), bar, sinceCard(),
+    ...(list.length ? list : [h("p", { class: "tower-none muted", text: _t("Nada aqui") })])));
+  // The strips are new elements: the keyboard stays where it was.
+  const again = key && $("view").querySelector(key);
+  if (again) again.focus({ preventScroll: true });
 }
 
+/** The color and the word of a project's state, for the dots of the side menu. */
+function projectTone(p) {
+  const idle = !p.engine || p.engine === "idle";
+  const tone = idle ? "idle" : p.decision || p.questions ? "wait" : p.paused || (p.engine === "blocked" && !p.running) ? "stop" : p.engine === "done" && !p.running && !p.queued ? "air" : "run";
+  return { tone, label: { idle: _t("Não iniciado"), wait: _t("Esperando decisão"), stop: p.paused ? _t("Pausado") : _t("Parado"), air: _t("Pronto"), run: PHASE_VERB[p.phase] || _t("Construindo") }[tone] };
+}
 /** One state per project, in the same words everywhere: Construindo, Esperando você, Pausado, Parado, Pronto. */
 function projectState(p) {
   if (!p.engine || p.engine === "idle") return badge("idle", _t("Não iniciado"));
@@ -2921,7 +2988,7 @@ function renderProject(keepScroll) {
   projectNav(p, l, tab);
   const panel = h("div", { id: "tabpanel", class: "stack-lg" });
   if (tab === "overview" && pr.engine !== "idle") {
-    // The overview in two columns: on the left the moment (state, what to do, phases, a word to Claude), on the right the work.
+    // The overview in two columns: the timeline alone on the left, everything else on the right.
     setView(overviewLayout(l));
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
@@ -2942,6 +3009,7 @@ function projectNav(p, l, tab) {
   // Git joins them only when the project's folder is a repository.
   const git = typeof gitEnabled === "function" && gitEnabled(p.id);
   setLocalNav({
+    project: true,
     sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? `${l.counts.failedGates}:${newRules(l)}` : 0}:${git}`,
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
     items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key === "git" ? git : key !== "issues"))
@@ -4651,14 +4719,12 @@ function calibrationCard(a) {
 function overviewLayout(l) {
   const pr = l.project;
   const board = constructionBoard(l);
-  const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
-    nowCard(l, board), phaseRail(l), overviewTools(l), repoLine());
+  const side = h("aside", { class: "ov-side", "aria-label": _t("Fases do projeto") }, h("div", { class: "ov-rail" }, phaseRail(l)));
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
-  // Without a board (conception, planning) the run itself is what there is to see; with one, its cards open their runs.
-  const live = board ? null : nowRunning();
   firstTimes(l);
-  const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), calibrationCard(l.calibration), landingBanner(l), board, live, queueCard()].filter(Boolean));
-  if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
+  const main = h("div", { class: "ov-main" }, h("div", { class: "ov-bar" }, repoLine(), overviewTools(l)),
+    ...[cred, nowCard(l, board), renderAttention(l, { blocked: false }), calibrationCard(l.calibration), landingBanner(l), nowRunning(board), board, queueCard()].filter(Boolean));
+  if (main.children.length === 1) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
 /** Why the engine stopped, word for word (diagnostic). */
@@ -4671,7 +4737,7 @@ function blockedDetails(note) {
 }
 /** The tasks the engine stopped on (blocked in the current plan). */
 const blockedTasks = (l) => l.plan.filter((t) => t.key && t.status === "blocked");
-/** The one card on the left that says what happens now, and holds the buttons for it. */
+/** What holds the project (stopped, paused, waiting for a provider) or what comes next when nothing runs, with the buttons for it. What runs is in nowRunning(). */
 function nowCard(l, board) {
   const pr = l.project, pid = state.project.id;
   if (pr.engine === "blocked") {
@@ -4704,35 +4770,19 @@ function nowCard(l, board) {
         // The summary is written by a model: the reason word for word is always one click away.
         (summary || plain !== note) && !noAgent ? btn("", () => blockedDetails(note), { variant: "ghost", ic: "info", title: _t("Detalhes"), ariaLabel: _t("Detalhes do bloqueio") }) : null));
   }
-  const pending = pendingCount(l);
-  if (pending) return h("section", { class: "now-card now-attention" },
-    h("h2", { class: "now-title" }, icon("hand"), h("span", { text: pending === 1 ? _t("Uma decisão espera você") : _t("{0} decisões esperam você", pending) })),
-    h("a", { class: "btn btn-primary", href: "#decisao", onclick: (e) => { e.preventDefault(); const d = $("decisao") || document.querySelector(".ov-main .card-attention, .ov-main .ask"); if (d) { d.scrollIntoView({ behavior: "smooth", block: "start" }); d.focus({ preventScroll: true }); } } }, _t("Ver agora")));
   if (pr.settings && pr.settings.paused) return h("section", { class: "now-card" },
     h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado") })), h("p", { class: "small muted", text: _t("Nada novo começa até alguém retomar.") }),
     can("resume") ? unpauseButton() : null);
   const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s) && !isPilotStep(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const waiting = [...state.steps.values()].filter((s) => inQueue(s) && !isPilotStep(s)).length;
-  const m = board && board.moment;
-  const counts = [active.length > 1 ? _t("+{0} em andamento", active.length - 1) : null, waiting ? _t("{0} na fila", waiting) : null].filter(Boolean).join(" · ");
-  const countLine = counts ? h("p", { class: "xs muted", text: counts }) : null;
-  // A step running is what happens now: it takes the card, with its stop and the live view one click away.
   const hs = active.find((x) => held(x));
   if (hs) return heldCard(hs);
-  const s = active[0];
-  if (s) return h("section", { class: "now-card now-info now-running" },
-    h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), execButton({ title: stepLabel(s), ...runOf(s) })),
-    tomWait(h("p", { class: "now-text" },
-      h("span", { class: "grow" }, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }))),
-      { mood: s.state === "waiting" ? "tom-thinking" : "tom-working", live: false }),
-    s.state === "waiting" ? h("p", { class: "small muted", text: _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") }) : null,
-    idleWarning(s), countLine, h("div", {}, stopButton(s)));
+  // A decision or a question has its own card right below.
+  if (active.length || pendingCount(l)) return null;
   if (pr.engine === "done" && !waiting) return stableCard(l);
-  const text = m ? m.text : pr.engine === "done" ? _t("Pronto. Nada depende de você.") : `${PHASE_VERB[pr.phase] || _t("Trabalhando")}.`;
-  return h("section", { class: `now-card${m ? ` now-${m.tone}` : ""}` },
-    h("span", { class: "eyebrow", text: _t("Agora") }),
-    h("p", { class: "now-text" }, icon(m ? m.ic : "clock"), h("span", { text: text })),
-    countLine);
+  const m = board && board.moment;
+  if (waiting || !m) return null;
+  return h("section", { class: `now-card now-${m.tone}` }, h("p", { class: "now-text" }, icon(m.ic), h("span", { text: m.text })));
 }
 /** A step waiting for its payer's provider or plan: what it waits for, and the way on when it is the reader's. */
 function heldCard(s) {
@@ -4742,7 +4792,6 @@ function heldCard(s) {
     ? btn(_t("Continuar agora"), (e) => act(e.currentTarget, () => api("POST", "/api/me/claude-credential/resume", {}), _t("Os passos continuam.")), { variant: "primary", ic: "play" })
     : hold.kind === "login" && mine ? h("a", { class: "btn btn-primary", href: "#/claude" }, _t("Entrar de novo")) : null;
   return h("section", { class: "now-card now-attention" },
-    h("span", { class: "eyebrow", text: _t("Agora") }),
     h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado: {0}", stepLabel(s)) })),
     h("p", { class: "small", text: holdText(hold) }),
     hold.kind === "provider" && hold.note ? disclosure(_t("O que o provedor disse"), codeBlock(hold.note, { copy: true })) : null,
@@ -4776,7 +4825,6 @@ function stableCard(l) {
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
   const promote = canManage() && l.project.quality_preset === "prototype" && !start ? btn(_t("Passar para Equilibrado"), (e) => promoteDialog(e.currentTarget), { variant: "secondary", ic: "shield" }) : null;
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
-    h("span", { class: "eyebrow", text: _t("Agora") }),
     attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
     h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
     changes && !planned ? queuedChanges(changes) : null,
@@ -6708,21 +6756,26 @@ function queueCard() {
   return c;
 }
 
-// The overview card: what runs right now, with the end of its console.
-function nowRunning() {
-  // A message of the Prompt or the Cap. Tom box runs in its own tab, not in the page's live card.
-  const active = [...state.steps.values()].filter((s) => isActive(s) && !isPilotStep(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+// The overview card: what runs right now. Next to a board it is one line per run (the console is one click away);
+// alone (conception, planning) it shows the end of the console too.
+function nowRunning(board) {
+  // A message of the Prompt or the Cap. Tom box runs in its own tab, not in the page's live card. A held step has its own card.
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !isPilotStep(s) && !inQueue(s) && !held(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
-  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), _t("Em execução")), verboseSwitch()));
+  const c = card({ class: "now" }, cardHead(h("h2", {}, _t("Em execução")), board ? null : verboseSwitch()));
   for (const s of active.slice(0, 3)) {
-    c.append(h("div", { class: "stack-sm" },
-      h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
-        h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }), h("span", { class: "grow" }), execButton({ stepId: s.stepId, title: stepLabel(s) }), s.type === "write_mockup" ? mockupStepButton() : null, stopButton(s)),
-      // The timeline already shows the current action; the one-liner stays for the raw console and for a paused step.
-      s.state === "waiting" || state.verbose ? h("p", { class: "small muted now-last", "data-last": s.stepId, text: s.state === "waiting" ? _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") : lastAction(s) }) : null,
+    const waits = s.state === "waiting", doing = waits ? _t("Esperando sua resposta") : lastAction(s);
+    c.append(h("div", { class: "stack-sm now-running" },
+      h("div", { class: "now-line" },
+        h("img", { class: "tom-wait-face", src: `/brand/ill/${waits ? "tom-thinking" : "tom-working"}.webp`, alt: "", decoding: "async" }),
+        h("div", { class: "now-what" }, h("div", {}, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) })),
+          // The timeline already shows the current action; the one-liner stays for the raw console, a paused step and the board.
+          waits || board || state.verbose ? h("p", { class: "small muted now-last", "data-last": s.stepId, text: doing }) : null),
+        s.type === "write_mockup" ? mockupStepButton() : null, execButton({ title: stepLabel(s), ...runOf(s) }), stopButton(s)),
       idleWarning(s),
-      stepActivity(s, { tail: state.verbose ? 200 : 6 })));
+      board ? null : stepActivity(s, { tail: state.verbose ? 200 : 6 })));
   }
+  if (active.length > 3) c.append(h("p", { class: "xs muted", text: _t("+{0} em andamento", active.length - 3) }));
   return c;
 }
 setInterval(() => {
@@ -7757,14 +7810,16 @@ function connectWs() {
 }
 
 // ── Shell events ──
-function closeMenu() { $("globalnav").dataset.open = "false"; $("menuBtn").setAttribute("aria-expanded", "false"); }
+// Phones: the side menu slides in from the hamburger and covers the page.
+function closeMenu() { $("side").dataset.open = "false"; $("menuBtn").setAttribute("aria-expanded", "false"); }
 $("menuBtn").addEventListener("click", () => {
-  const open = $("globalnav").dataset.open !== "true";
-  $("globalnav").dataset.open = String(open); $("menuBtn").setAttribute("aria-expanded", String(open));
-  if (open) $("globalnav").querySelector("a:not([hidden])").focus();
+  $("side").dataset.open = "true"; $("menuBtn").setAttribute("aria-expanded", "true");
+  $("side").querySelector("a").focus();
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("globalnav").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
-document.addEventListener("click", (e) => { if ($("globalnav").dataset.open === "true" && !e.target.closest("#globalnav, #menuBtn")) closeMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("side").dataset.open === "true") { closeMenu(); $("menuBtn").focus(); } });
+$("sideScrim").addEventListener("click", closeMenu);
+// A link to the page already open changes no address: the menu closes all the same.
+$("side").addEventListener("click", (e) => { if (e.target.closest("a")) closeMenu(); });
 $("tipsBtn").addEventListener("click", () => resetTips());
 $("logoutBtn").addEventListener("click", async () => { try { await api("POST", "/api/auth/logout", {}); } catch {} location.reload(); });
 
@@ -7777,7 +7832,6 @@ function navCollapsed() {
 function syncNavToggle() {
   const collapsed = navCollapsed();
   $("navToggle").setAttribute("aria-expanded", String(!collapsed));
-  $("navToggleLabel").textContent = collapsed ? _t("Expandir menu") : _t("Recolher menu");
   $("navToggle").title = collapsed ? _t("Expandir menu") : _t("Recolher menu");
   $("navToggle").setAttribute("aria-label", $("navToggle").title);
 }
