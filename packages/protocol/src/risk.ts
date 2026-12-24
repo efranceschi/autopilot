@@ -395,7 +395,9 @@ export function parseShell(src: string, depth = 0, writes?: string[]): string[][
           break;
         }
         if (d === "\\") {
-          word += src[i + 1] ?? "";
+          // Inside double quotes a backslash only escapes these; before anything else it stays.
+          const next = src[i + 1] ?? "";
+          word += next === "\n" ? "" : /[$`"\\]/.test(next) ? next : d + next;
           i += 2;
         } else if (d === "$" && src[i + 1] === "(") {
           const end = sub(i + 2, ")");

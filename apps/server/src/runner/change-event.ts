@@ -62,8 +62,11 @@ export function changeEvents(tool: string, input: unknown, result: string, root:
   const files = new Map<string, ChangeLine>();
   list.forEach((c: any, i) => {
     const times = / \((\d+) times\)$/.exec(said[i] ?? "")?.[1];
+    const block = Number(/ \(a block of (\d+) lines\)$/.exec(said[i] ?? "")?.[1] ?? 0);
     const one =
-      c?.action === "replace"
+      c?.action === "replace" && c.until
+        ? blockChange(changeEvent("edit", { file_path: c.path, old_string: `${c.old_text}${SPLIT}${c.until}`, new_string: c.new_text }, "", root, path), String(c.new_text ?? ""), block)
+        : c?.action === "replace"
         ? changeEvent("edit", { file_path: c.path, old_string: c.old_text, new_string: c.new_text }, times ? `(${times} substitui` : "", root, path)
         : c?.action === "create" || c?.action === "overwrite"
           ? changeEvent("write", { file_path: c.path, content: c.content }, c.action === "create" ? "Criado x" : "", root, path)
@@ -83,6 +86,9 @@ export function changeEvents(tool: string, input: unknown, result: string, root:
   });
   return [...files.values()];
 }
+
+/** A block told by its two ends: the answer says how many lines it had. */
+const blockChange = (one: ChangeLine | null, after: string, lines: number) => one && { ...one, a: countLines(after), d: lines };
 
 /** Between two pieces of one file in a change line. */
 const SPLIT = "\n⋯\n";
