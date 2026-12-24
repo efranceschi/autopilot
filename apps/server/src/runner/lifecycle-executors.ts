@@ -10,6 +10,7 @@ import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
 import { diagramsGuide, exportDiagrams } from "./diagrams.js";
 import type { Executor, StepContext } from "./executor.js";
+import { FINDING_TEXT } from "./explain.js";
 
 export { runClaude };
 
@@ -300,7 +301,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         "The person may have to decide how to solve a finding. For each critical, high or medium one, `options` has 2 or 3 real alternatives that lead to different documents, the recommended one (what the suggestion says) first.",
         "label is the decision in a few plain words; description is one short line with its main consequence. No ids or section numbers in them, no 'other' option (the page adds it), and never an alternative that leaves the problem unsolved. Leave options empty when there is only one sensible way.",
         "`question` sends the finding to the person, so fill it only for a real choice: no source, approved document or earlier decision settles it, and the alternatives change what users get, cost or risk. When a document merely contradicts, forgot or fell behind something already decided, leave `question` empty and say in the suggestion what was decided: the author fixes it alone.",
-        "The person handles many subjects and does not remember this one. With a question, also fill: `area` and `feature`, where it is in the product, as users call it (for example \"Conta\" and \"Esqueci a senha\"); `question`, one plain sentence about what happens to who uses the product, that the option labels answer directly; `scene`, a concrete example in 2 or 3 short moments that leads to the question, `when` being a time or a word such as \"First\" and `what` one short sentence. No ids, document names or technical terms in any of them. `description` of each option then says what changes for that user.",
+        `The person handles many subjects and does not remember this one. With a question, also fill the rest of what they read. ${FINDING_TEXT}`,
         "Do not invent problems: a document that is good gets few or no findings. Check that previous findings were fixed; repeat them only if they were not, with the previous id in `repeats`.",
         input.changes === undefined
           ? ""

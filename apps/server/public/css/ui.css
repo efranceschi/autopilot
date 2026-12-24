@@ -518,9 +518,8 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .decision-count { color: var(--attention); font-size: var(--text-sm); font-weight: var(--weight-semibold); white-space: nowrap; }
 .more-menu { position: relative; margin: calc(var(--space-2) * -1) calc(var(--space-2) * -1) calc(var(--space-2) * -1) 0; }
 .decision-top + h2 { font-size: var(--text-xl); line-height: var(--lh-xl); text-wrap: balance; }
-.decision-scene { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: var(--space-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
-.decision-scene li { display: grid; gap: var(--space-1); align-content: start; padding: var(--space-3); border-radius: var(--radius-control); background: var(--surface-sunken); }
-.decision-scene strong { color: var(--info); }
+.decision-context { max-width: var(--measure); }
+.decision-context + h3 { margin-top: var(--space-2); font-size: 1.125rem; line-height: 1.625rem; text-wrap: balance; }
 .decision-foot { display: flex; justify-content: space-between; gap: var(--space-2); }
 .decision-foot > :only-child { margin-left: auto; }
 .decision-list { list-style: none; margin: 0; padding: 0; }

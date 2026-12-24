@@ -82,3 +82,13 @@ export const DETAILED = (language = "pt-BR") =>
 /** How every summary reads: the person's language, plain words, short. */
 export const PLAIN = (language = "pt-BR", sentences = 3) =>
   `Write in ${language}, plain friendly words for a person who did not follow the work, at most ${sentences} short sentences and ${sentences * 22} words, no Markdown headings or lists, no preamble. Never invent facts that are not in the material.`;
+
+/** How a finding is told to the person who decides it, whoever writes it (the reviewer or a small model): the fields of FindingFrame. */
+export const FINDING_TEXT = [
+  '`area` and `feature`: where it is in the product, as its users call it (for example "Conta" and "Esqueci a senha"), 1 to 4 words each.',
+  '`headline`: the subject as a short title of at most 8 plain words, not the conclusion ("O e-mail de senha que chega atrasado").',
+  "`context`: 2 or 3 short paragraphs, 60 to 120 words in all, told the way you would tell a friend. First how this works for who uses the product and when the problem shows up; then, when it helps, an example with a named person and what happens to them, step by step; last, what is still undecided, without taking a side.",
+  "`question`: one short sentence at the end of that story, which the option labels answer directly.",
+  "Each option: `label` is the answer in a few words; `description` is one sentence with what then happens to the people of the example, good and bad.",
+  "In none of them: ids, document names, version or section numbers, or technical terms. Leave out how the documents or the review work, beyond saying that they disagree or do not tell.",
+].join("\n");

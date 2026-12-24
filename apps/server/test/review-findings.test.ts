@@ -3,7 +3,7 @@ import type { ReviewFinding } from "@auto-pilot/protocol";
 import { showFix, stageByKey } from "../src/lifecycle/flow.js";
 import { applyChoices, fixable, lineChanges, questions, settleFindings, toDecide, toRevise } from "../src/lifecycle/review.js";
 
-const f = (p: Partial<ReviewFinding>): ReviewFinding => ({ id: "F-1", dimension: "spec", severity: "high", artifact: "ux", section: "", title: "t", detail: "", suggestion: "", options: [], also: [], repeats: "", unchanged: false, area: "", feature: "", question: "", scene: [], ...p });
+const f = (p: Partial<ReviewFinding>): ReviewFinding => ({ id: "F-1", dimension: "spec", severity: "high", artifact: "ux", section: "", title: "t", detail: "", suggestion: "", options: [], also: [], repeats: "", unchanged: false, area: "", feature: "", headline: "", context: "", question: "", ...p });
 const design = stageByKey("design_review") as Parameters<typeof fixable>[0];
 const base = { kinds: fixable(design), fallback: "architecture" as const, previous: [], dismissed: [], verifies: false };
 
