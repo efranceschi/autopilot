@@ -4932,7 +4932,7 @@ function stableCard(l) {
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
     attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
     h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
-    changes && !planned ? queuedChanges(changes) : null,
+    changes ? queuedChanges(changes) : null,
     start || add || promote ? h("div", { class: "now-actions" }, start, promote, add) : null);
 }
 /** The scope changes waiting for planning; who manages the project can send one to the Backlog as an improvement instead. */
