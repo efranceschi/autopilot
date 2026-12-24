@@ -22,6 +22,12 @@ function boardRelease(l) {
   const tasks = rows.filter((t) => t.key);
   return { seq, rows, rel: rows[0], milestones, cur, tasks, done: tasks.filter((t) => t.status === "done").length, hotfix: open || null };
 }
+/** The release being worked on. While a new one is conceived or planned, the last one to go out is history: nothing to show. */
+function workingRelease(l) {
+  const b = boardRelease(l);
+  const early = l.project.phase === "conception" || l.project.phase === "planning";
+  return early && b && b.rel.releaseStatus === "released" ? null : b;
+}
 /** "Release 1 — Levantamento" already says the number: the release's own name, without it. */
 function releaseName(rel) {
   return String(rel.release || "").replace(new RegExp(`^\\s*release\\s*${rel.releaseSeq}\\s*[—–:·-]?\\s*`, "i"), "") || `Release ${rel.releaseSeq}`;
@@ -35,8 +41,7 @@ function runwayModel(l) {
   const pr = l.project, idle = pr.engine === "idle";
   const early = pr.phase === "conception" || pr.phase === "planning";
   // The plan is written before it is reviewed: from then on the runway shows the milestones it brings.
-  const found = pr.phase === "conception" || idle ? null : boardRelease(l);
-  const b = early && found && found.rel.releaseStatus === "released" ? null : found;
+  const b = pr.phase === "conception" || idle ? null : workingRelease(l);
   const out = { marks: [], p: 0, sub: PHASES[pr.phase] || "", end: _t("Decolagem"), air: false, code: "", name: "", since: null, parked: early };
   if (idle) return { ...out, sub: "" };
   let stage = null;

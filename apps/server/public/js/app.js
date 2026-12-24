@@ -4166,7 +4166,7 @@ function gateCard(cur) {
     s ? h("span", { class: "bcard-actions" }, stopButton(s, true)) : null);
 }
 function constructionBoard(l) {
-  const b = boardRelease(l);
+  const b = workingRelease(l);
   if (!b) return null;
   const { seq: relSeq, rows: relRows, rel, cur, hotfix } = b;
   const scope = state.boardScope === "release" ? "release" : "milestone";
