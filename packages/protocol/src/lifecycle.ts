@@ -37,6 +37,30 @@ export const Finding = z.object({
 });
 export type Finding = z.infer<typeof Finding>;
 
+/** A finding of a document review, as the reviewer reports it. */
+export const ReviewFinding = Finding.extend({
+  /** Other documents that must change with `artifact` for it to be solved. */
+  also: z.array(DocKind).max(6).default([]),
+  /** The id of the previous or dismissed finding this one is about; empty for a new problem. */
+  repeats: z.string().max(40).default(""),
+  /** A new problem in text that did not change since the previous round. */
+  unchanged: z.boolean().default(false),
+});
+export type ReviewFinding = z.infer<typeof ReviewFinding>;
+
+/** A finding of a document review as it is kept until it is solved. */
+export const OpenFinding = Finding.extend({
+  also: z.array(DocKind).max(6).optional(),
+  /** What the person said about how to solve it. */
+  note: z.string().max(4000).optional(),
+  /** Does not count for the score: a late finding about text an earlier round had already read. */
+  advisory: z.boolean().optional(),
+});
+export type OpenFinding = z.infer<typeof OpenFinding>;
+
+/** Scope changes the person asked for after the brief: they win over it. */
+const Scope = { scope: z.string().max(100_000).optional() };
+
 const Common = {
   language: z.string().max(10).default("pt-BR"),
   /** When true the executor never waits for a person: it picks the recommended option itself. */
@@ -180,12 +204,15 @@ export const InterviewOutput = z.object({
 export const WritableKind = z.enum(["prd", "architecture", "ux", "ui"]);
 export const WriteArtifactInput = z.object({
   ...Common,
+  ...Scope,
   kind: WritableKind,
   sources: z.array(SourceDoc).max(10),
   /** The current version when this is a revision. */
   previous: SourceDoc.optional(),
   /** Findings to fix, or a person's change request. */
-  findings: z.array(Finding).max(200).default([]),
+  findings: z.array(OpenFinding).max(200).default([]),
+  /** Documents written after this one, when what they decided is why it changes. */
+  later: z.array(SourceDoc).max(6).default([]),
   changeRequest: z.string().max(20_000).optional(),
 });
 export const WriteArtifactOutput = z.object({
@@ -201,16 +228,23 @@ export const WriteArtifactOutput = z.object({
 // ---- review_artifact -------------------------------------------------------------
 export const ReviewInput = z.object({
   ...Common,
+  ...Scope,
   target: ReviewTarget,
   round: z.number().int().min(1),
   dimensions: z.array(z.string().min(1).max(40)).min(1).max(40),
   artifacts: z.array(SourceDoc).min(1).max(6),
   sources: z.array(SourceDoc).max(10),
   /** Findings of the previous round, so the reviewer can check they were fixed. */
-  previousFindings: z.array(Finding).max(200).default([]),
+  previousFindings: z.array(OpenFinding).max(200).default([]),
+  /** What changed in the documents since the previous round. Set (even empty) when this round only verifies that one. */
+  changes: z.string().max(400_000).optional(),
+  /** Findings the person dismissed: not to be reported again. */
+  dismissed: z.array(OpenFinding).max(200).default([]),
+  /** Findings accepted as they are, which the plan has to cover. */
+  accepted: z.array(OpenFinding).max(200).default([]),
 });
 export const ReviewOutput = z.object({
-  findings: z.array(Finding).max(200),
+  findings: z.array(ReviewFinding).max(200),
   summary: z.string().max(4000).default(""),
 });
 
@@ -237,11 +271,14 @@ export const PlanRelease = z.object({
 });
 export const WritePlanInput = z.object({
   ...Common,
+  ...Scope,
   sources: z.array(SourceDoc).max(10),
   /** What was already built or started (kept as is); a replan plans only the rest. */
   delivered: z.string().max(100_000).optional(),
   previous: SourceDoc.optional(),
-  findings: z.array(Finding).max(200).default([]),
+  findings: z.array(OpenFinding).max(200).default([]),
+  /** Findings of the earlier reviews accepted as they are: the plan covers them. */
+  accepted: z.array(OpenFinding).max(200).default([]),
   changeRequest: z.string().max(20_000).optional(),
 });
 export const WritePlanOutput = z.object({

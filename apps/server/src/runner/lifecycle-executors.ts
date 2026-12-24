@@ -4,7 +4,7 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
-import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type SourceDoc } from "@auto-pilot/protocol";
+import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type OpenFinding, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
@@ -27,11 +27,14 @@ export function docsBlock(title: string, docs: readonly SourceDoc[]) {
   return [`## ${title}`, ...docs.map((d) => `<document kind="${d.kind}" version="${d.version}">\n${d.content}\n</document>`)].join("\n\n");
 }
 
-export function findingsBlock(findings: readonly Finding[]) {
+export function findingsBlock(findings: readonly (Finding | OpenFinding)[], title = "Findings to address") {
   if (!findings.length) return "";
   return [
-    "## Findings to address",
-    ...findings.map((f) => `- [${f.id}] ${f.severity} / ${f.dimension} / ${f.section || "-"}: ${f.title}\n  ${f.detail}\n  Suggestion: ${f.suggestion}`),
+    `## ${title}`,
+    ...findings.map((f) => {
+      const note = "note" in f && f.note ? `\n  Decision of the product owner (wins over the suggestion): ${f.note}` : "";
+      return `- [${f.id}] ${f.severity} / ${f.dimension} / ${f.section || "-"}: ${f.title}\n  ${f.detail}\n  Suggestion: ${f.suggestion}${note}`;
+    }),
   ].join("\n");
 }
 
@@ -100,6 +103,12 @@ const DIMENSION_HELP: Record<string, string> = {
   sizing: "tasks are small (S/M), milestones are a few days of work",
   risk: "the riskiest parts are tackled early and have a fallback",
 };
+
+/** The scope changes behind the documents, so nobody holds them to the scope the project started with. */
+function scopeBlock(scope?: string) {
+  if (!scope) return "";
+  return `## Scope changes from the product owner\nThe scope changed after the brief was written. Where these disagree with the brief, or with what a document said before, these win (the latest first): what they take out is out of scope, not missing.\n\n${scope}`;
+}
 
 function greenfieldInterview(input: any) {
   return [
@@ -194,6 +203,12 @@ function prompt(type: LifecycleStepType, input: any): string {
             docsBlock("Current version", [input.previous]),
             findingsBlock(input.findings ?? []),
             input.changeRequest ? `## Change request from the product owner\n${input.changeRequest}` : "",
+            input.later?.length
+              ? [
+                  "The findings come from the review of documents written after this one. Bring this document in line with what they decided, change only what the findings need, and keep the ids it already has.",
+                  docsBlock("Later documents", input.later),
+                ].join("\n\n")
+              : "",
           ]
         : input.changeRequest
           ? [`## Note from the product owner\n${input.changeRequest}`]
@@ -209,8 +224,15 @@ function prompt(type: LifecycleStepType, input: any): string {
         LANGUAGE(input.language),
         ...revising,
         type === "write_plan" && input.delivered
-          ? `## Already built, started or placed by the product owner\nKeep these as they are and never plan them again; plan only the work that is missing, numbered after them.\n${input.delivered}`
+          ? `## Already built, started or placed by the product owner\nKeep these as they are and never plan them again; plan only the work that is missing, numbered after them. When a scope change takes out or changes something already built, removing or adapting it is work that is missing.\n${input.delivered}`
           : "",
+        input.accepted?.length
+          ? [
+              "The product owner accepted the findings below without changing the documents. Do not lose them: cover each one with an acceptance criterion of the task it belongs to, or with a task of its own. Where one contradicts a source, the plan follows the finding.",
+              findingsBlock(input.accepted, "Accepted findings"),
+            ].join("\n\n")
+          : "",
+        scopeBlock(input.scope),
         docsBlock("Sources", input.sources ?? []),
       ]
         .filter(Boolean)
@@ -223,13 +245,21 @@ function prompt(type: LifecycleStepType, input: any): string {
         "Judge these dimensions:",
         ...input.dimensions.map((d: string) => `- ${d}: ${DIMENSION_HELP[d] ?? d}`),
         "Severity: critical = blocks building or is unsafe; high = will cause wrong or missing behaviour; medium = should be fixed; low = polish.",
-        "Each finding names its dimension, the artifact kind that must change, the section, what is wrong (detail) and a concrete suggestion. Ids are F-1, F-2...",
-        "Do not invent problems: a document that is good gets few or no findings. Check that previous findings were fixed; repeat them only if they were not.",
+        "Each finding names its dimension, the artifact kind that must change (a source too, when the source is what is wrong or out of date), the section, what is wrong (detail) and a concrete suggestion. Ids are F-1, F-2...",
+        "When solving it takes changes in more than one document, report it once: artifact is the document where the contradiction starts and `also` lists the others.",
+        "Do not invent problems: a document that is good gets few or no findings. Check that previous findings were fixed; repeat them only if they were not, with the previous id in `repeats`.",
+        input.changes === undefined
+          ? ""
+          : "This round verifies the previous one: check each previous finding, then what changed since (below). Judge a finding that carries a decision of the product owner by that decision. Set `unchanged` to true on a new problem in text that did not change; report one only if it matters.",
         "detail and suggestion are short Markdown (a sentence or a short list; `inline code` for paths and ids). summary, if any, is 2-4 Markdown bullet points.",
         LANGUAGE(input.language),
         docsBlock("Documents under review", input.artifacts),
+        scopeBlock(input.scope),
         docsBlock("Sources", input.sources ?? []),
-        input.previousFindings?.length ? findingsBlock(input.previousFindings).replace("Findings to address", "Findings of the previous round") : "",
+        findingsBlock(input.previousFindings ?? [], "Findings of the previous round"),
+        input.changes === undefined ? "" : `## What changed since the previous round\n${input.changes || "Nothing."}`,
+        input.dismissed?.length ? `${findingsBlock(input.dismissed, "Findings the product owner dismissed")}\n\nDo not report these again, in any wording. If a finding is still about one of them, put its id in \`repeats\`.` : "",
+        input.accepted?.length ? `${findingsBlock(input.accepted, "Findings the product owner accepted")}\n\nThese are known. The plan covers them, even where a source says otherwise: do not report that as a contradiction.` : "",
       ]
         .filter(Boolean)
         .join("\n\n");

@@ -13,7 +13,7 @@ import {
   WritePlanOutput,
   type DiagramKind,
   type DocKind,
-  type Finding,
+  type OpenFinding,
   type SourceDoc,
 } from "@auto-pilot/protocol";
 import type { z } from "zod";
@@ -23,6 +23,7 @@ import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { raiseOffer } from "./raise.js";
 import { PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
+import { applyChoices, concerns, counted, fixable, lineChanges, settleFindings, toRevise, type FindingChoice } from "./review.js";
 import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
@@ -79,7 +80,7 @@ interface StageData {
   /** Documents still to revise before the next review round. */
   revise?: DocKind[];
   /** Findings of the last failed round (handed to the revisions and the next review). */
-  findings?: Finding[];
+  findings?: OpenFinding[];
   /** A person's change request for the producing stage. */
   changeRequest?: string;
   extraRounds?: number;
@@ -87,6 +88,14 @@ interface StageData {
   baseRound?: number;
   forced?: boolean;
   error?: string;
+  /** Findings a person dismissed: they do not count and do not come back. */
+  dismissed?: OpenFinding[];
+  /** A finished review's findings left as they are: the plan covers them. */
+  accepted?: OpenFinding[];
+  /** Version of each document the last failed round read. */
+  seen?: Partial<Record<DocKind, number>>;
+  /** The version of the requirements the person had confirmed, once this review changed them. */
+  confirmed?: number;
 }
 
 export const CHECKPOINT_OPTIONS = {
@@ -105,6 +114,18 @@ export const CHECKPOINT_OPTIONS = {
   ],
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
+
+/** After a document review runs out of rounds, the person settles the findings instead of just trying again. */
+const REVIEW_OPTIONS = [
+  { id: "fix", label: "Corrigir os achados" },
+  { id: "accept", label: "Aceitar como está" },
+  { id: "stop", label: "Parar" },
+] as const;
+
+/** What a checkpoint offers. Decided by its stage, so one opened by an older version offers the same. */
+export function checkpointOptions(kind: CheckpointKind, stage: string): readonly { id: string; label: string }[] {
+  return kind === "rounds_exhausted" && !stage.includes(":") ? REVIEW_OPTIONS : CHECKPOINT_OPTIONS[kind];
+}
 
 /**
  * Where this person's conversation in the Pilot box starts: their last "Nova conversa"
@@ -242,7 +263,7 @@ export class Engine {
   }
 
   /** A person settles the open checkpoint. */
-  async decide(projectId: string, checkpointId: string, userId: string, decision: string, note?: string) {
+  async decide(projectId: string, checkpointId: string, userId: string, decision: string, note?: string, choices: FindingChoice[] = []) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       const cp = (
@@ -250,18 +271,19 @@ export class Engine {
       ).rows[0];
       if (!cp) throw new EngineError("checkpoint não encontrado", 404);
       if (cp.status !== "open") throw new EngineError("checkpoint já decidido");
-      const valid = CHECKPOINT_OPTIONS[cp.kind as CheckpointKind].map((o) => o.id as string);
+      const valid = checkpointOptions(cp.kind, cp.stage).map((o) => o.id);
       const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
       if (raise?.model) valid.push("raise_model");
       if (raise?.effort) valid.push("raise_effort");
       if (!valid.includes(decision)) throw new EngineError("decisão inválida", 400);
       if ((decision === "request_changes" || decision === "reject") && !note?.trim()) throw new EngineError("descreva as mudanças pedidas", 400);
-      if (cp.stage.includes(":")) await this.construction.decide(c, p, cp.stage, decision, note);
-      else await this.applyDecision(c, projectId, cp.stage, cp.kind, decision, note);
+      // Settled first: applying it may open the next one, and a project has one open at a time.
       await c.query(
         "UPDATE checkpoints SET status = 'decided', decision = $2, note = $3, decided_by = $4, decided_at = now() WHERE id = $1",
         [checkpointId, decision, note ?? null, userId],
       );
+      if (cp.stage.includes(":")) await this.construction.decide(c, p, cp.stage, decision, note);
+      else await this.applyDecision(c, projectId, cp.stage, cp.kind, decision, note, choices);
       await c.query("UPDATE projects SET engine = CASE WHEN engine = 'waiting' THEN 'running'::engine_state ELSE engine END WHERE id = $1", [projectId]);
       await audit(c, projectId, "checkpoint.decided", { userId, target: checkpointId, detail: { stage: cp.stage, decision } });
     });
@@ -699,7 +721,7 @@ export class Engine {
             st.doc === "prd"
               ? what
               : st.doc === "plan"
-                ? `${what}\n\nPlaneje só o trabalho novo que esta mudança pede, como novas releases; o que já foi construído fica como está.`
+                ? `${what}\n\nPlaneje só o trabalho que esta mudança pede, como novas releases, inclusive remover ou adaptar o que já foi construído e saiu do escopo; o resto do que foi construído fica como está.`
                 : issues.length === 1
                   ? `Atualize este documento para refletir a mudança ${issues[0]!.key}, já incorporada ao PRD: ${issues[0]!.title}`
                   : `Atualize este documento para refletir as mudanças ${keys}, já incorporadas ao PRD: ${titles}`,
@@ -871,6 +893,8 @@ export class Engine {
   private async act(c: Client, p: ProjectRow, stage: Stage, row: StageRow): Promise<string | "continue" | "blocked"> {
     const common = { language: p.language, autoAnswer: autonomyPolicy(p.autonomy).interview, preset: p.quality_preset };
     const prototype = p.quality_preset === "prototype";
+    const changed = await scopeChanges(c, p.id);
+    const scope = changed ? { scope: changed } : {};
     if (stage.kind === "produce") {
       const previous = await latestDoc(c, p.id, stage.doc);
       if (stage.doc === "brief") {
@@ -882,13 +906,14 @@ export class Engine {
       const sources = await latestDocs(c, p.id, prototype && stage.doc === "plan" ? ["brief", ...stage.sources] : stage.sources);
       const input = {
         ...common,
+        ...scope,
         sources,
         // A change request revises the current version; a document written for the first time (a promoted prototype's specs) gets it as a note.
         ...(row.data.changeRequest ? { ...(previous ? { previous } : {}), changeRequest: row.data.changeRequest } : {}),
       };
       if (stage.doc === "plan") {
         const delivered = await deliveredSummary(c, p.id);
-        return this.newStep(c, p, stage.key, "write_plan", delivered ? { ...input, delivered } : input, {});
+        return this.newStep(c, p, stage.key, "write_plan", { ...input, accepted: await acceptedFindings(c, p.id), ...(delivered ? { delivered } : {}) }, {});
       }
       return this.newStep(c, p, stage.key, "write_artifact", { ...input, kind: stage.doc }, {});
     }
@@ -905,21 +930,29 @@ export class Engine {
         const previous = await latestDoc(c, p.id, kind);
         const producer = producerOf(kind);
         if (producer.kind !== "produce") throw new Error("producer");
-        const findings = (row.data.findings ?? []).filter((f) => f.artifact === kind);
-        const input = { ...common, sources: await latestDocs(c, p.id, producer.sources), previous, findings };
-        return kind === "plan"
-          ? this.newStep(c, p, stage.key, "write_plan", input, { revise: kind })
-          : this.newStep(c, p, stage.key, "write_artifact", { ...input, kind }, { revise: kind });
+        const findings = (row.data.findings ?? []).filter((f) => concerns(f, kind));
+        const input = { ...common, ...scope, sources: await latestDocs(c, p.id, producer.sources), previous, findings };
+        if (kind === "plan") return this.newStep(c, p, stage.key, "write_plan", { ...input, accepted: await acceptedFindings(c, p.id) }, { revise: kind });
+        // The person confirmed the requirements: what this review changes in them goes back to the person at its end.
+        if (kind === "prd" && stage.target !== "prd" && row.data.confirmed === undefined && previous)
+          await setStage(c, p.id, stage.key, { data: { ...row.data, confirmed: previous.version } });
+        // A document revised because of later ones reads them.
+        const later = stage.docs.includes(kind) ? [] : docs;
+        return this.newStep(c, p, stage.key, "write_artifact", { ...input, later, kind }, { revise: kind });
       }
       const round = row.round + 1;
       const input = {
         ...common,
+        ...scope,
         target: stage.target,
         round,
         dimensions: stage.dimensions,
         artifacts: docs,
         sources: await latestDocs(c, p.id, stage.sources),
         previousFindings: row.data.findings ?? [],
+        ...(row.data.seen ? { changes: await changesSince(c, p.id, row.data.seen) } : {}),
+        dismissed: row.data.dismissed ?? [],
+        accepted: stage.target === "plan" ? await acceptedFindings(c, p.id) : [],
       };
       return this.newStep(c, p, stage.key, "review_artifact", input, { round });
     }
@@ -1065,9 +1098,17 @@ export class Engine {
         const o = parse(ReviewOutput, s.output);
         const p = await lockProject(c, projectId);
         const docs = await latestDocs(c, projectId, stage.docs);
-        const findings = o.findings.map((f) => (docs.some((d) => d.kind === f.artifact) ? f : { ...f, artifact: docs[0]!.kind }));
+        const present = await latestDocs(c, projectId, fixable(stage));
+        const kinds = present.map((d) => d.kind);
+        const findings = settleFindings(o.findings, {
+          kinds,
+          fallback: docs[0]!.kind,
+          previous: row.data.findings ?? [],
+          dismissed: row.data.dismissed ?? [],
+          verifies: !!row.data.seen,
+        });
         const round = s.stage_meta.round ?? row.round + 1;
-        const result = scoreReview(stage.dimensions, findings, strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.review);
+        const result = scoreReview(stage.dimensions, counted(findings), strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.review);
         await c.query(
           `INSERT INTO reviews(project_id, target, round, artifact_versions, findings, scores, overall, cutoff, passed, reasons, summary, step_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
@@ -1082,21 +1123,20 @@ export class Engine {
         await audit(c, projectId, result.passed ? "review.passed" : "review.failed", { target: projectId, detail: { target: stage.target, round, overall: result.overall } });
         await announceAdvice(c, projectId, (action, detail) => audit(c, projectId, action, { target: projectId, detail }));
         if (result.passed) {
-          await setStage(c, projectId, stage.key, { status: "done", round, data: {} });
+          await setStage(c, projectId, stage.key, { round });
+          await this.closeReview(c, p, stage, { ...row.data, findings }, false);
           return;
         }
-        // What to revise: documents with a finding that costs points, in flow order.
-        const toFix = stage.docs.filter((k) => findings.some((f) => f.artifact === k && f.severity !== "low") && docs.some((d) => d.kind === k));
-        const revise = toFix.length ? toFix : docs.map((d) => d.kind);
+        const data: StageData = { ...row.data, revise: toRevise(stage, findings, kinds), findings, seen: Object.fromEntries(present.map((d) => [d.kind, d.version])) };
         const limit = strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + (row.data.extraRounds ?? 0);
         if (round - (row.data.baseRound ?? 0) < limit) {
-          await setStage(c, projectId, stage.key, { status: "pending", round, data: { ...row.data, revise, findings } });
+          await setStage(c, projectId, stage.key, { status: "pending", round, data });
           return;
         }
-        await setStage(c, projectId, stage.key, { status: "waiting", round, data: { ...row.data, revise, findings } });
+        await setStage(c, projectId, stage.key, { status: "waiting", round, data });
         const text = `${stage.label}: não passou em ${round} ${round === 1 ? "tentativa" : "tentativas"}. Nota ${result.overall} de ${result.cutoff} necessários.\n\n${result.reasons.join("\n")}`;
         if (autonomyPolicy(p.autonomy).documents) {
-          const critical = findings.some((f) => f.severity === "critical");
+          const critical = counted(findings).some((f) => f.severity === "critical");
           const decision = critical ? "stop" : "accept";
           await openCheckpoint(c, projectId, stage.key, "rounds_exhausted", text, { decision, note: "decidido pela política (modo autônomo)" });
           await this.applyDecision(c, projectId, stage.key, "rounds_exhausted", decision);
@@ -1111,27 +1151,82 @@ export class Engine {
     }
   }
 
-  private async applyDecision(c: Client, projectId: string, stageKey: string, kind: string, decision: string, note?: string) {
+  /**
+   * Ends a review that passed, or that the person accepted as it is (`forced`). What stays open goes on to the plan.
+   * When the review changed requirements the person had confirmed, the person confirms them once more first.
+   */
+  private async closeReview(c: Client, p: ProjectRow, stage: Extract<Stage, { kind: "review" }>, data: StageData, forced: boolean) {
+    const accepted = (data.findings ?? []).filter((f) => forced || f.advisory);
+    const done: StageData = {
+      ...(forced ? { forced } : {}),
+      ...(accepted.length ? { accepted } : {}),
+      ...(data.dismissed?.length ? { dismissed: data.dismissed } : {}),
+    };
+    const change = await confirmedChange(c, p.id, data.confirmed);
+    if (!change) return setStage(c, p.id, stage.key, { status: "done", data: done });
+    const text = `**Requisitos** · versão ${change.to}\n\nA ${stage.label.toLowerCase()} mudou os requisitos que você confirmou.`;
+    if (autonomyPolicy(p.autonomy).documents) {
+      await openCheckpoint(c, p.id, stage.key, "confirm", text, { decision: "approve", note: "aprovado pela política (modo autônomo)" });
+      return setStage(c, p.id, stage.key, { status: "done", data: done });
+    }
+    await setStage(c, p.id, stage.key, { status: "waiting", data: { ...done, confirmed: change.from } });
+    await openCheckpoint(c, p.id, stage.key, "confirm", text);
+    await c.query("UPDATE projects SET engine = 'waiting', engine_note = $2 WHERE id = $1", [p.id, "Aguardando: Confirmar requisitos"]);
+  }
+
+  /** The person settled the findings: dismissed ones stop counting, the rest is fixed with their notes and reviewed once more. */
+  private async fixFindings(c: Client, projectId: string, stage: Extract<Stage, { kind: "review" }>, row: StageRow, choices: readonly FindingChoice[]) {
+    const p = await lockProject(c, projectId);
+    const findings = row.data.findings ?? [];
+    if (choices.some((x) => !findings.some((f) => f.id === x.id))) throw new EngineError("achado não encontrado", 400);
+    const { open, dismissed, dismissedIds } = applyChoices(findings, row.data.dismissed ?? [], choices);
+    const data: StageData = { ...row.data, findings: open, dismissed };
+    if (dismissedIds.length) {
+      const result = scoreReview(stage.dimensions, counted(open), strategyFrom(p.settings.strategy, p.quality_preset).cutoffs.review);
+      const all = findings.map((f) => (dismissedIds.includes(f.id) ? { ...f, dismissed: true } : f));
+      await c.query("UPDATE reviews SET findings = $4, scores = $5, overall = $6, passed = $7, reasons = $8 WHERE project_id = $1 AND target = $2 AND round = $3", [
+        projectId, stage.target, row.round, JSON.stringify(all), JSON.stringify(result.scores), result.overall, result.passed, JSON.stringify(result.reasons),
+      ]);
+      await audit(c, projectId, "review.dismissed", { target: projectId, detail: { target: stage.target, round: row.round, findings: dismissedIds.length } });
+      // Nothing left that fails it, and nothing the person asked to change.
+      if (result.passed && !open.some((f) => f.note)) return this.closeReview(c, p, stage, data, false);
+    }
+    const extra = row.data.extraRounds ?? 0;
+    // A round of an older version did not say which source document was wrong: it is reviewed again before anything is revised.
+    if (!row.data.seen) return setStage(c, projectId, stage.key, { status: "pending", data: { ...data, revise: [], extraRounds: extra + 2 } });
+    const present = (await latestDocs(c, projectId, fixable(stage))).map((d) => d.kind);
+    return setStage(c, projectId, stage.key, { status: "pending", data: { ...data, revise: toRevise(stage, open, present), extraRounds: extra + 1 } });
+  }
+
+  private async applyDecision(c: Client, projectId: string, stageKey: string, kind: string, decision: string, note?: string, choices: readonly FindingChoice[] = []) {
     const stage = stageByKey(stageKey);
     const row = await stageRow(c, projectId, stageKey);
     if (!row) throw new EngineError("etapa não encontrada");
     if (kind === "confirm") {
       if (decision === "approve") {
-        await setStage(c, projectId, stageKey, { status: "done" });
+        const { confirmed: _, ...data } = row.data;
+        await setStage(c, projectId, stageKey, { status: "done", data });
+        return;
+      }
+      if (stage.kind === "review") {
+        // The requirements this review changed: they are revised as asked, and the review runs again on them.
+        await setStage(c, projectId, "prd", { status: "pending", data: { changeRequest: note ?? "" } });
+        const { confirmed, dismissed } = row.data;
+        await setStage(c, projectId, stageKey, { status: "pending", data: { baseRound: row.round, ...(confirmed ? { confirmed } : {}), ...(dismissed ? { dismissed } : {}) } });
         return;
       }
       if (stage.kind !== "checkpoint") throw new Error("confirm outside checkpoint");
       const [producer, review] = stage.reopen;
       const reviewRow = await stageRow(c, projectId, review);
       await setStage(c, projectId, producer, { status: "pending", data: { changeRequest: note ?? "" } });
-      await setStage(c, projectId, review, { status: "pending", data: { baseRound: reviewRow?.round ?? 0 } });
+      await setStage(c, projectId, review, { status: "pending", data: { baseRound: reviewRow?.round ?? 0, ...(reviewRow?.data.dismissed ? { dismissed: reviewRow.data.dismissed } : {}) } });
       await setStage(c, projectId, stageKey, { status: "pending", data: {} });
       return;
     }
     // rounds_exhausted
-    if (decision === "accept") await setStage(c, projectId, stageKey, { status: "done", data: { ...row.data, forced: true } });
-    else if (decision === "another_round")
-      await setStage(c, projectId, stageKey, { status: "pending", data: { ...row.data, extraRounds: (row.data.extraRounds ?? 0) + 1 } });
+    if (stage.kind !== "review") throw new Error("rounds outside a review");
+    if (decision === "accept") await this.closeReview(c, await lockProject(c, projectId), stage, row.data, true);
+    else if (decision === "fix") await this.fixFindings(c, projectId, stage, row, choices);
     else await this.fail(c, projectId, stageKey, "parado por decisão após esgotar as rodadas de revisão");
   }
 
@@ -1198,7 +1293,7 @@ async function openCheckpoint(c: Client, projectId: string, stage: string, kind:
   await c.query(
     `INSERT INTO checkpoints(project_id, stage, kind, summary, options, status, decision, note, decided_by_policy, decided_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, CASE WHEN $9 THEN now() END)`,
-    [projectId, stage, kind, summary, JSON.stringify(CHECKPOINT_OPTIONS[kind]), decided ? "decided" : "open", decided?.decision ?? null, decided?.note ?? null, !!decided],
+    [projectId, stage, kind, summary, JSON.stringify(checkpointOptions(kind, stage)), decided ? "decided" : "open", decided?.decision ?? null, decided?.note ?? null, !!decided],
   );
   if (decided) await audit(c, projectId, "checkpoint.decided_by_policy", { target: projectId, detail: { stage, decision: decided.decision } });
 }
@@ -1227,6 +1322,44 @@ export async function latestDoc(c: Client, projectId: string, kind: DocKind): Pr
 async function buildSources(c: Client, projectId: string) {
   const specs = await latestDocs(c, projectId, ["prd", "architecture", "ux", "ui"]);
   return specs.length ? specs : latestDocs(c, projectId, ["brief", "plan"]);
+}
+
+async function docVersion(c: Client, projectId: string, kind: DocKind, version: number): Promise<string | undefined> {
+  return (await c.query("SELECT content FROM artifacts WHERE project_id = $1 AND kind = $2 AND version = $3", [projectId, kind, version])).rows[0]?.content;
+}
+
+/** What changed in each document since the versions a round read. */
+async function changesSince(c: Client, projectId: string, seen: NonNullable<StageData["seen"]>) {
+  const out: string[] = [];
+  for (const d of await latestDocs(c, projectId, Object.keys(seen) as DocKind[])) {
+    const from = seen[d.kind]!;
+    if (d.version === from) continue;
+    const text = lineChanges((await docVersion(c, projectId, d.kind, from)) ?? "", d.content);
+    if (text) out.push(`### ${d.kind} (version ${from} to ${d.version})\n${text}`);
+  }
+  return out.join("\n\n");
+}
+
+/** The versions between the requirements the person confirmed and the current ones, when they differ. */
+export async function confirmedChange(c: Client, projectId: string, confirmed: number | undefined) {
+  if (!confirmed) return null;
+  const now = await latestDoc(c, projectId, "prd");
+  if (!now || now.version === confirmed || now.content === (await docVersion(c, projectId, "prd", confirmed))) return null;
+  return { kind: "prd" as const, from: confirmed, to: now.version };
+}
+
+/** Every scope change planned so far, the latest first; undefined when the brief still says it all. */
+async function scopeChanges(c: Client, projectId: string) {
+  const rows = (
+    await c.query("SELECT key, title, description FROM issues WHERE project_id = $1 AND class = 'change' AND status IN ('scheduled', 'done') ORDER BY seq DESC", [projectId])
+  ).rows;
+  return rows.map((r) => `### ${r.key}: ${r.title}\n${r.description}`).join("\n\n").slice(0, 100_000) || undefined;
+}
+
+/** What the reviews before the plan left open. */
+async function acceptedFindings(c: Client, projectId: string): Promise<OpenFinding[]> {
+  const rows = (await c.query("SELECT data->'accepted' AS a FROM project_stages WHERE project_id = $1 AND stage IN ('prd_review', 'design_review') ORDER BY seq", [projectId])).rows;
+  return rows.flatMap((r) => (r.a ?? []) as OpenFinding[]).slice(0, 200);
 }
 
 async function latestDocs(c: Client, projectId: string, kinds: readonly DocKind[]) {

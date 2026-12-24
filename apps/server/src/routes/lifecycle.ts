@@ -12,7 +12,7 @@ import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
-import { CHAT_START, EngineError } from "../lifecycle/engine.js";
+import { CHAT_START, EngineError, checkpointOptions, confirmedChange } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit, EVENT_TAIL_LIST, loadStep } from "../steps-repo.js";
@@ -164,6 +164,11 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       ).rows;
       // A "rounds exhausted" decision shows the scores and the open findings of the last round, not only the text summary.
       const openCheckpoint = checkpoints.find((x) => x.status === "open") ?? null;
+      if (openCheckpoint) {
+        openCheckpoint.options = checkpointOptions(openCheckpoint.kind, openCheckpoint.stage);
+        // Requirements a later review changed: the page shows what is different from what the person confirmed.
+        openCheckpoint.change = await confirmedChange(c, projectId, rows.find((r) => r.stage === openCheckpoint.stage)?.data.confirmed);
+      }
       if (openCheckpoint?.kind === "rounds_exhausted") {
         openCheckpoint.review = await lastRound(c, projectId, openCheckpoint.stage);
         openCheckpoint.raise = await raiseOffer(c, projectId, openCheckpoint.stage);
@@ -605,7 +610,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         const r = cp.kind === "rounds_exhausted" ? await lastRound(c, projectId, cp.stage) : null;
         const findings = (r?.findings ?? []).slice(0, 30);
         const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
-        const labels = [...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...(cp.options as { label: string }[]).map((o) => o.label)];
+        const labels = [...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...checkpointOptions(cp.kind, cp.stage).map((o) => o.label)];
         return {
           language,
           material: [
@@ -1407,18 +1412,21 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
 
   app.post<{ Params: { projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/decide`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
-    const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional() }).safeParse(req.body);
+    const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional(), findings: FindingChoices.optional() }).safeParse(req.body);
     if (!body.success || !z.string().uuid().safeParse(req.params.checkpointId).success) return reply.code(400).send({ error: "dados inválidos" });
     // Releases are approved by approvers; the other checkpoints by the product owner.
     const action = await engine.checkpointAction(req.params.projectId, req.params.checkpointId);
     if (!(await guard(req as Req, reply, action))) return;
     const ok = await run(reply, () =>
-      engine.decide(req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note),
+      engine.decide(req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note, body.data.findings),
     );
     if (!ok) return;
     return { ok: true };
   });
 }
+
+/** What the person decided about each finding of a document review: a note on how to fix it, or that it is dismissed. */
+const FindingChoices = z.array(z.object({ id: z.string().min(1).max(40), note: z.string().max(4000).optional(), dismiss: z.boolean().optional() })).max(200);
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
 
@@ -1436,7 +1444,7 @@ async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows
     const min = dimensionMin(dimension);
     return { dimension, score, min, ok: score >= min };
   });
-  const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string }[])
+  const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string; note?: string; advisory?: boolean }[])
     .slice()
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
   return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings };

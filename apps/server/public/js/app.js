@@ -3078,6 +3078,52 @@ async function explainDialog(kind, ref) {
       h("span", { class: "small", text: _t("Confira o seu provedor de modelos e tente de novo.") }))));
 }
 
+/** What the person is deciding about each finding of a document review, by checkpoint: kept while the page redraws. */
+const findingDrafts = new Map();
+function findingDraft(cp) {
+  if (!findingDrafts.has(cp.id)) findingDrafts.set(cp.id, new Map());
+  return findingDrafts.get(cp.id);
+}
+/** A finding's two icons: say how to solve it, or dismiss it. */
+function findingChoice(cp, f) {
+  const drafts = findingDraft(cp);
+  const d = drafts.get(f.id) || { note: f.note || "", dismiss: false, open: !!f.note };
+  drafts.set(f.id, d);
+  const note = h("textarea", { class: "textarea", rows: 2, maxlength: "4000", placeholder: _t("Como resolver"), "aria-label": _t("Como resolver: {0}", f.title) });
+  note.value = d.note;
+  note.addEventListener("input", () => { d.note = note.value; });
+  const edit = btn("", () => { d.open = !d.open; draw(); if (d.open) note.focus(); }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Orientar"), ariaLabel: _t("Orientar: {0}", f.title) });
+  const drop = btn("", () => { d.dismiss = !d.dismiss; draw(); }, { variant: "ghost", size: "sm" });
+  const draw = () => {
+    const label = d.dismiss ? _t("Voltar a considerar") : _t("Dispensar");
+    drop.replaceChildren(icon(d.dismiss ? "undo" : "x")); drop.classList.add("btn-icon");
+    drop.title = label; drop.setAttribute("aria-label", `${label}: ${f.title}`);
+    edit.hidden = d.dismiss; edit.setAttribute("aria-expanded", String(d.open));
+    note.hidden = d.dismiss || !d.open;
+    const li = drop.closest(".finding"); if (li) li.classList.toggle("finding-off", d.dismiss);
+  };
+  draw();
+  return { tools: h("span", { class: "finding-tools" }, edit, drop), note, off: d.dismiss };
+}
+/** The choices as the server takes them: only the findings the person touched. */
+const findingChoices = (cp) => [...findingDraft(cp)].filter(([, d]) => d.dismiss || d.note.trim()).map(([id, d]) => (d.dismiss ? { id, dismiss: true } : { id, note: d.note.trim() }));
+
+/** Two versions of a document, compared. */
+async function docChangeDialog(pid, { kind, from, to }) {
+  let d = $("docChangeDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl", id: "docChangeDialog", "aria-labelledby": "docChangeTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: _t("O que mudou nos requisitos"), id: "docChangeTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(6));
+  d.replaceChildren(head, body);
+  d.showModal();
+  try {
+    const [a, b] = await Promise.all([from, to].map((v) => api("GET", `/api/projects/${pid}/artifacts/${kind}/${v}`)));
+    const host = h("div", { class: "cv-diff" }, miniDiff(lineDiff(a.content, b.content)));
+    body.replaceChildren(host);
+    loadEditor().then((E) => host.replaceChildren(E.diffEditor({ a: a.content, b: b.content, path: `${kind}.md`, unified: window.matchMedia("(max-width: 767px)").matches }).dom), () => {});
+  } catch (e) { body.replaceChildren(errorCard(e, () => docChangeDialog(pid, { kind, from, to }))); }
+}
+
 function renderCheckpoint(pid, cp) {
   const title = { confirm: _t("Sua confirmação"), rounds_exhausted: _t("As rodadas de revisão acabaram: decida"), release: _t("Aprovação da release") }[cp.kind] || _t("Decisão pendente");
   const allowed = canDecide(cp);
@@ -3085,6 +3131,7 @@ function renderCheckpoint(pid, cp) {
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title })),
     cp.kind === "rounds_exhausted" ? haikuSummary("checkpoint", cp.id) : null,
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
+  if (cp.kind === "confirm" && cp.change) c.append(h("div", {}, btn(_t("Ver o que mudou"), () => docChangeDialog(pid, cp.change), { ic: "columns", variant: "ghost" })));
   const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
   if (rel) c.append(h("div", { class: "stack-sm" }, prLine(rel), h("div", {}, btn(_t("Ver mudanças"), () => releaseChanges(rel), { ic: "branch", variant: "ghost" }))));
   if (!allowed) { c.append(tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
@@ -3098,7 +3145,8 @@ function renderCheckpoint(pid, cp) {
     const b = btn(o.label, () => {
       if (needsNote && (noteField.hidden || !note.value.trim())) { noteField.hidden = false; note.focus(); if (!note.value.trim()) return; }
       return act(b, async () => {
-        await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision: o.id, note: note.value || undefined });
+        await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision: o.id, note: note.value || undefined, findings: o.id === "fix" ? findingChoices(cp) : undefined });
+        findingDrafts.delete(cp.id);
         await refreshLifecycle();
       }, _t("Decisão registrada."));
     }, { variant: i === 0 ? "primary" : "secondary" });
@@ -3156,19 +3204,27 @@ function roundReview(cp) {
       h("span", { class: "meter-value num" }, h("strong", { text: String(score) }), h("span", { class: "muted", text: _t(" / mín. {0}", min) }))),
     h("div", { class: "meter-track", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(score), "aria-valuetext": _t("{0} de mínimo {1}", score, min) },
       h("span", { class: "meter-fill", style: `width:${pct(score)}` }), h("span", { class: "meter-min", style: `left:${pct(min)}`, title: _t("mínimo {0}", min) })));
-  const blocking = r.findings.filter((f) => f.severity === "critical" || f.severity === "high");
-  const rest = r.findings.filter((f) => !(f.severity === "critical" || f.severity === "high"));
-  const findingItem = (f) => h("li", { class: "finding" },
+  const blocks = (f) => (f.severity === "critical" || f.severity === "high") && !f.advisory;
+  const blocking = r.findings.filter(blocks);
+  const rest = r.findings.filter((f) => !blocks(f));
+  // Each finding of a document can be answered; the ones of the tests become tasks by themselves.
+  const answers = cp.options.some((o) => o.id === "fix") && canDecide(cp);
+  const findingItem = (f) => {
+    const choice = answers ? findingChoice(cp, f) : null;
+    return h("li", { class: `finding${choice && choice.off ? " finding-off" : ""}` },
     h("div", { class: "row" }, h("span", { class: `badge badge-${SEV_BADGE[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
-      h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), h("strong", { class: "small", text: f.title })),
+      h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), choice ? choice.tools : null, h("strong", { class: "small", text: f.title })),
     f.detail ? h("div", { class: "small prose md" }, mdBlocks(f.detail)) : null,
     f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), mdInline(f.suggestion)) : null,
-    (f.file || f.section) ? h("span", { class: "xs muted mono" }, f.file || null, f.file && f.section ? " · " : null, f.section ? mdInline(f.section) : null) : null);
+    (f.file || f.section) ? h("span", { class: "xs muted mono" }, f.file || null, f.file && f.section ? " · " : null, f.section ? mdInline(f.section) : null) : null,
+    choice ? choice.note : null);
+  };
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
     h("p", { class: "small muted", text: cp.raise ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
-      : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
+      : answers ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
+        : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
     h("div", { class: "meters" },
       meter(_t("Nota geral"), r.overall, r.cutoff, r.overall >= r.cutoff),
       ...failing.map((d) => meter(dimLabel(d.dimension), d.score, d.min, false))),
@@ -5325,7 +5381,7 @@ function reviewFindings(pid, r) {
       const fs = d.findings.slice().sort((a, b) => sevOrder.indexOf(a.severity) - sevOrder.indexOf(b.severity));
       box.replaceChildren(...(fs.length ? fs.map((f) => h("div", { class: "stack-sm", style: "gap:var(--space-1)" },
         h("div", { class: "row" }, h("span", { class: `badge badge-${{ critical: "danger", high: "danger", medium: "warning", low: "muted" }[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
-          h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), h("strong", { class: "small", text: f.title })),
+          h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), f.dismissed ? h("span", { class: "badge badge-muted", text: _t("Dispensado") }) : null, h("strong", { class: "small", text: f.title })),
         h("div", { class: "small prose md" }, mdBlocks(f.detail || "")), f.suggestion ? h("p", { class: "small muted prose" }, mdInline(_t("Sugestão: {0}", f.suggestion))) : null,
         h("span", { class: "xs muted mono" }, r.milestoneId ? f.file || "" : `${f.id} · ${f.artifact}`, f.section ? " " : null, mdInline(f.section || "")))) : [h("p", { class: "small muted", text: _t("Nenhum achado.") })]));
     } catch (e) { box.replaceChildren(errorCard(e, () => { box.dataset.loaded = ""; })); }
