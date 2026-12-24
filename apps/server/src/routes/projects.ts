@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireAdmin, requireUser, type AppContext, type SessionUser } from "../app.js";
 import { EngineError } from "../lifecycle/engine.js";
+import { STAGES } from "../lifecycle/flow.js";
 import type { Client, Db } from "../db/db.js";
 import { hashToken, newToken } from "../auth.js";
 import { canProject, policyOf, projectActions, type ProjectAction, type ProjectRole } from "../permissions.js";
@@ -376,7 +377,12 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const where = ["project_id = $1"];
     const args: unknown[] = [req.params.projectId];
     if (stage === "avulso") where.push("stage IS NULL");
-    else if (stage !== undefined) where.push(`stage = $${args.push(stage)}`);
+    else if (stage !== undefined) {
+      // A document's stage also has the fixes that a review asked for.
+      const def = STAGES.find((s) => s.key === stage);
+      const own = `stage = $${args.push(stage)}`;
+      where.push(def?.kind === "produce" ? `(${own} OR stage_meta->>'revise' = $${args.push(def.doc)})` : own);
+    }
     if (task !== undefined) where.push(`stage_meta->>'key' = $${args.push(task)}`);
     if (release !== undefined) where.push(`stage_meta->>'releaseId' = $${args.push(release)}`);
     if (milestone !== undefined) where.push(`stage_meta->>'milestoneId' = $${args.push(milestone)}`);

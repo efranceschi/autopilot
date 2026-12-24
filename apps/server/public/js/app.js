@@ -4590,7 +4590,7 @@ function phaseRail(l) {
       .map((x) => proto && PROTO_LABELS[x.key] ? { ...x, label: PROTO_LABELS[x.key] } : x) : [];
     const counted = stages.filter((st) => st.status !== "skipped");
     const count = counted.length ? _t("{0} de {1}", counted.filter((st) => st.status === "done").length, counted.length) : null;
-    const stageRows = withGaps(stages.map((st) => ({ el: stageRow(st), end: st.status === "done" ? st.updatedAt : null, live: st.status === "running" })), span.start);
+    const stageRows = withGaps(stages.map((st) => ({ el: stageRow(st), ...stageTimes(st) })), span.start);
     return [done || cur ? tmGap(span.start, done ? span.end : null, { done }) : null,
       h("li", { class: `rail-step${done ? " rail-done" : cur ? " rail-current" : ""}`, "aria-current": cur ? "step" : null },
       h("span", { class: "rail-dot", "aria-hidden": "true" }, done ? icon("check", "icon-sm") : null),
@@ -4610,6 +4610,8 @@ function phaseRail(l) {
 }
 const STAGE_MARK = { done: "check", failed: "x", waiting: "hand" };
 const PROTO_LABELS = { interview: _t("Entrevista curta"), plan: _t("Plano rápido") };
+/** The times of a stage for the line. One being fixed counts from the fix, and the next one from when it was first done. */
+const stageTimes = (st) => ({ end: st.status === "done" ? st.updatedAt : null, live: st.status === "running", since: st.fixingSince, was: st.fixingSince ? st.updatedAt : null });
 /** One stage of the current phase: a mark on the line, its name, a word when it needs attention, and its executions. */
 function stageRow(st) {
   const s = STATUS[st.status] ? st.status : "pending";
@@ -4617,7 +4619,7 @@ function stageRow(st) {
   return h("li", { class: `rail-stage st-${s}`, title: `${STATUS[s]}${st.forced ? _t(" (aceito sem passar)") : ""}${st.error ? ": " + st.error : ""}` },
     h("span", { class: "st-mark", "aria-hidden": "true" }, mark),
     h("span", { class: "st-label", text: st.label }),
-    ["running", "waiting", "failed"].includes(s) ? h("span", { class: "st-state", text: STATUS[s] }) : h("span", { class: "visually-hidden", text: STATUS[s] }),
+    ["running", "waiting", "failed"].includes(s) ? h("span", { class: "st-state", text: st.fixing ? _t("corrigindo {0}", DOCS[st.fixing]) : STATUS[s] }) : h("span", { class: "visually-hidden", text: STATUS[s] }),
     s === "done" ? tmWhen(st.updatedAt) : null,
     st.kind !== "checkpoint" && s !== "pending" && s !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null);
 }
@@ -4711,7 +4713,7 @@ function stagesDialog(l) {
   let prev = started;
   const sections = phases.map((ph, i) => {
     const list = l.stages.filter((x) => x.phase === ph);
-    const rows = list.map((st) => ({ end: st.status === "done" ? st.updatedAt : null, live: st.status === "running",
+    const rows = list.map((st) => ({ ...stageTimes(st),
       el: h("li", { class: `tl-item tl-${TL[st.status] || "todo"}` },
         h("span", { class: "tl-dot", "aria-hidden": "true" }, st.status === "running" ? h("span", { class: "spinner" }) : icon(DOT[st.status] || "circle", "icon-sm")),
         h("div", { class: "tl-body" }, h("p", { class: "tl-title", text: st.label }),
@@ -4719,7 +4721,7 @@ function stagesDialog(l) {
         h("span", { class: "tl-side" }, st.status === "done" ? tmWhen(st.updatedAt) : null,
           st.kind !== "checkpoint" && st.status !== "pending" && st.status !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null)) }));
     const kids = withGaps(rows, prev);
-    for (const r of rows) if (r.end) prev = r.end;
+    for (const r of rows) if (r.end || r.was) prev = r.end || r.was;
     if (i === 0 && started) kids.unshift(tlEdge("start", started));
     const ready = l.project.phase === "stable" && l.phases && l.phases.stable && l.phases.stable.start;
     if (i === phases.length - 1 && ready) kids.push(tmGap(prev, ready), tlEdge("end", ready, started));
@@ -5498,6 +5500,8 @@ const stepLabel = (s) => {
   if (s.type === "pilot_chat" && i.text) return cut(`${_t("Cap. Tom")}: ${oneLine(i.text)}`);
   if (s.type === "qa_gate" && i.milestone && (i.milestone.title || i.milestone.label)) return _t("Testes de {0}", i.milestone.title || i.milestone.label);
   if (i.release && i.release.seq) return `${base} ${i.release.seq}`;
+  // A review has the document it found wrong fixed.
+  if (/_review$/.test(s.stage || "") && (s.type === "write_plan" || (s.type === "write_artifact" && i.kind))) return _t("Corrigir {0}", DOCS[i.kind || "plan"] || i.kind);
   if (s.type === "write_artifact" && i.kind) return _t("Escrever {0}", DOCS[i.kind] || i.kind);
   if (s.type === "review_artifact" && i.target) return _t("Revisar {0}", ({ prd: _t("requisitos"), design: "design", plan: _t("plano") })[i.target] || _t("documento"));
   return base;
@@ -6024,9 +6028,11 @@ function withGaps(rows, start) {
   const out = [];
   let prev = start;
   for (const r of rows) {
+    if (r.since != null) prev = r.since;
     if (r.gap !== false && prev != null && (r.end != null || r.live)) out.push(tmGap(prev, r.live ? null : r.end, { done: !r.live }));
     out.push(r.el);
     if (r.end != null) prev = r.end;
+    else if (r.was != null) prev = r.was;
   }
   return out;
 }

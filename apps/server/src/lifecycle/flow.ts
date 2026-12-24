@@ -70,6 +70,30 @@ export function producerOf(doc: DocKind) {
   return STAGES.find((s) => s.kind === "produce" && s.doc === doc)!;
 }
 
+/** A stage as the project page lists it. */
+export interface ShownStage {
+  key: string;
+  phase: string;
+  status: string;
+  /** Its document is being fixed again, since then (`updatedAt` keeps when it was first done). */
+  fixingSince?: Date | string;
+  /** The document of an earlier phase this review is having fixed. */
+  fixing?: DocKind;
+}
+
+/**
+ * A review has the documents it found wrong fixed, in steps of its own. What people see is the work: the
+ * document's stage is in progress again and the review waits for it. A document of an earlier phase is not
+ * on the current phase's line, so there the review says what it is having fixed.
+ */
+export function showFix<T extends ShownStage>(stages: T[], fix: { stage: string; doc: DocKind; since: Date | string } | null): T[] {
+  const review = fix && stages.find((s) => s.key === fix.stage && s.status === "running");
+  if (!review) return stages;
+  const doc = stages.find((s) => s.key === producerOf(fix.doc).key);
+  if (!doc || doc.phase !== review.phase) return stages.map((s) => (s === review ? { ...s, fixing: fix.doc } : s));
+  return stages.map((s) => (s === doc ? { ...s, status: "running", fixingSince: fix.since } : s === review ? { ...s, status: "pending" } : s));
+}
+
 /**
  * Step limits per step type: turns of one round and seconds of the whole step.
  * A run that uses all its turns while working goes on in the same conversation

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReviewFinding } from "@auto-pilot/protocol";
-import { stageByKey } from "../src/lifecycle/flow.js";
+import { showFix, stageByKey } from "../src/lifecycle/flow.js";
 import { applyChoices, fixable, lineChanges, settleFindings, toRevise } from "../src/lifecycle/review.js";
 
 const f = (p: Partial<ReviewFinding>): ReviewFinding => ({ id: "F-1", dimension: "spec", severity: "high", artifact: "ux", section: "", title: "t", detail: "", suggestion: "", options: [], also: [], repeats: "", unchanged: false, ...p });
@@ -32,6 +32,15 @@ describe("findings of a document review", () => {
     expect(chosen[0]).toMatchObject({ note: "B", options: [{ label: "A" }, { label: "B" }] });
     expect(applyChoices(chosen, [], []).open[0]!.note).toBe("B");
     expect(applyChoices(chosen, [], [{ id: "F-1", note: "" }]).open[0]).not.toHaveProperty("note");
+  });
+
+  it("show the document being fixed as the stage in progress", () => {
+    const at = "2026-12-24T01:00:00Z", rows = (review: string) => [["prd", "conception", "done"], ["design_review", "conception", review], ["plan_review", "planning", "running"]].map(([key, phase, status]) => ({ key: key!, phase: phase!, status: status! }));
+    expect(showFix(rows("running"), { stage: "design_review", doc: "prd", since: at }).slice(0, 2)).toEqual([
+      { key: "prd", phase: "conception", status: "running", fixingSince: at }, { key: "design_review", phase: "conception", status: "pending" }]);
+    // The plan's review fixing a document of the phase before stays on its own line.
+    expect(showFix(rows("done"), { stage: "plan_review", doc: "prd", since: at })[2]).toMatchObject({ status: "running", fixing: "prd" });
+    expect(showFix(rows("done"), null)).toEqual(rows("done"));
   });
 
   it("list what changed under its heading", () => {
