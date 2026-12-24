@@ -111,6 +111,7 @@ export const STEP_LIMITS: Record<string, { maxTurns: number; timeoutSec: number 
   write_artifact: { maxTurns: 40, timeoutSec: 3600 },
   review_artifact: { maxTurns: 30, timeoutSec: 3600 },
   write_plan: { maxTurns: 50, timeoutSec: 3600 },
+  import_conventions: { maxTurns: 80, timeoutSec: 3600 },
   // Code tasks edit many files and run tests: each tool call is a turn.
   implement_task: { maxTurns: 80, timeoutSec: 2 * 3600 },
   // Each auditor of the gate gets these turns; they run side by side, a few at a time.

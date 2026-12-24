@@ -15,11 +15,18 @@ const pgUp = await postgresAvailable();
 const shots = process.env.SHOTS;
 
 describe("the standard documents", () => {
-  it("say what each is for and nothing else, in the project's language", () => {
-    for (const s of SUBJECTS) for (const l of ["pt-BR", "en"]) expect(hasNotes(standardDoc(s, l)), `${s} ${l}`).toBe(false);
+  it("come with general good practice under every heading, in the project's language", () => {
+    for (const s of SUBJECTS)
+      for (const l of ["pt-BR", "en"]) {
+        const doc = standardDoc(s, l);
+        expect(hasNotes(doc), `${s} ${l}`).toBe(true);
+        for (const part of doc.split(/^## /m).slice(doc.includes("\n## ") ? 1 : 0)) expect(part, `${s} ${l}`).toMatch(/^- \*\*.+\*\* ./m);
+      }
     expect(standardDoc("decisions", "pt-BR")).toContain("# Decisões\n\n> O que foi decidido");
     expect(standardDoc("decisions", "en")).toContain("## Technical");
-    expect(hasNotes(`${standardDoc("code", "en")}\nUse tabs.`)).toBe(true);
+    expect(standardDoc("rules", "pt-BR").length).toBeLessThan(1500);
+    // Headings alone are an empty document.
+    expect(hasNotes("# Código\n\n> Padrões.\n\n## Nomes\n")).toBe(false);
   });
 });
 
@@ -49,17 +56,22 @@ describe.skipIf(!pgUp)("the project's conventions", () => {
     return { id, base, task, note: (n: Partial<Note>) => task.note!({ subject: "pitfalls", title: "Um título", text: "Um texto.", ...n }), doc };
   };
 
-  it("start with every document, on, and tell a step nothing that is empty", async () => {
+  it("start filled in and on: every step gets the rules, and knows what is only the standard text", async () => {
     const p = await project("inicio");
     const r = (await owner.get(p.base)).body;
     expect(r.enabled).toBe(true);
-    expect(r.docs.map((d: any) => [d.subject, d.version, d.empty])).toEqual(SUBJECTS.map((s) => [s, 0, true]));
-    // A step that only reads has nothing to be told yet; one that builds learns how to note.
-    expect(await conventionMemory(env.db, p.id, { type: "qa_gate", input: {} }).prompt()).toBe("");
-    const told = (await p.task.prompt())!;
-    expect(told).toContain("note_convention");
-    expect(told).not.toContain("### Subjects");
-    expect(told).not.toContain("### Rules in force");
+    expect(r.imported).toBeNull();
+    expect(r.docs.map((d: any) => [d.subject, d.version, d.empty])).toEqual(SUBJECTS.map((s) => [s, 0, false]));
+    const reads = (await conventionMemory(env.db, p.id, { type: "qa_gate", input: {} }).prompt())!;
+    expect(reads).toContain("- **Só o que foi pedido.**");
+    expect(reads).toMatch(/- code: Código\..*still the standard text/);
+    expect(reads).not.toContain("note_convention");
+    expect(await p.task.prompt()).toContain("note_convention");
+    // What the standard text already says is not noted again.
+    expect((await p.note({ subject: "business", title: "Dinheiro", text: "Valor exato." })).kept).toBe(false);
+    // Emptied by a person: nothing to tell.
+    expect((await owner.put(`${p.base}/code`, { content: "# Código\n", version: 0 })).status).toBe(200);
+    expect(await p.task.prompt()).not.toContain("- code:");
   });
 
   it("take a fact at once, with its origin, under its section, and only once", async () => {
@@ -67,7 +79,7 @@ describe.skipIf(!pgUp)("the project's conventions", () => {
     expect(await p.note({ subject: "environment", section: "comandos", title: "O banco sobe antes", text: "# Suba o banco.\nTOKEN=abc123" })).toEqual({ kept: true, answer: "Noted." });
     const d = await p.doc("environment");
     expect(d).toMatchObject({ version: 1, empty: false, by: null });
-    expect(d.content).toMatch(/## Comandos\n\n### O banco sobe antes\n\nSuba o banco\.\nTOKEN=•••\n\n_Origem: T-041 · \d{4}-\d\d-\d\d_\n\n## Testes/);
+    expect(d.content).toMatch(/## Comandos\n\n- \*\*Os comandos do projeto\..*\n\n### O banco sobe antes\n\nSuba o banco\.\nTOKEN=•••\n\n_Origem: T-041 · \d{4}-\d\d-\d\d_\n\n## Testes/);
     // Said again, in this subject or in another, it is not kept twice; corrected, it takes the old one's place.
     expect((await p.note({ subject: "pitfalls", title: "o banco  sobe ANTES" })).kept).toBe(false);
     expect((await p.note({ subject: "environment", replaces: "O banco sobe antes", title: "O banco sobe sozinho", text: "Desde a T-040." })).kept).toBe(true);
@@ -77,8 +89,7 @@ describe.skipIf(!pgUp)("the project's conventions", () => {
     expect(c.indexOf("O banco sobe sozinho")).toBeLessThan(c.indexOf("## Testes"));
     // The subject is announced, not sent; the step opens it.
     const told = (await conventionMemory(env.db, p.id, { type: "qa_gate", input: {} }).prompt())!;
-    expect(told).toContain("- environment: Ambiente.");
-    expect(told).not.toContain("- business");
+    expect(told).toMatch(/- environment: Ambiente\.[^(]*$/m);
     expect(told).not.toContain("sobe sozinho");
     expect(told).not.toContain("note_convention");
     expect(await p.task.read(["environment"])).toContain("sobe sozinho");

@@ -170,6 +170,32 @@ export const DrawDiagramsOutput = z.object({
   basis: z.enum(["planned", "built"]).default("planned"),
 });
 
+// ---- import_conventions --------------------------------------------------------
+/**
+ * A person asks for what a project already says about itself (its code, its
+ * documents, what happened in it) to be added to its conventions.
+ */
+export const ImportConventionsInput = z.object({
+  ...Common,
+  sources: z.array(SourceDoc).max(10).default([]),
+  /** Decisions, findings and bugs Auto Pilot kept of the project, in plain lines. */
+  history: z.string().max(20_000).default(""),
+});
+export const ImportConventionsOutput = z.object({
+  notes: z
+    .array(
+      z.object({
+        subject: z.enum(["rules", "decisions", "business", "code", "pitfalls", "environment", "quality"]),
+        /** One of the document's own sections, as written in it; empty when it has none. */
+        section: z.string().max(80).default(""),
+        title: z.string().min(1).max(120),
+        text: z.string().min(1).max(1200),
+      }),
+    )
+    .max(60)
+    .default([]),
+});
+
 // ---- pilot_chat ----------------------------------------------------------------
 /**
  * pilot_chat: a person's message in the Pilot box. A one-off task in the project's
