@@ -52,7 +52,7 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
     sh(seed, "config", "user.email", "outra@example.com");
     sh(seed, "config", "user.name", "Outra pessoa");
     writeFileSync(join(seed, "app.txt"), "um\ndois\ntrês\n");
-    writeFileSync(join(seed, "CHANGELOG.md"), LOG("- T-700: o primeiro ajuste.\n"));
+    for (const f of ["CHANGELOG.md", "NOTES.md"]) writeFileSync(join(seed, f), LOG("- T-700: o primeiro ajuste.\n"));
     sh(seed, "add", "-A");
     sh(seed, "commit", "-qm", "inicial");
     sh(seed, "remote", "add", "origin", origin);
@@ -138,11 +138,11 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
   });
 
   it("joins diverged sides, with a conflict picked by the person, and sends them", { timeout: 120_000 }, async () => {
-    writeFileSync(join(ws, "CHANGELOG.md"), LOG("- T-745: o filtro guarda a página.\n- T-774: o teste de acessibilidade falha de verdade.\n- T-700: o primeiro ajuste.\n"));
+    for (const f of ["CHANGELOG.md", "NOTES.md"]) writeFileSync(join(ws, f), LOG("- T-745: o filtro guarda a página.\n- T-774: o teste de acessibilidade falha de verdade.\n- T-700: o primeiro ajuste.\n"));
     local("app.txt", "um\nDOIS local\ntrês\n", "local");
     sh(ws, "tag", "-a", "v0.1.0", "-m", "Release v0.1.0");
     sh(seed, "pull", "-q", "--ff-only", "origin", "main");
-    writeFileSync(join(seed, "CHANGELOG.md"), LOG("- T-720: as limitações do README estão certas.\n- T-700: o primeiro ajuste.\n"));
+    for (const f of ["CHANGELOG.md", "NOTES.md"]) writeFileSync(join(seed, f), LOG("- T-720: as limitações do README estão certas.\n- T-700: o primeiro ajuste.\n"));
     other("app.txt", "um\nDOIS remoto\ntrês\n", "remoto 4");
     expect((await owner.get(`${base}/repo?refresh=1`)).body).toMatchObject({ ahead: 1, behind: 1, releases: 1 });
     await shoot("03-divergiu");
@@ -151,13 +151,13 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
       // (Browser POSTs get the CSRF refusal in tests, so the dialog opens as the button would after the merge said "conflict".)
       await page.evaluate("conflictDialog(null, { base: 'main', onDone: async () => {} })");
       await page.waitForSelector(".conflict-sides", { timeout: 20_000 });
-      // The changelog: both sides added entries under the same heading, so both are already kept, joined.
+      // The notes: both sides added entries under the same heading, so both are already kept, joined.
       const dots = page.locator(".conflict-dot");
       const n = await dots.count();
       for (let k = 0; k < n; k++) {
         await dots.nth(k).click();
         const path = await page.locator(".conflict-where .mono").textContent();
-        if (path === "CHANGELOG.md") {
+        if (path === "NOTES.md") {
           // The result is in the code editor once it loads.
           const result = page.locator(".conflict-result-host .cm-content");
           await result.waitFor({ timeout: 20_000 });
@@ -187,10 +187,14 @@ describe.skipIf(!pgUp || !agentBuilt())("repository sync routes", () => {
       await page.waitForTimeout(300);
     });
     const c = (await owner.get(`${base}/repo/conflict`)).body;
-    expect(c.files.map((f: any) => f.path).sort()).toEqual(["CHANGELOG.md", "app.txt"]);
+    // Both sides added to the changelog too, at the same spot: git keeps the lines of both, so nobody is asked about it.
+    expect(c.files.map((f: any) => f.path).sort()).toEqual(["NOTES.md", "app.txt"]);
     expect((await viewer.post(`${base}/repo/resolve`, { target: c.target, source: c.source, files: [] })).status).toBe(403);
-    expect((await owner.post(`${base}/repo/resolve`, { target: c.target, source: c.source, files: [{ path: "app.txt", take: "theirs" }, { path: "CHANGELOG.md", take: "ours" }] })).status).toBe(200);
+    expect((await owner.post(`${base}/repo/resolve`, { target: c.target, source: c.source, files: [{ path: "app.txt", take: "theirs" }, { path: "NOTES.md", take: "ours" }] })).status).toBe(200);
     expect(readFileSync(join(ws, "app.txt"), "utf8")).toBe("um\nDOIS remoto\ntrês\n");
+    expect(readFileSync(join(ws, "NOTES.md"), "utf8")).not.toContain("T-720");
+    const log = readFileSync(join(ws, "CHANGELOG.md"), "utf8");
+    for (const entry of ["T-745", "T-774", "T-720", "T-700"]) expect(log.split(`- ${entry}:`), entry).toHaveLength(2);
     expect((await owner.get(`${base}/repo`)).body).toMatchObject({ ahead: 2, behind: 0, releases: 1 });
     await shoot("05-a-frente");
     expect((await viewer.post(`${base}/repo/push`)).status).toBe(403);
