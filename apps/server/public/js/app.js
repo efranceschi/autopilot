@@ -1191,7 +1191,7 @@ function tile({ label, value, hint, tone, ic, href }) {
   return href ? h("a", { class: `card tile tile-${tone || "plain"} card-interactive`, href }, ...inner) : h("div", { class: `card tile tile-${tone || "plain"}` }, ...inner);
 }
 const NEED = {
-  decision: (n) => ({ ic: "hand", title: n.stage === "mockup_checkpoint" ? _t("Ver o mockup") : { release: _t("Aprovar a release"), rounds_exhausted: _t("Decidir após as rodadas de revisão"), confirm: _t("Confirmar documento") }[n.checkpointKind] || _t("Decisão pendente") }),
+  decision: (n) => ({ ic: "hand", title: n.stage === "mockup_checkpoint" ? _t("Ver o mockup") : { release: _t("Aprovar a release"), rounds_exhausted: _t("Decidir como seguir"), confirm: _t("Confirmar documento") }[n.checkpointKind] || _t("Decisão pendente") }),
   question: (n) => ({ ic: "hand", title: _t("Responder perguntas: {0}", STEP_TYPE[n.stepType] || n.stepType) }),
   permission: (n) => ({ ic: "shield", title: _t("Autorizar um comando") }),
 };
@@ -3078,60 +3078,164 @@ async function explainDialog(kind, ref) {
       h("span", { class: "small", text: _t("Confira o seu provedor de modelos e tente de novo.") }))));
 }
 
-/** What the person is deciding about each finding of a document review, by checkpoint: kept while the page redraws. */
+/** Where the person is in each review decision and what they chose, by checkpoint: kept while the page redraws. */
 const findingDrafts = new Map();
-function findingDraft(cp) {
-  if (!findingDrafts.has(cp.id)) findingDrafts.set(cp.id, new Map());
-  return findingDrafts.get(cp.id);
-}
 /** An alternative as the note the author gets. */
 const optionNote = (o) => (o.description ? `${o.label}: ${o.description}` : o.label);
-/**
- * How to solve a finding: the reviewer's alternatives, the recommended one chosen, and the person's own words last.
- * An icon dismisses the finding. Without alternatives, the suggestion is the only one.
- */
-function findingChoice(cp, f) {
-  const list = f.options && f.options.length ? f.options : f.suggestion ? [{ label: f.suggestion }] : [];
-  const drafts = findingDraft(cp);
-  if (!drafts.has(f.id)) {
-    // What the person said in an earlier round comes chosen again.
-    const same = f.note ? list.findIndex((o) => optionNote(o) === f.note) : list.length ? 0 : -1;
-    drafts.set(f.id, { pick: same < 0 ? "own" : same, text: f.note && same < 0 ? f.note : "", dismiss: false });
+const findingOptions = (f) => (f.options && f.options.length ? f.options : f.suggestion ? [{ label: f.suggestion }] : []);
+function findingDraft(cp, list) {
+  let d = findingDrafts.get(cp.id);
+  if (!d) {
+    d = { step: 0, editing: false, details: false, picks: new Map() };
+    for (const f of list) {
+      const options = findingOptions(f);
+      // What the person said in an earlier round comes chosen again; otherwise the recommended one does.
+      const same = f.note ? options.findIndex((o) => optionNote(o) === f.note) : options.length ? 0 : -1;
+      d.picks.set(f.id, { pick: same < 0 ? "own" : same, text: f.note && same < 0 ? f.note : "" });
+    }
+    findingDrafts.set(cp.id, d);
   }
-  const d = drafts.get(f.id);
-  d.had = !!f.note;
-  d.notes = list.map(optionNote);
-  const own = h("textarea", { class: "textarea", rows: 2, maxlength: "4000", placeholder: _t("Como resolver"), "aria-label": _t("Como resolver: {0}", f.title) });
-  own.value = d.text;
-  own.addEventListener("input", () => { d.text = own.value; });
-  // Plain words: a link to an item cannot sit inside a button (the finding's text has them).
+  return d;
+}
+
+/**
+ * The question behind a finding: the reviewer's own or, for one that came without it, written by a small model
+ * (a few seconds; `arrived` runs then). Until it comes, or without it, the finding speaks for itself.
+ */
+function findingFrame(cp, f, arrived) {
+  const title = { area: "", feature: "", question: f.title, scene: [], plain: true };
+  if (f.question) return f;
+  const pid = state.project.id, key = `${pid}:finding:${cp.id}/${f.id}`;
+  const known = summaryCache.get(key);
+  if (known === undefined) {
+    const job = api("GET", `/api/projects/${pid}/summary/finding?ref=${encodeURIComponent(`${cp.id}/${f.id}`)}`).then((r) => (r.text ? JSON.parse(r.text) : null)).catch(() => null);
+    summaryCache.set(key, job);
+    job.then((frame) => summaryCache.set(key, frame));
+  }
+  const now = summaryCache.get(key);
+  if (now instanceof Promise) { now.then(arrived); return { ...title, loading: true }; }
+  return now || title;
+}
+
+/** What a document review needs from the person: one question at a time, then their answers together. */
+function reviewDecision(pid, cp) {
+  const r = cp.review;
+  const list = r.decide.map((id) => r.findings.find((f) => f.id === id));
+  const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" });
+  const stage = state.lifecycle.stages.find((s) => s.key === cp.stage);
+  const where = (q) => h("p", { class: "small muted" }, q.area || (stage ? _t(stage.label) : _t("Revisão")), q.feature ? [" › ", h("strong", { text: q.feature })] : null);
+  const title = (text) => h("h2", { id: "cpTitle", tabindex: "-1", text });
+  // Plain words: a link to an item cannot sit inside a button (the details have them).
   const plain = (t) => String(t || "").replace(/[`*]+/g, "");
-  const option = (id, label, desc) => h("button", { type: "button", class: "option", role: "radio", onclick: () => { d.pick = id; draw(); if (id === "own") own.focus(); } },
-    h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
-    h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: label }),
-      id === 0 && list.length > 1 ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), desc ? h("span", { class: "opt-desc", text: desc }) : null));
-  const ids = [...list.map((_, i) => i), "own"];
-  const opts = [...list.map((o, i) => option(i, plain(o.label), plain(o.description))), option("own", _t("Outra"))];
-  const box = h("div", { class: "options finding-options", role: "radiogroup", "aria-label": _t("Como resolver: {0}", f.title) }, ...opts, own);
-  const drop = btn("", () => { d.dismiss = !d.dismiss; draw(); }, { variant: "ghost", size: "sm", ic: "x" });
+  if (!canDecide(cp)) {
+    const draw = () => c.replaceChildren(h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: _t("Decisão pendente") })),
+      h("ul", { class: "decision-list" }, ...list.map((f) => { const q = findingFrame(cp, f, draw); return h("li", {}, where(q), h("strong", { text: plain(q.question) })); })),
+      tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }));
+    draw();
+    return c;
+  }
+  const d = findingDraft(cp, list);
+  const n = list.length;
+  const go = (step) => { d.step = step; d.editing = false; draw(); $("cpTitle")?.focus(); };
+  const answered = (f) => { const x = d.picks.get(f.id); return x.dismiss || x.pick !== "own" || !!x.text.trim(); };
+  const answer = (f) => { const x = d.picks.get(f.id); return x.dismiss ? _t("Ignorar este ponto") : x.pick === "own" ? x.text.trim() : plain(findingOptions(f)[x.pick].label); };
+  const decide = (b, decision) => act(b, async () => {
+    const findings = decision !== "fix" ? undefined : list.map((f) => {
+      const x = d.picks.get(f.id);
+      return x.dismiss ? { id: f.id, dismiss: true } : { id: f.id, note: x.pick === "own" ? x.text.trim() : optionNote(findingOptions(f)[x.pick]) };
+    });
+    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision, findings });
+    findingDrafts.delete(cp.id);
+    await refreshLifecycle();
+  }, _t("Decisão registrada."));
+  const send = () => { const b = btn(_t("Corrigir e continuar"), () => decide(b, "fix"), { variant: "primary" }); return b; };
+
+  function recap() {
+    const alone = r.findings.filter((f) => !r.decide.includes(f.id) && !f.advisory && f.severity !== "low");
+    c.replaceChildren(title(_t("Posso corrigir assim?")),
+      h("ul", { class: "decision-list" }, ...list.map((f, i) => {
+        const q = findingFrame(cp, f, draw);
+        return h("li", { class: "decision-answer" }, h("div", {}, h("span", { class: "small muted", text: plain(q.question) }), h("strong", { text: answer(f) })),
+          btn("", () => { go(i); d.editing = true; draw(); }, { variant: "ghost", ic: "edit", title: _t("Mudar"), ariaLabel: _t("Mudar: {0}", plain(q.question)) }));
+      })),
+      alone.length ? disclosure(alone.length === 1 ? _t("Mais 1 ponto que o Cap. Tom corrige sozinho") : _t("Mais {0} pontos que o Cap. Tom corrige sozinho", alone.length),
+        h("ul", { class: "small stack-sm" }, ...alone.map((f) => h("li", { text: f.title })))) : "",
+      h("div", { class: "decision-foot" }, btn(_t("Voltar"), () => go(n - 1)), send()));
+  }
+
+  function question(f) {
+    const q = findingFrame(cp, f, draw);
+    const x = d.picks.get(f.id);
+    const options = findingOptions(f);
+    const last = n === 1;
+    const next = last ? send() : btn(d.editing ? _t("Salvar") : _t("Continuar"), () => go(d.editing ? n : d.step + 1), { variant: "primary" });
+    const own = h("textarea", { class: "textarea", rows: 3, maxlength: "4000", placeholder: _t("Como deve funcionar?"), "aria-label": _t("Como deve funcionar?") });
+    own.value = x.text;
+    own.addEventListener("input", () => { x.text = own.value; sync(); });
+    const ids = [...options.map((_, i) => i), "own"];
+    const option = (id, label, desc) => h("button", { type: "button", class: "option", role: "radio", onclick: () => { x.pick = id; x.dismiss = false; sync(); if (id === "own") own.focus(); } },
+      h("span", { class: "opt-mark opt-mark-radio", "aria-hidden": "true" }),
+      h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: label }),
+        id === 0 && options.length > 1 ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null), desc ? h("span", { class: "opt-desc", text: desc }) : null));
+    const opts = [...options.map((o, i) => option(i, plain(o.label), plain(o.description))), option("own", _t("De outro jeito"))];
+    const sync = () => {
+      opts.forEach((b, i) => b.setAttribute("aria-checked", String(!x.dismiss && ids[i] === x.pick)));
+      own.hidden = x.dismiss || x.pick !== "own";
+      next.disabled = !answered(f);
+    };
+    sync();
+    const failing = r.scores.filter((s) => !s.ok);
+    const details = disclosure(_t("Detalhes"), h("div", { class: "stack-sm small" },
+      q.plain ? null : h("strong", { text: f.title }),
+      f.detail && !q.plain ? h("div", { class: "prose md" }, mdBlocks(f.detail)) : null,
+      f.section ? h("span", { class: "muted" }, mdInline(f.section)) : null,
+      h("span", { class: "muted", text: [...failing.map((s) => _t("{0}: {1}, mínimo {2}", dimLabel(s.dimension), s.score, s.min)), r.round === 1 ? _t("1 revisão") : _t("{0} revisões", r.round)].join(" · ") }),
+      h("div", {}, explainButton("checkpoint", cp.id))), { open: d.details });
+    details.addEventListener("toggle", () => { d.details = details.open; });
+    c.replaceChildren(
+      h("div", { class: "decision-top" }, where(q), n > 1 ? h("span", { class: "decision-count num", text: _t("{0} de {1}", d.step + 1, n) }) : null, moreMenu([
+        [_t("Ignorar este ponto"), (b) => { x.dismiss = true; if (last) return decide(b, "fix"); go(d.editing ? n : d.step + 1); }],
+        [_t("Seguir sem corrigir nada"), async (b) => { if (await confirmDialog({ title: _t("Seguir sem corrigir nada?"), text: _t("Os pontos em aberto vão para o plano."), ok: _t("Seguir"), danger: false })) return decide(b, "accept"); }],
+        [_t("Pausar o projeto"), (b) => decide(b, "stop")],
+      ])),
+      title(plain(q.question)),
+      ...[q.loading ? h("div", { role: "status", "aria-busy": "true" }, skeleton(2)) : null,
+        q.scene.length ? h("ol", { class: "decision-scene", "aria-label": _t("Exemplo") }, ...q.scene.map((s) => h("li", {}, h("strong", { text: s.when }), h("span", { text: s.what })))) : null,
+        q.plain && !q.loading && f.detail ? h("div", { class: "small prose md" }, mdBlocks(f.detail)) : null,
+        h("div", { class: "options", role: "radiogroup", "aria-labelledby": "cpTitle" }, ...opts, own),
+        details,
+        h("div", { class: "decision-foot" }, d.step > 0 && !d.editing ? btn(_t("Voltar"), () => go(d.step - 1)) : null, next)].filter(Boolean));
+  }
   const draw = () => {
-    const label = d.dismiss ? _t("Voltar a considerar") : _t("Dispensar");
-    drop.replaceChildren(icon(d.dismiss ? "undo" : "x"));
-    drop.title = label; drop.setAttribute("aria-label", `${label}: ${f.title}`);
-    opts.forEach((b, i) => b.setAttribute("aria-checked", String(ids[i] === d.pick)));
-    own.hidden = d.pick !== "own";
-    box.hidden = d.dismiss;
-    const li = drop.closest(".finding"); if (li) li.classList.toggle("finding-off", d.dismiss);
+    // The question arrives while the person may be writing: the words and the focus stay.
+    const typing = c.contains(document.activeElement) && document.activeElement.matches("textarea");
+    if (d.step < n) question(list[d.step]); else recap();
+    if (typing) c.querySelector("textarea")?.focus();
   };
   draw();
-  return { tools: h("span", { class: "finding-tools" }, drop), box, off: d.dismiss };
+  return c;
 }
-/** The choices as the server takes them: only the findings where the person went another way than the suggestion. */
-const findingChoices = (cp) => [...findingDraft(cp)].flatMap(([id, d]) => {
-  if (d.dismiss) return [{ id, dismiss: true }];
-  const note = d.pick === "own" ? d.text.trim() : d.pick === 0 ? "" : d.notes[d.pick] || "";
-  return note || d.had ? [{ id, note }] : [];
-});
+
+/** The "…" of a card: the ways out that few people need. Each item is [label, action(button)]. */
+function moreMenu(items) {
+  const toggle = btn("", () => (menu.hidden ? open() : close(true)), { variant: "ghost", ic: "more", title: _t("Mais opções"), ariaLabel: _t("Mais opções") });
+  toggle.setAttribute("aria-haspopup", "menu");
+  toggle.setAttribute("aria-expanded", "false");
+  const entries = items.map(([label, run]) => h("button", { type: "button", role: "menuitem", onclick: () => { close(true); run(toggle); } }, label));
+  const menu = h("div", { class: "menu", role: "menu", hidden: true }, ...entries);
+  const box = h("div", { class: "more-menu" }, toggle, menu);
+  const outside = (e) => { if (!box.contains(e.target)) close(false); };
+  function open() { menu.hidden = false; toggle.setAttribute("aria-expanded", "true"); document.addEventListener("pointerdown", outside); entries[0].focus(); }
+  function close(back) { menu.hidden = true; toggle.setAttribute("aria-expanded", "false"); document.removeEventListener("pointerdown", outside); if (back) toggle.focus(); }
+  menu.addEventListener("keydown", (e) => {
+    const i = entries.indexOf(document.activeElement);
+    const to = { ArrowDown: (i + 1) % entries.length, ArrowUp: (i - 1 + entries.length) % entries.length, Home: 0, End: entries.length - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); entries[to].focus(); }
+    else if (e.key === "Escape") { e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") close(false);
+  });
+  return box;
+}
 
 /** Two versions of a document, compared. */
 async function docChangeDialog(pid, { kind, from, to }) {
@@ -3243,6 +3347,7 @@ function mockupCard(pid, cp) {
 
 function renderCheckpoint(pid, cp) {
   if (cp.mockup) return mockupCard(pid, cp);
+  if (cp.review && cp.review.decide.length) return reviewDecision(pid, cp);
   const title = { confirm: _t("Sua confirmação"), rounds_exhausted: _t("As rodadas de revisão acabaram: decida"), release: _t("Aprovação da release") }[cp.kind] || _t("Decisão pendente");
   const allowed = canDecide(cp);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
@@ -3263,8 +3368,7 @@ function renderCheckpoint(pid, cp) {
     const b = btn(o.label, () => {
       if (needsNote && (noteField.hidden || !note.value.trim())) { noteField.hidden = false; note.focus(); if (!note.value.trim()) return; }
       return act(b, async () => {
-        await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision: o.id, note: note.value || undefined, findings: o.id === "fix" ? findingChoices(cp) : undefined });
-        findingDrafts.delete(cp.id);
+        await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision: o.id, note: note.value || undefined });
         await refreshLifecycle();
       }, _t("Decisão registrada."));
     }, { variant: i === 0 ? "primary" : "secondary" });
@@ -3313,7 +3417,7 @@ const DIMENSIONS = { spec: _t("Especificação"), sequencing: _t("Sequência"), 
   scale: _t("Volumes grandes"), data: _t("Dados"), dependencies: _t("Dependências"), operations: _t("Operação"), docs: _t("Documentação"), copy: _t("Textos"), usability: _t("Usabilidade"), visual: "Visual" };
 const dimLabel = (d) => DIMENSIONS[d] || d;
 
-/** The last round of a review or QA gate, visually: the overall score against the cut-off, each dimension against its minimum, then the findings that block. */
+/** The last round of a QA gate, visually: the overall score against the cut-off, each dimension against its minimum, then the findings that block. */
 function roundReview(cp) {
   const r = cp.review;
   const pct = (v) => `${Math.max(0, Math.min(100, Number(v) || 0))}%`;
@@ -3325,24 +3429,17 @@ function roundReview(cp) {
   const blocks = (f) => (f.severity === "critical" || f.severity === "high") && !f.advisory;
   const blocking = r.findings.filter(blocks);
   const rest = r.findings.filter((f) => !blocks(f));
-  // Each finding of a document can be answered; the ones of the tests become tasks by themselves.
-  const answers = cp.options.some((o) => o.id === "fix") && canDecide(cp);
-  const findingItem = (f) => {
-    const choice = answers ? findingChoice(cp, f) : null;
-    return h("li", { class: `finding${choice && choice.off ? " finding-off" : ""}` },
+  const findingItem = (f) => h("li", { class: "finding" },
     h("div", { class: "row" }, h("span", { class: `badge badge-${SEV_BADGE[f.severity] || "muted"}` }, icon(f.severity === "low" ? "info" : "alert"), SEVERITY[f.severity] || f.severity),
-      h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), choice ? choice.tools : null, h("strong", { class: "small", text: f.title })),
+      h("span", { class: "badge badge-muted", text: dimLabel(f.dimension) }), h("strong", { class: "small", text: f.title })),
     f.detail ? h("div", { class: "small prose md" }, mdBlocks(f.detail)) : null,
-    !choice && f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), mdInline(f.suggestion)) : null,
-    (f.file || f.section) ? h("span", { class: "xs muted mono" }, f.file || null, f.file && f.section ? " · " : null, f.section ? mdInline(f.section) : null) : null,
-    choice ? choice.box : null);
-  };
+    f.suggestion ? h("p", { class: "small muted prose" }, h("strong", { text: _t("Sugestão: ") }), mdInline(f.suggestion)) : null,
+    (f.file || f.section) ? h("span", { class: "xs muted mono" }, f.file || null, f.file && f.section ? " · " : null, f.section ? mdInline(f.section) : null) : null);
   const failing = r.scores.filter((d) => !d.ok);
   const passing = r.scores.filter((d) => d.ok);
   return h("div", { class: "round-review stack" },
     h("p", { class: "small muted", text: cp.raise ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
-      : answers ? (r.round === 1 ? _t("Não passou depois de 1 tentativa.") : _t("Não passou depois de {0} tentativas.", r.round))
-        : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
+      : _t("Não passou depois de {0} {1}. Aceite como está, tente mais uma vez ou pare.", r.round, r.round === 1 ? _t("tentativa") : _t("tentativas")) }),
     h("div", { class: "meters" },
       meter(_t("Nota geral"), r.overall, r.cutoff, r.overall >= r.cutoff),
       ...failing.map((d) => meter(dimLabel(d.dimension), d.score, d.min, false))),

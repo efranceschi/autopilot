@@ -26,7 +26,7 @@ import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { raiseOffer } from "./raise.js";
 import { MOCKUP_STAGES, PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
-import { applyChoices, concerns, counted, fixable, lineChanges, settleFindings, toRevise, type FindingChoice } from "./review.js";
+import { applyChoices, concerns, counted, fixable, lineChanges, questions, settleFindings, toRevise, type FindingChoice } from "./review.js";
 import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
@@ -118,7 +118,7 @@ export const CHECKPOINT_OPTIONS = {
 } as const;
 export type CheckpointKind = keyof typeof CHECKPOINT_OPTIONS;
 
-/** After a document review runs out of rounds, the person settles the findings instead of just trying again. */
+/** On a document review that needs a choice or ran out of rounds, the person settles the findings instead of just trying again. */
 const REVIEW_OPTIONS = [
   { id: "fix", label: "Corrigir os achados" },
   { id: "accept", label: "Aceitar como está" },
@@ -1184,14 +1184,18 @@ export class Engine {
           return;
         }
         const data: StageData = { ...row.data, revise: toRevise(stage, findings, kinds), findings, seen: Object.fromEntries(present.map((d) => [d.kind, d.version])) };
-        const limit = strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + (row.data.extraRounds ?? 0);
-        if (round - (row.data.baseRound ?? 0) < limit) {
+        const { reviewRounds } = strategyFrom(p.settings.strategy, p.quality_preset).escalation;
+        const unattended = autonomyPolicy(p.autonomy).documents;
+        // A real choice goes to the person as soon as it appears. The rest is fixed without them, so it gets as many rounds again before it bothers them.
+        const asks = unattended ? 0 : questions(findings).length;
+        const limit = reviewRounds * (unattended ? 1 : 2) + (row.data.extraRounds ?? 0);
+        if (!asks && round - (row.data.baseRound ?? 0) < limit) {
           await setStage(c, projectId, stage.key, { status: "pending", round, data });
           return;
         }
         await setStage(c, projectId, stage.key, { status: "waiting", round, data });
-        const text = `${stage.label}: não passou em ${round} ${round === 1 ? "tentativa" : "tentativas"}. Nota ${result.overall} de ${result.cutoff} necessários.\n\n${result.reasons.join("\n")}`;
-        if (autonomyPolicy(p.autonomy).documents) {
+        const text = asks ? `${stage.label}: ${asks === 1 ? "1 decisão" : `${asks} decisões`} para você.\n\n${questions(findings).map((f) => `- ${f.question}`).join("\n")}` : `${stage.label}: não passou em ${round} ${round === 1 ? "tentativa" : "tentativas"}. Nota ${result.overall} de ${result.cutoff} necessários.\n\n${result.reasons.join("\n")}`;
+        if (unattended) {
           const critical = counted(findings).some((f) => f.severity === "critical");
           const decision = critical ? "stop" : "accept";
           await openCheckpoint(c, projectId, stage.key, "rounds_exhausted", text, { decision, note: "decidido pela política (modo autônomo)" });
@@ -1294,7 +1298,7 @@ export class Engine {
     if (stage.kind !== "review") throw new Error("rounds outside a review");
     if (decision === "accept") await this.closeReview(c, await lockProject(c, projectId), stage, row.data, true);
     else if (decision === "fix") await this.fixFindings(c, projectId, stage, row, choices);
-    else await this.fail(c, projectId, stageKey, "parado por decisão após esgotar as rodadas de revisão");
+    else await this.fail(c, projectId, stageKey, "parado por decisão na revisão");
   }
 
   private async fail(c: Client, projectId: string, stageKey: string, error: string) {

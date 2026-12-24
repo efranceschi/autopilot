@@ -298,6 +298,8 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       return false;
     }, 20000);
   }
+  /** What makes a finding a person's choice. */
+  const choice = { question: "Quem pode ver a conta?", options: [{ label: "Todos", description: "" }, { label: "Só o dono", description: "" }] } as any;
   const callsOf = (project: string, type: string) => calls.filter((c) => c.project === project && c.type === type).map((c) => c.input);
 
   it("fixes a finding in the document it is about, even a source, and confirms the requirements again", async () => {
@@ -334,17 +336,19 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     const p = await newProject("achados", {
       review: (target, round) => {
         if (target !== "design") return [];
-        if (round <= 3) return [{ id: "F-1", dimension: "spec", artifact: "ux" }, { id: "F-2", dimension: "security", artifact: "architecture" }];
+        if (round === 1) return [{ id: "F-1", dimension: "spec", artifact: "ux", ...choice }, { id: "F-2", dimension: "security", artifact: "architecture" }];
         // The dismissed one comes back, the noted one is still open, and a late one shows up in text nobody touched.
         return [
           { id: "F-1", dimension: "security", artifact: "architecture", repeats: "D-1" },
-          { id: "F-2", dimension: "spec", artifact: "ux", repeats: "F-1", title: "ainda" },
+          { id: "F-2", dimension: "spec", artifact: "ux", repeats: round === 2 ? "F-1" : "F-2", title: "ainda" },
           { id: "F-3", dimension: "a11y", artifact: "ui", unchanged: true, title: "tarde" },
         ] as any;
       },
     });
     await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
     let l = await runTo(p, "design_review");
+    // The choice comes to the person in the first round; the other finding does not need them.
+    expect(l.openCheckpoint.review).toMatchObject({ round: 1, decide: ["F-1"] });
     expect(l.openCheckpoint.options.map((o: any) => o.id)).toEqual(["fix", "accept", "stop"]);
     const url = `${p.base}/checkpoints/${l.openCheckpoint.id}/decide`;
     expect((await owner.post(url, { decision: "another_round" })).status).toBe(400);
@@ -355,10 +359,12 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
       const x = await p.life();
       return x.openCheckpoint && x.openCheckpoint.id !== before && x;
     });
-    const revision = callsOf("achados", "write_artifact").filter((i) => i.previous).at(-1);
+    const revision = callsOf("achados", "write_artifact").find((i) => i.previous);
     expect(revision).toMatchObject({ kind: "ux", findings: [{ id: "F-1", note: "resposta uniforme" }] });
     const review = callsOf("achados", "review_artifact").filter((i) => i.target === "design").at(-1);
     expect(review.dismissed.map((f: any) => f.id)).toEqual(["D-1"]);
+    // What was answered is not asked again: it is fixed without the person for twice the rounds, plus the one of their answer.
+    expect(l.openCheckpoint.review).toMatchObject({ round: 7, decide: ["F-2"] });
     // Only the open one counts: security and accessibility are back at 100.
     expect(l.openCheckpoint.review.findings.map((f: any) => [f.title, f.note, !!f.advisory])).toEqual([["ainda", "resposta uniforme", false], ["tarde", undefined, true]]);
     expect(l.openCheckpoint.review.scores.filter((s: any) => !s.ok).map((s: any) => s.dimension)).toEqual(["spec"]);
@@ -370,18 +376,18 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
   });
 
   it("goes on at once when what failed the review was dismissed", async () => {
-    const p = await newProject("dispensa", { review: (target) => (target === "design" ? [{ dimension: "spec", artifact: "ux" }] : []) });
+    const p = await newProject("dispensa", { review: (target) => (target === "design" ? [{ dimension: "spec", artifact: "ux", ...choice }] : []) });
     await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
     const l = await runTo(p, "design_review");
     await owner.post(`${p.base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "fix", findings: [{ id: "F-1", dismiss: true }] });
     const done = await runTo(p, "plan_checkpoint", "confirm");
-    expect(done.reviews.filter((r: any) => r.target === "design").map((r: any) => r.passed)).toEqual([false, false, true]);
-    expect(done.stages.find((s: any) => s.key === "design_review")).toMatchObject({ status: "done", forced: false, round: 3 });
+    expect(done.reviews.filter((r: any) => r.target === "design").map((r: any) => r.passed)).toEqual([true]);
+    expect(done.stages.find((s: any) => s.key === "design_review")).toMatchObject({ status: "done", forced: false, round: 1 });
   });
 
   it("reviews again before fixing when the round comes from an older version", async () => {
     let fixed = false;
-    const p = await newProject("antigo", { review: (target) => (target === "design" && !fixed ? [{ dimension: "spec", artifact: "ux" }] : []) });
+    const p = await newProject("antigo", { review: (target) => (target === "design" && !fixed ? [{ dimension: "spec", artifact: "ux", ...choice }] : []) });
     await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
     const l = await runTo(p, "design_review");
     await env.db.tx(p.id, (c) => c.query("UPDATE project_stages SET data = data - 'seen' WHERE project_id = $1 AND stage = 'design_review'", [p.id]));
