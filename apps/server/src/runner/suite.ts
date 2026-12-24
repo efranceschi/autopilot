@@ -73,6 +73,8 @@ export const ago = (at: Date) => {
 /** A command that does nothing for this many minutes in a row is stopped: nobody is here to look at it. */
 const IDLE_ROUNDS = 5;
 const KEEP = 20_000;
+/** How recent the failed run of a correction must be to stand for the gate's. */
+const FIX_RUN_MS = 30 * 60_000;
 
 /** Runs a command of the project to its end, live on the step's page. */
 export async function runToEnd(ctx: StepContext, dir: string, command: string, label: string): Promise<CommandRun> {
@@ -125,7 +127,7 @@ export interface SuiteCheck {
  * itself (an old agent, no command known, a command the machine wants a person
  * to allow): the floor auditor then does it, as before.
  */
-export async function checkSuite(ctx: StepContext, dir: string, commands: { build?: string; test?: string }): Promise<SuiteCheck | undefined> {
+export async function checkSuite(ctx: StepContext, dir: string, commands: { build?: string; test?: string }, afterFix = false): Promise<SuiteCheck | undefined> {
   if (!ctx.follow) return;
   try {
     const test = commands.test?.trim();
@@ -134,10 +136,14 @@ export async function checkSuite(ctx: StepContext, dir: string, commands: { buil
     const built = build ? await runToEnd(ctx, dir, build, BUILD_TITLE) : undefined;
     if (built && !built.ok) return { build: built };
     const tree = ctx.suites ? await treeOf(ctx, dir) : null;
-    // Only a pass is taken as it is: a failure may have been this folder's, so it is seen again.
+    // Only a pass is taken as it is: a failure may have been this folder's, so it is seen again. Except the one the correction has just had.
     const kept = tree ? await ctx.suites!.find(tree, test).catch(() => null) : null;
     if (kept?.ok) {
       ctx.emit("log", `Suíte não repetida: passou há ${ago(kept.at)} neste mesmo código`);
+      return { ...(built ? { build: built } : {}), suite: kept };
+    }
+    if (afterFix && kept && kept.tests?.failed && Date.now() - kept.at.getTime() < FIX_RUN_MS) {
+      ctx.emit("log", `Suíte não repetida: a correção a rodou há ${ago(kept.at)} neste mesmo código, e ela falhou`);
       return { ...(built ? { build: built } : {}), suite: kept };
     }
     const suite = await runToEnd(ctx, dir, test, SUITE_TITLE);

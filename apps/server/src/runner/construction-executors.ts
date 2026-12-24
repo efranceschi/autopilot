@@ -362,7 +362,7 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
       const { map, commands } = found;
       await prepareFolder(ctx, dir, commands.setup);
       const changes = await gateChanges(ctx, dir, base, map.dependencies);
-      const suite = await checkSuite(ctx, dir, commands);
+      const suite = await checkSuite(ctx, dir, commands, input.afterSuiteFix);
       const documents = await documentsBlock(ctx, dir, "Project documents", input.sources);
       const audited = await runAudits(ctx, claude, { ...input, commands }, dir, base, changes, suite, documents, map);
       return { ...audited, usage: addUsage(audited.usage, found.usage) };
