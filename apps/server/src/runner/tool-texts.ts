@@ -51,13 +51,13 @@ const SCOPES: Record<TestScope, string> = {
 export const TOOL_TEXT = {
   inspect: `Looks at the project's files and code. Takes a list of queries and answers all of them in one call, so send every question you already have. Each query is one of:
 - symbol: a function, class, method (Class.method) or variable. Returns its whole definition with line numbers, who uses it and the tests that cover it.
-- text: a regular expression over file contents, for messages, strings and configuration. Returns matching lines with file and line number. Narrow it with in (a file or folder) and files (a pattern such as *.py).
+- text: a regular expression over file contents, for messages, strings and configuration. Returns matching lines with file and line number. Narrow it with in (a file or folder, or a list of them), files (a pattern such as *.py) and exclude (files, folders or patterns to leave out). literal: true looks for the text exactly as written, so parentheses and braces need no escaping; context brings the lines around each match.
 - file: a file, or a range of its lines (lines: "160-190"). Images come back as images.
 - folder: what is in a folder, or with files the ones under it that match a pattern (**/*.ts).
 Use symbol before text when you look for code: it saves the search, the read and the search for callers. Before renaming something everywhere, also use text, because symbol may not list every use.
 Do not use it for repository history or changes (git), nor to run anything.
 Long results are cut and say how to get the rest. "Nothing found" is a complete answer.
-Example: {"queries": [{"symbol": "TripService.close"}, {"text": "trip closed", "in": "app/"}, {"file": "docs/tests.md", "lines": "160-190"}]}`,
+Example: {"queries": [{"symbol": "TripService.close"}, {"text": "if (trip.closed) {", "literal": true, "in": ["app/", "scripts/"], "exclude": ["app/old.py"], "context": 5}, {"file": "docs/tests.md", "lines": "160-190"}]}`,
   git: (can: { fetch: boolean; restore: boolean }) => `Reads the repository: status, log, diff, show, blame, branches and remotes. Takes a list of operations and answers all of them in one call.
 Use it to see what changed, when and why. For a large diff, ask for the summary first (stat: true), then for the files that matter. diff without ref shows what is not committed yet; ref takes a commit, a branch or a range (main..HEAD).
 ${[
@@ -71,6 +71,7 @@ Example: {"operations": [{"op": "log", "ref": "main..HEAD"}, {"op": "diff", "ref
   edit: `Changes files. Takes a list of changes, in one or many files, and applies all of them, in order, or none.
 Actions:
 - replace: exact old_text to new_text. The old text must appear exactly once; include a neighbouring line to make it unique, or set all: true.
+  To change a whole block without repeating it, give in old_text only its first line or lines and in until its last ones: everything from one to the other, both included, becomes new_text.
 - create: a new file with its content.
 - overwrite: the whole content of a file you have already seen in full.
 - move (with to) and delete: a file or folder of the project.
@@ -116,7 +117,7 @@ Say in purpose what you want to learn, in 2 to 6 words in the language of the ta
 Before you use it, check the list of tools: reading, searching, repository history, editing, tests, checks, services and HTTP all have their own.
 reason is required: say what you need and why no other tool does it. The reasons are read to decide which tool to build next.
 description is for the person who follows your work: 2 to 5 words in the language of the task, verb first, no path or flag.
-There is no time limit: the answer comes when the command ends, however long it takes, or brings a process id when it goes on. A sleep to wait for something is refused. The folder carries over between calls; environment variables do not.${strict ? "\nA command that runs tests is refused, and the refusal brings the run_tests call. One that another tool covers runs, and its answer names the tool to use next time." : ""}`,
+There is no time limit: the answer comes when the command ends, however long it takes, or brings a process id when it goes on. A sleep to wait for something is refused. The folder carries over between calls; environment variables do not.${strict ? "\nA command that runs tests is refused, and the refusal brings the run_tests call. A look at files, code or history that another tool covers runs once, and its answer brings the call to make instead; the next ones are refused." : ""}`,
 };
 
 /** What each kind of work is told to start and end with. */
