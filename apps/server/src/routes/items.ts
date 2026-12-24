@@ -5,6 +5,7 @@
  * works with the project's agent away. A code not found here may still be in the
  * project's files (GET files/find).
  */
+import { shownWith } from "../ideas.js";
 import type { FastifyReply } from "fastify";
 import { requireUser, type AppContext } from "../app.js";
 import type { Client } from "../db/db.js";
@@ -76,14 +77,17 @@ export function registerItemRoutes({ app, db }: AppContext) {
       if (/^I-\d{3,7}$/.test(key)) {
         const issue = (
           await c.query(
-            `SELECT i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt", i.closed_at AS "closedAt",
+            `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt", i.closed_at AS "closedAt",
                     u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
                FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN releases r ON r.id = i.release_id
               WHERE i.project_id = $1 AND i.key = $2`,
             [projectId, key],
           )
         ).rows[0];
-        return issue && { type: "issue", key, issue };
+        if (!issue) return null;
+        const { id, ...rest } = issue;
+        const { images, idea } = await shownWith(c, id);
+        return { type: "issue", key, issue: { ...rest, images, prototype: idea && { idea: idea.id, version: idea.version } } };
       }
       const rel = /^R(\d{1,6})$/.exec(key);
       if (rel) {

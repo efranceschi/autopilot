@@ -4,6 +4,7 @@ import { posix, win32 } from "node:path";
 import { addSpend, type ModelSpend } from "../usage-cost.js";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
 import type { Machine } from "./machine.js";
+import type { Picture } from "../ideas.js";
 import type { MapMemory } from "./project-map.js";
 import type { ConventionMemory } from "../conventions.js";
 import type { SuiteMemory } from "./suite.js";
@@ -61,6 +62,8 @@ export interface StepContext {
   projectMap?: MapMemory;
   /** What people decided and earlier work learned, by subject (conventions.ts). */
   conventions?: ConventionMemory;
+  /** The pictures a request came with (request_images), to show to Claude. */
+  pictures?(ids: string[]): Promise<Picture[]>;
   /** Claude works with Auto Pilot's own tools and bash is the exception; strict refuses in bash what a tool covers. */
   ownTools?: "guide" | "strict";
   /** The project's workspace folder on the machine. */

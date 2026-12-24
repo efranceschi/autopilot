@@ -56,6 +56,7 @@ function runwayModel(l) {
     }
     stage = out.marks.find((m) => !m.closed) || null;
     if (b) { out.marks = []; out.end = _t("Decolagem"); }
+    if (l.awaitingStart) out.sub = `Release ${l.awaitingStart.seq} · ${l.awaitingStart.title}`;
   }
   if (b) {
     const name = releaseName(b.rel);

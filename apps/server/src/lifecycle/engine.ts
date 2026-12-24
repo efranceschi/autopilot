@@ -31,6 +31,7 @@ import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
 import { storeDiagrams } from "./diagrams.js";
+import { attachToIssue, giveImages, ideaTalk, imageIds, lastDrawing, MAX_IMAGES, shownWith } from "../ideas.js";
 import { importNotes } from "../conventions.js";
 import { projectHistory } from "./history.js";
 import {
@@ -44,9 +45,14 @@ import {
   type ProjectSettings,
   type StepRow,
 } from "./construction.js";
-import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
+import { awaitingStart, nextPlanned, poolKeys, releaseUnderWay, deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
 import { NO_FOLDER } from "../project-folder.js";
 import { applyDevkit, type DevkitImport, type ImportCounts } from "./devkit-import.js";
+
+/** Ideas tried at the same time in one project. */
+const MAX_OPEN_IDEAS = 20;
+/** The longest change request a document's author takes (WriteArtifactInput). */
+const CHANGE_CHARS = 19_000;
 
 export interface EngineDeps {
   db: Db;
@@ -88,6 +94,8 @@ interface StageData {
   findings?: OpenFinding[];
   /** A person's change request for the producing stage. */
   changeRequest?: string;
+  /** The pictures that came with it. */
+  images?: string[];
   extraRounds?: number;
   /** Rounds already used before a person reopened the stage; the round limit counts from here. */
   baseRound?: number;
@@ -340,8 +348,12 @@ export class Engine {
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes de abrir issues");
       // Without a PRD there is no scope to reopen: a change waits for maintenance like an improvement.
       if (p.start_mode === "operate" && (i.class === "change" || (!i.class && i.kind === "change"))) i = { ...i, class: "standard" };
+      const planned = await awaitingStart(c, projectId);
       const issue = await this.construction.reportIssue(c, projectId, userId, i);
-      await this.afterRouting(c, p, issue);
+      if (!(await attachToIssue(c, projectId, userId, issue.id, i))) throw new EngineError("esta ideia já foi decidida ou ainda está sendo desenhada");
+      await this.afterRouting(c, p, issue, !!planned);
+      // A release is being planned: the request joins it (a person can still drag it out). A scope change goes to planning.
+      if (planned && ["standard", "intangible", "current"].includes(issue.class)) await moveItem(c, projectId, userId, issue.key, { release: planned.seq });
       return (await c.query("SELECT * FROM issues WHERE id = $1", [issue.id])).rows[0];
     });
     await this.advance(projectId);
@@ -359,8 +371,9 @@ export class Engine {
       let added = 0;
       for (const i of list) {
         if (!i.external || known.has(i.external.number)) continue;
+        const planned = await awaitingStart(c, projectId);
         const issue = await this.construction.reportIssue(c, projectId, userId, i);
-        await this.afterRouting(c, await lockProject(c, projectId), issue);
+        await this.afterRouting(c, await lockProject(c, projectId), issue, !!planned);
         added++;
       }
       return added;
@@ -387,8 +400,9 @@ export class Engine {
       await c.query("UPDATE issues SET class = $2, kind = $3 WHERE id = $1", [issueId, change.class, kind]);
       await audit(c, projectId, "issue.reclassified", { userId, target: issueId, detail: { from: issue.class, to: change.class } });
       const updated = { ...issue, class: change.class, kind };
+      const planned = await awaitingStart(c, projectId);
       await this.construction.route(c, projectId, updated);
-      await this.afterRouting(c, p, updated);
+      await this.afterRouting(c, p, updated, !!planned);
     });
     await this.advance(projectId);
   }
@@ -407,14 +421,15 @@ export class Engine {
   }
 
   /**
-   * "Diga ao Claude o que fazer". With a release being built, the request is a
-   * task in it. Otherwise it is an issue: queued while a release waits for
-   * approval or publishing, else a maintenance release opens with it at once.
+   * "Diga ao Claude o que fazer". With a release being built or planned, the
+   * request is a task in it. Otherwise it is an issue in the queue, for the
+   * next release a person starts.
    */
   async instruct(projectId: string, userId: string, text: string): Promise<{ task?: string; issue?: string; queued: boolean }> {
     const r = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
-      if (p.engine === "idle" || !["construction", "quality", "stable"].includes(p.phase)) {
+      const planned = await awaitingStart(c, projectId);
+      if (p.engine === "idle" || (!planned && !["construction", "quality", "stable"].includes(p.phase))) {
         throw new EngineError("Os pedidos ao Cap. Tom ficam disponíveis quando a construção começar.");
       }
       // A person asking for work on a stopped project means "go on": the request would otherwise wait
@@ -423,16 +438,11 @@ export class Engine {
       const t = await this.construction.instruct(c, projectId, text, userId);
       if (t) {
         if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
-        return { task: t.key, queued: false };
+        return { task: t.key, queued: !!planned };
       }
       const { title, description } = instructionTask(text);
       const issue = await this.construction.reportIssue(c, projectId, userId, { title, description, kind: "improvement", class: "standard" });
-      const pending = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND status NOT IN ('released', 'planned') LIMIT 1", [projectId])).rowCount;
-      if (pending) return { issue: issue.key, queued: true };
-      await this.construction.openMaintenance(c, projectId, userId);
-      await c.query("UPDATE projects SET engine = CASE WHEN engine = 'blocked' THEN engine ELSE 'running'::engine_state END, engine_note = CASE WHEN engine = 'blocked' THEN engine_note END, phase = 'construction' WHERE id = $1", [projectId]);
-      const task = (await c.query("SELECT t.key FROM issues i JOIN tasks t ON t.id = i.task_id WHERE i.id = $1", [issue.id])).rows[0]?.key as string | undefined;
-      return { task, issue: issue.key, queued: false };
+      return { issue: issue.key, queued: true };
     });
     await this.advance(projectId);
     return r;
@@ -489,15 +499,17 @@ export class Engine {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
       try {
+        const awaiting = await awaitingStart(c, projectId);
         const r = await fn(c, p);
-        if (p.engine === "done") await notePlanned(c, projectId);
+        // What waits for a start may have changed: the engine looks again.
+        if (p.engine === "done" || awaiting) await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
         return r;
       } catch (e) {
         if (e instanceof PlanningError) throw new EngineError(e.message, e.status);
         throw e;
       }
     });
-    this.deps.changed(projectId);
+    await this.advance(projectId);
     return out;
   }
 
@@ -520,9 +532,9 @@ export class Engine {
     const id = await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
-      const r = (await c.query("SELECT id, status, kind FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
+      const r = (await c.query("SELECT id, status, kind, start_confirmed_at FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];
       if (!r) throw new EngineError("release não encontrada", 404);
-      if (r.status !== "planned" || r.kind === "hotfix") throw new EngineError("a release já começou");
+      if (r.status !== "planned" || r.kind === "hotfix" || r.start_confirmed_at) throw new EngineError("a release já começou");
       if (await this.construction.hasRunning(c, projectId, "organize_release", "releaseId", r.id)) throw new EngineError("o Cap. Tom já está organizando esta release");
       const input = await organizeInput(c, projectId, r.id, p.language, await buildSources(c, projectId), p.quality_preset);
       if (!input) throw new EngineError("não há itens a organizar nesta release");
@@ -551,6 +563,71 @@ export class Engine {
     });
     await this.deps.dispatch(projectId, id);
     this.deps.changed(projectId);
+  }
+
+  /** A person wants to try an idea before asking for it: the Pilot draws it as a clickable prototype. */
+  async tryIdea(projectId: string, userId: string, i: { text: string; kind?: IssueRow["kind"]; images: string[] }) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      if ((await lockProject(c, projectId)).engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
+      const open = (await c.query("SELECT count(*)::int AS n FROM ideas WHERE project_id = $1 AND status = 'open'", [projectId])).rows[0].n as number;
+      if (open >= MAX_OPEN_IDEAS) throw new EngineError("há muitas ideias em prova: decida algumas antes");
+      const idea = (await c.query("INSERT INTO ideas(project_id, text, kind, created_by) VALUES ($1,$2,$3,$4) RETURNING id", [projectId, i.text, i.kind ?? null, userId])).rows[0].id as string;
+      await giveImages(c, projectId, userId, i.images, idea);
+      return { idea, step: await this.drawIdea(c, projectId, userId, idea, "") };
+    });
+    await this.deps.dispatch(projectId, id.step);
+    this.deps.changed(projectId);
+    return id.idea;
+  }
+
+  /** Draws the idea again with what the person asks; with nothing asked, tries again the drawing that failed. */
+  async redrawIdea(projectId: string, userId: string, ideaId: string, note: string) {
+    const step = await this.deps.db.tx(projectId, async (c) => {
+      await lockProject(c, projectId);
+      const talk = await ideaTalk(c, projectId, ideaId);
+      if (!talk) throw new EngineError("ideia não encontrada", 404);
+      if (talk.status !== "open") throw new EngineError("esta ideia já foi decidida");
+      if (talk.state === "drawing") throw new EngineError("o Cap. Tom já está desenhando esta ideia");
+      if (!note && talk.state !== "failed") throw new EngineError("diga o que mudar");
+      return this.drawIdea(c, projectId, userId, ideaId, note || talk.pending);
+    });
+    await this.deps.dispatch(projectId, step);
+    this.deps.changed(projectId);
+  }
+
+  private async drawIdea(c: Client, projectId: string, userId: string, ideaId: string, request: string) {
+    const p = await lockProject(c, projectId);
+    const idea = (await c.query("SELECT text FROM ideas WHERE id = $1", [ideaId])).rows[0].text as string;
+    const previous = await lastDrawing(c, ideaId);
+    const history = (await c.query("SELECT request FROM idea_versions WHERE idea_id = $1 AND request <> '' ORDER BY version DESC LIMIT 30", [ideaId])).rows.map((r) => r.request as string).reverse();
+    const input = {
+      language: p.language,
+      autoAnswer: true,
+      idea,
+      images: await imageIds(c, { idea: ideaId }),
+      sources: await latestDocs(c, projectId, ["brief", "prd", "ux", "ui"]),
+      history,
+      ...(previous ? { previous, changeRequest: request } : {}),
+    };
+    // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+    const step = await this.createStep(c, projectId, "idea", "write_mockup", input, { ideaId, request }, userId);
+    if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
+    return step;
+  }
+
+  /** The idea did not convince: it leaves the Backlog. Returns the step still drawing it, for the caller to stop. */
+  async discardIdea(projectId: string, userId: string, ideaId: string): Promise<string | null> {
+    const step = await this.deps.db.tx(projectId, async (c) => {
+      await lockProject(c, projectId);
+      const talk = await ideaTalk(c, projectId, ideaId);
+      if (!talk) throw new EngineError("ideia não encontrada", 404);
+      if (talk.status !== "open") throw new EngineError("esta ideia já foi decidida");
+      await c.query("UPDATE ideas SET status = 'discarded' WHERE id = $1", [ideaId]);
+      await audit(c, projectId, "idea.discarded", { userId, target: ideaId });
+      return talk.state === "drawing" ? talk.stepId : null;
+    });
+    this.deps.changed(projectId);
+    return step;
   }
 
   /**
@@ -709,15 +786,17 @@ export class Engine {
     return !!(await c.query("SELECT 1 FROM steps WHERE project_id = $1 AND stage = 'draw_diagrams' AND state IN ('queued','dispatched','waiting') LIMIT 1", [projectId])).rowCount;
   }
 
-  /** A finished project with releases planned on the board starts building them. */
-  async startPlanned(projectId: string, userId: string) {
+  /** A person starts the release being planned: from here on it is closed to new items and gets built. */
+  async startPlanned(projectId: string, userId: string, opts: { all?: boolean } = {}) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
-      if (p.engine !== "done") throw new EngineError("o projeto já está trabalhando");
-      const n = (await c.query("SELECT count(*)::int AS n FROM releases WHERE project_id = $1 AND status = 'planned'", [projectId])).rows[0].n as number;
-      if (!n) throw new EngineError("não há releases planejadas");
-      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
-      await audit(c, projectId, "backlog.started", { userId, target: projectId });
+      const r = await awaitingStart(c, projectId);
+      if (!r) throw new EngineError(p.engine === "done" ? "não há releases planejadas" : "o projeto já está trabalhando");
+      // What waits without a release goes with it, when the person says so.
+      if (opts.all) for (const key of await poolKeys(c, projectId)) await moveItem(c, projectId, userId, key, { release: r.seq });
+      await c.query("UPDATE releases SET start_confirmed_at = now() WHERE id = $1", [r.id]);
+      await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
+      await audit(c, projectId, "backlog.started", { userId, target: r.id, detail: { seq: r.seq } });
     });
     await this.advance(projectId);
   }
@@ -727,20 +806,16 @@ export class Engine {
    * waits in the queue: planning starts when a person says so (startChanges), so
    * they can file every request first and the replan sees them all at once.
    */
-  private async afterRouting(c: Client, p: ProjectRow, issue: IssueRow) {
+  private async afterRouting(c: Client, p: ProjectRow, issue: IssueRow, planning: boolean) {
     const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
     if (queued && p.engine === "done") {
-      // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
-      if (autonomyPolicy(p.autonomy).maintenance)
-        await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
-      else {
-        const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
-        await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
-      }
+      const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
+      await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
     }
     if (issue.class === "expedite" && (p.engine === "done" || p.engine === "waiting")) {
       // Waiting projects go back to their checkpoint by themselves; done ones start working again.
-      await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
+      // A hotfix is built also while the next release is being planned; the planning goes on when it is out.
+      await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' OR $2 THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id, planning]);
     }
   }
 
@@ -811,7 +886,14 @@ export class Engine {
    * the current documents. The plan keeps what was built and adds the new work.
    */
   private async reopenForChange(c: Client, projectId: string, issues: IssueRow[], userId: string) {
-    const what = issues.map((issue) => `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`).join("\n\n---\n\n");
+    let what = issues.map((issue) => `Mudança de escopo ${issue.key}: ${issue.title}\n\n${issue.description}`).join("\n\n---\n\n");
+    const images: string[] = [];
+    for (const issue of issues) {
+      const shown = await shownWith(c, issue.id);
+      images.push(...shown.images);
+      const tried = shown.idea && `\n\n---\n\n${issue.key} foi provada antes com este protótipo, aprovado por quem pediu:\n\n${shown.idea.content}`;
+      if (tried && what.length + tried.length <= CHANGE_CHARS) what += tried;
+    }
     const keys = issues.map((i) => i.key).join(", ");
     const titles = issues.map((i) => `${i.key}: ${i.title}`).join("; ");
     const from = STAGES.findIndex((s) => s.key === "prd");
@@ -822,6 +904,7 @@ export class Engine {
       let data: StageData = {};
       if (st.kind === "produce") {
         data = {
+          ...(st.doc === "prd" && images.length ? { images: images.slice(0, MAX_IMAGES) } : {}),
           changeRequest:
             st.doc === "prd"
               ? what
@@ -896,6 +979,24 @@ export class Engine {
       if (s.stage === "draw_diagrams") {
         const o = s.state === "succeeded" ? DrawDiagramsOutput.safeParse(s.output) : null;
         if (o?.success) await storeDiagrams(c, s.project_id, s.id, o.data.basis, o.data.diagrams, s.stage_meta?.kinds);
+        drawn = true;
+        return null;
+      }
+      // A prototype of an idea: kept as its next version; the project does not move.
+      if (s.stage === "idea") {
+        const o = s.state === "succeeded" ? WriteMockupOutput.safeParse(s.output) : null;
+        // The same end told twice adds nothing: the version is written once.
+        if (o?.success && s.stage_meta?.version == null) {
+          const { title, content_markdown, summary, changes, styles, screens } = o.data;
+          const v = (
+            await c.query(
+              `INSERT INTO idea_versions(project_id, idea_id, version, title, content, summary, request, changes, data)
+               SELECT $1, i.id, (SELECT coalesce(max(version), 0) + 1 FROM idea_versions WHERE idea_id = i.id), $3, $4, $5, $6, $7, $8 FROM ideas i WHERE i.id = $2 RETURNING version`,
+              [s.project_id, s.stage_meta.ideaId, title, content_markdown, summary, s.stage_meta.request ?? "", changes, JSON.stringify({ styles, screens })],
+            )
+          ).rows[0]?.version as number | undefined;
+          await c.query("UPDATE steps SET stage_meta = stage_meta || $2 WHERE id = $1", [s.id, JSON.stringify({ version: v ?? 0 })]);
+        } else if (s.state === "succeeded" && s.stage_meta?.version == null) await c.query("UPDATE steps SET stage_meta = stage_meta || $2 WHERE id = $1", [s.id, JSON.stringify({ version: 0 })]);
         drawn = true;
         return null;
       }
@@ -978,7 +1079,8 @@ export class Engine {
         const stages = await stageRows(c, projectId);
         const next = stages.find((s) => s.status !== "done" && s.status !== "skipped");
         if (!next) {
-          if (p.phase === "conception" || p.phase === "planning") {
+          const waits = !(await releaseUnderWay(c, projectId)) && (await nextPlanned(c, projectId));
+          if (!waits && (p.phase === "conception" || p.phase === "planning")) {
             await c.query("UPDATE projects SET phase = 'construction', engine_note = NULL WHERE id = $1", [projectId]);
             await audit(c, projectId, "lifecycle.planning_done", { target: projectId });
           }
@@ -1046,7 +1148,7 @@ export class Engine {
         ...scope,
         sources,
         // A change request revises the current version; a document written for the first time (a promoted prototype's specs) gets it as a note.
-        ...(row.data.changeRequest ? { ...(previous ? { previous } : {}), changeRequest: row.data.changeRequest } : {}),
+        ...(row.data.changeRequest ? { ...(previous ? { previous } : {}), changeRequest: row.data.changeRequest, ...(stage.doc === "plan" ? {} : { images: row.data.images ?? [] }) } : {}),
       };
       if (stage.doc === "plan") {
         const delivered = await deliveredSummary(c, p.id);
@@ -1615,7 +1717,7 @@ export function planMarkdown(rows: { rseq: number; release: string; mseq: number
  */
 async function writePlan(c: Client, projectId: string, version: number, plan: z.infer<typeof WritePlanOutput>) {
   // What a person placed on the Backlog board stays (pinned releases, tasks in the pool).
-  await c.query("DELETE FROM releases WHERE project_id = $1 AND status = 'planned' AND kind = 'normal' AND NOT pinned", [projectId]);
+  await c.query("DELETE FROM releases WHERE project_id = $1 AND status = 'planned' AND kind = 'normal' AND NOT pinned AND start_confirmed_at IS NULL", [projectId]);
   const offset = (await c.query("SELECT coalesce(max(seq), 0) AS n FROM releases WHERE project_id = $1", [projectId])).rows[0].n as number;
   let n = (await c.query("SELECT coalesce(max(seq), 0) AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
   let firstNew: string | undefined;
@@ -1658,19 +1760,13 @@ async function writePlan(c: Client, projectId: string, version: number, plan: z.
   }
 }
 
-/** A finished project tells where its planned releases start. */
-async function notePlanned(c: Client, projectId: string) {
-  const n = (await c.query("SELECT count(*)::int AS n FROM releases WHERE project_id = $1 AND status = 'planned'", [projectId])).rows[0].n as number;
-  if (n) await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [projectId, `${n} release(s) planejada(s): comece pelo Backlog.`]);
-}
-
 /** What a replan must keep: releases already started or delivered, with their milestones and tasks. */
 async function deliveredSummary(c: Client, projectId: string) {
   const rows = (
     await c.query(
       `SELECT r.seq, r.title, r.status, r.version, m.title AS milestone, string_agg(t.key || ' ' || t.title, '; ' ORDER BY t.seq) AS tasks
          FROM releases r JOIN milestones m ON m.release_id = r.id LEFT JOIN tasks t ON t.milestone_id = m.id
-        WHERE r.project_id = $1 AND (r.status <> 'planned' OR r.kind <> 'normal' OR r.pinned)
+        WHERE r.project_id = $1 AND (r.status <> 'planned' OR r.kind <> 'normal' OR r.pinned OR r.start_confirmed_at IS NOT NULL)
         GROUP BY r.seq, r.title, r.status, r.version, m.seq, m.title ORDER BY r.seq, m.seq`,
       [projectId],
     )

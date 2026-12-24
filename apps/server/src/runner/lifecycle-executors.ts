@@ -181,12 +181,18 @@ const APPROVED_MOCKUP = [
   "It is a prototype, not the final design: its look and the details nobody asked for may change for a better solution, and its made-up data is not a requirement. Never treat its HTML as code to build on.",
 ].join(" ");
 
+/** A request tried before it is made, in a product that exists. */
+const IDEA_MOCKUP =
+  "You are the product designer of Auto Pilot. A person has an idea for the product described in the sources and wants to try it before asking for it. Make a clickable prototype of that idea, inside the product as it is, so they can find out whether it is worth building. Do not add anything they did not ask for.";
+
 function mockupPrompt(input: any) {
   return [
-    "You are the product designer of Auto Pilot. Make a clickable mockup of the product in the brief. It is a prototype: the product owner and the people who will use it try it to find out whether it would work in real life, before anything is specified. The final product may look different.",
+    input.idea ? IDEA_MOCKUP : "You are the product designer of Auto Pilot. Make a clickable mockup of the product in the brief. It is a prototype: the product owner and the people who will use it try it to find out whether it would work in real life, before anything is specified. The final product may look different.",
     [
       "What to make:",
-      "- 3 to 5 screens of the ONE main flow, in the order a person goes through them, from arriving to getting the value. No sign-in, settings or admin screens unless they are the point of the product.",
+      input.idea
+        ? "- 1 to 4 screens, only what the idea adds or changes and what is needed to reach it, in the order a person goes through them. Look at the project's own screens and styles with Glob, Grep and Read first, so the prototype looks and speaks like the product they already use."
+        : "- 3 to 5 screens of the ONE main flow, in the order a person goes through them, from arriving to getting the value. No sign-in, settings or admin screens unless they are the point of the product.",
       "- Real-looking, made-up data in every screen (names, dates, amounts that fit the domain); never lorem ipsum, never real people or companies.",
       "- Put the effort in what a person has to see and do at each step, in realistic situations. The look is a clean draft: a clear hierarchy, consistent spacing, one accent colour, readable contrast, no decoration.",
       "- Works on a phone (390px) and on a computer (1280px): fluid layout and media queries, no horizontal scrolling.",
@@ -214,6 +220,7 @@ function mockupPrompt(input: any) {
           ...input.previous.screens.map((s: MockupScreen) => `<screen id="${s.id}" title="${s.title}">\n${s.html}\n</screen>`),
         ].filter(Boolean).join("\n\n")
       : "",
+    input.idea ? `## The idea\n${input.idea}` : "",
     docsBlock("Sources", input.sources),
   ]
     .filter(Boolean)
@@ -374,7 +381,7 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
       ctx.emit("log", input.existing ? "projeto existente: estudando o código antes de perguntar" : "projeto novo: entrevista a partir da ideia");
     }
     const tools = type === "interview" ? ["Read", "Glob", "Grep", "AskUserQuestion"] : ["Read", "Glob", "Grep"];
-    const r = await runClaude(ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer });
+    const r = await runClaude(ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer, images: input.images });
     const o = r.output as any;
     if (type === "interview") {
       await exportDoc(ctx, "brief", o.brief_markdown);

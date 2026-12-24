@@ -6,6 +6,8 @@
  */
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnv } from "./claude-env.js";
+import { withPictures } from "./pictures.js";
+import type { Picture } from "../ideas.js";
 
 const TIMEOUT_MS = 60_000;
 
@@ -44,7 +46,7 @@ export type Haiku = (
   prompt: string,
   observe?: (msg: SDKMessage) => void,
   model?: string,
-  limits?: { maxChars?: number; timeoutMs?: number },
+  limits?: { maxChars?: number; timeoutMs?: number; pictures?: Picture[] },
 ) => Promise<string | null>;
 
 /** One turn of Claude Code with no tools. Returns null when it cannot answer. */
@@ -53,7 +55,7 @@ export const askHaiku: Haiku = async (env, prompt, observe, model, limits) => {
   const timer = setTimeout(() => abortController.abort(), limits?.timeoutMs ?? TIMEOUT_MS);
   try {
     for await (const m of query({
-      prompt,
+      prompt: withPictures(prompt, limits?.pictures),
       options: { env: claudeEnv(env), model: model || undefined, abortController, maxTurns: 1, tools: [], settingSources: [], stderr: () => {} },
     })) {
       observe?.(m);

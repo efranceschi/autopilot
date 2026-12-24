@@ -1,8 +1,8 @@
 /**
  * Planning by hand on the Backlog board: items move between "Sem release" and the
  * releases that have not started, new releases come from a dropped item, Claude
- * groups a release's loose items into milestones before it is built, and a
- * finished project starts the releases planned on the board.
+ * groups a release's loose items into milestones before it is built, and every
+ * release waits for a person to start it, at any level of autonomy.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,11 +71,17 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     }, 15000);
     expect((await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);
   };
+  /** The release being planned, once the project waits for its start. */
+  const awaiting = (seq: number) => until(async () => { const l = (await owner.get(`${base}/lifecycle`)).body; return l.project.engine === "waiting" && l.awaitingStart?.seq === seq && l; }, 15000);
+  const start = async (seq: number) => {
+    await awaiting(seq);
+    expect((await owner.post(`${base}/backlog/start`)).status).toBe(200);
+  };
   const settled = () => until(async () => (await projectView(owner, base)).project.engine === "done", 15000);
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db, { executors: fakes });
+    srv = await startServer(env.db, { executors: fakes, holdReleases: true });
     owner = srv.client();
     await owner.signup("dono@example.com");
     const id = (await owner.post(`/api/projects`, { key: "blog", name: "Blog" })).body.id as string;
@@ -91,6 +97,12 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     await until(() => srv.relay.isOnline(cfg.agentId));
     const st = await owner.post(`${base}/lifecycle/start`, { idea: "um blog com posts e busca", presence: "unattended" });
     expect(st.status).toBeLessThan(300);
+    // The plan is approved by the policy, but nothing is built before a person starts R1.
+    const l = await awaiting(1);
+    expect(l.project).toMatchObject({ phase: "planning", engine: "waiting" });
+    expect(l.awaitingStart).toMatchObject({ title: "Posts", milestones: 1, items: 1 });
+    expect(built).toEqual([]);
+    await start(1);
     // R1 waits for its approval; R2 has not started.
     await until(async () => (await projectView(owner, base)).openCheckpoint?.kind === "release", 20000);
   }, 30000);
@@ -104,7 +116,7 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     const i = await dev.post(`${base}/issues`, { title: "Exportar posts em CSV", kind: "improvement" });
     expect(i.body).toMatchObject({ key: "I-001", status: "open" });
     const p = await plan();
-    expect(p.pool.items).toEqual([{ key: "I-001", task: null, title: "Exportar posts em CSV", type: "improvement", estimate: null, issueId: expect.any(String) }]);
+    expect(p.pool.items).toEqual([{ key: "I-001", task: null, title: "Exportar posts em CSV", type: "improvement", estimate: null, images: false, prototype: false, issueId: expect.any(String) }]);
     expect(p.current).toMatchObject({ seq: 1, title: "Posts", status: "awaiting_approval" });
     expect(p.releases.map((r: any) => [r.seq, r.title, keysOf(r)])).toEqual([[2, "Busca", ["T-002", "T-003"]]]);
     expect(p.canStart).toBe(false);
@@ -131,7 +143,7 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     // The issue's task goes back to the pool, still shown as the issue.
     expect((await move("I-001", { pool: true })).status).toBe(200);
     p = await plan();
-    expect(p.pool.items).toEqual([{ key: "I-001", task: "T-004", title: "Exportar posts em CSV", type: "improvement", estimate: null, issueId: expect.any(String) }]);
+    expect(p.pool.items).toEqual([{ key: "I-001", task: "T-004", title: "Exportar posts em CSV", type: "improvement", estimate: null, images: false, prototype: false, issueId: expect.any(String) }]);
     expect(p.releases.map((r: any) => [r.seq, r.title, keysOf(r)])).toEqual([
       [2, "Busca", ["T-002"]],
       [3, "Busca avançada", ["T-003"]],
@@ -151,21 +163,44 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
 
   it("Claude groups the loose items before the release is built; the plan is kept in order", { timeout: 60000 }, async () => {
     await approveRelease(1);
+    // R1 is out: R2 is being planned until a person starts it, and so is R3 after it.
+    const l2 = await awaiting(2);
+    expect(l2.project).toMatchObject({ phase: "planning", engine: "waiting" });
+    expect(built).toEqual(["T-001"]);
+    const needs = (await owner.get("/api/dashboard")).body.needsYou;
+    expect(needs).toEqual([expect.objectContaining({ kind: "start", stopped: true })]);
+    const bell = async (who: Client) => (await who.get("/api/notifications")).body.items.filter((n: any) => n.type === "release_start");
+    expect(await bell(owner)).toEqual([expect.objectContaining({ pending: true, data: { seq: 2, title: "Busca" } })]);
+    expect(await bell(dev)).toEqual([]);
+    expect((await dev.post(`${base}/backlog/start`)).status).toBe(403);
+    // A request made meanwhile joins the release being planned; a hotfix goes ahead of it and the planning comes back.
+    expect((await dev.post(`${base}/issues`, { title: "Ordenar por data", kind: "improvement" })).body).toMatchObject({ key: "I-002", status: "scheduled" });
+    expect(keysOf((await plan()).releases[0])).toEqual(["T-002", "I-002"]);
+    expect((await move("I-002", { pool: true })).status).toBe(200);
+    expect((await move("I-002", { release: 3 })).status).toBe(200);
+    expect((await dev.post(`${base}/issues`, { title: "Login caiu", kind: "bug", severity: "critical" })).body.class).toBe("expedite");
+    await approveRelease(4);
+    await awaiting(2);
+    await start(2);
+    // Started: closed to new items, and not started twice.
+    expect((await move("T-002", { pool: true })).status).toBe(409);
+    expect((await owner.post(`${base}/backlog/start`)).status).toBe(409);
     await approveRelease(2);
+    await start(3);
     await approveRelease(3);
     await settled();
     // R2 got its loose item (T-002, moved back) organized as one group; R3 had T-003 and the issue's task.
     const r3 = organized.find((o) => o.release.seq === 3);
-    expect(r3.tasks.map((t: any) => t.key)).toEqual(["T-003", "T-004"]);
+    expect(r3.tasks.map((t: any) => t.key)).toEqual(["T-003", "T-004", "T-005"]);
     expect(r3.release.title).toBe("Busca avançada");
     const l = await projectView(owner, base);
-    expect(l.releases.map((r: any) => [r.seq, r.status])).toEqual([[1, "released"], [2, "released"], [3, "released"]]);
+    expect(l.releases.map((r: any) => [r.seq, r.status])).toEqual([[1, "released"], [2, "released"], [3, "released"], [4, "released"]]);
     expect(l.issues.find((i: any) => i.key === "I-001").status).toBe("done");
     expect(built).toEqual(expect.arrayContaining(["T-001", "T-002", "T-003", "T-004"]));
     const r = (await owner.get(`${base}/backlog/releases/3`)).body;
     expect(r.milestones.map((m: any) => [m.title, m.exitCheck, m.tasks])).toEqual([
       ["Primeiro", "e1", 1],
-      ["Segundo", "e2", 1],
+      ["Segundo", "e2", 2],
       // The release gate of the Quality phase: its own milestone, with no task when it passes the first time.
       ["Qualidade da release R3", "O build e a suíte inteira passam na branch da release, e cada história dos requisitos entregue nesta release funciona de ponta a ponta.", 0],
     ]);
@@ -174,20 +209,24 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     expect(r2.milestones.map((m: any) => m.title)).toEqual(["Primeiro"]);
   });
 
-  it("a finished project waits for a person to start what was planned on the board", { timeout: 30000 }, async () => {
-    // Supervised: queued items wait on the board instead of opening maintenance by themselves.
-    expect((await owner.patch(`${base}/settings`, { autonomy: 2 })).status).toBe(200);
+  it("a finished project with a release planned on the board waits for its start; queued items never open one", { timeout: 30000 }, async () => {
+    // Even at the highest autonomy, queued items wait on the board.
+    expect((await owner.patch(`${base}/settings`, { autonomy: 4 })).status).toBe(200);
     const j = await owner.post(`${base}/issues`, { title: "Feed RSS", kind: "improvement" });
-    expect(j.body).toMatchObject({ key: "I-002", status: "open" });
-    expect((await move("I-002", { newRelease: true, title: "Feed" })).body).toEqual({ key: "T-005", release: 4 });
+    expect(j.body).toMatchObject({ key: "I-004", status: "open" });
+    expect((await projectView(owner, base)).project).toMatchObject({ engine: "done", phase: "stable" });
+    expect((await move("I-004", { newRelease: true, title: "Feed" })).body).toEqual({ key: "T-007", release: 5 });
     const p = await plan();
     expect(p.canStart).toBe(true);
     const l = await projectView(owner, base);
-    expect(l.project.engine).toBe("done");
-    expect(l.project.engine_note ?? l.project.engineNote).toMatch(/1 release\(s\) planejada\(s\)/);
+    expect(l.project).toMatchObject({ engine: "waiting", phase: "planning" });
+    // Emptied, it holds nothing; with the item back, it waits again.
+    await move("I-004", { pool: true });
+    await settled();
+    await move("I-004", { release: 5 });
+    await awaiting(5);
     expect((await dev.post(`${base}/backlog/start`)).status).toBe(403);
     expect((await owner.post(`${base}/backlog/start`)).status).toBe(200);
-    await approveRelease(4);
     await settled();
     expect((await plan()).canStart).toBe(false);
     expect((await owner.post(`${base}/backlog/start`)).status).toBe(409);

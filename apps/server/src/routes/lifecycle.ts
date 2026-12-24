@@ -8,8 +8,10 @@ import { z } from "zod";
 import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
+import { awaitingStart } from "../lifecycle/planning.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { MOCKUP_STAGES, showFix, STAGES } from "../lifecycle/flow.js";
+import { MAX_IMAGES } from "../ideas.js";
 import { IntakeError, IntakeInput } from "../intake.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, FINDING_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupPages, mockupVersions } from "../lifecycle/engine.js";
@@ -176,6 +178,16 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       ).rows;
       // A "rounds exhausted" decision shows the scores and the open findings of the last round, not only the text summary.
       const openCheckpoint = checkpoints.find((x) => x.status === "open") ?? null;
+      // The release being planned, which a person starts when it has all they want in it.
+      const next = await awaitingStart(c, projectId);
+      const awaiting = next && (
+        await c.query(
+          `SELECT r.id, r.seq, r.title, r.awaiting_since AS since, count(DISTINCT m.id) FILTER (WHERE m.kind <> 'loose')::int AS milestones, count(t.id)::int AS items,
+                  (SELECT count(*)::int FROM tasks x WHERE x.project_id = r.project_id AND x.milestone_id IS NULL) AS "poolTasks"
+             FROM releases r JOIN milestones m ON m.release_id = r.id JOIN tasks t ON t.milestone_id = m.id WHERE r.id = $1 GROUP BY r.id`,
+          [next.id],
+        )
+      ).rows[0];
       if (openCheckpoint) {
         openCheckpoint.options = checkpointOptions(openCheckpoint.kind, openCheckpoint.stage);
         if (openCheckpoint.stage === "mockup_checkpoint") {
@@ -209,7 +221,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       // One level up, down or back, from the milestones that just closed (calibration.ts).
       const calibrationOffer = await calibration(c, projectId);
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages: showFix(stages, fix), openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages: showFix(stages, fix), openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, awaitingStart: awaiting ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, maxParallel: serverSettings.maxParallel };
     });
   });
 
@@ -1302,6 +1314,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         kind: z.enum(["bug", "improvement", "change"]),
         severity: z.enum(["critical", "high", "medium", "low"]).optional(),
         class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(),
+        images: z.array(z.uuid()).max(MAX_IMAGES).optional(),
+        ideaId: z.uuid().optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
@@ -1414,10 +1428,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     return { ok: true };
   });
 
-  /** A finished project starts building the releases planned on the board. */
+  /** A person starts the release being planned. */
   app.post<Params>(`${P}/backlog/start`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    if (!(await run(reply, () => engine.startPlanned(req.params.projectId, req.user!.id)))) return;
+    if (!(await run(reply, () => engine.startPlanned(req.params.projectId, req.user!.id, { all: (req.body as { all?: unknown } | null)?.all === true })))) return;
     return { ok: true };
   });
 

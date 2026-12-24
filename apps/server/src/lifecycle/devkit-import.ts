@@ -539,11 +539,13 @@ export async function applyDevkit(c: Client, projectId: string, userId: string, 
   let milestones = 0;
   for (const [ri, r] of imp.releases.entries()) {
     const rseq = ri + 1;
+    // Work already done in it: the dev-kit had started this release, so it goes on without asking again.
+    const begun = r.released || r.milestones.some((m) => m.closed || m.tasks.some((t) => t.status !== "todo"));
     const releaseId = (
       await c.query(
-        `INSERT INTO releases(project_id, seq, title, goal, plan_version, status, version, tag, released_at, started_at)
-         VALUES ($1,$2,$3,'',$4,$5,$6,$7,$8,$8) RETURNING id`,
-        [projectId, rseq, r.title, planVersion, r.released ? "released" : "planned", r.version, r.tag, r.released ? (r.releasedAt ?? new Date().toISOString()) : null],
+        `INSERT INTO releases(project_id, seq, title, goal, plan_version, status, version, tag, released_at, started_at, start_confirmed_at)
+         VALUES ($1,$2,$3,'',$4,$5,$6,$7,$8,$8, CASE WHEN $9 THEN now() END) RETURNING id`,
+        [projectId, rseq, r.title, planVersion, r.released ? "released" : "planned", r.version, r.tag, r.released ? (r.releasedAt ?? new Date().toISOString()) : null, begun],
       )
     ).rows[0].id as string;
     for (const [mi, m] of r.milestones.entries()) {

@@ -26,6 +26,7 @@ import type { RunCredentialOrMissing } from "./model-provider.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
 import { NO_FOLDER } from "./project-folder.js";
 import { suiteMemory } from "./suite-runs.js";
+import { imagesById } from "./ideas.js";
 import { mapMemory } from "./project-map-store.js";
 import { toolMode } from "./tool-mode.js";
 import { conventionMemory } from "./conventions.js";
@@ -980,6 +981,7 @@ export class Relay {
         suites: suiteMemory(this.db, projectId, s.machineId),
         projectMap: mapMemory(this.db, projectId),
         conventions: conventionMemory(this.db, projectId, s),
+        pictures: (ids) => this.db.tx(projectId, (c) => imagesById(c, projectId, ids)),
         ownTools,
         cwd: ws.path,
         path: pathFor(ws.platform),

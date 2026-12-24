@@ -73,6 +73,8 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
   const rows = new Map(
     (await db.pool.query("SELECT * FROM user_notification_sources($1, $2, $3)", [user.id, WINDOW_DAYS, Object.keys(EVENT_SEVERITY)])).rows.map((x) => [x.id as string, x]),
   );
+  // The release each project waits for a person to start.
+  const planned = new Map((await db.pool.query("SELECT * FROM user_awaiting_releases($1)", [user.id])).rows.map((x) => [x.project_id as string, x]));
   for (const p of mine) {
     // Server administrators and the project's owner may do everything in it.
     const admin = user.isAdmin || p.owner;
@@ -96,6 +98,10 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
       if (canProject(admin, p.my_roles, r.cp.kind === "release" ? "approve_release" : "confirm_checkpoints")) {
         out.push({ key: `decision:${r.cp.id}`, type: "decision", severity: "important", pending: true, at: iso(r.cp.created_at), ...ref, data: { checkpointKind: r.cp.kind, stage: r.cp.stage } });
       }
+    }
+    const start = planned.get(p.id);
+    if (start && !r.head.settings?.paused && canProject(admin, p.my_roles, "manage_project")) {
+      out.push({ key: `start:${start.release_id}`, type: "release_start", severity: "important", pending: true, at: iso(start.since), ...ref, data: { seq: start.seq, title: start.title } });
     }
     // Only what this person may act on: questions, tool permissions (authorize_sensitive) and unblocking (resume).
     const policy = policyOf(r.head.settings);

@@ -31,6 +31,8 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
     const failures: Record<string, any>[] = [];
     // Every project's numbers in one call (not a transaction per project).
     const rows = new Map((await db.pool.query("SELECT * FROM user_dashboard($1)", [user.id])).rows.map((x) => [x.id as string, x]));
+    // The release each project waits for a person to start.
+    const planned = new Map((await db.pool.query("SELECT * FROM user_awaiting_releases($1)", [user.id])).rows.map((x) => [x.project_id as string, x]));
     for (const p of mine) {
       // Server administrators and the project's owner may do everything in it.
       const admin = user.isAdmin || p.owner;
@@ -50,6 +52,9 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
       // A decision needs this user when they may take it: releases need approve_release, the rest confirm_checkpoints.
       const mayDecide = !!r.cp && canProject(admin, p.my_roles, r.cp.kind === "release" ? "approve_release" : "confirm_checkpoints");
       if (mayDecide && r.cp) needsYou.push({ ...ref, kind: "decision", checkpointKind: r.cp.kind, stage: r.cp.stage, createdAt: r.cp.createdAt });
+      const start = r.head.paused ? undefined : planned.get(p.id);
+      const mayStart = !!start && canProject(admin, p.my_roles, "manage_project");
+      if (mayStart && start) needsYou.push({ ...ref, kind: "start", createdAt: start.since, stopped: true });
       // Only what this person may act on: questions need answer_questions, tool permissions need authorize_sensitive.
       const policy = policyOf(r.head.settings);
       const may = (a: { kind: string }) => canProject(admin, p.my_roles, a.kind === "permission" ? "authorize_sensitive" : "answer_questions", policy);
@@ -65,6 +70,7 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
         id: p.id, key: p.key, name: p.name, roles: p.my_roles,
         phase: r.head.phase, engine: r.head.engine, note: r.head.note, canResume: canProject(admin, p.my_roles, "resume", policy),
         decision: r.cp ? { kind: r.cp.kind, stage: r.cp.stage, mine: mayDecide } : null,
+        starting: start ? { seq: start.seq, mine: mayStart } : null,
         questions: r.asks.length, openIssues: r.issues, paused: r.head.paused, ...r.counts,
       });
     }
@@ -83,7 +89,7 @@ export function registerDashboardRoutes({ app, db, relay }: AppContext) {
     const away = machines ? machines.filter((m) => !m.online) : null;
     // Projects where something is going on (a decision, a question, a run, a failure, a stop) come first,
     // the most recently active on top, and then the quiet ones.
-    const busy = (p: Record<string, any>) => !!(p.decision || p.questions || p.running || p.queued || p.failed7d || p.engine === "blocked");
+    const busy = (p: Record<string, any>) => !!(p.decision || p.starting || p.questions || p.running || p.queued || p.failed7d || p.engine === "blocked");
     const recent = (a: Record<string, any>, b: Record<string, any>) => +new Date(b.lastActivity ?? 0) - +new Date(a.lastActivity ?? 0);
     const active = projects.filter(busy).sort(recent);
     const quiet = projects.filter((p) => !busy(p)).sort(recent);

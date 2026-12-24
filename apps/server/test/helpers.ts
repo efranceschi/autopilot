@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { buildServer, type ServerOptions } from "../src/app.js";
 import { Db, migrate } from "../src/db/db.js";
+import { withPayer } from "../src/payer.js";
 import { startMockIdp } from "./oidc-mock.js";
 
 const SUPER = process.env.AUTOPILOT_TEST_PG_URL ?? "postgres://postgres:postgres@127.0.0.1:5432/postgres";
@@ -57,16 +58,38 @@ export async function freshDatabase() {
 }
 
 /** A running server on a random port, with its own mock OIDC provider, plus a tiny cookie-aware HTTP client per user. */
-export async function startServer(db: Db, extra: Partial<ServerOptions> = {}) {
+export async function startServer(db: Db, { holdReleases = false, ...extra }: Partial<ServerOptions> & { holdReleases?: boolean } = {}) {
   const idp = await startMockIdp();
   const opts: ServerOptions = { db, publicUrl: "http://127.0.0.1:0", heartbeatSec: 1, signup: "open", oidc: idp.options, signInPort: null, ...extra };
   const server = await buildServer(opts);
   server.app.addHook("onClose", () => idp.close());
+  // Hooks only register before listening; the loop starts after it.
+  let stopStarting = async () => {};
+  server.app.addHook("onClose", () => stopStarting());
   await server.app.listen({ port: Number(new URL(opts.publicUrl).port), host: "127.0.0.1" });
   const addr = server.app.server.address();
   const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
   opts.publicUrl = base;
+  if (!holdReleases) stopStarting = startReleases(db, server);
   return { ...server, base, idp, client: () => new Client(base) };
+}
+
+/**
+ * Releases wait for a person to start them. Tests about something else get a person who starts each one as soon
+ * as it waits; tests about the planning itself ask for `holdReleases`.
+ */
+function startReleases(db: Db, server: Awaited<ReturnType<typeof buildServer>>) {
+  let closed = false;
+  const loop = (async () => {
+    while (!closed) {
+      const rows = await db.pool
+        .query("SELECT a.project_id, u.id AS user_id FROM users u, LATERAL user_awaiting_releases(u.id) a JOIN user_projects(u.id) p ON p.id = a.project_id AND p.owner")
+        .then((r) => r.rows, () => []);
+      for (const r of rows) await withPayer(r.user_id, () => server.engine.startPlanned(r.project_id, r.user_id)).catch(() => {});
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  })();
+  return async () => { closed = true; await loop; };
 }
 
 export class Client {
