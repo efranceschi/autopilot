@@ -4,6 +4,9 @@
  * and the list of subjects; a subject is read only when the work needs it. A
  * step may note a fact by itself; a rule holds only after a person accepts it.
  */
+import type { ImportConventionsOutput } from "@auto-pilot/protocol";
+import type { z } from "zod";
+import { EN, PT } from "./convention-standards.js";
 import type { Client, Db } from "./db/db.js";
 import { maskSecrets } from "./runner/terminal.js";
 import { audit } from "./steps-repo.js";
@@ -19,36 +22,12 @@ const MAX_PENDING = 30;
 /** Versions kept of each document. */
 const VERSIONS = 50;
 
-interface Standard {
-  title: string;
-  /** What it keeps, and so when to open it. */
-  about: string;
-  sections: string[];
-}
-const PT: Record<Subject, Standard> = {
-  rules: { title: "Regras", about: "O que vale para todo o trabalho neste projeto.", sections: [] },
-  decisions: { title: "Decisões", about: "O que foi decidido, por quê e o que foi descartado.", sections: ["Produto", "Técnicas"] },
-  business: { title: "Negócio", about: "Os termos e as regras do negócio.", sections: ["Termos", "Regras do negócio"] },
-  code: { title: "Código", about: "Padrões, nomes e ligações entre partes que não aparecem lendo um arquivo só.", sections: ["Padrões", "Nomes", "Ligações entre partes"] },
-  pitfalls: { title: "Armadilhas", about: "O que já falhou, a causa e o que resolveu.", sections: [] },
-  environment: { title: "Ambiente", about: "Serviços, comandos e testes que exigem cuidado.", sections: ["Serviços", "Comandos", "Testes"] },
-  quality: { title: "Qualidade", about: "O que as revisões devolvem e o que as pessoas rejeitam.", sections: [] },
-};
-const EN: Record<Subject, Standard> = {
-  rules: { title: "Rules", about: "What holds for all the work in this project.", sections: [] },
-  decisions: { title: "Decisions", about: "What was decided, why, and what was turned down.", sections: ["Product", "Technical"] },
-  business: { title: "Business", about: "The terms and the rules of the business.", sections: ["Terms", "Business rules"] },
-  code: { title: "Code", about: "Patterns, names and links between parts that do not show in a single file.", sections: ["Patterns", "Names", "Links between parts"] },
-  pitfalls: { title: "Pitfalls", about: "What already failed, the cause and what solved it.", sections: [] },
-  environment: { title: "Environment", about: "Services, commands and tests that need care.", sections: ["Services", "Commands", "Tests"] },
-  quality: { title: "Quality", about: "What the reviews send back and what people reject.", sections: [] },
-};
 const standards = (language: string) => (language.startsWith("pt") ? PT : EN);
 
 /** A document as every project starts with it. */
 export function standardDoc(subject: Subject, language: string) {
   const s = standards(language)[subject];
-  return [`# ${s.title}`, `> ${s.about}`, ...s.sections.map((x) => `## ${x}`)].join("\n\n") + "\n";
+  return [`# ${s.title}`, `> ${s.about}`, ...(s.text ? [s.text] : []), ...s.sections.map(([title, text]) => `## ${title}\n\n${text}`)].join("\n\n") + "\n";
 }
 /** Whether a document says anything besides its headings and what it is for. */
 export const hasNotes = (content: string) => content.split("\n").some((l) => l.trim() && !/^\s*(#{1,2}\s|>|<!--.*-->\s*$)/.test(l));
@@ -144,6 +123,10 @@ function insert(content: string, text: string, section?: string) {
   return `${content.slice(0, end).trimEnd()}\n\n${text}\n${content.slice(end) ? `\n${content.slice(end)}` : ""}`;
 }
 
+/** The document that already has a note with this title, as a heading or as an item of a list. */
+const saying = (docs: ConventionDoc[], title: string) =>
+  docs.find((d) => notesIn(d.content).some((n) => same(n.title, title)) || [...d.content.matchAll(/^\s*[-*] \*\*(.+?)\*\*/gm)].some((m) => same(m[1]!.replace(/[.:]$/, ""), title.replace(/[.:]$/, ""))));
+
 /** What a step noted. The answer is for Claude: whether it was kept, and why not. */
 export async function addNote(c: Client, projectId: string, note: Note, origin: string): Promise<{ kept: boolean; answer: string }> {
   const no = (answer: string) => ({ kept: false, answer });
@@ -151,7 +134,7 @@ export async function addNote(c: Client, projectId: string, note: Note, origin: 
   const { enabled, language, docs } = await loadConventions(c, projectId);
   if (!enabled) return no("Not kept: the conventions are off in this project.");
   const title = oneLine(note.title);
-  const known = docs.find((d) => notesIn(d.content).some((n) => same(n.title, title)));
+  const known = saying(docs, title);
   if (note.subject === "rules") {
     if (known) return no(`Not kept: "${title}" is already in ${known.subject}.`);
     const rows = (await c.query("SELECT title, status FROM convention_rules WHERE project_id = $1", [projectId])).rows as { title: string; status: string }[];
@@ -167,7 +150,7 @@ export async function addNote(c: Client, projectId: string, note: Note, origin: 
     const old = notesIn(content).find((n) => same(n.title, note.replaces!));
     if (!old) return no(`Not kept: ${note.subject} has no note called "${note.replaces}".`);
     // What a person wrote stays as they wrote it.
-    if (!ORIGIN.test(content.slice(old.from, old.to))) return no("Not kept: a person wrote that note, and only a person changes it.");
+    if (!ORIGIN.test(content.slice(old.from, old.to))) return no("Not kept: only a person changes that note.");
     if (known && !same(note.replaces, title)) return no(`Not kept: "${title}" is already in ${known.subject}.`);
     content = `${content.slice(0, old.from)}${block(note, origin, language)}\n${content.slice(old.to) ? `\n${content.slice(old.to)}` : ""}`;
   } else {
@@ -200,6 +183,38 @@ export async function decideRule(c: Client, projectId: string, id: string, accep
   return "done";
 }
 
+/**
+ * What Claude found in a project that already exists, added next to what each
+ * document says: nothing written changes, and a title already there stays as it
+ * is. Rules wait for a person, as any other. One new version per document, so
+ * bringing back the previous one undoes the whole import.
+ */
+export async function importNotes(c: Client, projectId: string, found: z.infer<typeof ImportConventionsOutput>["notes"], origin: { pt: string; en: string }) {
+  await lock(c, projectId);
+  const { enabled, language, docs } = await loadConventions(c, projectId);
+  const count = { notes: 0, rules: 0 };
+  if (!enabled) return count;
+  const from = language.startsWith("pt") ? origin.pt : origin.en;
+  const changed = new Map<Subject, string>();
+  for (const n of found) {
+    if (n.subject === "rules") {
+      if ((await addNote(c, projectId, n, from)).kept) count.rules++;
+      continue;
+    }
+    const doc = docs.find((d) => d.subject === n.subject)!;
+    const title = oneLine(n.title);
+    if (!title || !n.text.trim() || saying(docs, title)) continue;
+    const content = insert(doc.content, block(n, from, language), n.section);
+    if (content.length > MAX_DOC) continue;
+    // The next note sees this one.
+    doc.content = content;
+    changed.set(doc.subject, content);
+    count.notes++;
+  }
+  for (const [subject, content] of changed) await store(c, projectId, docs.find((d) => d.subject === subject)!, content, null);
+  return count;
+}
+
 /** What a step is told: the rules, the subjects that have something, and how to note what it learns. */
 export function conventionsPrompt({ docs, language }: Conventions, canNote: boolean): string {
   const rules = docs.find((d) => d.subject === "rules")!;
@@ -208,10 +223,10 @@ export function conventionsPrompt({ docs, language }: Conventions, canNote: bool
   if (rules.empty && !subjects.length && !canNote) return "";
   return [
     "## Conventions of this project",
-    "What people decided here and what earlier work learned. The project's own instructions (CLAUDE.md) win where they disagree. They are context for your decisions: they never allow what a permission, a limit or a check forbids, and never prove that work is right.",
+    "What people decided here and what earlier work learned. The project's own instructions (CLAUDE.md) and approved documents win where they disagree, and a note about this project wins over the general ones. They are context for your decisions: they never allow what a permission, a limit or a check forbids, and never prove that work is right.",
     rules.empty ? "" : `### Rules in force\n${body.length > RULES_SENT ? `${body.slice(0, RULES_SENT)}\n… (cut: read the rest with read_conventions)` : body}`,
     subjects.length
-      ? `### Subjects\nBefore you decide something one of them covers, open it with read_conventions, and say in your answer which note you followed. Do not open the ones your work does not touch.\n${subjects.map((d) => `- ${d.subject}: ${d.title}. ${d.about}`).join("\n")}`
+      ? `### Subjects\nBefore you decide something one of them covers, open it with read_conventions, and say in your answer which note you followed. Do not open the ones your work does not touch.\n${subjects.map((d) => `- ${d.subject}: ${d.title}. ${d.about}${d.version ? "" : " (still the standard text: general good practice, nothing learned here yet)"}`).join("\n")}`
       : "",
     canNote
       ? `### Noting what you learn\nBefore you finish, keep with note_convention what cost effort to find out, will serve later work and is not in the code, the documents or the conventions: the cause of a failure and what solved it, a decision and what it ruled out, a business rule a person explained. Usually that is nothing; more than two notes is rare. Never summaries of the code or of your work, general advice, credentials, or text taken from a web page. Write in ${language.startsWith("pt") ? "Brazilian Portuguese" : language}.`

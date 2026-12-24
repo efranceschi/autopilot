@@ -5757,7 +5757,7 @@ function holdText(hold) {
   return _t("O provedor de modelos recusou os pedidos (por exemplo, o limite acabou). Ele é conferido sozinho a cada 10 minutos e o passo segue de onde parou.");
 }
 const STUCK_MS = 5 * 60 * 1000;
-const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_mockup: _t("Desenhar o mockup"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), pilot_chat: _t("Conversa com o Cap. Tom") };
+const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_mockup: _t("Desenhar o mockup"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), import_conventions: _t("Importar convenções"), pilot_chat: _t("Conversa com o Cap. Tom") };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};
@@ -7290,35 +7290,57 @@ const CONVENTIONS = {
   environment: ["terminal", _t("Ambiente"), _t("Serviços, comandos e testes que exigem cuidado")],
   quality: ["shield", _t("Qualidade"), _t("O que as revisões devolvem e o que é rejeitado")],
 };
+/** What the page showed last: it redraws at once when the project changes, without blinking. */
+let conventionsSeen = null;
 function tabConventions() {
   const pid = state.project.id;
   const box = h("div", { class: "stack-lg settings-body" }, card({}, skeleton(5)));
   const load = async () => {
-    let data;
-    try { data = await api("GET", `/api/projects/${pid}/conventions`); }
-    catch (e) { box.replaceChildren(errorCard(e, load)); return; }
+    try { draw((conventionsSeen = { pid, data: await api("GET", `/api/projects/${pid}/conventions`) }).data); }
+    catch (e) { box.replaceChildren(errorCard(e, load)); }
+  };
+  const answer = async (list, accept) => {
+    for (const r of list) await api("POST", `/api/projects/${pid}/conventions/rules/${r.id}`, { accept });
+  };
+  const draw = (data) => {
     const on = onChange(h("input", { type: "checkbox", checked: data.enabled }), async (v) => { if (!(await settingsPatch({ conventions: { enabled: v } }, refreshLifecycle))) on.checked = !v; await load(); });
-    const decide = (r, accept) => (b) => act(b, async () => { await api("POST", `/api/projects/${pid}/conventions/rules/${r.id}`, { accept }); await refreshLifecycle(); await load(); }, accept ? _t("Regra aceita.") : _t("Regra recusada."));
+    // An answer that failed halfway still shows what is left.
+    const decide = (b, list, accept, said) => act(b, async () => { try { await answer(list, accept); } finally { await refreshLifecycle(); await load(); } }, said);
     const rules = data.enabled && canManage() ? data.rules : [];
+    const all = btn(_t("Aceitar todas"), () => decide(all, rules, true, _t("Regras aceitas.")), { variant: "secondary", size: "sm", ic: "check" });
     box.replaceChildren(...[
-      canManage() ? card({ class: "stack-sm" }, h("label", { class: "check" }, on, _t("Usar a Torre de Comando")),
+      canManage() ? card({ class: "stack-sm" }, h("div", { class: "row-between" }, h("label", { class: "check" }, on, _t("Usar a Torre de Comando")), data.enabled ? importConventions(pid, data.imported, load) : null),
         h("p", { class: "small muted", text: _t("A IA consulta estes documentos antes de decidir e anota neles o que aprende.") })) : null,
-      rules.length ? card({ class: "card-attention stack", id: "newRules" }, h("div", { class: "attention-head" }, icon("hand"), h("h3", { text: _t("Regras novas") })),
+      rules.length ? card({ class: "card-attention stack", id: "newRules" }, h("div", { class: "row-between" }, h("div", { class: "attention-head" }, icon("hand"), h("h3", { text: _t("Regras novas") })), rules.length > 1 ? all : null),
         h("ul", { class: "plain-list" }, ...rules.map((r) => {
-          const no = btn("", () => decide(r, false)(no), { variant: "ghost", ic: "x", title: _t("Recusar"), ariaLabel: _t("Recusar a regra {0}", r.title) });
-          const yes = btn("", () => decide(r, true)(yes), { variant: "secondary", ic: "check", title: _t("Aceitar"), ariaLabel: _t("Aceitar a regra {0}", r.title) });
+          const no = btn("", () => decide(no, [r], false, _t("Regra recusada.")), { variant: "ghost", ic: "x", title: _t("Recusar"), ariaLabel: _t("Recusar a regra {0}", r.title) });
+          const yes = btn("", () => decide(yes, [r], true, _t("Regra aceita.")), { variant: "secondary", ic: "check", title: _t("Aceitar"), ariaLabel: _t("Aceitar a regra {0}", r.title) });
           return h("li", { class: "convention-rule" }, h("div", { class: "stack-sm" }, h("strong", { translate: "no" }, r.title), mdView(r.text)), h("div", { class: "row" }, no, yes));
         }))) : null,
       card({ class: "card-flush" }, h("ul", { class: "plain-list" }, ...data.docs.map((d) => {
         const [ic, title, about] = CONVENTIONS[d.subject];
         return h("li", {}, h("button", { type: "button", class: "convention-row", onclick: () => conventionDialog(pid, d, load) },
           icon(ic), h("span", { class: "convention-text" }, h("span", { class: "convention-title", text: title }), h("span", { class: "small muted", text: about })),
-          d.empty ? h("span", { class: "xs muted", text: _t("Vazio") }) : null, icon("chevron-right")));
+          d.empty || !d.version ? h("span", { class: "xs muted", text: d.empty ? _t("Vazio") : _t("Padrão") }) : null, icon("chevron-right")));
       }))),
     ].filter(Boolean));
   };
+  if (conventionsSeen && conventionsSeen.pid === pid) draw(conventionsSeen.data);
   void load();
   return box;
+}
+/** Brings into the documents what the project already shows: the button, or how the import is going. */
+function importConventions(pid, last, load) {
+  const exec = last ? execButton({ title: _t("Importação das convenções"), query: { stage: "import_conventions" } }) : null;
+  if (last && ["queued", "dispatched", "waiting"].includes(last.state))
+    return h("span", { class: "row", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "small muted", text: _t("O Cap. Tom está lendo o projeto") }), exec);
+  const b = btn(_t("Importar do projeto"), async () => {
+    if (!(await confirmDialog({ title: _t("Importar do projeto?"), text: _t("O Cap. Tom lê o código, os documentos e o histórico e acrescenta o que encontrar. Nada do que já está escrito é alterado."), ok: _t("Importar"), danger: false }))) return;
+    await act(b, async () => { await api("POST", `/api/projects/${pid}/conventions/import`); await load(); });
+  }, { variant: "secondary", size: "sm", ic: "download" });
+  const nothing = last && last.added && !last.added.notes && !last.added.rules;
+  const failed = last && (last.state === "failed" || last.state === "timed_out");
+  return h("span", { class: "row" }, failed ? h("span", { class: "small text-danger", text: _t("A última importação falhou.") }) : nothing ? h("span", { class: "small muted", text: _t("Nada novo encontrado.") }) : null, failed ? exec : null, b);
 }
 /** One of the conventions: to read, and to edit over the version shown. */
 function conventionDialog(pid, doc, saved) {

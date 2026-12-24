@@ -23,6 +23,7 @@ export const STEP_TYPES = [
   "deploy_release",
   "organize_release",
   "draw_diagrams",
+  "import_conventions",
   "pilot_chat",
 ] as const;
 export const StepType = z.enum(STEP_TYPES);

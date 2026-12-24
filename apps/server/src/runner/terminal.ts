@@ -37,10 +37,12 @@ const APPROVAL = "needs a person's approval";
 // Lines that assign a credential-looking variable, and URLs with a password in them.
 const SECRET_LINE = /^(\s*(?:export\s+)?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|PRIVATE|CREDENTIAL|AUTH)[A-Za-z0-9_]*\s*[=:]\s*)(.*)$/gim;
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s@/]+)(@)/gi;
+// Tokens that say what they are by how they start, wherever they appear.
+const KNOWN_TOKEN = /\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA)[A-Za-z0-9_-]{16,}/g;
 
 /** Hides the values of credentials in the output, before it leaves the agent's side of the server. */
 export function maskSecrets(text: string): string {
-  return text.replace(SECRET_LINE, (_m, head: string, value: string) => (value.trim() ? `${head}•••` : _m)).replace(URL_PASSWORD, "$1•••$3");
+  return text.replace(SECRET_LINE, (_m, head: string, value: string) => (value.trim() ? `${head}•••` : _m)).replace(URL_PASSWORD, "$1•••$3").replace(KNOWN_TOKEN, "•••");
 }
 
 export async function runTerminal(
