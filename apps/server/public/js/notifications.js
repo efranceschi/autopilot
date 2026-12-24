@@ -30,6 +30,7 @@ function notifText(n) {
     case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind, stage: d.stage }).title, body: d.stage && !/^(release|gate):/.test(d.stage) ? stageName({}, d.stage) : "", href: `#/inbox/${n.projectId}/decision/` };
     case "question": return { ic: "hand", title: _t("Responder perguntas"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/question/${d.stepId || ""}` };
     case "permission": return { ic: "shield", title: _t("Autorizar um comando"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
+    case "release_start": return { ic: "play", title: NEED.start(d).title, body: d.title, href: `#/inbox/${n.projectId}/start/` };
     case "blocked": return { ic: "alert", title: _t("Projeto bloqueado"), body: d.note || _t("Veja o motivo e continue o ciclo."), href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: _t("Falhou: {0}", stepName(d.stepType)), body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
     case "credential_missing": return { ic: "key", title: _t("Você está sem provedor de modelos"), body: _t("O que você iniciar nos projetos não roda até o seu provedor ser configurado."), href: "#/claude" };

@@ -49,6 +49,9 @@ const ITEM_BODY = {
       i.external && i.external.url ? ["GitHub", safeLink(i.external.url, `#${i.external.number}`)] : null,
     ]),
     i.description ? h("div", { class: "md" }, mdBlocks(i.description)) : null,
+    i.images.length || i.prototype ? h("div", { class: "shots" },
+      ...i.images.map((id, n) => h("a", { class: "shot", href: `/api/projects/${state.project.id}/images/${id}`, target: "_blank", rel: "noopener", title: _t("Abrir a imagem {0}", n + 1) }, h("img", { src: `/api/projects/${state.project.id}/images/${id}`, alt: _t("Imagem {0}", n + 1) }))),
+      i.prototype ? h("a", { class: "shot-add", href: `/api/projects/${state.project.id}/ideas/${i.prototype.idea}/mockup/${i.prototype.version}`, target: "_blank", rel: "noopener" }, icon("monitor"), h("span", { text: _t("Ver o protótipo") })) : null) : null,
   ],
   release: ({ release: r }) => [
     kvList([[_t("Estado"), badge(r.status, REL[r.status] || r.status)], r.version ? [_t("Versão"), h("span", { class: "mono", text: r.tag || `v${r.version}` })] : null]),

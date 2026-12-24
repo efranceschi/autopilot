@@ -71,6 +71,7 @@ describe.skipIf(!pgUp || !agentBuilt())("ideas and pictures", () => {
   beforeAll(async () => {
     env = await freshDatabase();
     srv = await startServer(env.db, {
+      ...(process.env.PW_PATH ? { publicUrl: "http://127.0.0.1:18744" } : {}),
       executors: fakes, holdReleases: true,
       haiku: async (_e, prompt, _o, _m, limits) => {
         prompts.push(prompt); asked.push(limits?.pictures?.length ?? 0);
@@ -180,5 +181,110 @@ describe.skipIf(!pgUp || !agentBuilt())("ideas and pictures", () => {
       ["I-001: Bloquear feriados na agenda", 1, "# Protótipo v2"],
       [`${b.key}: Exportar a agenda`, 1, null],
     ]));
+  });
+
+  it.skipIf(!process.env.PW_PATH)("goes through it in the browser: paste, try, ask, start", { timeout: 120_000 }, async () => {
+    const { chromium } = await import(process.env.PW_PATH!);
+    const browser = await chromium.launch();
+    const errors: string[] = [];
+    const open = async (o: { width: number; height: number; theme?: string; lang?: string }) => {
+      const ctx = await browser.newContext({ viewport: { width: o.width, height: o.height }, deviceScaleFactor: 2, colorScheme: o.theme ?? "light" });
+      await ctx.addInitScript((lang: string) => { try { localStorage.setItem("autopilot.lang", lang); } catch { /* the sealed frame has no storage */ } }, o.lang ?? "pt-BR");
+      await ctx.addCookies([...owner.cookies].map(([name, value]) => ({ name, value, domain: new URL(srv.base).hostname, path: "/" })));
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(15_000);
+      page.on("pageerror", (e: Error) => errors.push(e.message));
+      return page;
+    };
+    const shot = async (page: any, name: string) => { if (process.env.SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); } };
+    const wide = (page: any) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    /** A drawing pasted as a screenshot would be. */
+    const paste = (page: any) => page.evaluate(async () => {
+      const c = document.createElement("canvas"); c.width = 2400; c.height = 1500;
+      const g = c.getContext("2d")!; g.fillStyle = "#fff"; g.fillRect(0, 0, 2400, 1500); g.fillStyle = "#0f766e"; g.fillRect(0, 0, 2400, 220); g.strokeStyle = "#e02424"; g.lineWidth = 40; g.strokeRect(1300, 500, 500, 400);
+      const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), "image/png"));
+      const dt = new DataTransfer(); dt.items.add(new File([blob], "print.png", { type: "image/png" }));
+      document.querySelector("#newItemDialog textarea")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    try {
+      // The first release went out: the second is being planned.
+      const l = await projectView(owner, base);
+      if (l.openCheckpoint) await owner.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" });
+      await until(async () => (await projectView(owner, base)).awaitingStart?.seq === 2, 20000);
+      const url = `${srv.base}/#/p/${base.split("/").at(-1)}`;
+      const page = await open({ width: 1440, height: 900 });
+      await page.goto(`${srv.base}/`);
+      await page.click(".fstrip");
+      await page.waitForSelector(".fstrip-pane :text('Release 2 em planejamento: Lembretes')");
+      await shot(page, "01-painel");
+      await page.goto(`${url}/overview`);
+      await page.waitForSelector(".now-card :text('Release 2 em planejamento: Lembretes')");
+      expect(await wide(page)).toBe(0);
+      await shot(page, "02-planejamento");
+
+      await page.click(".now-card .btn:has-text('Novo pedido')");
+      await page.fill("#newItemDialog textarea", "bloquear feriados na agenda");
+      await paste(page);
+      await page.waitForSelector("#newItemDialog .shot img");
+      expect(await page.locator("#newItemDialog .shot img").evaluate(async (i: HTMLImageElement) => { await i.decode(); return i.naturalWidth; })).toBe(1568);
+      await shot(page, "03-novo-pedido");
+      await page.click("#newItemDialog .btn:has-text('Provar com um protótipo')");
+      const frame = page.frameLocator("#mockupDialog iframe");
+      await frame.locator("h1", { hasText: "Setembro" }).waitFor({ timeout: 15_000 });
+      await shot(page, "04-prototipo");
+      await page.fill("#mockupAsk", "mostre o nome do feriado");
+      await page.click("#mockupDialog .btn:has-text('Redesenhar')");
+      await page.locator(".mockup-msg", { hasText: "Coloquei o nome" }).waitFor({ timeout: 15_000 });
+      await page.locator("#mockupDialog .dialog-x").click();
+      await page.goto(`${url}/backlog`);
+      await page.waitForSelector(".pcard-idea:has-text('Protótipo, versão 2')");
+      expect(await wide(page)).toBe(0);
+      await shot(page, "05-backlog");
+      // Drawn again while the Backlog is open: the card follows it.
+      const idea = (await owner.get(`${base}/backlog/plan`)).body.ideas[0].id;
+      await owner.post(`${base}/ideas/${idea}/redraw`, { note: "mostre o ano" });
+      await page.waitForSelector(".pcard-idea:has-text('Protótipo, versão 3')");
+      await page.click(".pcard-idea");
+      await frame.locator("h1").waitFor();
+      await page.click("#mockupDialog .btn:has-text('Virar pedido')");
+      await page.waitForSelector("#newItemDialog .question");
+      await page.click("#newItemDialog .btn-primary");
+      await page.waitForSelector("#newItemDialog .intake-draft");
+      await page.click("#newItemDialog .btn-primary");
+      await page.waitForSelector(".toast:has-text('entrou na release 2')");
+      await page.waitForSelector(".ms-loose .pcard:has-text('Bloquear feriados')");
+      await page.click(".ms-loose .pcard:has-text('Bloquear feriados')");
+      await page.click("#taskDialog .ref-link");
+      await page.waitForSelector("#itemDialog .shot img");
+      await shot(page, "06-pedido");
+      await page.locator("#itemDialog .dialog-x").click();
+      await page.evaluate(() => document.querySelectorAll("dialog[open]").forEach((d) => (d as HTMLDialogElement).close()));
+
+      await owner.post(`${base}/issues`, { title: "Feed RSS", kind: "improvement" }).then((r) => owner.post(`${base}/backlog/move`, { key: r.body.key, to: { pool: true } }));
+      const phone = await open({ width: 390, height: 844 });
+      await phone.goto(`${url}/overview`);
+      await phone.waitForSelector(".now-card .btn-primary");
+      expect(await wide(phone)).toBe(0);
+      await shot(phone, "07-celular");
+      const dark = await open({ width: 1440, height: 900, theme: "dark", lang: "en" });
+      await dark.goto(`${url}/backlog`);
+      await dark.click(".pcol .btn-primary:has-text('Start the release')");
+      await dark.waitForSelector("#startReleaseDialog[open]");
+      await shot(dark, "08-escuro-ingles");
+
+      await page.reload();
+      await page.click(".pcol .btn-primary:has-text('Começar a release')");
+      await page.check("#startReleaseDialog input[type=checkbox]");
+      await shot(page, "09-confirmar");
+      await page.click("#startReleaseDialog .btn-primary");
+      await page.waitForSelector(".toast:has-text('A release 2 começou')");
+      // Its milestones follow without anyone, until the delivery waits for its approval.
+      await until(async () => (await projectView(owner, base)).openCheckpoint?.kind === "release", 30000);
+      expect(calls.filter((c) => c.type === "implement_task").map((c) => c.input.task.title)).toEqual(expect.arrayContaining(["Enviar lembrete", expect.stringContaining("Feed RSS")]));
+      await page.goto(`${url}/overview`);
+      await page.waitForSelector("#decisao");
+      await shot(page, "10-aprovar");
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
   });
 });

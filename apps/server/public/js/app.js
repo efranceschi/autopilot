@@ -1227,6 +1227,7 @@ const NEED = {
   decision: (n) => ({ ic: "hand", title: n.stage === "mockup_checkpoint" ? _t("Ver o mockup") : { release: _t("Aprovar a release"), rounds_exhausted: _t("Decidir como seguir"), confirm: _t("Confirmar documento") }[n.checkpointKind] || _t("Decisão pendente") }),
   question: (n) => ({ ic: "hand", title: _t("Responder perguntas: {0}", STEP_TYPE[n.stepType] || n.stepType) }),
   permission: (n) => ({ ic: "shield", title: _t("Autorizar um comando") }),
+  start: (n) => ({ ic: "play", title: _t("Começar a release {0}", n.seq) }),
 };
 /** The address of one pending item: the Painel with it open. */
 const needKey = (n) => `${n.projectId}/${n.kind}/${n.stepId || ""}`;
@@ -1259,6 +1260,7 @@ async function loadInboxItem(n) {
 }
 function inboxCard(n) {
   const pid = n.projectId;
+  if (n.kind === "start") return planningCard(state.lifecycle) || card({}, empty("check-circle", _t("Já decidido"), _t("Esta decisão não está mais pendente.")));
   if (n.kind === "decision") {
     const cp = state.lifecycle && state.lifecycle.openCheckpoint;
     return cp ? renderCheckpoint(pid, cp) : card({}, empty("check-circle", _t("Já decidido"), _t("Esta decisão não está mais pendente.")));
@@ -1311,7 +1313,7 @@ function stripNow({ p, needs, flights }) {
   if (p.engine === "blocked") return { text: p.note ? humanFailure(p.note) : _t("Um passo falhou."), when: p.lastActivity };
   if (!p.engine || p.engine === "idle") return { text: "", when: null };
   if (p.engine === "done") return { text: _t("Pronto"), when: p.lastActivity };
-  return { text: p.decision || p.questions ? _t("Esperando outra pessoa") : PHASE_VERB[p.phase] || _t("Construindo"), when: p.lastActivity };
+  return { text: p.decision || p.questions || p.starting ? _t("Esperando outra pessoa") : PHASE_VERB[p.phase] || _t("Construindo"), when: p.lastActivity };
 }
 /** One project, one strip. A strip that waits for the person opens its answer right under it; the others open the project. */
 function strip(x, tone) {
@@ -1388,7 +1390,7 @@ function drawDashboard() {
 /** The color and the word of a project's state, for the dots of the side menu. */
 function projectTone(p) {
   const idle = !p.engine || p.engine === "idle";
-  const tone = idle ? "idle" : p.decision || p.questions ? "wait" : p.paused || (p.engine === "blocked" && !p.running) ? "stop" : p.engine === "done" && !p.running && !p.queued ? "air" : "run";
+  const tone = idle ? "idle" : p.decision || p.questions || p.starting ? "wait" : p.paused || (p.engine === "blocked" && !p.running) ? "stop" : p.engine === "done" && !p.running && !p.queued ? "air" : "run";
   return { tone, label: { idle: _t("Não iniciado"), wait: _t("Esperando decisão"), stop: p.paused ? _t("Pausado") : _t("Parado"), air: _t("Pronto"), run: PHASE_VERB[p.phase] || _t("Construindo") }[tone] };
 }
 /** One state per project, in the same words everywhere: Construindo, Esperando você, Pausado, Parado, Pronto. */
@@ -1396,6 +1398,7 @@ function projectState(p) {
   if (!p.engine || p.engine === "idle") return badge("idle", _t("Não iniciado"));
   if (p.paused) return badge("paused", _t("Pausado"));
   if (p.decision || p.questions) return badge("waiting", p.decision && !p.decision.mine ? _t("Esperando decisão") : _t("Esperando você"));
+  if (p.starting) return badge("waiting", p.starting.mine ? _t("Esperando você") : _t("Em planejamento"));
   if (p.engine === "blocked") return badge("blocked", _t("Parado"));
   if (p.engine === "done") return badge("done", _t("Pronto"));
   return badge("running", `${PHASE_VERB[p.phase] || _t("Construindo")}`);
@@ -2904,7 +2907,10 @@ async function refreshLifecycle() {
     const same = JSON.stringify(l) === JSON.stringify(state.lifecycle);
     state.lifecycle = l;
     mockupSync();
-    if (!same) scheduleRender();
+    // An idea being drawn is not part of the lifecycle: its card in the Backlog follows it.
+    const plan = tabCache.get(`${pid}|backlog:plan`);
+    const drawing = state.route.tab === "backlog" && plan && plan.data && (plan.data.ideas || []).some((i) => i.state === "drawing");
+    if (!same || drawing) scheduleRender();
   } catch (e) { fail(e); }
 }
 // A burst of changes on the server (a task finishing moves the task, the milestone and the
@@ -2970,7 +2976,7 @@ function engineBadge(engine) {
   return badge(key, ENGINE[engine] || engine);
 }
 
-const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), pilot_chat: _t("Conversa com o Cap. Tom"), avulso: _t("Passos avulsos") };
+const CONSTRUCTION_STAGE = { organize_release: _t("Organização das releases"), implement: _t("Implementação"), qa_gate: _t("Testes de cada etapa"), release_review: _t("Revisão da release"), finalize_release: _t("Publicação"), deploy_release: "Deploy", draw_diagrams: _t("Diagramas"), idea: _t("Ideias em prova"), pilot_chat: _t("Conversa com o Cap. Tom"), avulso: _t("Passos avulsos") };
 /** A stage's name for people (never its key). */
 function stageName(l, key) {
   if (!key) return "–";
@@ -3038,6 +3044,7 @@ const canDecide = (cp) => can(cp.kind === "release" ? "approve_release" : "confi
 /** Only what this person can act on. */
 function pendingCount(l) {
   let n = l.openCheckpoint && canDecide(l.openCheckpoint) ? 1 : 0;
+  if (l.awaitingStart && canManage()) n++;
   for (const s of state.steps.values()) if (!isPilotStep(s)) n += s.asks.filter((a) => !a.answered && canAnswer(a)).length;
   return n;
 }
@@ -3341,40 +3348,7 @@ let mockupOpen = null;
  * The mockup and the conversation about it. The person tries it, asks for changes in their own words, sees it
  * redrawn right here, as many times as it takes, and confirms it when it works for them.
  */
-async function mockupDialog(pid) {
-  let d = $("mockupDialog");
-  if (!d) { d = h("dialog", { class: "dialog dialog-xl dialog-tall", id: "mockupDialog", "aria-labelledby": "mockupTitle" }); document.body.append(d); }
-  const { x, head } = dialogHead(d, { title: "Mockup", id: "mockupTitle" });
-  const body = h("div", { class: "dialog-body" }, skeleton(6));
-  d.replaceChildren(head, body);
-  if (!d.open) d.showModal();
-  const load = () => api("GET", `/api/projects/${pid}/mockup`);
-  let talk;
-  try { talk = await load(); if (!talk.versions.length) throw new Error(_t("documento não encontrado")); }
-  catch (e) { body.replaceChildren(errorCard(e, () => mockupDialog(pid))); return; }
-
-  const latest = () => talk.versions[talk.versions.length - 1];
-  let shown = latest(), current = shown.screens[0].id;
-  const url = (v = shown) => `/api/projects/${pid}/mockup/${v.version}`;
-  const frame = h("iframe", { class: "mockup-frame", title: "Mockup", sandbox: "allow-scripts", src: url() });
-  const busyMark = h("div", { class: "mockup-busy", role: "status", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), _t("O Cap. Tom está redesenhando…"));
-  const stage = h("div", { class: "mockup-stage" }, frame, busyMark);
-  const tabs = h("div", { class: "segmented mockup-tabs", role: "group", "aria-label": _t("Telas") });
-  const note = h("p", { class: "mockup-note" });
-  const log = h("ol", { class: "mockup-log", "aria-label": _t("Conversa sobre o mockup") });
-  const ask = h("textarea", { class: "textarea", id: "mockupAsk", rows: 3, maxLength: 3000, placeholder: _t("Ex.: botão em cima, três colunas em vez de duas"),
-    oninput: () => mockupDraft.write(pid, ask.value), onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send.click(); } } });
-  ask.value = mockupDraft.read(pid);
-  const send = btn(_t("Redesenhar"), () => {
-    if (!ask.value.trim()) { ask.focus(); return; }
-    const s = shown.screens.find((k) => k.id === current);
-    return decide(send, "request_changes", `**${s.title}**: ${ask.value.trim()}`, () => { ask.value = ""; mockupDraft.write(pid, ""); });
-  }, { variant: "secondary", ic: "send" });
-  const form = h("div", { class: "stack-sm" }, field(_t("O que você quer mudar?"), ask), h("div", { class: "row", style: "justify-content:flex-end" }, send));
-  const actions = h("div", { class: "dialog-actions" });
-  const full = iconLink(url(), "external", _t("Abrir em tela cheia"));
-  full.target = "_blank"; full.rel = "noopener";
-
+function mockupDialog(pid) {
   const checkpoint = () => { const l = state.lifecycle; const cp = l && l.project.id === pid && l.openCheckpoint; return cp && cp.mockup ? cp : null; };
   async function decide(b, decision, text, done) {
     const cp = checkpoint();
@@ -3385,15 +3359,95 @@ async function mockupDialog(pid) {
       await refreshLifecycle();
     }, decision === "approve" ? _t("Mockup confirmado.") : decision === "stop" ? _t("Projeto pausado.") : null);
   }
-  const confirm = btn(_t("Confirmar mockup"), () => {
+  return mockupWindow(pid, {
+    title: "Mockup", path: "mockup", draft: pid, reopen: () => mockupDialog(pid),
+    status: () => {
+      const st = state.lifecycle && state.lifecycle.stages.find((s) => s.key === "mockup"), cp = checkpoint();
+      return { working: !cp && !!st && ["pending", "running"].includes(st.status), failed: !!st && st.status === "failed", mine: !!cp && canDecide(cp), retry: can("resume") };
+    },
+    redraw: (b, text, done) => decide(b, "request_changes", text, done),
+    retry: () => api("POST", `/api/projects/${pid}/lifecycle/resume`),
+    confirm: { label: _t("Confirmar mockup"), go: (b, close) => decide(b, "approve", undefined, close) },
+    stop: { label: _t("Parar por aqui"), go: async (b, close) => {
+      if (await confirmDialog({ title: _t("Parar o projeto aqui?"), text: _t("Ele fica pausado, e você pode continuar quando quiser."), ok: _t("Parar por aqui"), danger: false })) await decide(b, "stop", undefined, close);
+    } },
+  });
+}
+/** An idea in proof: the same conversation, that ends with a request or with nothing. */
+function ideaDialog(pid, id) {
+  const root = `/api/projects/${pid}/ideas/${id}`;
+  return mockupWindow(pid, {
+    title: _t("Ideia em prova"), path: `ideas/${id}`, pages: `ideas/${id}/mockup`, draft: `${pid}.${id}`, reopen: () => ideaDialog(pid, id),
+    status: (talk) => ({ working: talk.state === "drawing", failed: talk.state === "failed", mine: talk.status === "open" && canReport(), retry: canReport() }),
+    redraw: (b, text, done) => act(b, async () => { await api("POST", `${root}/redraw`, { note: text }); done(); await refreshLifecycle(); }),
+    retry: () => api("POST", `${root}/redraw`, {}),
+    confirm: { label: _t("Virar pedido"), go: (b, close, talk) => { close(); newItemDialog(talk); } },
+    stop: { label: _t("Descartar"), go: async (b, close) => {
+      if (!(await confirmDialog({ title: _t("Descartar a ideia?"), text: _t("O protótipo e as imagens saem do Backlog."), ok: _t("Descartar") }))) return;
+      await act(b, async () => { await api("POST", `${root}/discard`); close(); await refreshLifecycle(); scheduleRender(); }, _t("Ideia descartada."));
+    } },
+  });
+}
+/**
+ * `o` says what is on show: where it comes from (path, pages), how it stands (status), and what its three ways on do
+ * (redraw, confirm, stop).
+ */
+async function mockupWindow(pid, o) {
+  let d = $("mockupDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl dialog-tall", id: "mockupDialog", "aria-labelledby": "mockupTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: o.title, id: "mockupTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(6));
+  d.replaceChildren(head, body);
+  if (!d.open) d.showModal();
+  const load = () => api("GET", `/api/projects/${pid}/${o.path}`);
+  let talk;
+  // While an idea has no version yet, the window waits for the first one.
+  const waiting = { async sync() { if (state.project && state.project.id === pid && mockupOpen === waiting) await o.reopen(); } };
+  try {
+    talk = await load();
+    if (!talk.versions.length) {
+      const st = o.status(talk);
+      if (!st.working && !st.failed) throw new Error(_t("documento não encontrado"));
+      const again = btn(_t("Tentar de novo"), () => act(again, async () => { await o.retry(); await refreshLifecycle(); }), { variant: "primary", ic: "refresh" });
+      const drop = st.mine ? btn(o.stop.label, () => o.stop.go(drop, () => d.close(), talk), { variant: "ghost" }) : null;
+      body.replaceChildren(st.failed ? card({}, empty("alert", _t("O desenho falhou."), "")) : tomWait(h("p", { text: _t("O Cap. Tom está desenhando o protótipo. Você pode fechar e voltar depois.") }), { mood: "tom-working", size: "lg" }));
+      d.append(h("div", { class: "dialog-actions" }, drop, st.failed && st.retry ? again : null));
+      if (mockupOpen && mockupOpen.stop) mockupOpen.stop();
+      mockupOpen = waiting;
+      d.addEventListener("close", () => { if (mockupOpen === waiting) mockupOpen = null; }, { once: true });
+      return;
+    }
+  } catch (e) { body.replaceChildren(errorCard(e, () => o.reopen())); return; }
+
+  const latest = () => talk.versions[talk.versions.length - 1];
+  let shown = latest(), current = shown.screens[0].id;
+  const url = (v = shown) => `/api/projects/${pid}/${o.pages || o.path}/${v.version}`;
+  const frame = h("iframe", { class: "mockup-frame", title: o.title, sandbox: "allow-scripts", src: url() });
+  const busyMark = h("div", { class: "mockup-busy", role: "status", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), _t("O Cap. Tom está redesenhando…"));
+  const stage = h("div", { class: "mockup-stage" }, frame, busyMark);
+  const tabs = h("div", { class: "segmented mockup-tabs", role: "group", "aria-label": _t("Telas") });
+  const note = h("p", { class: "mockup-note" });
+  const log = h("ol", { class: "mockup-log", "aria-label": _t("Conversa sobre o mockup") });
+  const ask = h("textarea", { class: "textarea", id: "mockupAsk", rows: 3, maxLength: 3000, placeholder: _t("Ex.: botão em cima, três colunas em vez de duas"),
+    oninput: () => mockupDraft.write(o.draft, ask.value), onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send.click(); } } });
+  ask.value = mockupDraft.read(o.draft);
+  const send = btn(_t("Redesenhar"), () => {
+    if (!ask.value.trim()) { ask.focus(); return; }
+    const s = shown.screens.find((k) => k.id === current);
+    return o.redraw(send, `**${s.title}**: ${ask.value.trim()}`, () => { ask.value = ""; mockupDraft.write(o.draft, ""); });
+  }, { variant: "secondary", ic: "send" });
+  const form = h("div", { class: "stack-sm" }, field(_t("O que você quer mudar?"), ask), h("div", { class: "row", style: "justify-content:flex-end" }, send));
+  const actions = h("div", { class: "dialog-actions" });
+  const full = iconLink(url(), "external", _t("Abrir em tela cheia"));
+  full.target = "_blank"; full.rel = "noopener";
+
+  const confirm = btn(o.confirm.label, () => {
     // A request left in the box would be lost: the person sends it or gives it up.
     if (ask.value.trim()) { ask.focus(); toast(_t("Envie ou apague o seu pedido antes de confirmar."), "error"); return; }
-    return decide(confirm, "approve", undefined, () => d.close());
+    return o.confirm.go(confirm, () => d.close(), talk);
   }, { variant: "primary", ic: "check" });
-  const stop = btn(_t("Parar por aqui"), async () => {
-    if (await confirmDialog({ title: _t("Parar o projeto aqui?"), text: _t("Ele fica pausado, e você pode continuar quando quiser."), ok: _t("Parar por aqui"), danger: false })) await decide(stop, "stop", undefined, () => d.close());
-  }, { variant: "ghost" });
-  const retry = btn(_t("Tentar de novo"), () => act(retry, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }), { variant: "primary", ic: "refresh" });
+  const stop = btn(o.stop.label, () => o.stop.go(stop, () => d.close(), talk), { variant: "ghost" });
+  const retry = btn(_t("Tentar de novo"), () => act(retry, async () => { await o.retry(); await refreshLifecycle(); }), { variant: "primary", ic: "refresh" });
 
   function screenShown(id) {
     if (!shown.screens.some((s) => s.id === id)) return;
@@ -3412,9 +3466,8 @@ async function mockupDialog(pid) {
   const said = (who, text, extra) => h("li", { class: `mockup-msg${extra === "mine" ? " is-mine" : ""}` },
     h("div", { class: "mockup-msg-head" }, h("span", { text: who }), extra instanceof Node ? extra : null), mdView(text));
   function draw() {
-    const st = state.lifecycle && state.lifecycle.stages.find((s) => s.key === "mockup"), cp = checkpoint();
-    const working = !cp && !!st && ["pending", "running"].includes(st.status), failed = !!st && st.status === "failed";
-    const old = shown !== latest(), mine = !!cp && canDecide(cp);
+    const { working, failed, mine, retry: mayRetry } = o.status(talk);
+    const old = shown !== latest();
     tabs.replaceChildren(...shown.screens.map((s) => h("button", { type: "button", class: "seg-btn seg-text", "data-screen": s.id, "aria-pressed": String(s.id === current), onclick: () => { frame.src = `${url()}#${s.id}`; screenShown(s.id); } }, s.title)));
     note.replaceChildren(icon(old ? "clock" : "info", "icon-sm"), old ? _t("Você está vendo a versão {0}.", shown.version) : _t("É um protótipo para testar se a ideia funciona. O resultado final pode ser diferente."),
       ...(old ? [btn(_t("Ver a versão atual"), () => showVersion(latest()), { variant: "ghost", size: "sm" })] : []));
@@ -3429,7 +3482,7 @@ async function mockupDialog(pid) {
     form.hidden = !(mine || working);
     ask.disabled = send.disabled = working;
     confirm.disabled = working || old;
-    const buttons = failed && can("resume") ? [retry] : mine || working ? [stop, confirm] : [];
+    const buttons = failed && mayRetry ? [retry] : mine || working ? [stop, confirm] : [];
     stop.disabled = working;
     actions.replaceChildren(...buttons);
     actions.hidden = !buttons.length;
@@ -3459,7 +3512,9 @@ async function mockupDialog(pid) {
 }
 function mockupSync() { if (mockupOpen) void mockupOpen.sync(); }
 /** While it is drawn: the first time it can be skipped; a redraw is followed in the mockup itself. */
-function mockupStepButton() {
+function mockupStepButton(s) {
+  // A prototype of an idea never holds the project.
+  if (s.stage === "idea") return null;
   const drawn = state.lifecycle && state.lifecycle.artifacts.some((a) => a.kind === "mockup");
   if (drawn) return btn(_t("Abrir o mockup"), () => mockupDialog(state.project.id), { variant: "secondary", ic: "monitor" });
   return can("confirm_checkpoints") ? skipMockupButton() : null;
@@ -4718,12 +4773,13 @@ function calibrationCard(a) {
 }
 function overviewLayout(l) {
   const pr = l.project;
-  const board = constructionBoard(l);
+  // Before its start a release has no work to follow: its card says what is in it.
+  const board = l.awaitingStart ? null : constructionBoard(l);
   const side = h("aside", { class: "ov-side", "aria-label": _t("Fases do projeto") }, h("div", { class: "ov-rail" }, phaseRail(l)));
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
   firstTimes(l);
   const main = h("div", { class: "ov-main" }, h("div", { class: "ov-bar" }, repoLine(), overviewTools(l)),
-    ...[cred, nowCard(l, board), renderAttention(l, { blocked: false }), calibrationCard(l.calibration), landingBanner(l), nowRunning(board), board, queueCard()].filter(Boolean));
+    ...[cred, nowCard(l, board), renderAttention(l, { blocked: false }), calibrationCard(l.calibration), landingBanner(l), planningItems(l), nowRunning(board), board, queueCard()].filter(Boolean));
   if (main.children.length === 1) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
   return h("div", { class: "ov" }, side, main);
 }
@@ -4777,12 +4833,63 @@ function nowCard(l, board) {
   const waiting = [...state.steps.values()].filter((s) => inQueue(s) && !isPilotStep(s)).length;
   const hs = active.find((x) => held(x));
   if (hs) return heldCard(hs);
+  if (l.awaitingStart) return planningCard(l);
   // A decision or a question has its own card right below.
   if (active.length || pendingCount(l)) return null;
   if (pr.engine === "done" && !waiting) return stableCard(l);
   const m = board && board.moment;
   if (waiting || !m) return null;
   return h("section", { class: `now-card now-${m.tone}` }, h("p", { class: "now-text" }, icon(m.ic), h("span", { text: m.text })));
+}
+/** "3 itens em 2 marcos" */
+const planSize = (a) => `${a.items === 1 ? _t("1 item") : _t("{0} itens", a.items)}${a.milestones ? ` · ${a.milestones === 1 ? _t("1 marco") : _t("{0} marcos", a.milestones)}` : ""}`;
+/** The release being planned: it takes new requests until a person starts it. */
+function planningCard(l) {
+  const a = l && l.awaitingStart, pid = state.project.id;
+  if (!a) return null;
+  return h("section", { class: "now-card now-attention" },
+    h("h2", { class: "now-title" }, icon("list"), h("span", { text: _t("Release {0} em planejamento: {1}", a.seq, a.title) })),
+    h("p", { class: "small muted num", text: planSize(a) }),
+    h("div", { class: "now-actions" },
+      canManage() ? btn(_t("Começar a release"), () => startReleaseDialog(), { variant: "primary", ic: "play" }) : null,
+      canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: "secondary", ic: "plus" }) : null,
+      iconLink(`#/p/${pid}/backlog`, "list", _t("Ajustar no Backlog"))));
+}
+const PLAN_ITEMS = 12;
+/** What is in the release being planned, on the overview. */
+function planningItems(l) {
+  const a = l.awaitingStart;
+  const items = a ? l.plan.filter((t) => t.key && t.releaseSeq === a.seq) : [];
+  if (!items.length) return null;
+  const rest = items.length - PLAN_ITEMS;
+  return card({}, h("ul", { class: "item-list" }, ...items.slice(0, PLAN_ITEMS).map((t) => h("li", {}, refLink(t.issueKey || t.key), h("span", { class: "grow", text: t.title.replace(/^I-\d+: /, "") }),
+      h("span", { class: "xs muted", text: t.milestoneKind === "loose" ? _t("novo") : t.milestone })))),
+    rest > 0 ? h("a", { class: "small", href: `#/p/${state.project.id}/backlog`, text: _t("e mais {0}", rest) }) : null);
+}
+/** The one confirmation of a release: what goes in it, then its milestones follow by themselves. */
+async function startReleaseDialog() {
+  const pid = state.project.id;
+  let p;
+  try { p = await api("GET", `/api/projects/${pid}/backlog/plan`); } catch (e) { fail(e); return; }
+  const r = p.canStart && p.releases.find((x) => !x.starting && x.milestones.some((m) => m.items.length));
+  if (!r) { await refreshLifecycle(); return; }
+  let d = $("startReleaseDialog");
+  if (!d) { d = h("dialog", { class: "dialog", id: "startReleaseDialog", "aria-labelledby": "startReleaseTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { title: _t("Começar a release {0}?", r.seq), id: "startReleaseTitle" });
+  const all = h("input", { type: "checkbox" });
+  const go = btn(_t("Começar"), () => act(go, async () => {
+    await api("POST", `/api/projects/${pid}/backlog/start`, { all: all.checked });
+    d.close();
+    await refreshLifecycle(); scheduleRender();
+    if (state.route.page === "dashboard") void loadDashboard();
+  }, _t("A release {0} começou.", r.seq)), { variant: "primary", ic: "play" });
+  d.replaceChildren(head, h("div", { class: "dialog-body stack" },
+    h("ul", { class: "start-sum" }, ...r.milestones.filter((m) => m.items.length).map((m) => h("li", {}, h("span", { text: m.loose ? _t("Pedidos novos") : m.title }),
+      h("span", { class: "num muted", text: m.items.length === 1 ? _t("1 item") : _t("{0} itens", m.items.length) })))),
+    p.pool.total ? h("label", { class: "check" }, all, h("span", { text: p.pool.total === 1 ? _t("Incluir também o item sem release") : _t("Incluir também os {0} itens sem release", p.pool.total) })) : null,
+    h("p", { class: "small muted", text: _t("Depois de começar, pedidos novos ficam para a próxima.") })),
+    h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), go));
+  d.showModal(); go.focus();
 }
 /** A step waiting for its payer's provider or plan: what it waits for, and the way on when it is the reader's. */
 function heldCard(s) {
@@ -4800,20 +4907,18 @@ function heldCard(s) {
 }
 /**
  * A finished project: what comes next starts here. New requests (bugs, improvements, scope changes)
- * wait in the Backlog until someone starts a release with them; planned releases start the same way.
+ * wait in the Backlog until someone starts a release with them. A planned release has its own card (planningCard).
  */
 function stableCard(l) {
   const pid = state.project.id;
   const waiting = (l.counts && l.counts.maintainableIssues) || 0;
   const changes = (l.counts && l.counts.queuedChanges) || 0;
-  const planned = (l.releases || []).filter((r) => r.status === "planned").length;
-  const text = planned ? (planned === 1 ? _t("Uma release planejada espera para começar.") : _t("{0} releases planejadas esperam para começar.", planned))
-    : changes ? (changes === 1 ? _t("Uma mudança de escopo espera o planejamento.") : _t("{0} mudanças de escopo esperam o planejamento.", changes))
+  const text = changes ? (changes === 1 ? _t("Uma mudança de escopo espera o planejamento.") : _t("{0} mudanças de escopo esperam o planejamento.", changes))
     : waiting ? (waiting === 1 ? _t("Um pedido espera uma release.") : _t("{0} pedidos esperam uma release.", waiting))
     : _t("Pronto. Nada depende de você.");
   const start = !canManage() ? null
-    : planned || (waiting && !changes) ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
-        await api("POST", planned ? `/api/projects/${pid}/backlog/start` : `/api/projects/${pid}/maintenance`);
+    : waiting && !changes ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
+        await api("POST", `/api/projects/${pid}/maintenance`);
         await refreshLifecycle(); invalidateTabData();
       }, _t("A release começou.")), { variant: "primary", ic: "play" })
     : changes ? btn(_t("Começar o planejamento"), (e) => act(e.currentTarget, async () => {
@@ -4821,7 +4926,7 @@ function stableCard(l) {
         await refreshLifecycle(); invalidateTabData();
       }, _t("O planejamento começou.")), { variant: "primary", ic: "play" })
     : null;
-  const attention = planned || changes || waiting;
+  const attention = changes || waiting;
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
   const promote = canManage() && l.project.quality_preset === "prototype" && !start ? btn(_t("Passar para Equilibrado"), (e) => promoteDialog(e.currentTarget), { variant: "secondary", ic: "shield" }) : null;
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
@@ -4868,7 +4973,7 @@ function phaseRail(l) {
     const tasks = l.plan.filter((t) => t.key && t.releaseSeq === rel.releaseSeq);
     return _t("Release {0} · {1} de {2} tarefas", rel.releaseSeq, tasks.filter((t) => t.status === "done").length, tasks.length);
   })() : pr.phase === "quality" && rel ? (rel.releaseStatus === "awaiting_approval" ? _t("Release {0} · espera sua aprovação", rel.releaseSeq)
-    : _t("Release {0} · teste da release inteira", rel.releaseSeq)) : null;
+    : _t("Release {0} · teste da release inteira", rel.releaseSeq)) : l.awaitingStart ? _t("Release {0} · espera o começo", l.awaitingStart.seq) : null;
   // The first time, every phase shows with the person's part in it, until a milestone lands or they dismiss it.
   const explain = !tipSeen("route") && !l.plan.some((t) => t.milestoneStatus === "closed");
   const proto = pr.quality_preset === "prototype";
@@ -4887,7 +4992,7 @@ function phaseRail(l) {
         h("div", { class: "rail-head" }, h("span", { class: "rail-name", text: _t("Pronto") }), cur ? tmWhen(span.start) : null),
         explain ? h("span", { class: "rail-role-row" }, h("img", { class: "ill rail-ill", src: "/brand/ill/phase-stable.webp", alt: "", width: 40, height: 36, decoding: "async" }), h("span", { class: "xs rail-role", text: ROLE[ph] })) : null))];
     // A prototype leaves out the specs and reviews: only its short path shows.
-    const stages = cur && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph && !(proto && x.status === "skipped"))
+    const stages = cur && !l.awaitingStart && ["conception", "planning"].includes(ph) ? l.stages.filter((x) => x.phase === ph && !(proto && x.status === "skipped"))
       .map((x) => proto && PROTO_LABELS[x.key] ? { ...x, label: PROTO_LABELS[x.key] } : x) : [];
     const counted = stages.filter((st) => st.status !== "skipped");
     const count = counted.length ? _t("{0} de {1}", counted.filter((st) => st.status === "done").length, counted.length) : null;
@@ -5227,7 +5332,6 @@ function backlogBoard(l) {
     h("form", { role: "search", class: "toolbar", onsubmit: (e) => { e.preventDefault(); search.blur(); set(search.value.trim()); } }, search,
       bui.q ? btn("", () => set(""), { size: "sm", variant: "ghost", ic: "x", title: _t("Limpar busca"), ariaLabel: _t("Limpar busca") }) : null),
     h("div", { class: "row" },
-      p.canStart && manage ? btn(_t("Começar"), (e) => act(e.currentTarget, async () => { await api("POST", `/api/projects/${pid}/backlog/start`); await refreshLifecycle(); invalidateTabData(); }, _t("As releases planejadas começaram.")), { variant: "primary", ic: "play", title: _t("Construir as releases planejadas") }) : null,
       l.project.engine !== "idle" && canReport() ? btn("", () => newItemDialog(), { variant: "ghost", size: "sm", ic: "plus", title: _t("Novo pedido"), ariaLabel: _t("Novo pedido") }) : null,
       issuesLink(l),
       iconLink(`#/p/${pid}/backlog/releases`, "tag", _t("Todas as releases"))));
@@ -5243,6 +5347,11 @@ function backlogBoard(l) {
     pager({ offset: p.pool.offset, limit: p.pool.limit, total: p.pool.total, label: _t("itens"), onpage: (o) => { ui.offset = o; scheduleRender(); } }));
   if (manage) dropZone(pool, { pool: true });
   cols.push(pool);
+  if (p.ideas.length) cols.push(h("div", { class: "pcol", "aria-label": _t("Ideias em prova") },
+    h("div", { class: "pcol-head" }, h("div", { class: "row-between" }, h("span", { class: "pcol-title", text: _t("Ideias em prova") }), h("span", { class: "bcol-count num", text: String(p.ideas.length) }))),
+    ...p.ideas.map((x) => h("button", { type: "button", class: "pcard pcard-idea", onclick: () => ideaDialog(pid, x.id) }, h("span", { class: "pcard-title", text: x.title }),
+      h("span", { class: "pcard-meta" }, x.state === "drawing" ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon(x.state === "failed" ? "alert" : "monitor"),
+        h("span", { text: x.state === "drawing" ? _t("Desenhando…") : x.state === "failed" ? _t("O desenho falhou.") : _t("Protótipo, versão {0}", x.version) }))))));
   // The release being built: a glimpse, locked.
   if (p.current) {
     const c = p.current, pct = c.tasks ? Math.round((c.done / c.tasks) * 100) : 0;
@@ -5256,19 +5365,21 @@ function backlogBoard(l) {
         ...c.milestone.items.map((x) => planCard(x, p, { drag: false }))) : null,
       h("p", { class: "lockline" }, icon("lock", "icon-sm"), h("span", { text: _t("Em construção: para pedir algo, abra uma issue.") }))));
   }
-  for (const r of p.releases) cols.push(plannedColumn(r, p, manage));
+  // The first one with something in it is the one being planned.
+  const next = p.canStart ? p.releases.find((r) => !r.starting && r.milestones.some((m) => m.items.length)) : null;
+  for (const r of p.releases) cols.push(plannedColumn(r, p, manage && !r.starting, r === next));
   if (p.releasesTotal > p.releases.length) {
     cols.push(h("div", { class: "pcol pcol-more" }, h("a", { class: "small", href: `#/p/${pid}/backlog/releases`, text: _t("e mais {0} release(s)", p.releasesTotal - p.releases.length) })));
   }
   if (manage) {
-    const fresh = h("div", { class: "pcol pcol-new" }, h("div", { class: "stack-sm", style: "justify-items:center" }, icon("plus"), h("strong", { text: _t("Nova release") }), h("span", { class: "xs", text: _t("Solte um item aqui") })));
+    const fresh = h("div", { class: "pcol pcol-new" }, h("div", { class: "stack-sm", style: "justify-items:center;align-items:center" }, icon("plus"), h("strong", { text: _t("Nova release") }), h("span", { class: "xs", text: _t("Solte um item aqui") })));
     dropZone(fresh, { newRelease: true });
     cols.push(fresh);
   }
   return [tools, h("div", { class: "relplan" }, ...cols)];
 }
 /** A release that has not started: its milestones as drop zones, "A organizar" first. */
-function plannedColumn(r, p, manage) {
+function plannedColumn(r, p, manage, next) {
   const pid = state.project.id;
   const loose = r.milestones.find((m) => m.loose);
   const acts = h("span", { class: "row", style: "gap:0" });
@@ -5295,7 +5406,8 @@ function plannedColumn(r, p, manage) {
     return sec;
   });
   const col = h("div", { class: "pcol", "aria-label": `Release ${r.seq}: ${r.title}` },
-    h("div", { class: "pcol-head" }, h("span", { class: "eyebrow", text: `Release ${r.seq}${r.kind === "maintenance" ? _t(" · manutenção") : ""}` }), h("div", { class: "row-between" }, title, acts)),
+    h("div", { class: "pcol-head" }, h("span", { class: "eyebrow", text: `Release ${r.seq}${r.kind === "maintenance" ? _t(" · manutenção") : ""}${r.starting ? _t(" · começando") : next ? _t(" · em planejamento") : ""}` }), h("div", { class: "row-between" }, title, acts),
+      next && manage ? btn(_t("Começar a release"), () => startReleaseDialog(), { variant: "primary", ic: "play" }) : null),
     ...sections, sections.length ? null : h("p", { class: "xs muted pcol-empty", text: _t("Solte itens aqui.") }));
   if (manage) dropZone(col, { release: r.seq });
   return col;
@@ -5309,7 +5421,8 @@ function planCard(x, p, { drag, from }) {
       onclick: open, onkeydown: (e) => { if (e.target === el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } } },
     h("span", { class: "pcard-title", text: x.title }),
     h("span", { class: "pcard-meta" }, h("span", { class: `pcard-type pcard-${x.type}`, title: label }, icon(ic)), h("span", { class: "visually-hidden", text: label }),
-      h("span", { class: "mono", text: x.key }), x.estimate ? h("span", { text: `· ${x.estimate}` }) : null));
+      h("span", { class: "mono", text: x.key }), x.estimate ? h("span", { text: `· ${x.estimate}` }) : null,
+      x.images ? h("span", { title: _t("Com imagens") }, icon("image")) : null, x.prototype ? h("span", { title: _t("Com protótipo") }, icon("monitor")) : null));
   if (drag) {
     const more = btn("", (e) => { e.stopPropagation(); moveDialog(x, p, from); }, { size: "sm", variant: "ghost", ic: "more", title: _t("Mover para…"), ariaLabel: _t("Mover {0} para…", x.key) });
     more.classList.add("pcard-more");
@@ -5392,11 +5505,13 @@ const CHANGE_HINT = _t("Refaz os requisitos e o plano antes de construir.");
  * Never filed as typed: the Pilot interviews the person first (questions with options from the
  * project, one suggested), then writes the card, which the person reviews before creating it.
  */
-function newItemDialog() {
+function newItemDialog(idea) {
   let d = $("newItemDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
   const pid = state.project.id;
-  const s = { text: "", kind: "", answers: [], round: 0, questions: null, draft: null };
+  const s = { text: idea ? idea.text : "", kind: (idea && idea.kind) || "", answers: [], round: 0, questions: null, draft: null, images: [] };
+  /** What the person showed: the idea already has its pictures. */
+  const shown = () => idea ? { ideaId: idea.id } : { images: s.images };
   const frame = (title, body, actions, eyebrow) => {
     const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
     return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];
@@ -5407,7 +5522,7 @@ function newItemDialog() {
     d.replaceChildren(...frame(_t("Novo pedido"), tomWait(h("p", { text: writing ? _t("O Cap. Tom está analisando suas respostas…") : _t("O Cap. Tom está preparando as perguntas…") }),
       { mood: writing ? "tom-working" : "tom-thinking", size: "lg" }), []));
     try {
-      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG, ...(s.kind ? { kind: s.kind } : {}) });
+      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG, ...shown(), ...(s.kind ? { kind: s.kind } : {}) });
       if (!d.open) return;
       if (r.questions) { s.round++; s.questions = r.questions; showQuestions(); }
       else { s.draft = r.draft; showDraft(); }
@@ -5419,6 +5534,16 @@ function newItemDialog() {
   const describe = () => {
     const text = h("textarea", { class: "textarea", rows: 6, required: true, minlength: 10, maxlength: 5000, placeholder: _t("Ex.: quero filtrar a busca por faixa de preço") });
     text.value = s.text;
+    const pics = imagePicker(pid, s.images, d);
+    const proof = btn(_t("Provar com um protótipo"), () => {
+      if (pics.busy() || !text.form.reportValidity()) return;
+      return act(proof, async () => {
+        const r = await api("POST", `/api/projects/${pid}/ideas`, { text: text.value.trim(), images: s.images, ...(kind ? { kind } : {}) });
+        d.close();
+        invalidateTabData(); scheduleRender();
+        void ideaDialog(pid, r.id);
+      });
+    }, { variant: "secondary", ic: "monitor" });
     // The type: the person may pick it now; left on "Cap. Tom decide", the interview proposes one.
     let kind = s.kind;
     const kindHint = h("span", { class: "hint" });
@@ -5431,8 +5556,10 @@ function newItemDialog() {
     };
     syncKind();
     const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
-    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.kind = kind; s.answers = []; s.round = 0; next(); },
-      frame(_t("Novo pedido"), [h("div", { class: "field" }, h("span", { class: "label", text: _t("Tipo") }), seg, kindHint), field(_t("O que você quer?"), text)], ok)));
+    // Seeing it first: the Cap. Tom draws a prototype, and only then the person decides whether it is worth asking for.
+    const form = asForm(() => { if (pics.busy()) return; s.text = text.value.trim(); s.kind = kind; s.answers = []; s.round = 0; next(); },
+      frame(_t("Novo pedido"), [h("div", { class: "field" }, h("span", { class: "label", text: _t("Tipo") }), seg, kindHint), field(_t("O que você quer?"), text), pics.el], [proof, ok]));
+    d.replaceChildren(form);
     text.focus();
   };
   const showQuestions = () => {
@@ -5485,18 +5612,65 @@ function newItemDialog() {
     const ok = btn(_t("Criar pedido"), null, { variant: "primary", type: "submit", ic: "check" });
     d.replaceChildren(asForm(async () => {
       let i = null;
+      const planned = state.lifecycle && state.lifecycle.awaitingStart;
       const done = await act(ok, async () => {
-        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...shown(), ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
       });
       if (!done) return;
       d.close();
-      toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} espera o planejamento.", i.key) : _t("{0} está no Backlog, em Sem release.", i.key));
+      toast(i.class === "expedite" ? _t("{0} virou hotfix.", i.key) : i.class === "change" ? _t("{0} espera o planejamento.", i.key) : i.status === "scheduled" && planned ? _t("{0} entrou na release {1}.", i.key, planned.seq) : _t("{0} está no Backlog, em Sem release.", i.key));
       await refreshLifecycle(); invalidateTabData(); scheduleRender();
     }, frame(_t("Confira o pedido"), [field(_t("Título"), title), h("div", { class: "form-grid" }, kindField, sevField),
       h("div", { class: "stack-sm" }, h("div", { class: "row-between" }, h("span", { class: "label", text: _t("Descrição") }), edit), view, editor)], ok)));
   };
-  describe();
-  d.showModal();
+  // An idea already said what it is: the interview starts right away.
+  if (idea) void next(); else describe();
+  if (!d.open) d.showModal();
+}
+/** What the model takes in from a picture; anything larger is only slower to send. */
+const IMAGE_EDGE = 1568, MAX_IMAGES = 6;
+async function shrinkImage(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, IMAGE_EDGE / Math.max(bmp.width, bmp.height));
+  const c = h("canvas", { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  // A browser that does not write WebP gives a PNG instead.
+  return c.toDataURL("image/webp", 0.9).split(",")[1];
+}
+/** Pictures of a request: pasted anywhere in the dialog, dropped or chosen. `ids` is kept up to date with the ones sent. */
+function imagePicker(pid, ids, d) {
+  const tiles = h("div", { class: "shots" });
+  let sending = 0;
+  const input = h("input", { type: "file", accept: "image/*", multiple: true, class: "visually-hidden", onchange: () => { add(input.files); input.value = ""; } });
+  const more = h("label", { class: "shot-add" }, icon("image"), h("span", { text: _t("Cole ou escolha") }), input);
+  const draw = () => {
+    tiles.replaceChildren(...ids.map((id, i) => h("div", { class: "shot" }, h("img", { src: `/api/projects/${pid}/images/${id}`, alt: _t("Imagem {0}", i + 1) }),
+      btn("", () => { ids.splice(ids.indexOf(id), 1); draw(); }, { variant: "ghost", size: "sm", ic: "x", title: _t("Remover"), ariaLabel: _t("Remover a imagem {0}", i + 1) }))),
+      ...(sending ? [h("div", { class: "shot shot-wait" }, h("span", { class: "spinner", role: "status", "aria-label": _t("Enviando a imagem") }))] : []),
+      ...(ids.length + sending < MAX_IMAGES ? [more] : []));
+  };
+  async function add(files) {
+    const list = [...files].filter((f) => f.type.startsWith("image/"));
+    const room = MAX_IMAGES - ids.length - sending;
+    if (list.length > room) toast(_t("Cada pedido leva até {0} imagens.", MAX_IMAGES), "error");
+    for (const f of list.slice(0, Math.max(0, room))) {
+      sending++; draw();
+      try { ids.push((await api("POST", `/api/projects/${pid}/images`, { data: await shrinkImage(f) })).id); }
+      catch (e) { if (e instanceof DOMException) toast(_t("Não foi possível abrir esta imagem."), "error"); else fail(e); }
+      sending--; draw();
+    }
+  }
+  const el = h("div", { class: "field" }, h("span", { class: "label", text: _t("Imagens") }), tiles);
+  // The dialog stays in the page: only the picker on screen answers.
+  const live = () => el.isConnected && d.open;
+  const paste = (e) => { if (live() && e.clipboardData && [...e.clipboardData.files].some((f) => f.type.startsWith("image/"))) { e.preventDefault(); void add(e.clipboardData.files); } };
+  const over = (e) => { if (live() && e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); el.classList.toggle("is-over", e.type === "dragover"); if (e.type === "drop") void add(e.dataTransfer.files); } };
+  const events = [["paste", paste], ["dragover", over], ["dragleave", over], ["drop", over]];
+  for (const [t, f] of events) d.addEventListener(t, f);
+  d.addEventListener("close", () => { for (const [t, f] of events) d.removeEventListener(t, f); }, { once: true });
+  draw();
+  return { el, busy: () => { if (sending) toast(_t("Espere a imagem terminar de enviar.")); return sending > 0; } };
 }
 
 // ── Every release (#/p/<id>/backlog/releases, #/p/<id>/backlog/<seq>) ──
@@ -5810,6 +5984,7 @@ const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requi
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};
   const cut = (t) => (t.length > 72 ? `${t.slice(0, 71)}…` : t);
+  if (s.stage === "idea" && i.idea) return cut(_t("Protótipo: {0}", oneLine(i.idea)));
   if (i.task && i.task.key) return cut(i.task.title || `${base} ${i.task.key}`);
   if (s.type === "pilot_chat" && i.text) return cut(`${_t("Cap. Tom")}: ${oneLine(i.text)}`);
   if (s.type === "qa_gate" && i.milestone && (i.milestone.title || i.milestone.label)) return _t("Testes de {0}", i.milestone.title || i.milestone.label);
@@ -6771,7 +6946,7 @@ function nowRunning(board) {
         h("div", { class: "now-what" }, h("div", {}, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) })),
           // The timeline already shows the current action; the one-liner stays for the raw console, a paused step and the board.
           waits || board || state.verbose ? h("p", { class: "small muted now-last", "data-last": s.stepId, text: doing }) : null),
-        s.type === "write_mockup" ? mockupStepButton() : null, execButton({ title: stepLabel(s), ...runOf(s) }), stopButton(s)),
+        s.type === "write_mockup" ? mockupStepButton(s) : null, execButton({ title: stepLabel(s), ...runOf(s) }), stopButton(s)),
       idleWarning(s),
       board ? null : stepActivity(s, { tail: state.verbose ? 200 : 6 })));
   }
