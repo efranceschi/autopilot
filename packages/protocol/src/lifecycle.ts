@@ -37,10 +37,15 @@ export const Finding = z.object({
 });
 export type Finding = z.infer<typeof Finding>;
 
+/** One way to solve a finding, for the person to pick. */
+export const FindingOption = z.object({ label: z.string().min(1).max(200), description: z.string().max(500).default("") });
+
 /** A finding of a document review, as the reviewer reports it. */
 export const ReviewFinding = Finding.extend({
   /** Other documents that must change with `artifact` for it to be solved. */
   also: z.array(DocKind).max(6).default([]),
+  /** Ways to solve it, the recommended one (what `suggestion` says) first. */
+  options: z.array(FindingOption).max(4).default([]),
   /** The id of the previous or dismissed finding this one is about; empty for a new problem. */
   repeats: z.string().max(40).default(""),
   /** A new problem in text that did not change since the previous round. */
@@ -51,6 +56,7 @@ export type ReviewFinding = z.infer<typeof ReviewFinding>;
 /** A finding of a document review as it is kept until it is solved. */
 export const OpenFinding = Finding.extend({
   also: z.array(DocKind).max(6).optional(),
+  options: z.array(FindingOption).max(4).optional(),
   /** What the person said about how to solve it. */
   note: z.string().max(4000).optional(),
   /** Does not count for the score: a late finding about text an earlier round had already read. */

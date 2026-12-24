@@ -1444,7 +1444,7 @@ async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows
     const min = dimensionMin(dimension);
     return { dimension, score, min, ok: score >= min };
   });
-  const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string; note?: string; advisory?: boolean }[])
+  const findings = ((row.findings ?? []) as { id: string; dimension: string; severity: string; artifact: string; file?: string; section?: string; title: string; detail?: string; suggestion?: string; note?: string; advisory?: boolean; options?: { label: string; description?: string }[] }[])
     .slice()
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
   return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings };

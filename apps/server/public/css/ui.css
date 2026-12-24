@@ -509,6 +509,10 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 .disclosure .finding { border-left-color: var(--warning); }
 .finding-tools { display: inline-flex; margin-left: auto; }
 .finding-tools + strong { flex-basis: 100%; }
+/* The person reads down a list of findings: options closer together than on a question of its own. */
+.finding-options { gap: var(--space-1); margin-top: var(--space-2); }
+.finding-options .option { padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }
+.finding-options .opt-label { font-weight: var(--weight-medium); }
 .finding-off { border-left-color: var(--border); }
 .finding-off > :not(.row), .finding-off > .row > :not(.finding-tools) { opacity: .5; }
 .finding-off > .row strong { text-decoration: line-through; }
