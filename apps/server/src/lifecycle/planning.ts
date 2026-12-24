@@ -96,6 +96,19 @@ export async function awaitingStart(c: Client, projectId: string) {
   return (await nextPlanned(c, projectId)) ?? null;
 }
 
+/** Everything that waits without a release: requests in the queue and tasks set aside, oldest first. */
+export async function poolKeys(c: Client, projectId: string) {
+  return (
+    await c.query(
+      `SELECT key FROM (
+         SELECT key, created_at AS at FROM issues WHERE project_id = $1 AND status = 'open' AND class IN ('standard', 'intangible', 'current')
+         UNION ALL
+         SELECT t.key, coalesce(i.created_at, now()) FROM tasks t LEFT JOIN issues i ON i.id = t.issue_id WHERE t.project_id = $1 AND t.milestone_id IS NULL) x ORDER BY at, key`,
+      [projectId],
+    )
+  ).rows.map((r) => r.key as string);
+}
+
 /** A release that has not started yet (planned, not a hotfix). */
 async function plannedRelease(c: Client, projectId: string, seq: number) {
   const r = (await c.query("SELECT id, seq, title, status, kind, start_confirmed_at FROM releases WHERE project_id = $1 AND seq = $2", [projectId, seq])).rows[0];

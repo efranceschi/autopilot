@@ -11,6 +11,7 @@ import { requireUser, type AppContext } from "../app.js";
 import { awaitingStart } from "../lifecycle/planning.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { MOCKUP_STAGES, showFix, STAGES } from "../lifecycle/flow.js";
+import { MAX_IMAGES } from "../ideas.js";
 import { IntakeError, IntakeInput } from "../intake.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, FINDING_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupPages, mockupVersions } from "../lifecycle/engine.js";
@@ -1309,6 +1310,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         kind: z.enum(["bug", "improvement", "change"]),
         severity: z.enum(["critical", "high", "medium", "low"]).optional(),
         class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(),
+        images: z.array(z.uuid()).max(MAX_IMAGES).optional(),
+        ideaId: z.uuid().optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
@@ -1424,7 +1427,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
   /** A person starts the release being planned. */
   app.post<Params>(`${P}/backlog/start`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "manage_project"))) return;
-    if (!(await run(reply, () => engine.startPlanned(req.params.projectId, req.user!.id)))) return;
+    if (!(await run(reply, () => engine.startPlanned(req.params.projectId, req.user!.id, { all: (req.body as { all?: unknown } | null)?.all === true })))) return;
     return { ok: true };
   });
 

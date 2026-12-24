@@ -175,6 +175,9 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         task.description,
         task.acceptance.length ? `Acceptance criteria:\n${task.acceptance.map((a) => `- ${a}`).join("\n")}` : "",
         task.kind === "fix" ? findingsBlock(task.findings) : "",
+        input.prototype
+          ? `## The prototype behind this request\nThe person tried it and approved it before asking: what it lets a person do and see, and the decisions in it, are requirements. Its look and its made-up data are not.\n\n${input.prototype}`
+          : "",
         kept
           ? `An earlier attempt at this task was interrupted and its work is already in this folder, committed (see "The repository now"): keep what is right, fix what is not and do only what is missing.`
           : "",
@@ -214,6 +217,7 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         testScopes: taskScopes(task, asked),
         changedSince: start,
         testsMustPass: true,
+        images: input.images,
         installed: (command) => worked.add(command),
         context: documents,
         role: [ROLE_TEXT.implement, task.kind === "fix" ? ROLE_TEXT.fix : ""].filter(Boolean).join(" "),

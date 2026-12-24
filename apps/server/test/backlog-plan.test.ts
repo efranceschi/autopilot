@@ -116,7 +116,7 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     const i = await dev.post(`${base}/issues`, { title: "Exportar posts em CSV", kind: "improvement" });
     expect(i.body).toMatchObject({ key: "I-001", status: "open" });
     const p = await plan();
-    expect(p.pool.items).toEqual([{ key: "I-001", task: null, title: "Exportar posts em CSV", type: "improvement", estimate: null, issueId: expect.any(String) }]);
+    expect(p.pool.items).toEqual([{ key: "I-001", task: null, title: "Exportar posts em CSV", type: "improvement", estimate: null, images: false, prototype: false, issueId: expect.any(String) }]);
     expect(p.current).toMatchObject({ seq: 1, title: "Posts", status: "awaiting_approval" });
     expect(p.releases.map((r: any) => [r.seq, r.title, keysOf(r)])).toEqual([[2, "Busca", ["T-002", "T-003"]]]);
     expect(p.canStart).toBe(false);
@@ -143,7 +143,7 @@ describe.skipIf(!pgUp || !agentBuilt())("planning on the Backlog board", () => {
     // The issue's task goes back to the pool, still shown as the issue.
     expect((await move("I-001", { pool: true })).status).toBe(200);
     p = await plan();
-    expect(p.pool.items).toEqual([{ key: "I-001", task: "T-004", title: "Exportar posts em CSV", type: "improvement", estimate: null, issueId: expect.any(String) }]);
+    expect(p.pool.items).toEqual([{ key: "I-001", task: "T-004", title: "Exportar posts em CSV", type: "improvement", estimate: null, images: false, prototype: false, issueId: expect.any(String) }]);
     expect(p.releases.map((r: any) => [r.seq, r.title, keysOf(r)])).toEqual([
       [2, "Busca", ["T-002"]],
       [3, "Busca avançada", ["T-003"]],

@@ -10,6 +10,7 @@
  * Everything here runs inside the engine's transaction, with the project row
  * locked; nothing is kept in memory.
  */
+import { shownWith } from "../ideas.js";
 import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, OrganizeOutput, ReleaseReviewOutput, type Decision, type Finding } from "@auto-pilot/protocol";
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
@@ -287,6 +288,8 @@ export class Construction {
         decisions,
         recurring,
         commands: p.settings.commands ?? {},
+        // What the person showed when they asked: pictures and the prototype they tried.
+        ...(await askedWith(c, t.issue_id)),
         // A stronger model or more effort a person chose for this milestone's corrections.
         ...(t.kind === "fix" && (ms.raised_model || ms.raised_effort) ? { raised: { model: ms.raised_model, effort: ms.raised_effort } } : {}),
         ...(course ? { course } : {}),
@@ -978,6 +981,12 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   return r.data;
 }
 
+async function askedWith(c: Client, issueId: string | null) {
+  if (!issueId) return {};
+  const { images, idea } = await shownWith(c, issueId);
+  return { images, ...(idea ? { prototype: idea.content } : {}) };
+}
+
 async function insertTask(
   c: Client,
   projectId: string,
@@ -1019,6 +1028,10 @@ export interface NewIssue {
   class?: IssueClass;
   /** Where it came from, when imported (GitHub). */
   external?: { source: "github"; number: number; url: string };
+  /** Pictures sent with it (request_images). */
+  images?: string[];
+  /** The idea it was, already tried as a prototype. */
+  ideaId?: string;
 }
 
 export type IssueClass = "expedite" | "current" | "standard" | "intangible" | "change";

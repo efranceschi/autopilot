@@ -37,6 +37,7 @@ import { registerPasskeyRoutes } from "./routes/passkeys.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerConventionRoutes } from "./routes/conventions.js";
+import { registerIdeaRoutes } from "./routes/ideas.js";
 import { registerItemRoutes } from "./routes/items.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { registerAppRunRoutes } from "./routes/app-run.js";
@@ -449,6 +450,7 @@ export async function buildServer(opts: ServerOptions) {
   registerFileRoutes(ctx);
   registerProjectDataRoutes(ctx);
   registerItemRoutes(ctx);
+  registerIdeaRoutes(ctx);
   registerConventionRoutes(ctx);
   registerAppRunRoutes(ctx);
 

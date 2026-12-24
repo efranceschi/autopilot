@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { query, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { StepContext, StepUsage } from "./executor.js";
+import { withPictures } from "./pictures.js";
 import { claudeEnv } from "./claude-env.js";
 import { makeCanUseTool } from "./permissions.js";
 import { OAUTH_EXPIRED } from "../databricks-oauth.js";
@@ -39,6 +40,8 @@ export interface ClaudeRunOptions extends OwnToolOptions {
   role?: string;
   /** What runs side by side or one after the other has in common (documents, a gate's changes): it goes in the cached part of the system prompt. */
   context?: string;
+  /** Pictures the person sent with the request (request_images), shown right after the prompt. */
+  images?: string[];
   /** Called once, when the model first answers: what it was sent is in the cache from then on. */
   onReply?: () => void;
 }
@@ -228,6 +231,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: stillFailing(files) } };
   };
   if (ctx.ownTools) prompt = ownWords(prompt);
+  const pictures = o.images?.length && ctx.pictures ? await ctx.pictures(o.images) : [];
   const context = o.context && ctx.ownTools ? ownWords(o.context) : o.context;
   const builtins = o.tools.filter((t) => !(t in REMOTE_TOOL_NAMES));
   /** tool_use id → our tool name, to describe each answer. */
@@ -304,7 +308,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       /** This round continues the session, whose result counts the earlier rounds too. */
       const resumed = !!sessionId;
       const run = query({
-        prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : resumeWhy === "login" ? CONTINUE_LOGIN_PROMPT : CONTINUE_PROMPT) : prompt,
+        prompt: sessionId ? (resumeWhy === "turns" ? CONTINUE_TURNS_PROMPT : resumeWhy === "login" ? CONTINUE_LOGIN_PROMPT : CONTINUE_PROMPT) : withPictures(prompt, pictures),
         options: {
           cwd: scratch,
           maxTurns: ctx.step.limits.maxTurns,
