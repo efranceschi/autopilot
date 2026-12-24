@@ -1,5 +1,5 @@
 /**
- * What is running, one click away: the card of the release's tests, "Agora" and the top bar's list open the
+ * What is running, one click away: the card of the release's tests, the "Em execução" card and the top bar's list open the
  * execution. Needs a browser: PW_PATH says where Playwright is.
  */
 import { mkdtempSync } from "node:fs";
@@ -72,7 +72,7 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running
     await env?.drop();
   });
 
-  it("opens the execution from the tests' card, from Agora and from the top bar", async () => {
+  it("opens the execution from the tests' card, from the running card and from the top bar", async () => {
     const id = (await owner.post(`/api/projects`, { key: "loja", name: "Loja" })).body.id as string;
     await owner.put(`/api/machines/${agent.agentId}/projects`, { projectIds: [id] });
     expect((await owner.post(`/api/projects/${id}/lifecycle/start`, { idea: "uma loja virtual", presence: "unattended" })).status).toBe(201);
@@ -95,10 +95,12 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running
       interview();
       await until(async () => run, 60_000);
 
-      // The tests' card says what they do now; there is no live panel next to the board.
+      // The tests' card says what they do now; next to the board the run is one line, without its console.
       await page.waitForSelector(".bcard-gate.bcard-doing .bcard-live");
       expect(await page.textContent(".bcard-gate .bcard-live")).toMatch(/Rodando os testes/);
-      expect(await page.locator(".ov-main .now").count()).toBe(0);
+      expect(await page.locator(".ov-main .now .now-running").count()).toBe(1);
+      expect(await page.locator(".ov-main .now [data-visual]").count()).toBe(0);
+      expect(await page.locator(".ov-side .now-running").count()).toBe(0);
       await shot(page, "01-quadro");
       await page.click(".bcard-gate");
       await page.waitForSelector("#stepsDialog[open] [data-visual]");
