@@ -166,12 +166,15 @@ describe.skipIf(!pgUp || !agentBuilt())("day-to-day control", () => {
     expect(built.findLast((b) => b.key === login)!.description).toBe("Login com e-mail e senha\n\nNota de quem pediu de novo: resolvi o conflito na release, use a versão nova");
     // The agent said it has the code index, so its runs get it (the project did not turn it off).
     expect(built.every((b) => b.codeSearch === true)).toBe(true);
-    // Auto Pilot's own tools: only where the project asked, and only on an agent that has them.
-    expect(built.every((b) => b.ownTools === undefined)).toBe(true);
+    // Auto Pilot's own tools, with restricted bash unless the project chose otherwise, and only on an agent that has them.
+    expect(built.every((b) => b.ownTools === "strict")).toBe(true);
     const mode = () => env.db.tx(base.split("/").pop()!, (c) => toolMode(c, base.split("/").pop()!, machineId));
     expect((await owner.patch(`${base}/settings`, { tools: { mode: "tudo" } })).status).toBe(400);
-    expect((await owner.patch(`${base}/settings`, { tools: { mode: "guide" } })).status).toBe(200);
-    expect(await mode()).toBe("guide");
+    expect((await owner.patch(`${base}/settings`, { tools: { mode: "guide" } })).status).toBe(400);
+    expect((await owner.patch(`${base}/settings`, { tools: { mode: "off" } })).status).toBe(200);
+    expect(await mode()).toBeUndefined();
+    expect((await owner.patch(`${base}/settings`, { tools: { mode: "strict" } })).status).toBe(200);
+    expect(await mode()).toBe("strict");
     await env.db.pool.query(`UPDATE machines SET info = info || '{"tools": false}' WHERE id = $1`, [machineId]);
     expect(await mode()).toBeUndefined();
     await env.db.pool.query(`UPDATE machines SET info = info || '{"tools": true}' WHERE id = $1`, [machineId]);

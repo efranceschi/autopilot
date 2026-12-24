@@ -1,7 +1,7 @@
 import type { Client } from "./db/db.js";
 
-/** Which tools a project's steps work with: Auto Pilot's own ones only where the project asked for them and the agent has what they need. */
-export async function toolMode(c: Pick<Client, "query">, projectId: string, machineId: string | null): Promise<"guide" | "strict" | undefined> {
+/** Which tools a project's steps work with: Auto Pilot's own ones with restricted bash unless the project turned them off, where the agent has what they need. */
+export async function toolMode(c: Pick<Client, "query">, projectId: string, machineId: string | null): Promise<"strict" | undefined> {
   const r = (
     await c.query(
       `SELECT settings->'tools'->>'mode' AS mode,
@@ -10,5 +10,5 @@ export async function toolMode(c: Pick<Client, "query">, projectId: string, mach
       [projectId, machineId],
     )
   ).rows[0];
-  return r?.able && (r.mode === "guide" || r.mode === "strict") ? r.mode : undefined;
+  return r?.able && r.mode !== "off" ? "strict" : undefined;
 }

@@ -7113,13 +7113,11 @@ function settingsGeneral(l) {
   const out = [nameCard(pid), agentCard(pid, branches)];
   const gh = onChange(h("input", { type: "checkbox", checked: !!(st.github && st.github.enabled) }), (v) => patch({ github: { enabled: v } }, refreshLifecycle));
   const ex = onChange(h("input", { type: "checkbox", checked: !(st.codeSearch && st.codeSearch.enabled === false) }), (v) => patch({ codeSearch: { enabled: v } }, refreshLifecycle));
-  const modes = [["off", _t("Bash")], ["guide", _t("Ferramentas próprias")], ["strict", _t("Próprias e Bash restrito")]];
-  const mode = (st.tools && st.tools.mode) || "off";
-  const tools = onChange(h("select", { class: "select", id: "toolMode" }, modes.map(([v, t]) => h("option", { value: v, text: t, selected: v === mode }))), (v) => patch({ tools: { mode: v } }, refreshLifecycle));
+  const tools = onChange(h("input", { type: "checkbox", checked: !(st.tools && st.tools.mode === "off") }), (v) => patch({ tools: { mode: v ? "strict" : "off" } }, refreshLifecycle));
   out.push(card({ class: "stack" }, cardHead(_t("Repositório")),
-    h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox),
-      h("div", { class: "field" }, h("label", { for: "toolMode", text: _t("Ferramentas da IA") }), tools)),
+    h("div", { class: "form-grid" }, h("div", { class: "field" }, h("label", { for: "baseBranch", text: _t("Branch base") }), branchBox)),
     h("label", { class: "check" }, gh, _t("Publicar as releases por pull request no GitHub (precisa do gh no agente)")),
+    h("label", { class: "check" }, tools, _t("Utilizar otimizações de ferramentas de IA do Autopilot")),
     h("label", { class: "check" }, ex, _t("Índice de código para o Claude (explore)"))));
   return out;
 }
