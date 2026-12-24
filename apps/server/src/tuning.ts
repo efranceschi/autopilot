@@ -165,7 +165,7 @@ export function dimensionMin(dimension: string) {
   return dimension !== "default" && dimension in m ? m[dimension]! : m.default!;
 }
 
-const DOC_STEPS = new Set(["interview", "write_artifact", "write_plan", "write_prd"]);
+const DOC_STEPS = new Set(["interview", "write_mockup", "write_artifact", "write_plan", "write_prd"]);
 const REVIEW_STEPS = new Set(["review_artifact", "qa_gate", "release_review"]);
 
 /** Whether a step redoes work that fell short: a retry, a document revised after a review, a gate's fix task. */

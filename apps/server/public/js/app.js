@@ -13,7 +13,7 @@ const MS = { planned: _t("planejado"), active: _t("em construção"), qa: _t("no
 const REL = { planned: _t("planejada"), building: _t("em construção"), reviewing: _t("em revisão"), awaiting_approval: _t("aguardando aprovação"), finalizing: _t("publicando"), released: _t("publicada") };
 const CLASS = { expedite: "expedite (hotfix)", current: _t("current (marco atual)"), standard: _t("standard (manutenção)"), intangible: _t("intangible (polimento)"), change: _t("change (mudança de escopo)") };
 const ISSUE = { open: _t("na fila"), scheduled: _t("agendada"), done: _t("resolvida"), rejected: _t("rejeitada") };
-const DOCS = { brief: "Brief", prd: _t("Requisitos"), architecture: _t("Arquitetura"), ux: "UX", ui: "UI", plan: _t("Plano") };
+const DOCS = { brief: "Brief", mockup: "Mockup", prd: _t("Requisitos"), architecture: _t("Arquitetura"), ux: "UX", ui: "UI", plan: _t("Plano") };
 const ROLES = { manager: _t("Gestor"), product_owner: "Product Owner", approver: _t("Aprovador"), developer: _t("Desenvolvedor"), viewer: _t("Leitor") };
 const SEVERITY = { critical: _t("crítica"), high: _t("alta"), medium: _t("média"), low: _t("baixa") };
 const STEP_STATE = { queued: _t("na fila"), dispatched: _t("executando"), succeeded: _t("concluído"), timed_out: _t("tempo esgotado"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), failed: _t("falhou"), cancelled: _t("cancelado") };
@@ -1191,7 +1191,7 @@ function tile({ label, value, hint, tone, ic, href }) {
   return href ? h("a", { class: `card tile tile-${tone || "plain"} card-interactive`, href }, ...inner) : h("div", { class: `card tile tile-${tone || "plain"}` }, ...inner);
 }
 const NEED = {
-  decision: (n) => ({ ic: "hand", title: { release: _t("Aprovar a release"), rounds_exhausted: _t("Decidir após as rodadas de revisão"), confirm: _t("Confirmar documento") }[n.checkpointKind] || _t("Decisão pendente") }),
+  decision: (n) => ({ ic: "hand", title: n.stage === "mockup_checkpoint" ? _t("Ver o mockup") : { release: _t("Aprovar a release"), rounds_exhausted: _t("Decidir após as rodadas de revisão"), confirm: _t("Confirmar documento") }[n.checkpointKind] || _t("Decisão pendente") }),
   question: (n) => ({ ic: "hand", title: _t("Responder perguntas: {0}", STEP_TYPE[n.stepType] || n.stepType) }),
   permission: (n) => ({ ic: "shield", title: _t("Autorizar um comando") }),
 };
@@ -3149,7 +3149,100 @@ async function docChangeDialog(pid, { kind, from, to }) {
   } catch (e) { body.replaceChildren(errorCard(e, () => docChangeDialog(pid, { kind, from, to }))); }
 }
 
+/** What the person wrote on each screen of the mockup: kept in the browser until they decide, because they may show it around first. */
+const mockupNotes = {
+  key: (cp) => `autopilot.mockup.${cp.id}`,
+  read(cp) { try { return JSON.parse(localStorage.getItem(this.key(cp))) || {}; } catch { return {}; } },
+  write(cp, notes) { try { localStorage.setItem(this.key(cp), JSON.stringify(notes)); } catch { /* private mode: only this visit */ } },
+  clear(cp) { try { localStorage.removeItem(this.key(cp)); } catch { /* nothing kept */ } },
+};
+/**
+ * The mockup, screen by screen, in a sealed frame. With its open decision (`cp`), the person also comments
+ * on each screen and decides here, looking at it.
+ */
+async function mockupDialog(pid, version, cp = null) {
+  let d = $("mockupDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-xl dialog-tall", id: "mockupDialog", "aria-labelledby": "mockupTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: "Mockup", id: "mockupTitle" });
+  const body = h("div", { class: "dialog-body" }, skeleton(6));
+  d.replaceChildren(head, body);
+  if (!d.open) d.showModal();
+  let screens;
+  try { screens = (await api("GET", `/api/projects/${pid}/artifacts/mockup/${version}`)).screens; }
+  catch (e) { body.replaceChildren(errorCard(e, () => mockupDialog(pid, version, cp))); return; }
+  const url = `/api/projects/${pid}/mockup/${version}`;
+  const decides = cp && canDecide(cp);
+  const notes = decides ? mockupNotes.read(cp) : {};
+  let current = screens[0].id;
+  const frame = h("iframe", { class: "mockup-frame", title: "Mockup", sandbox: "allow-scripts", src: url });
+  const stage = h("div", { class: "mockup-stage" }, frame);
+  const tabs = screens.map((s) => h("button", { type: "button", class: "seg-btn seg-text", onclick: () => { frame.src = `${url}#${s.id}`; show(s.id); } }, s.title));
+  const note = h("textarea", { class: "textarea", rows: 2, maxLength: 3000, oninput: () => { notes[current] = note.value; mockupNotes.write(cp, notes); mark(); } });
+  const mark = () => screens.forEach((s, i) => {
+    tabs[i].setAttribute("aria-pressed", String(s.id === current));
+    tabs[i].classList.toggle("has-note", !!(notes[s.id] || "").trim());
+  });
+  function show(id) {
+    const s = screens.find((k) => k.id === id);
+    if (!s) return;
+    current = id;
+    note.value = notes[id] || "";
+    note.placeholder = cp && !cp.mockup.adjustmentsLeft ? _t("O que levar de {0} para os requisitos?", s.title) : _t("O que mudar em {0}?", s.title);
+    note.setAttribute("aria-label", note.placeholder);
+    mark();
+  }
+  // Links inside the mockup move it too: the tabs and the comment follow the screen on show.
+  const follow = (e) => { if (e.source === frame.contentWindow && e.data && typeof e.data.mockupScreen === "string") show(e.data.mockupScreen); };
+  addEventListener("message", follow);
+  d.addEventListener("close", () => { removeEventListener("message", follow); d.replaceChildren(); }, { once: true });
+  const devices = h("div", { class: "segmented mockup-devices", role: "group", "aria-label": _t("Tamanho da tela") },
+    ...[["monitor", _t("Computador")], ["smartphone", _t("Celular")]].map(([ic, label]) => h("button", { type: "button", class: "seg-btn", title: label, "aria-label": label, "aria-pressed": String(ic === "monitor"), onclick: (e) => {
+      stage.classList.toggle("is-phone", ic === "smartphone");
+      for (const b of devices.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+    } }, icon(ic))));
+  const full = iconLink(url, "external", _t("Abrir em tela cheia"));
+  full.target = "_blank"; full.rel = "noopener";
+  head.replaceChildren(head.firstChild, h("div", { class: "row" }, devices, full, x));
+  body.replaceChildren(h("div", { class: "segmented mockup-tabs", role: "group", "aria-label": _t("Telas") }, ...tabs), stage, ...(decides ? [note] : []));
+  show(current);
+  if (!decides) return;
+  const written = () => screens.filter((s) => (notes[s.id] || "").trim()).map((s) => `**${s.title}**: ${notes[s.id].trim()}`).join("\n\n");
+  const decide = (b, decision, done) => act(b, async () => {
+    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision, note: decision === "stop" ? undefined : written() || undefined });
+    if (decision !== "stop") mockupNotes.clear(cp);
+    d.close();
+    await refreshLifecycle();
+  }, done);
+  const RUN = {
+    approve: (b) => decide(b, "approve", _t("Mockup aprovado.")),
+    request_changes: (b) => {
+      if (!written()) { note.focus(); toast(_t("Escreva o que mudar em pelo menos uma tela."), "error"); return; }
+      return decide(b, "request_changes", _t("O Cap. Tom está ajustando o mockup."));
+    },
+    stop: async (b) => {
+      if (await confirmDialog({ title: _t("Parar o projeto aqui?"), text: _t("Ele fica pausado, e você pode continuar quando quiser."), ok: _t("Parar por aqui"), danger: false })) return decide(b, "stop", _t("Projeto pausado."));
+    },
+  };
+  const buttons = cp.options.map((o) => {
+    const last = o.id === "request_changes" && cp.mockup.adjustmentsLeft === 1;
+    const b = btn(last ? _t("Ajustar pela última vez") : o.label, () => RUN[o.id](b), { variant: o.id === "approve" ? "primary" : o.id === "stop" ? "ghost" : "secondary" });
+    return b;
+  });
+  d.append(h("div", { class: "dialog-actions" }, ...buttons.reverse()));
+}
+/** The mockup is ready: the card only opens it, because the decision is taken looking at it. */
+function mockupCard(pid, cp) {
+  const doc = state.lifecycle && state.lifecycle.artifacts.find((a) => a.kind === "mockup");
+  const allowed = canDecide(cp);
+  return card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
+    h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: _t("O mockup está pronto") })),
+    doc && doc.summary ? h("div", { class: "summary md-box" }, mdView(doc.summary)) : null,
+    allowed ? null : tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }),
+    h("div", { class: "btn-group" }, btn(allowed ? _t("Ver e decidir") : _t("Ver o mockup"), () => mockupDialog(pid, cp.mockup.version, cp), { variant: allowed ? "primary" : "secondary", ic: "monitor" })));
+}
+
 function renderCheckpoint(pid, cp) {
+  if (cp.mockup) return mockupCard(pid, cp);
   const title = { confirm: _t("Sua confirmação"), rounds_exhausted: _t("As rodadas de revisão acabaram: decida"), release: _t("Aprovação da release") }[cp.kind] || _t("Decisão pendente");
   const allowed = canDecide(cp);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
@@ -4621,7 +4714,14 @@ function stageRow(st) {
     h("span", { class: "st-label", text: st.label }),
     ["running", "waiting", "failed"].includes(s) ? h("span", { class: "st-state", text: st.fixing ? _t("corrigindo {0}", DOCS[st.fixing]) : STATUS[s] }) : h("span", { class: "visually-hidden", text: STATUS[s] }),
     s === "done" ? tmWhen(st.updatedAt) : null,
+    st.key === "mockup" && ["running", "failed"].includes(s) && can("confirm_checkpoints") ? skipMockupButton() : null,
     st.kind !== "checkpoint" && s !== "pending" && s !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null);
+}
+/** Goes on to the requirements without waiting for the mockup. */
+function skipMockupButton() {
+  const b = btn("", () => act(b, async () => { await api("POST", `/api/projects/${state.project.id}/lifecycle/mockup/skip`); await refreshLifecycle(); }, _t("Mockup pulado.")),
+    { variant: "ghost", size: "sm", ic: "minus-circle", title: _t("Pular o mockup"), ariaLabel: _t("Pular o mockup") });
+  return b;
 }
 /** Costs, decisions already taken and every stage: history, one click away. */
 function overviewTools(l) {
@@ -4851,8 +4951,9 @@ function docView(pid, a) {
     let d;
     try { d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); }
     catch (e) { state.docBox = null; body.replaceChildren(h("div", { class: "file-md" }, errorCard(e, () => renderProject(true)))); return; }
-    const show = () => { body.replaceChildren(h("div", { class: "file-md" }, mdView(d.content))); actions.replaceChildren(...(edit ? [edit] : [])); };
-    const edit = can("edit_specs") && a.kind !== "plan" ? btn("", () => {
+    const open = a.kind === "mockup" ? btn("", () => mockupDialog(pid, a.version), { variant: "ghost", size: "sm", ic: "monitor", title: _t("Ver o mockup"), ariaLabel: _t("Ver o mockup") }) : null;
+    const show = () => { body.replaceChildren(h("div", { class: "file-md" }, mdView(d.content))); actions.replaceChildren(...[open, edit].filter(Boolean)); };
+    const edit = can("edit_specs") && a.kind !== "plan" && a.kind !== "mockup" ? btn("", () => {
       const ta = h("textarea", { class: "textarea mono", rows: 22, "aria-label": _t("Texto de {0}", DOCS[a.kind] || a.kind) }); ta.value = d.content;
       const save = btn(_t("Salvar nova versão"), () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, _t("Documento salvo.")), { variant: "primary" });
       body.replaceChildren(h("div", { class: "stack", style: "padding:var(--space-3)" }, codeArea(ta, "doc.md"), h("div", { class: "btn-group" }, save, btn(_t("Cancelar"), show, { variant: "ghost" }))));
@@ -5491,7 +5592,7 @@ function holdText(hold) {
   return _t("O provedor de modelos recusou os pedidos (por exemplo, o limite acabou). Ele é conferido sozinho a cada 10 minutos e o passo segue de onde parou.");
 }
 const STUCK_MS = 5 * 60 * 1000;
-const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), pilot_chat: _t("Conversa com o Cap. Tom") };
+const STEP_TYPE = { echo: _t("Teste de conexão"), write_prd: _t("Escrever requisitos"), interview: _t("Entrevista"), write_mockup: _t("Desenhar o mockup"), write_artifact: _t("Escrever documento"), review_artifact: _t("Revisar documento"), write_plan: _t("Escrever plano"), implement_task: _t("Implementar tarefa"), qa_gate: _t("Testes do marco"), release_review: _t("Revisão da release"), finalize_release: _t("Publicar release"), deploy_release: "Deploy", organize_release: _t("Organizar release"), draw_diagrams: _t("Gerar diagramas"), pilot_chat: _t("Conversa com o Cap. Tom") };
 /** A step's name with what it works on: the task, the milestone, the release or the document. */
 const stepLabel = (s) => {
   const base = STEP_TYPE[s.type] || s.type, i = (s && s.input) || {};

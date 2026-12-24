@@ -880,6 +880,16 @@ button.conflict-side-head:hover { color: var(--text); }
 .drawio-frame { display: block; width: 100%; height: 100%; border: 0; }
 .dialog-tall { height: calc(100vh - 2 * var(--space-4)); }
 .dialog-tall .dialog-body { padding: 0 var(--space-4) var(--space-4); }
+/* The mockup of a new product: its screens in a sealed frame, as on a computer or on a phone. */
+.mockup-tabs { align-self: flex-start; flex: none; max-width: 100%; overflow-x: auto; }
+.mockup-tabs .seg-btn { flex: none; white-space: nowrap; }
+.seg-btn.has-note::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.mockup-stage { flex: 1 1 auto; min-height: 240px; display: flex; justify-content: center; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-sunken); overflow: hidden; }
+.mockup-frame { width: 100%; height: 100%; border: 0; background: #ffffff; color-scheme: light; }
+.mockup-stage.is-phone .mockup-frame { width: 390px; border-inline: 1px solid var(--border); }
+#mockupDialog .dialog-body { padding-top: var(--space-1); }
+#mockupDialog .textarea { flex: none; min-height: 0; }
+@media (max-width: 760px) { .mockup-devices { display: none; } }
 .drawio-fill { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .drawio-fill .drawio-host { flex: 1 1 auto; }
 
@@ -1522,7 +1532,7 @@ body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6))
 .rail-stages .tm-gap { --tm-x: calc(var(--space-2) + 8px); min-height: 18px; margin: -2px 0; padding-left: calc(var(--space-2) + 24px); }
 .rail-stages .tm-gap::before { display: none; }
 .rail-stage .tm-when { margin-left: auto; }
-.rail-stage .tm-when + .btn { margin-left: 0; }
+.rail-stage .tm-when + .btn, .rail-stage .btn + .btn { margin-left: 0; }
 /* Step stories, stages, tests */
 .timeline .tm-gap { margin-top: calc(-1 * var(--space-2)); }
 .tl-side { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 28px; }

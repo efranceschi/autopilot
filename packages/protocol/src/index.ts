@@ -12,6 +12,7 @@ export const STEP_TYPES = [
   "echo",
   "write_prd",
   "interview",
+  "write_mockup",
   "write_artifact",
   "review_artifact",
   "write_plan",

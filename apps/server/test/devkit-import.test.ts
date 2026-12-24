@@ -44,8 +44,10 @@ describe("dev-kit import: reading .dev", () => {
     expect(imp.artifacts.map((a) => a.kind)).toEqual(["brief", "prd", "architecture", "ux", "ui", "plan"]);
     // The ADRs travel with the architecture.
     expect(imp.artifacts.find((a) => a.kind === "architecture")!.content).toMatch(/ADR-001/);
-    // Construction started: every conception and planning stage is done.
-    expect(Object.values(imp.stages).every((s) => s === "done")).toBe(true);
+    // Construction started: every conception and planning stage is done; the dev-kit has no mockup.
+    const { mockup, mockup_checkpoint, ...stages } = imp.stages;
+    expect([mockup, mockup_checkpoint]).toEqual(["skipped", "skipped"]);
+    expect(Object.values(stages).every((s) => s === "done")).toBe(true);
 
     expect(imp.releases.map((r) => [r.title, r.released, r.milestones.map((m) => [m.ref, m.closed])])).toEqual([
       ["Entrar e comprar", false, [["M1", true], ["M2", false]]],

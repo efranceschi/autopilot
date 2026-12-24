@@ -8,8 +8,11 @@ import {
   DIAGRAMS_OF,
   DrawDiagramsOutput,
   InterviewOutput,
+  MAX_MOCKUP_ADJUSTMENTS,
+  MockupPages,
   ReviewOutput,
   WriteArtifactOutput,
+  WriteMockupOutput,
   WritePlanOutput,
   type DiagramKind,
   type DocKind,
@@ -22,7 +25,7 @@ import { audit } from "../steps-repo.js";
 import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { raiseOffer } from "./raise.js";
-import { PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
+import { MOCKUP_STAGES, PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
 import { applyChoices, concerns, counted, fixable, lineChanges, settleFindings, toRevise, type FindingChoice } from "./review.js";
 import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
@@ -122,8 +125,19 @@ const REVIEW_OPTIONS = [
   { id: "stop", label: "Parar" },
 ] as const;
 
-/** What a checkpoint offers. Decided by its stage, so one opened by an older version offers the same. */
-export function checkpointOptions(kind: CheckpointKind, stage: string): readonly { id: string; label: string }[] {
+/** The person saw the mockup: go on to the requirements, change it, or leave the project here. */
+const MOCKUP_OPTIONS = [
+  { id: "approve", label: "Seguir" },
+  { id: "request_changes", label: "Ajustar" },
+  { id: "stop", label: "Parar por aqui" },
+] as const;
+
+/**
+ * What a checkpoint offers. Decided by its stage, so one opened by an older version offers the same.
+ * `adjusted`: how many times the mockup was already sent back.
+ */
+export function checkpointOptions(kind: CheckpointKind, stage: string, adjusted = 0): readonly { id: string; label: string }[] {
+  if (stage === "mockup_checkpoint") return MOCKUP_OPTIONS.filter((o) => o.id !== "request_changes" || adjusted < MAX_MOCKUP_ADJUSTMENTS);
   return kind === "rounds_exhausted" && !stage.includes(":") ? REVIEW_OPTIONS : CHECKPOINT_OPTIONS[kind];
 }
 
@@ -262,6 +276,24 @@ export class Engine {
     return this.advance(projectId);
   }
 
+  /**
+   * A person goes on to the requirements without a mockup. Returns the steps still working on it, for the caller to stop.
+   * Once it is ready there is nothing to skip: the decision on it is open.
+   */
+  async skipMockup(projectId: string, userId: string): Promise<string[]> {
+    const steps = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const row = await stageRow(c, projectId, "mockup");
+      if (!row || !["pending", "running", "failed"].includes(row.status)) throw new EngineError("não há mockup para pular");
+      await skipStages(c, projectId, MOCKUP_STAGES);
+      if (row.status === "failed" && p.engine === "blocked") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL WHERE id = $1", [projectId]);
+      await audit(c, projectId, "mockup.skipped", { userId, target: projectId });
+      return (await c.query("SELECT id FROM steps WHERE project_id = $1 AND stage = 'mockup' AND state IN ('queued', 'dispatched', 'waiting')", [projectId])).rows.map((r) => r.id as string);
+    });
+    await this.advance(projectId);
+    return steps;
+  }
+
   /** A person settles the open checkpoint. */
   async decide(projectId: string, checkpointId: string, userId: string, decision: string, note?: string, choices: FindingChoice[] = []) {
     await this.deps.db.tx(projectId, async (c) => {
@@ -271,7 +303,7 @@ export class Engine {
       ).rows[0];
       if (!cp) throw new EngineError("checkpoint não encontrado", 404);
       if (cp.status !== "open") throw new EngineError("checkpoint já decidido");
-      const valid = checkpointOptions(cp.kind, cp.stage).map((o) => o.id);
+      const valid = checkpointOptions(cp.kind, cp.stage, await mockupAdjustments(c, projectId)).map((o) => o.id);
       const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
       if (raise?.model) valid.push("raise_model");
       if (raise?.effort) valid.push("raise_effort");
@@ -284,6 +316,12 @@ export class Engine {
       );
       if (cp.stage.includes(":")) await this.construction.decide(c, p, cp.stage, decision, note);
       else await this.applyDecision(c, projectId, cp.stage, cp.kind, decision, note, choices);
+      // "Parar por aqui": the project is paused, and going on brings the same decision back.
+      if (cp.stage === "mockup_checkpoint" && decision === "stop") {
+        const paused = { by: userId, at: new Date().toISOString(), now: false };
+        await c.query("UPDATE projects SET settings = jsonb_set(settings, '{paused}', $2::jsonb), engine_note = NULL WHERE id = $1", [projectId, JSON.stringify(paused)]);
+        await audit(c, projectId, "lifecycle.paused", { userId, target: projectId, detail: { now: false } });
+      }
       await c.query("UPDATE projects SET engine = CASE WHEN engine = 'waiting' THEN 'running'::engine_state ELSE engine END WHERE id = $1", [projectId]);
       await audit(c, projectId, "checkpoint.decided", { userId, target: checkpointId, detail: { stage: cp.stage, decision } });
     });
@@ -902,6 +940,16 @@ export class Engine {
         if (p.start_mode === "operate") return this.newStep(c, p, stage.key, "interview", { ...common, autoAnswer: true, idea: p.idea ?? "", mode: "existing" }, {});
         return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", ...(prototype ? { maxRounds: 1 } : {}), ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
       }
+      if (stage.doc === "mockup") {
+        // Nobody is there to look at it: the project decides its documents by itself.
+        if (autonomyPolicy(p.autonomy).documents && !row.data.changeRequest) {
+          await skipStages(c, p.id, MOCKUP_STAGES);
+          return "continue";
+        }
+        const input = { ...common, sources: await latestDocs(c, p.id, stage.sources) };
+        const revision = row.data.changeRequest && previous ? { previous: { ...previous, ...(await mockupPages(c, p.id, previous.version)) }, changeRequest: row.data.changeRequest } : {};
+        return this.newStep(c, p, stage.key, "write_mockup", { ...input, ...revision }, {});
+      }
       // Without the specs a prototype skips, its quick plan is written from the brief.
       const sources = await latestDocs(c, p.id, prototype && stage.doc === "plan" ? ["brief", ...stage.sources] : stage.sources);
       const input = {
@@ -948,7 +996,8 @@ export class Engine {
         round,
         dimensions: stage.dimensions,
         artifacts: docs,
-        sources: await latestDocs(c, p.id, stage.sources),
+        // The requirements answer to the mockup the person approved, too.
+        sources: await latestDocs(c, p.id, stage.target === "prd" ? [...stage.sources, "mockup"] : stage.sources),
         previousFindings: row.data.findings ?? [],
         ...(row.data.seen ? { changes: await changesSince(c, p.id, row.data.seen) } : {}),
         dismissed: row.data.dismissed ?? [],
@@ -1051,6 +1100,7 @@ export class Engine {
         const existing = o.codebase_markdown.trim();
         const content = existing ? `${o.brief_markdown.trimEnd()}\n\n---\n\n# Código existente\n\n${existing}` : o.brief_markdown;
         await insertArtifact(c, projectId, "brief", { title: o.title, content, summary: "", data: { has_ui: o.has_ui, existing: Boolean(existing) } }, s.id);
+        if (!o.has_ui || !o.mockup || existing) await skipStages(c, projectId, MOCKUP_STAGES);
         if (existing) await storeDiagrams(c, projectId, s.id, "built", o.diagrams);
         // The survey found how the app starts: Iniciar shows on the page, unless a person set a command already.
         const run = o.run_command.trim();
@@ -1067,6 +1117,12 @@ export class Engine {
           await c.query("UPDATE project_stages SET status = 'skipped', updated_at = now() WHERE project_id = $1 AND stage <> $2 AND status = 'pending'", [projectId, stage.key]);
           await c.query("UPDATE projects SET phase = 'stable' WHERE id = $1", [projectId]);
         }
+        return;
+      }
+      case "write_mockup": {
+        const o = parse(WriteMockupOutput, s.output);
+        await insertArtifact(c, projectId, "mockup", { title: o.title, content: o.content_markdown, summary: o.summary, data: { styles: o.styles, screens: o.screens } }, s.id);
+        await setStage(c, projectId, stage.key, { status: "done", data: {} });
         return;
       }
       case "write_artifact":
@@ -1202,6 +1258,16 @@ export class Engine {
     const stage = stageByKey(stageKey);
     const row = await stageRow(c, projectId, stageKey);
     if (!row) throw new EngineError("etapa não encontrada");
+    if (stageKey === "mockup_checkpoint") {
+      if (decision === "request_changes") {
+        const mockup = await stageRow(c, projectId, "mockup");
+        await setStage(c, projectId, "mockup", { status: "pending", round: (mockup?.round ?? 0) + 1, data: { changeRequest: note ?? "" } });
+      }
+      // What the person wrote while approving goes to the requirements.
+      if (decision === "approve" && note?.trim()) await setStage(c, projectId, "prd", { data: { changeRequest: note } });
+      await setStage(c, projectId, stageKey, { status: decision === "approve" ? "done" : "pending", data: {} });
+      return;
+    }
     if (kind === "confirm") {
       if (decision === "approve") {
         const { confirmed: _, ...data } = row.data;
@@ -1217,6 +1283,7 @@ export class Engine {
       }
       if (stage.kind !== "checkpoint") throw new Error("confirm outside checkpoint");
       const [producer, review] = stage.reopen;
+      if (!review) throw new Error("checkpoint without a review");
       const reviewRow = await stageRow(c, projectId, review);
       await setStage(c, projectId, producer, { status: "pending", data: { changeRequest: note ?? "" } });
       await setStage(c, projectId, review, { status: "pending", data: { baseRound: reviewRow?.round ?? 0, ...(reviewRow?.data.dismissed ? { dismissed: reviewRow.data.dismissed } : {}) } });
@@ -1278,6 +1345,22 @@ async function setStage(c: Client, projectId: string, stage: string, v: { status
       WHERE project_id = $1 AND stage = $2`,
     [projectId, stage, v.status ?? null, v.round ?? null, v.data === undefined ? null : JSON.stringify(v.data)],
   );
+}
+
+/** Stages that do not apply; one already done stays as it is. */
+async function skipStages(c: Client, projectId: string, keys: readonly string[]) {
+  await c.query("UPDATE project_stages SET status = 'skipped', data = '{}', updated_at = now() WHERE project_id = $1 AND stage = ANY($2) AND status <> 'done'", [projectId, keys]);
+}
+
+/** How many times the person sent the mockup back. */
+export async function mockupAdjustments(c: Client, projectId: string) {
+  return (await stageRow(c, projectId, "mockup"))?.round ?? 0;
+}
+
+/** The screens of a version of the mockup, and the style sheet they share. */
+export async function mockupPages(c: Client, projectId: string, version: number): Promise<MockupPages | null> {
+  const data = (await c.query("SELECT data FROM artifacts WHERE project_id = $1 AND kind = 'mockup' AND version = $2", [projectId, version])).rows[0]?.data;
+  return data ? MockupPages.parse(data) : null;
 }
 
 async function setUi(c: Client, projectId: string, hasUi: boolean) {
@@ -1365,6 +1448,8 @@ async function acceptedFindings(c: Client, projectId: string): Promise<OpenFindi
 async function latestDocs(c: Client, projectId: string, kinds: readonly DocKind[]) {
   const out: SourceDoc[] = [];
   for (const k of kinds) {
+    // Only the mockup the person approved says anything about the product.
+    if (k === "mockup" && (await stageRow(c, projectId, "mockup_checkpoint"))?.status !== "done") continue;
     // Skipped stages (no UI) have no document; they simply are not sources.
     const d = await latestDoc(c, projectId, k);
     if (d) out.push(d);
