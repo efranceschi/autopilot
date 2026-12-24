@@ -8,7 +8,6 @@ import {
   DIAGRAMS_OF,
   DrawDiagramsOutput,
   InterviewOutput,
-  MAX_MOCKUP_ADJUSTMENTS,
   MockupPages,
   ReviewOutput,
   WriteArtifactOutput,
@@ -125,19 +124,16 @@ const REVIEW_OPTIONS = [
   { id: "stop", label: "Parar" },
 ] as const;
 
-/** The person saw the mockup: go on to the requirements, change it, or leave the project here. */
+/** The person tried the mockup: it is ready, it is redrawn as they ask (as many times as it takes), or the project stops here. */
 const MOCKUP_OPTIONS = [
-  { id: "approve", label: "Seguir" },
-  { id: "request_changes", label: "Ajustar" },
+  { id: "approve", label: "Confirmar mockup" },
+  { id: "request_changes", label: "Pedir mudança" },
   { id: "stop", label: "Parar por aqui" },
 ] as const;
 
-/**
- * What a checkpoint offers. Decided by its stage, so one opened by an older version offers the same.
- * `adjusted`: how many times the mockup was already sent back.
- */
-export function checkpointOptions(kind: CheckpointKind, stage: string, adjusted = 0): readonly { id: string; label: string }[] {
-  if (stage === "mockup_checkpoint") return MOCKUP_OPTIONS.filter((o) => o.id !== "request_changes" || adjusted < MAX_MOCKUP_ADJUSTMENTS);
+/** What a checkpoint offers. Decided by its stage, so one opened by an older version offers the same. */
+export function checkpointOptions(kind: CheckpointKind, stage: string): readonly { id: string; label: string }[] {
+  if (stage === "mockup_checkpoint") return MOCKUP_OPTIONS;
   return kind === "rounds_exhausted" && !stage.includes(":") ? REVIEW_OPTIONS : CHECKPOINT_OPTIONS[kind];
 }
 
@@ -303,7 +299,7 @@ export class Engine {
       ).rows[0];
       if (!cp) throw new EngineError("checkpoint não encontrado", 404);
       if (cp.status !== "open") throw new EngineError("checkpoint já decidido");
-      const valid = checkpointOptions(cp.kind, cp.stage, await mockupAdjustments(c, projectId)).map((o) => o.id);
+      const valid = checkpointOptions(cp.kind, cp.stage).map((o) => o.id);
       const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
       if (raise?.model) valid.push("raise_model");
       if (raise?.effort) valid.push("raise_effort");
@@ -948,7 +944,8 @@ export class Engine {
         }
         const input = { ...common, sources: await latestDocs(c, p.id, stage.sources) };
         const revision = row.data.changeRequest && previous ? { previous: { ...previous, ...(await mockupPages(c, p.id, previous.version)) }, changeRequest: row.data.changeRequest } : {};
-        return this.newStep(c, p, stage.key, "write_mockup", { ...input, ...revision }, {});
+        const history = previous ? (await mockupVersions(c, p.id)).versions.flatMap((v) => v.request ?? []).slice(-30) : [];
+        return this.newStep(c, p, stage.key, "write_mockup", { ...input, ...revision, history }, {});
       }
       // Without the specs a prototype skips, its quick plan is written from the brief.
       const sources = await latestDocs(c, p.id, prototype && stage.doc === "plan" ? ["brief", ...stage.sources] : stage.sources);
@@ -1121,7 +1118,7 @@ export class Engine {
       }
       case "write_mockup": {
         const o = parse(WriteMockupOutput, s.output);
-        await insertArtifact(c, projectId, "mockup", { title: o.title, content: o.content_markdown, summary: o.summary, data: { styles: o.styles, screens: o.screens } }, s.id);
+        await insertArtifact(c, projectId, "mockup", { title: o.title, content: o.content_markdown, summary: o.summary, data: { styles: o.styles, screens: o.screens, changes: o.changes, ...(row.data.changeRequest ? { request: row.data.changeRequest } : {}) } }, s.id);
         await setStage(c, projectId, stage.key, { status: "done", data: {} });
         return;
       }
@@ -1352,9 +1349,23 @@ async function skipStages(c: Client, projectId: string, keys: readonly string[])
   await c.query("UPDATE project_stages SET status = 'skipped', data = '{}', updated_at = now() WHERE project_id = $1 AND stage = ANY($2) AND status <> 'done'", [projectId, keys]);
 }
 
-/** How many times the person sent the mockup back. */
-export async function mockupAdjustments(c: Client, projectId: string) {
-  return (await stageRow(c, projectId, "mockup"))?.round ?? 0;
+/** The conversation about the mockup: each version, what the person asked for it and what the author answered, oldest first. */
+export async function mockupVersions(c: Client, projectId: string) {
+  const rows = (
+    await c.query("SELECT version, summary, data, created_at FROM artifacts WHERE project_id = $1 AND kind = 'mockup' ORDER BY version", [projectId])
+  ).rows as { version: number; summary: string; data: MockupPages & { request?: string; changes?: string }; created_at: Date }[];
+  const stage = await stageRow(c, projectId, "mockup");
+  return {
+    versions: rows.map((r) => ({
+      version: r.version,
+      request: r.data.request ?? null,
+      answer: r.data.changes || r.summary,
+      createdAt: r.created_at,
+      screens: r.data.screens.map((s) => ({ id: s.id, title: s.title })),
+    })),
+    /** Being drawn now. */
+    pending: stage && stage.status !== "done" && stage.status !== "skipped" ? (stage.data.changeRequest ?? null) : null,
+  };
 }
 
 /** The screens of a version of the mockup, and the style sheet they share. */

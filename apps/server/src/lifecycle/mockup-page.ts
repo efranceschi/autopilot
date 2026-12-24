@@ -15,7 +15,8 @@ const show = () => {
   box.innerHTML = s.html;
   document.title = s.title;
   scrollTo(0, 0);
-  if (parent !== window) parent.postMessage({ mockupScreen: s.id }, "*");
+  if (parent === window) document.getElementById("draft").hidden = false;
+  else parent.postMessage({ mockupScreen: s.id }, "*");
 };
 addEventListener("hashchange", show);
 addEventListener("submit", (e) => e.preventDefault(), true);
@@ -32,7 +33,9 @@ show();
 /** Text that sits inside a <script> or <style> element without being able to end it. */
 const inElement = (text: string) => text.replace(/<(?=[/!])/g, "\\3c ");
 
-export function mockupPage(pages: MockupPages) {
+/** On its own, the page says it is a prototype: whoever is handed the phone does not see the page around it. */
+export function mockupPage(pages: MockupPages, language = "en") {
+  const draft = language.startsWith("pt") ? "Protótipo" : "Prototype";
   const hash = createHash("sha256").update(SCRIPT).digest("base64");
   const data = JSON.stringify({ screens: pages.screens.map((s) => ({ ...s, html: withoutActive(s.html) })) }).replace(/</g, "\\u003c");
   const html = `<!doctype html>
@@ -43,9 +46,11 @@ export function mockupPage(pages: MockupPages) {
 <title></title>
 <style>body { margin: 0; font-family: system-ui, sans-serif; }
 ${inElement(pages.styles)}</style>
+<style>#draft { all: initial; position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2147483647; padding: 4px 12px; border-radius: 99px; background: #1f2433; color: #fff; font: 600 13px/1.5 system-ui, sans-serif; opacity: .85; pointer-events: none; } #draft[hidden] { display: none; }</style>
 </head>
 <body>
 <div id="screen"></div>
+<div id="draft" hidden>${draft}</div>
 <script type="application/json" id="mockup">${data}</script>
 <script>${SCRIPT}</script>
 </body>
