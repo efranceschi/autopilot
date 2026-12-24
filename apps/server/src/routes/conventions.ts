@@ -2,13 +2,14 @@
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
 import { conventionVersion, decideRule, isSubject, loadConventions, MAX_DOC, pendingRules, saveConvention } from "../conventions.js";
+import { EngineError } from "../lifecycle/engine.js";
 import { projectAccess, type Req } from "./projects.js";
 import type { FastifyReply } from "fastify";
 
 type Params = { Params: { projectId: string } };
 type DocParams = { Params: { projectId: string; subject: string } };
 
-export function registerConventionRoutes({ app, db }: AppContext) {
+export function registerConventionRoutes({ app, db, engine }: AppContext) {
   const P = "/api/projects/:projectId/conventions";
   const guard = async (req: Req, reply: FastifyReply, action: "view" | "manage_project") => {
     if (!requireUser(req, reply)) return null;
@@ -20,8 +21,23 @@ export function registerConventionRoutes({ app, db }: AppContext) {
     const id = req.params.projectId;
     return db.tx(id, async (c) => {
       const { enabled, docs } = await loadConventions(c, id);
-      return { enabled, docs, rules: await pendingRules(c, id) };
+      // The last time someone imported from the project: still running, or how it ended.
+      const imported =
+        (await c.query(`SELECT state, stage_meta->'added' AS added FROM steps WHERE project_id = $1 AND stage = 'import_conventions' ORDER BY created_at DESC LIMIT 1`, [id])).rows[0] ?? null;
+      return { enabled, docs, rules: await pendingRules(c, id), imported };
     });
+  });
+
+  /** Claude reads the project and adds what it finds to the documents; nothing written changes. */
+  app.post<Params>(`${P}/import`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "manage_project"))) return;
+    try {
+      await engine.importConventions(req.params.projectId, req.user!.id);
+    } catch (e) {
+      if (e instanceof EngineError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
+    return reply.code(202).send({ ok: true });
   });
 
   app.put<DocParams & { Body: unknown }>(`${P}/:subject`, async (req, reply) => {

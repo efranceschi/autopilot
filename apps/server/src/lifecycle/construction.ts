@@ -45,6 +45,8 @@ export interface ConstructionProject {
 }
 
 export interface ProjectSettings {
+  /** The project\'s conventions (conventions.ts): on unless turned off. */
+  conventions?: { enabled?: boolean };
   parallel?: number;
   commands?: { setup?: string; build?: string; test?: string; run?: string };
   deploy?: { enabled?: boolean };

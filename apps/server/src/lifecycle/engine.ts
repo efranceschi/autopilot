@@ -7,6 +7,7 @@
 import {
   DIAGRAMS_OF,
   DrawDiagramsOutput,
+  ImportConventionsOutput,
   InterviewOutput,
   MockupPages,
   ReviewOutput,
@@ -30,6 +31,8 @@ import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
 import { storeDiagrams } from "./diagrams.js";
+import { importNotes } from "../conventions.js";
+import { projectHistory } from "./history.js";
 import {
   CONSTRUCTION_STAGES,
   Construction,
@@ -545,6 +548,29 @@ export class Engine {
     this.deps.changed(projectId);
   }
 
+  /** A person asks for what the project already shows (code, documents, history) to be added to its conventions. */
+  async importConventions(projectId: string, userId: string) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const busy = await c.query("SELECT 1 FROM steps WHERE project_id = $1 AND stage = 'import_conventions' AND state IN ('queued','dispatched','waiting') LIMIT 1", [projectId]);
+      if (busy.rowCount) throw new EngineError("o Cap. Tom já está importando as convenções");
+      if (p.settings?.conventions?.enabled === false) throw new EngineError("ligue a Torre de Comando antes de importar");
+      const input = {
+        language: p.language,
+        autoAnswer: true,
+        sources: await latestDocs(c, projectId, ["brief", "prd", "architecture", "ux", "ui"]),
+        history: await projectHistory(c, projectId),
+      };
+      const step = await this.createStep(c, projectId, "import_conventions", "import_conventions", input, {}, userId);
+      // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
+      await audit(c, projectId, "conventions.import_requested", { userId, target: step });
+      return step;
+    });
+    await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+  }
+
   /**
    * What Auto Pilot knows about the project right now, in plain lines for Pilot: the
    * state, the tasks in progress or stopped, the steps not finished (and why they wait),
@@ -813,6 +839,7 @@ export class Engine {
   }
 
   private async stepFinal(projectId: string, stepId: string) {
+    // The project shows something new, though it does not move.
     let drawn = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
@@ -823,6 +850,18 @@ export class Engine {
       if (s.stage === "draw_diagrams") {
         const o = s.state === "succeeded" ? DrawDiagramsOutput.safeParse(s.output) : null;
         if (o?.success) await storeDiagrams(c, s.project_id, s.id, o.data.basis, o.data.diagrams, s.stage_meta?.kinds);
+        drawn = true;
+        return null;
+      }
+      // Conventions asked for by a person: added when they come; the project does not move.
+      if (s.stage === "import_conventions") {
+        const o = s.state === "succeeded" ? ImportConventionsOutput.safeParse(s.output) : null;
+        // The same end told twice adds nothing: the count is written once.
+        if (o?.success && !s.stage_meta?.added) {
+          const added = await importNotes(c, s.project_id, o.data.notes, { pt: "importado do projeto", en: "imported from the project" });
+          await c.query("UPDATE steps SET stage_meta = coalesce(stage_meta, '{}') || $2 WHERE id = $1", [s.id, JSON.stringify({ added })]);
+          await audit(c, s.project_id, "conventions.imported", { target: s.id, detail: added });
+        }
         drawn = true;
         return null;
       }
