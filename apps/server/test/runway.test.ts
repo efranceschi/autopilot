@@ -11,8 +11,8 @@ const ctx: Record<string, any> = {
   PHASE_VERB: {}, PROTO_LABELS: {}, smartWhen: (at: string) => at, tms: (at: string) => Date.parse(at), runFor: (ms: number) => `${ms / 60000} min`,
   constructionMoment: () => ({ text: "Publicando" }),
 };
-runInNewContext(`${js}\nthis.api = { runwayModel, runwayFacts, boardRelease };`, ctx);
-const { runwayModel, runwayFacts, boardRelease } = ctx.api;
+runInNewContext(`${js}\nthis.api = { runwayModel, runwayFacts, boardRelease, workingRelease };`, ctx);
+const { runwayModel, runwayFacts, boardRelease, workingRelease } = ctx.api;
 
 const at = (min: number) => new Date(Date.UTC(2026, 11, 22, 10, min)).toISOString();
 /** A release whose milestones are [status, tasks done, tasks]. */
@@ -61,6 +61,15 @@ describe("the project's runway", () => {
     expect(m.marks.map((k: any) => [k.code, k.st])).toEqual([["M2.1", "todo"], ["M2.2", "todo"]]);
     // A new plan after a release: the one already out is not what is ahead.
     expect(runwayModel(life({ stages, plan: plan([["closed", 1, 1]], "released") }, planning)).marks[0].key).toBe("plan");
+  });
+
+  it("leaves the last release off the overview while the next one is conceived or planned", () => {
+    const out = plan([["closed", 1, 1]], "released"), hotfix = plan([["active", 0, 1]], "building");
+    for (const phase of ["conception", "planning"]) {
+      expect(workingRelease(life({ plan: out }, { phase }))).toBeNull();
+      expect(workingRelease(life({ plan: hotfix }, { phase }))).toMatchObject({ seq: 2 });
+    }
+    expect(workingRelease(life({ plan: out }, { phase: "stable" }))).toMatchObject({ seq: 2 });
   });
 
   it("has nothing to mark before the start or without a plan", () => {

@@ -14,11 +14,16 @@ const pgUp = await postgresAvailable();
 const ok = (o: object) => ({ output: o });
 let interview: () => void = () => {};
 const talking = new Promise<void>((r) => (interview = r));
+let replan = false, replanned: () => void = () => {};
+const replanning = new Promise<void>((r) => (replanned = r));
 let run: StepContext | null = null;
 let finish: (o: { output: object }) => void = () => {};
 const executors: Record<string, Executor> = {
   interview: async (c) => { c.emit("tool_use", "bash: ls"); await talking; return ok({ title: "Loja", brief_markdown: "# Brief", has_ui: false }); },
-  write_artifact: async (c) => ok({ title: "doc", content_markdown: "# doc", summary: "s", ...((c.step.input as any).kind === "prd" ? { has_ui: false } : {}) }),
+  write_artifact: async (c) => {
+    if (replan) { c.emit("tool_use", "bash: ls"); await replanning; }
+    return ok({ title: "doc", content_markdown: "# doc", summary: "s", ...((c.step.input as any).kind === "prd" ? { has_ui: false } : {}) });
+  },
   review_artifact: async () => ok({ findings: [], summary: "" }),
   write_plan: async () => ok({ plan_markdown: "# Plano", releases: [{ title: "MVP", milestones: [{ title: "Base", tasks: [{ title: "Login" }] }, { title: "Catálogo", tasks: [{ title: "Listar produtos" }] }] }] }),
   implement_task: async (c) => ok({ summary: "feito", commit: `c-${(c.step.input as any).task.key}`, files: [] }),
@@ -34,6 +39,7 @@ const executors: Record<string, Executor> = {
     return new Promise((r) => (finish = () => r(result(true))));
   },
   release_review: async () => ok({ version: "0.1.0", review_markdown: "# R", summary: "" }),
+  finalize_release: async () => ok({ tag: "v0.1.0", mainCommit: "abc1234" }),
 };
 
 describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running, one click away", () => {
@@ -52,6 +58,7 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running
   });
   afterAll(async () => {
     interview();
+    replanned();
     finish(ok({}));
     agent?.stop();
     await srv?.app.close();
@@ -118,4 +125,35 @@ describe.skipIf(!pgUp || !agentBuilt() || !process.env.PW_PATH)("what is running
       expect(errors).toEqual([]);
     } finally { await browser.close(); }
   }, 120_000);
+
+  it("shows the run, not the last release's board, while a scope change is conceived", async () => {
+    const id = (await owner.get(`/api/projects`)).body[0].id as string;
+    const life = async () => (await owner.get(`/api/projects/${id}/lifecycle`)).body;
+    finish(ok({}));
+    await until(async () => (await life()).openCheckpoint, 60_000);
+    expect((await owner.post(`/api/projects/${id}/checkpoints/${(await life()).openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);
+    await until(async () => (await life()).project.engine === "done", 60_000);
+    replan = true;
+    expect((await owner.post(`/api/projects/${id}/issues`, { kind: "change", title: "Vender assinaturas", description: "além de produtos" })).status).toBe(201);
+
+    const { chromium } = await import(process.env.PW_PATH!);
+    const browser = await chromium.launch();
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+      await ctx.addInitScript(() => localStorage.setItem("autopilot.lang", "pt-BR"));
+      await ctx.addCookies([...owner.cookies].map(([name, value]) => ({ name, value, domain: new URL(srv.base).hostname, path: "/" })));
+      const page = await ctx.newPage();
+      await page.goto(`${srv.base}/#/p/${id}/overview`);
+      await page.waitForSelector(".board-card");
+      expect((await owner.post(`/api/projects/${id}/changes/start`)).status).toBeLessThan(300);
+      await page.waitForSelector(".ov-main .now [data-visual]");
+      expect((await life()).project.phase).toBe("conception");
+      expect(await page.locator(".board-card").count()).toBe(0);
+      if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "05-nova-concepcao.png") });
+      // The new release takes the board once its plan is written.
+      replanned();
+      await page.waitForSelector(".board-card", { timeout: 60_000 });
+      expect(await page.textContent(".board-card .eyebrow")).toBe("Release 2");
+    } finally { await browser.close(); }
+  }, 180_000);
 });
