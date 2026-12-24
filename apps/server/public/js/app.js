@@ -5547,7 +5547,7 @@ function liveConsole(s, { tail, tall } = {}) {
   const box = h("div", { class: `console${tall ? " console-tall" : ""}`, role: "log", "aria-live": "off", "aria-label": _t("Execução de {0}", stepLabel(s)), "data-console": s.stepId, tabindex: "0" });
   const events = tail ? s.events.slice(-tail) : s.events;
   for (const e of events) appendToConsole(box, e);
-  if (!s.events.length) box.append(h("div", { class: "cl cl-status", "data-empty": "", text: isActive(s) ? _t("Esperando o agente começar…") : _t("Sem registro.") }));
+  if (!s.events.length) box.append(h("div", { class: "cl cl-status", "data-empty": "", ...(isActive(s) ? { "data-progress": s.stepId, text: progressText(s) || _t("Começando…") } : { text: _t("Sem registro.") }) }));
   // Opens at the end; keeps following new lines while the reader stays at the end.
   box.dataset.follow = "1";
   box.addEventListener("scroll", () => { box.dataset.follow = nearBottom(box) ? "1" : "0"; });
@@ -5608,8 +5608,37 @@ function checkLines(stepId) {
     if (s && document.querySelector(`[data-visual="${stepId}"], [data-console="${stepId}"]`)) loadFullStep(s);
   }, 1000);
 }
+/** The AI thinks or writes, with nothing in the log yet; null when a tool works, or the step waits. */
+const progressOf = (s) => (isActive(s) && s.state !== "waiting" && !held(s) && s.live && s.live.progress) || null;
+function progressText(s) {
+  const p = progressOf(s);
+  if (!p) return "";
+  if (p.phase === "thinking") return _t("Pensando…");
+  return p.words < 10 ? _t("Escrevendo…") : _t("Escrevendo… {0} palavras", p.words.toLocaleString(LOCALE));
+}
+/** A short thought between two actions is not worth a line that comes and goes. */
+const THINK_MS = 5000;
+const briefThought = (p) => p.phase === "thinking" && Date.now() - p.seen < THINK_MS;
+/** Under a story that already has actions: what the AI does since the last one. */
+function progressLine(s) {
+  const p = progressOf(s);
+  return h("p", { class: "small muted progress-line", "data-progress": s.stepId, hidden: briefThought(p), text: progressText(s) });
+}
+/** The server says the AI started to think or write, or how far the text is. */
+function onStepProgress(stepId, progress) {
+  const s = state.steps.get(stepId);
+  if (!s) return;
+  const before = s.live && s.live.progress;
+  s.live = { ...s.live, progress: progress && { ...progress, seen: before && before.phase === progress.phase ? before.seen : Date.now(), heard: Date.now() } };
+  // The same phase only changes its words: the story, and what the reader opened in it, stay as they are.
+  if ((before && before.phase) !== (progress && progress.phase)) for (const box of document.querySelectorAll(`[data-visual="${stepId}"]`)) fillTimeline(box, s);
+  for (const el of document.querySelectorAll(`[data-progress="${stepId}"]`)) el.textContent = progressText(s) || _t("Começando…");
+  if (s.state !== "waiting" && !held(s)) for (const el of document.querySelectorAll(`[data-last="${stepId}"]`)) el.textContent = lastAction(s);
+}
 /** What the step is doing now, in one line. */
 function lastAction(s) {
+  const p = progressOf(s);
+  if (p && !briefThought(p)) return progressText(s);
   for (let i = s.events.length - 1; i >= 0; i--) {
     const e = s.events[i];
     if (e.kind === "tool_use") { if (state.verbose) return oneLine(e.text); const d = describeTool(e.text); return oneLine(`${d.doing}${d.command ? ": " + d.arg : ""}`); }
@@ -5648,7 +5677,10 @@ function idleWarning(s) {
 function updateIdle(el) {
   const s = state.steps.get(el.dataset.idle);
   if (!s || s.state !== "dispatched") { el.hidden = true; return; }
-  const last = s.events.length ? s.events[s.events.length - 1].at : s.createdAt;
+  const logged = s.events.length ? s.events[s.events.length - 1].at : s.createdAt;
+  // Writing a long answer is activity too.
+  const heard = progressOf(s)?.phase === "writing" ? progressOf(s).heard : 0;
+  const last = heard > new Date(logged) ? new Date(heard).toISOString() : logged;
   const idle = Date.now() - new Date(last);
   el.hidden = idle < IDLE_MS;
   if (!el.hidden) el.replaceChildren(icon("alert", "icon-sm"), _t(" Sem atividade há {0}. O comando pode estar travado: espere ou use Parar.", elapsed(last)));
@@ -6275,7 +6307,7 @@ function fillTimeline(box, s) {
   const items = limit ? sum.items.slice(-limit) : sum.items;
   const hidden = sum.items.length - items.length;
   const kids = [statChips(sum, s, () => goToFailure(box, s)), parallelPanel(sum, live, s.stepId)];
-  if (!sum.items.length) kids.push(live ? tomWait(h("p", { class: "small muted", text: _t("Esperando o agente começar…") }), { mood: "tom-thinking" }) : h("p", { class: "small muted", text: _t("Nenhuma ação registrada.") }));
+  if (!sum.items.length) kids.push(live ? tomWait(h("p", { class: "small muted", "data-progress": s.stepId, text: progressText(s) || _t("Começando…") }), { mood: progressOf(s)?.phase === "writing" ? "tom-working" : "tom-thinking", live: false }) : h("p", { class: "small muted", text: _t("Nenhuma ação registrada.") }));
   else {
     // Início and Pronto bound the story; with the start hidden, the time counts from the last hidden item.
     const from = hidden ? sum.items.slice(0, hidden).reduce((m, it) => itemEnd(it) ?? m, null) : s.createdAt;
@@ -6285,6 +6317,7 @@ function fillTimeline(box, s) {
       ...storyRows(items, from, live),
       !live && s.finishedAt ? tmGap(items.reduce((m, it) => itemEnd(it) ?? m, from), s.finishedAt) : null,
       !live && s.finishedAt ? tlEdge("end", s.finishedAt, s.createdAt) : null));
+    if (live && progressOf(s)) kids.push(progressLine(s));
   }
   box.replaceChildren(...kids.filter(Boolean));
 }
@@ -6427,6 +6460,12 @@ function nowRunning() {
 setInterval(() => {
   for (const el of document.querySelectorAll("[data-since]")) el.textContent = _t("há {0}", elapsed(el.dataset.since));
   for (const el of document.querySelectorAll("[data-idle]")) updateIdle(el);
+  for (const el of document.querySelectorAll(".progress-line[hidden]")) {
+    const s = state.steps.get(el.dataset.progress), p = s && progressOf(s);
+    if (!p || briefThought(p)) continue;
+    el.hidden = false;
+    for (const last of document.querySelectorAll(`[data-last="${s.stepId}"]`)) last.textContent = lastAction(s);
+  }
   for (const el of document.querySelectorAll("[data-run]")) el.textContent = shortTime(Date.now() - Number(el.dataset.run));
   for (const el of document.querySelectorAll("[data-dur]")) el.textContent = runFor(Date.now() - Number(el.dataset.dur));
   for (const el of document.querySelectorAll("[data-when]")) el.textContent = smartWhen(el.dataset.when);
@@ -6454,6 +6493,9 @@ function keepStep(s) {
     const older = hole ? [] : before.events.filter((e) => !seen.has(e.seq));
     if (older.length) s.events = [...older, ...s.events].sort((a, b) => a.seq - b.seq);
   }
+  // The server's clock is not this page's: when the phase was first seen here is kept.
+  const progress = s.live && s.live.progress, was = before && before.live && before.live.progress;
+  if (progress) s.live.progress = { ...progress, seen: was && was.phase === progress.phase && was.since === progress.since ? was.seen : Date.now(), heard: Date.now() };
   if (before && before.eventCount > (s.eventCount || 0)) s.eventCount = before.eventCount;
   state.steps.set(s.stepId, s);
   if (s.modelChoice && s.modelChoice.from !== null && s.modelChoice.work !== "build" && s.taskKey && isActive(s)) {
@@ -7331,6 +7373,7 @@ function connectWs() {
       scheduleRender();
     }
     if (m.type === "step_event" && state.project && m.projectId === state.project.id) onStepEvent(m.stepId, m.event);
+    if (m.type === "step_progress" && state.project && m.projectId === state.project.id) onStepProgress(m.stepId, m.progress);
     if (m.type === "lifecycle" && state.project && m.projectId === state.project.id) lifecyclePoke();
     if (m.type === "machines" && state.route.page === "machines") renderMachines();
     if (m.type === "agent") {

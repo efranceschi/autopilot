@@ -380,7 +380,7 @@ function commandsBlock(c: { build?: string; test?: string }) {
  */
 function auditorContext(ctx: StepContext, a: Auditor): StepContext {
   const tagged = new Set(["tool_use", "tool_result", "assistant_text"]);
-  return { ...ctx, emit: (kind: string, text: string) => ctx.emit(kind as never, tagged.has(kind) ? `#${a.id} ${text}` : text) } as StepContext;
+  return { ...ctx, progress: undefined, emit: (kind: string, text: string) => ctx.emit(kind as never, tagged.has(kind) ? `#${a.id} ${text}` : text) } as StepContext;
 }
 
 /**

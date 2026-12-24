@@ -19,6 +19,7 @@ import { STEP_LIMITS } from "./lifecycle/flow.js";
 import type { Client, Db } from "./db/db.js";
 import { FINAL_STATES, audit, loadStep, type FinalState, type PublicStep } from "./steps-repo.js";
 import { STREAM_KINDS, pathFor, type AskAnswer, type EventKind, type PermissionRisk, type StepContext, type StepHold } from "./runner/executor.js";
+import type { StepProgress } from "./runner/progress.js";
 import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 import type { RunCredentialOrMissing } from "./model-provider.js";
@@ -45,6 +46,11 @@ export interface StepEvent {
 /** Called for each line a running step adds to its log (sent to the pages without the whole step). */
 export type StepEventNotifier = (projectId: string, stepId: string, event: StepEvent) => void;
 
+/** Called when a running step starts to think or write, and while it writes (null: neither). Nothing of it is stored. */
+export type StepProgressNotifier = (projectId: string, stepId: string, progress: StepProgress | null) => void;
+/** While Claude writes, the pages hear of it at most this often. */
+const PROGRESS_MS = 1000;
+
 /** Command output is stored in pieces of at most this size, or every FLUSH_MS. */
 const STREAM_PIECE = 8 * 1024;
 const FLUSH_MS = 250;
@@ -64,6 +70,7 @@ export interface RelayOptions {
   /** Called once a step started waiting for a person (after it was stored): other work may go on meanwhile. */
   onWaiting?: StepFinalHook;
   onEvent?: StepEventNotifier;
+  onProgress?: StepProgressNotifier;
   executors: Executors;
   /** Ed25519 private key that signs every call; machines pin its public half. */
   signingKey: KeyObject;
@@ -162,6 +169,8 @@ interface RunningStep {
   startedAt?: number;
   /** Waiting without working, and why (the provider refused, the plan's limit, a new sign-in): the pages show it as paused. */
   hold?: StepHold | null;
+  /** Claude thinks or writes now, with nothing in the log yet. */
+  progress?: StepProgress | null;
   asks: Map<string, (a: AskAnswer) => void>;
   /** Bytes and time of this step's calls to its machine. */
   traffic: TrafficMeter;
@@ -961,6 +970,7 @@ export class Relay {
         if (rule) put("log", `permitido pela regra do projeto: ${rule.match === "prefix" ? `${rule.text} …` : rule.text}`);
         return !!rule;
       };
+      let toldAt = 0;
       const ctx: StepContext = {
         step: { stepId: s.stepId, attempt: s.attempt, projectId: s.projectKey, type: s.type as StepType, input: s.input ?? {}, limits },
         machine,
@@ -1007,6 +1017,13 @@ export class Relay {
         // The event that says why goes right after, and carries the hold to the pages.
         hold: (h) => {
           r.hold = h;
+        },
+        progress: (p) => {
+          const phase = p?.phase !== r.progress?.phase;
+          r.progress = p;
+          if (!phase && Date.now() - toldAt < PROGRESS_MS) return;
+          toldAt = Date.now();
+          this.opts.onProgress?.(projectId, s.stepId, p);
         },
         claudeModel: () => modelForStep({ type: s.type as StepType, attempt: s.attempt, input: s.input ?? {} }, strategy),
         modelStrategy: strategy,
@@ -1195,6 +1212,8 @@ export class Relay {
             : { position, running: this.slots.busy, capacity: this.slots.capacity },
       /** The step waits without working (the provider refused, the plan's limit, a new sign-in): why. */
       hold: this.running.get(stepId)?.hold ?? null,
+      /** Claude thinks or writes, with nothing in the log yet. */
+      progress: this.running.get(stepId)?.progress ?? null,
       /** The tunnel traffic of a running step so far (a finished step has it in `traffic`). */
       traffic: this.running.get(stepId)?.traffic.summary() ?? null,
     };

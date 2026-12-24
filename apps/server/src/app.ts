@@ -232,6 +232,7 @@ export async function buildServer(opts: ServerOptions) {
   const relay = new Relay(db, (step) => { void notify(step).catch(() => {}); restartPoke?.(); }, {
     heartbeatSec: opts.heartbeatSec,
     onEvent: (projectId, stepId, event) => void broadcast(projectId, { type: "step_event", projectId, stepId, event }, { watchers: true }).catch(() => {}),
+    onProgress: (projectId, stepId, progress) => void broadcast(projectId, { type: "step_progress", projectId, stepId, progress }, { watchers: true }).catch(() => {}),
     onFinal: (projectId, stepId) => void engine.onStepFinal(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
     // A task waiting for a person frees its place: the engine starts the work that does not depend on it.
     onWaiting: (projectId, stepId) => void engine.onStepWaiting(projectId, stepId).catch((e) => app.log.error(e, "lifecycle engine failed")),
