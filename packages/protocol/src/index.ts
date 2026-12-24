@@ -18,6 +18,7 @@ export const STEP_TYPES = [
   "write_plan",
   "implement_task",
   "qa_gate",
+  "diagnose_gate",
   "release_review",
   "finalize_release",
   "deploy_release",

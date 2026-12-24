@@ -18,11 +18,12 @@ import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
 import { audit, EVENT_TAIL_LIST, loadStep } from "../steps-repo.js";
 import { MAX_PARALLEL_LIMIT } from "../server-settings.js";
+import { readTests } from "../runner/project-commands.js";
 import { toDecide } from "../lifecycle/review.js";
 import { dimensionMin } from "../lifecycle/scoring.js";
 import { pathFor } from "../runner/executor.js";
 import { projectFiles } from "../runner/lifecycle-executors.js";
-import { FindingRetold, MAX_COMMAND, MAX_DIFF, type OpenFinding } from "@auto-pilot/protocol";
+import { DiagnoseOutput, FindingRetold, MAX_COMMAND, MAX_DIFF, type OpenFinding } from "@auto-pilot/protocol";
 import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensureRepo, folderChanges, GitError, NEW_BRANCH, pruneOwnBranches, quitOperation, readConflict, resolveBase, resolveConflict, settleCheckout, taskStart, withLock, worktreeDir } from "../runner/git.js";
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
@@ -186,6 +187,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       if (openCheckpoint?.kind === "rounds_exhausted") {
         openCheckpoint.review = await lastRound(c, projectId, openCheckpoint.stage);
         openCheckpoint.raise = await raiseOffer(c, projectId, openCheckpoint.stage);
+        if (openCheckpoint.stage.startsWith("gate:")) openCheckpoint.diagnosis = await diagnosisOf(c, projectId, openCheckpoint.id);
       }
       // The system's diagrams (the draw.io files come from GET diagrams/:kind).
       const diagrams = (
@@ -628,11 +630,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         const r = cp.kind === "rounds_exhausted" ? await lastRound(c, projectId, cp.stage) : null;
         const findings = (r?.findings ?? []).slice(0, 30);
         const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
-        const labels = [...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...checkpointOptions(cp.kind, cp.stage).map((o) => o.label)];
+        const found = cp.stage.startsWith("gate:") ? await diagnosisOf(c, projectId, ref) : null;
+        const labels = [...(found?.state === "done" ? found.options : []).map((o) => o.label), ...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...checkpointOptions(cp.kind, cp.stage).map((o) => o.label)];
         return {
           language,
           material: [
             cp.summary,
+            found?.state === "done" ? `Why it does not pass, as the AI found out: ${found.cause}\n${found.options.map((o) => `- "${o.label}": ${o.description}`).join("\n")}` : "",
             r ? `Score ${r.overall} (minimum ${r.cutoff}) after ${r.round} round(s). Dimensions below their minimum: ${r.scores.filter((d) => !d.ok).map((d) => `${d.dimension} ${d.score}/${d.min}`).join(", ") || "none"}.` : "",
             findings.length
               ? `Open findings:\n${findings.map((f) => `- [${f.severity}] ${f.title}${f.detail ? `: ${f.detail.slice(0, 400)}` : ""}`).join("\n")}`
@@ -1480,8 +1484,31 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       engine.decide(req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note, body.data.findings),
     );
     if (!ok) return;
+    // Decided before the diagnosis came: nobody waits for it anymore.
+    for (const id of await db.tx(req.params.projectId, async (c) =>
+      (await c.query("SELECT id FROM steps WHERE project_id = $1 AND stage = 'diagnose_gate' AND stage_meta->>'checkpointId' = $2 AND state IN ('queued','dispatched','waiting')", [req.params.projectId, req.params.checkpointId])).rows.map((r) => r.id as string),
+    )) await relay.cancel(req.params.projectId, id, `${req.user!.name || req.user!.email} (decisão)`);
     return { ok: true };
   });
+
+  /** The AI finds out why the milestone behind this decision does not pass (it starts by itself; this asks again). */
+  app.post<{ Params: { projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/diagnose`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "confirm_checkpoints"))) return;
+    if (!z.string().uuid().safeParse(req.params.checkpointId).success) return reply.code(400).send({ error: "dados inválidos" });
+    if (!(await run(reply, () => engine.diagnose(req.params.projectId, req.params.checkpointId, req.user!.id)))) return;
+    return { ok: true };
+  });
+}
+
+/** The latest diagnosis for a gate's decision: running, done (with the cause and the ways out) or failed; null when none was asked. */
+async function diagnosisOf(c: { query: (q: string, v: unknown[]) => Promise<{ rows: any[] }> }, projectId: string, checkpointId: string) {
+  const s = (
+    await c.query("SELECT id, state, output FROM steps WHERE project_id = $1 AND stage = 'diagnose_gate' AND stage_meta->>'checkpointId' = $2 ORDER BY created_at DESC LIMIT 1", [projectId, checkpointId])
+  ).rows[0];
+  if (!s) return null;
+  if (["queued", "dispatched", "waiting"].includes(s.state)) return { stepId: s.id as string, state: "running" as const };
+  const o = s.state === "succeeded" ? DiagnoseOutput.safeParse(s.output) : null;
+  return o?.success ? { stepId: s.id as string, state: "done" as const, ...o.data } : { stepId: s.id as string, state: "failed" as const };
 }
 
 /** What the person decided about each finding of a document review: a note on how to fix it, or that it is dismissed. */
@@ -1501,6 +1528,14 @@ function frameOf(text: string | null): string | null {
   }
 }
 
+/** The names of the tests that failed, read from what the gate kept of the run; null when the build and the tests passed. */
+function failedTests(floor: { build_ok?: boolean; tests_ok?: boolean; evidence?: string } | null): string[] | null {
+  if (!floor || (floor.build_ok !== false && floor.tests_ok !== false)) return null;
+  const listed = /(?:^|\n)Failures:\n((?:- .*(?:\n|$))+)/.exec(floor.evidence ?? "")?.[1];
+  const names = listed ? listed.trim().split("\n").map((l) => l.slice(2)) : (readTests(floor.evidence ?? "")?.failures ?? []).map((f) => `${f.name}${f.message ? `: ${f.message}` : ""}`);
+  return names.slice(0, 50).map((n) => n.slice(0, 300));
+}
+
 /** Scores and findings of the last round behind a checkpoint: a document review, or the QA gate of a milestone ("gate:<id>"). */
 async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows: any[] }> }, projectId: string, stage: string) {
   const gate = stage.startsWith("gate:");
@@ -1508,7 +1543,7 @@ async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows
   const target = gate || !def || def.kind !== "review" ? null : def.target;
   if (!gate && !target) return null;
   const row = gate
-    ? (await c.query("SELECT round, overall, cutoff, scores, findings FROM gates WHERE project_id = $1 AND milestone_id = $2 ORDER BY round DESC LIMIT 1", [projectId, stage.slice(5)])).rows[0]
+    ? (await c.query("SELECT round, overall, cutoff, scores, findings, hard_floor FROM gates WHERE project_id = $1 AND milestone_id = $2 ORDER BY round DESC LIMIT 1", [projectId, stage.slice(5)])).rows[0]
     : (await c.query("SELECT round, overall, cutoff, scores, findings FROM reviews WHERE project_id = $1 AND target = $2 ORDER BY round DESC LIMIT 1", [projectId, target])).rows[0];
   if (!row) return null;
   const scores = Object.entries((row.scores ?? {}) as Record<string, number>).map(([dimension, score]) => {
@@ -1519,5 +1554,5 @@ async function lastRound(c: { query: (q: string, v: unknown[]) => Promise<{ rows
     .slice()
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
   // The findings the card puts to the person, one at a time (a gate's become tasks by themselves).
-  return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings, decide: gate ? [] : toDecide(findings).map((f) => f.id) };
+  return { round: row.round, overall: row.overall, cutoff: row.cutoff, scores, findings, decide: gate ? [] : toDecide(findings).map((f) => f.id), ...(gate ? { failures: failedTests(row.hard_floor) } : {}) };
 }

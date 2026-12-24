@@ -116,4 +116,5 @@ export const STEP_LIMITS: Record<string, { maxTurns: number; timeoutSec: number 
   implement_task: { maxTurns: 80, timeoutSec: 2 * 3600 },
   // Each auditor of the gate gets these turns; they run side by side, a few at a time.
   qa_gate: { maxTurns: 60, timeoutSec: 3 * 3600 },
+  diagnose_gate: { maxTurns: 60, timeoutSec: 3600 },
 };

@@ -510,7 +510,7 @@ body.has-dock :is(.ov-main, .ov-rail) { padding-bottom: calc(var(--dock-h, 48px)
 
 /* ── A review decision: one question at a time ── */
 .decision-top { display: flex; align-items: center; gap: var(--space-2); }
-.decision-top > p { flex: 1; min-width: 0; }
+.decision-top > p, .decision-top > .attention-head { flex: 1; min-width: 0; }
 .decision-top strong { color: var(--text); }
 /* The project's runway stays on top: moving to the next question must not leave the title under it. */
 #decisao #cpTitle { scroll-margin-top: 180px; outline: none; }
