@@ -166,7 +166,7 @@ export function dimensionMin(dimension: string) {
 }
 
 const DOC_STEPS = new Set(["interview", "write_mockup", "write_artifact", "write_plan", "write_prd"]);
-const REVIEW_STEPS = new Set(["review_artifact", "qa_gate", "release_review"]);
+const REVIEW_STEPS = new Set(["review_artifact", "qa_gate", "diagnose_gate", "release_review"]);
 
 /** Whether a step redoes work that fell short: a retry, a document revised after a review, a gate's fix task. */
 export function isCorrection(step: Pick<StepEnvelope, "type" | "attempt" | "input">) {

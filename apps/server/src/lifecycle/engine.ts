@@ -314,7 +314,12 @@ export class Engine {
       const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
       if (raise?.model) valid.push("raise_model");
       if (raise?.effort) valid.push("raise_effort");
+      // A milestone's gate also takes the person's (or the diagnosis') guidance, or just tests again.
+      const gate = cp.kind === "rounds_exhausted" && cp.stage.startsWith("gate:");
+      if (gate) valid.push("guide", "rerun");
       if (!valid.includes(decision)) throw new EngineError("decisão inválida", 400);
+      if (decision === "guide" && !note?.trim()) throw new EngineError("escreva a orientação", 400);
+      if (decision === "guide" && note!.length > 4000) throw new EngineError("a orientação passa de 4.000 caracteres", 400);
       if ((decision === "request_changes" || decision === "reject") && !note?.trim()) throw new EngineError("descreva as mudanças pedidas", 400);
       // Settled first: applying it may open the next one, and a project has one open at a time.
       await c.query(
@@ -625,6 +630,46 @@ export class Engine {
     return step;
   }
 
+  /**
+   * The AI finds out why a milestone does not pass its gate, for the decision card behind `checkpointId`.
+   * It starts by itself when the decision opens (no user); a person can ask for it again when it failed.
+   */
+  async diagnose(projectId: string, checkpointId: string, userId: string | null) {
+    const id = await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const cp = (await c.query("SELECT stage FROM checkpoints WHERE id = $1 AND project_id = $2 AND status = 'open' AND kind = 'rounds_exhausted' AND stage LIKE 'gate:%'", [checkpointId, projectId])).rows[0];
+      if (!cp) throw new EngineError("checkpoint não encontrado", 404);
+      const busy = await c.query("SELECT 1 FROM steps WHERE project_id = $1 AND stage = 'diagnose_gate' AND stage_meta->>'checkpointId' = $2 AND state IN ('queued','dispatched','waiting') LIMIT 1", [projectId, checkpointId]);
+      if (busy.rowCount) throw new EngineError("o Cap. Tom já está investigando");
+      const input = await this.construction.diagnoseInput(c, p, cp.stage.slice(5));
+      if (!input) throw new EngineError("não há teste para investigar");
+      const step = await this.createStep(c, projectId, "diagnose_gate", "diagnose_gate", input, { checkpointId, milestoneId: cp.stage.slice(5) }, userId ?? undefined);
+      // No machine or no budget: nothing changes (the transaction rolls back), the person is told why.
+      if (!step) throw new EngineError("Não foi possível chamar o Cap. Tom agora: verifique o agente e o orçamento do projeto.");
+      return step;
+    });
+    await this.deps.dispatch(projectId, id);
+    this.deps.changed(projectId);
+  }
+
+  /** A gate just ran out of rounds: its decision comes with a diagnosis. */
+  private async diagnoseOpenGate(projectId: string) {
+    const cp = await this.deps.db.tx(projectId, async (c) =>
+      (
+        await c.query(
+          `SELECT id FROM checkpoints k WHERE project_id = $1 AND status = 'open' AND kind = 'rounds_exhausted' AND stage LIKE 'gate:%'
+              AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.project_id = $1 AND s.stage = 'diagnose_gate' AND s.stage_meta->>'checkpointId' = k.id::text)`,
+          [projectId],
+        )
+      ).rows[0]?.id as string | undefined,
+    );
+    if (!cp) return;
+    // The decision is open either way: without a diagnosis the card offers to ask for one.
+    await this.diagnose(projectId, cp, null).catch((e) => {
+      if (!(e instanceof EngineError)) throw e;
+    });
+  }
+
   /** A person asks for what the project already shows (code, documents, history) to be added to its conventions. */
   async importConventions(projectId: string, userId: string) {
     const id = await this.deps.db.tx(projectId, async (c) => {
@@ -924,6 +969,7 @@ export class Engine {
   private async stepFinal(projectId: string, stepId: string) {
     // The project shows something new, though it does not move.
     let drawn = false;
+    let gateEnded = false;
     const moved = await this.deps.db.tx(projectId, async (c) => {
       const s = (
         await c.query("SELECT id, project_id, type, stage, stage_meta, state, input, output, error, created_by FROM steps WHERE id = $1", [stepId])
@@ -966,6 +1012,12 @@ export class Engine {
         drawn = true;
         return null;
       }
+      // Why a gate does not pass: the decision card reads it from the step; the project does not move.
+      if (s.stage === "diagnose_gate") {
+        drawn = true;
+        return null;
+      }
+      gateEnded = s.stage === "qa_gate";
       const p = await lockProject(c, s.project_id);
       // A message to Pilot: the project does not move, but a stopped one tries again once Pilot did its part.
       if (s.stage === "pilot_chat") {
@@ -1001,6 +1053,7 @@ export class Engine {
       return s.project_id as string;
     });
     if (moved) await this.advance(moved);
+    if (moved && gateEnded) await this.diagnoseOpenGate(moved);
     if (drawn) this.deps.changed(projectId);
   }
 

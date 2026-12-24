@@ -172,6 +172,28 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(r.files.sort()).toEqual(["antes.txt", "depois.txt"]);
   });
 
+  it("finds out why a gate fails in a copy of the release that leaves nothing behind", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
+    await constructionExecutors(fakeClaude).implement_task(ctx(ws, "implement_task", implInput("T-001", "a.txt")));
+    const before = sh(ws, "rev-parse", "release/R1");
+    const saw = { prompt: "", file: "", scopes: [] as string[] };
+    const found = { cause: "O plano e o código divergem.", options: [{ label: "Seguir o plano", action: "fix", guidance: "Mude a.txt" }] };
+    const ex = constructionExecutors((async (_c: StepContext, prompt: string, _s: unknown, o: { cwd: string; testScopes: string[] }) => {
+      Object.assign(saw, { prompt, file: readFileSync(join(o.cwd, "a.txt"), "utf8"), scopes: o.testScopes });
+      writeFileSync(join(o.cwd, "a.txt"), "rascunho\n");
+      return { output: found };
+    }) as any);
+    const r = await ex.diagnose_gate(ctx(ws, "diagnose_gate", {
+      releaseBranch: "release/R1", milestone: { label: "M1.1", title: "Base", exit_check: "ok" }, round: 3, reasons: ["os testes falharam"], evidence: "FAILED test_a - boom",
+      tried: [{ key: "T-002", title: "Fazer os testes passarem", summary: "mudou o teste" }], sources: [], commands: { build: "true", test: "true" },
+    }));
+    expect(r.output).toEqual(found);
+    expect(saw).toMatchObject({ file: "T-001\n", scopes: ["paths"] });
+    for (const part of ["FAILED test_a - boom", "T-002 Fazer os testes passarem: mudou o teste", "os testes falharam"]) expect(saw.prompt).toContain(part);
+    expect(sh(ws, "rev-parse", "release/R1")).toBe(before);
+    expect(sh(ws, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
   it("refuses a task whose changes conflict with what was integrated meanwhile", async () => {
     const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));
     const ex = constructionExecutors(fakeClaude);

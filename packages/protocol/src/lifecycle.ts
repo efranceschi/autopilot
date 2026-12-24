@@ -506,6 +506,46 @@ export const GateOutput = z.object({
   suite_failed: z.boolean().default(false),
 });
 
+/**
+ * diagnose_gate: a gate ran out of rounds and a person has to decide. The AI finds
+ * out why it does not pass and proposes the ways out; it changes nothing.
+ */
+export const DiagnoseInput = z.object({
+  ...Common,
+  ...BaseBranch,
+  releaseBranch: GitRef,
+  milestone: GateInput.shape.milestone,
+  round: z.number().int().min(1),
+  /** Why the last round did not pass, and what its build and tests said. */
+  reasons: z.array(z.string().max(1000)).max(40).default([]),
+  evidence: z.string().max(8000).default(""),
+  findings: z.array(Finding).max(200).default([]),
+  /** The corrections already tried in this milestone, oldest first. */
+  tried: z.array(z.object({ key: z.string().max(20), title: z.string().max(300), summary: z.string().max(4000).default("") })).max(30).default([]),
+  sources: z.array(SourceDoc).max(10).default([]),
+  commands: Commands.default({}),
+  decisions: z.array(Decision).max(30).default([]),
+});
+export const DiagnoseOutput = z.object({
+  /** Why it does not pass, for a person who does not read the code. */
+  cause: z.string().min(1).max(800),
+  /** The ways out, the recommended one first. */
+  options: z
+    .array(
+      z.object({
+        label: z.string().min(1).max(90),
+        description: z.string().max(240).default(""),
+        /** fix: a correction follows `guidance`. rerun: a person puts something right outside the code, then the tests run again. */
+        action: z.enum(["fix", "rerun"]),
+        /** What the correction has to do, for who writes the code. */
+        guidance: z.string().max(3000).default(""),
+      }),
+    )
+    .min(1)
+    .max(3),
+});
+export type Diagnosis = z.infer<typeof DiagnoseOutput>;
+
 export const ReleaseReviewInput = z.object({
   ...Common,
   ...BaseBranch,
@@ -596,6 +636,7 @@ export const OrganizeOutput = z.object({
 export const CONSTRUCTION_IO = {
   implement_task: { input: ImplementInput, output: ImplementOutput },
   qa_gate: { input: GateInput, output: GateOutput },
+  diagnose_gate: { input: DiagnoseInput, output: DiagnoseOutput },
   release_review: { input: ReleaseReviewInput, output: ReleaseReviewOutput },
   finalize_release: { input: FinalizeInput, output: FinalizeOutput },
   deploy_release: { input: DeployInput, output: DeployOutput },

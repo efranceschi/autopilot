@@ -9,6 +9,8 @@
  */
 import {
   DeployInput,
+  DiagnoseInput,
+  DiagnoseOutput,
   FinalizeInput,
   GateInput,
   GateOutput,
@@ -374,6 +376,59 @@ export function gateExecutor(claude: Runner = runClaude): Executor {
   };
 }
 
+/** Finds out why a milestone keeps failing its gate and proposes the ways out, in a copy of the release that is thrown away. */
+export function diagnoseExecutor(claude: Runner = runClaude): Executor {
+  return async (ctx) => {
+    const input = parseInput(DiagnoseInput, ctx);
+    const ws = ctx.cwd;
+    const name = `diagnose-${input.milestone.label}`;
+    const dir = await withLock(ctx, ws, async () => {
+      const base = await ensureRepo(ctx, ws, input.baseBranch);
+      await ensureBranch(ctx, ws, input.releaseBranch, base);
+      return addWorktree(ctx, ws, name, input.releaseBranch);
+    });
+    try {
+      const { map, commands, usage } = await projectMap(ctx, claude, dir, input.commands);
+      const ready = await prepareFolder(ctx, dir, commands.setup);
+      const prompt = [
+        `Milestone ${input.milestone.label} (${input.milestone.title}) did not pass its tests and review after ${input.round} rounds. Its corrections did not solve it, and now a person has to decide how to go on. Find out why it does not pass and propose the ways out.`,
+        [
+          "How to work:",
+          "- The current folder is a throwaway copy of the release branch. Change nothing to keep: no commits, no fixes. Your answer is the result.",
+          "- Run only what failed, alone, and read the code and the documents behind it. Confirm the cause: do not repeat a guess, and say so when you could not confirm it.",
+          "- See what each earlier correction did and why it was not enough. Proposing the same thing again is not a way out.",
+          "- Tell apart: a defect in the code; a test that expects the wrong thing; documents, plan and code that contradict each other; and something missing on the machine (a package, a service, a variable, a file git does not keep).",
+        ].join("\n"),
+        [
+          "Your answer is read by the product owner, who may not know the code:",
+          "- `cause`: one to three short sentences in plain words. What is wrong and why the corrections did not solve it. No file lists, no output, no stack traces.",
+          "- `options`: one to three ways out that really differ, the one you recommend first. When documents and code disagree, each side is an option. Do not add accepting it as it is or stopping: the screen has both.",
+          "- `label`: the action, in a few words. `description`: one short line with what it means for the product.",
+          "- `action`: `fix` when changing the repository solves it, with `guidance` telling the developer exactly what to change, where, and which tests prove it. `rerun` only when a person must first put something right outside the repository: the label says what, and the tests run again once they did.",
+        ].join("\n"),
+        ready ? "The project's setup command already ran in this folder." : "",
+        commandsBlock(commands),
+        LANGUAGE(input.language),
+        `## The milestone\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || "-"}`,
+        input.reasons.length ? `## Why the last round did not pass\n${input.reasons.map((r) => `- ${r}`).join("\n")}` : "",
+        input.evidence ? `## What the build and the tests said\n${input.evidence}` : "",
+        findingsBlock(input.findings, "Open findings"),
+        input.tried.length ? `## Corrections already tried\n${input.tried.map((t) => `- ${t.key} ${t.title}: ${t.summary || "(no summary)"}`).join("\n")}` : "",
+        decisionsBlock(input.decisions),
+        await documentsBlock(ctx, dir, "Project documents", input.sources),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const r = await claude(ctx, prompt, DiagnoseOutput, {
+        tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, neverAsk: true, cwd: dir, allowBash: true, commands, map, testScopes: ["paths"],
+      });
+      return { ...r, usage: addUsage(r.usage, usage) };
+    } finally {
+      await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, name)));
+    }
+  };
+}
+
 export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
   return async (ctx) => {
     const input = parseInput(ReleaseReviewInput, ctx);
@@ -559,6 +614,7 @@ export function constructionExecutors(claude: Runner = runClaude) {
   return {
     implement_task: implementExecutor(claude),
     qa_gate: gateExecutor(claude),
+    diagnose_gate: diagnoseExecutor(claude),
     release_review: releaseReviewExecutor(claude),
     finalize_release: finalizeExecutor,
     organize_release: organizeExecutor(claude),
