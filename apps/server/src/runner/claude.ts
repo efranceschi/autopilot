@@ -16,6 +16,7 @@ import { OAUTH_EXPIRED } from "../databricks-oauth.js";
 import { KINDS, MissingCredentialError, modelFor, providerRefused, refusalNote, REJECTED_CREDENTIAL, type ProviderPause, type ProviderSession } from "../model-provider.js";
 import { CHANGE_TOOLS, changeEvents } from "./change-event.js";
 import { addSpend, roundSpend, spendOf, spendTotals, type ModelSpend, type RunModelUsage } from "../usage-cost.js";
+import { ProgressTracker } from "./progress.js";
 import { asList, ownToolNames, scriptCommand, type OwnToolOptions } from "./own-tools.js";
 import { ownWords, toolRule, type OwnTool } from "./tool-texts.js";
 import { REMOTE_TOOL_NAMES, RunState, remoteName, remoteTools, shortName } from "./remote-tools.js";
@@ -239,6 +240,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   if (effort) ctx.emit("log", `esforço do nível de rigor: ${effort}`);
   /** Only the Claude subscription has a plan whose limit the run waits for; a gateway's refusals fail the step. */
   const hasPlan = (credential?.kind ?? "subscription") === "subscription";
+  /** What the page shows while nothing reaches the log: Claude thinking or writing. */
+  const progress = ctx.progress ? new ProgressTracker(ctx.progress) : undefined;
   const scratch = await mkdtemp(join(tmpdir(), "autopilot-run-"));
   // OAuth (Databricks): the access token lasts an hour and steps last longer, so Claude Code
   // reads it from a file the server keeps fresh (apiKeyHelper) instead of getting it once.
@@ -300,6 +303,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           cwd: scratch,
           maxTurns: ctx.step.limits.maxTurns,
           abortController: roundAbort,
+          ...(progress ? { includePartialMessages: true } : {}),
           ...(sessionId ? { resume: sessionId } : {}),
           permissionMode: "default",
           tools: builtins,
@@ -322,6 +326,10 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
       });
       try {
         for await (const msg of run) {
+          if (msg.type === "stream_event") {
+            if (!msg.parent_tool_use_id) progress?.onEvent(msg.event);
+            continue;
+          }
           credential?.observe?.(msg);
           // What the plan reported, as it came: the top bar's plan usage is read from it.
           if (msg.type === "rate_limit_event") {
@@ -333,6 +341,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           }
           if (msg.type === "system" && msg.subtype === "init") {
             sessionId = msg.session_id;
+            progress?.thinking();
             if (msg.model && !spent.models?.includes(msg.model)) spent.models = [...(spent.models ?? []), msg.model];
             const mcp = msg.mcp_servers.map((m) => `${m.name}=${m.status}`).join(", ");
             ctx.emit("status", `Claude Code ${msg.claude_code_version} · model ${msg.model} · credential ${msg.apiKeySource} · MCP ${mcp || "none"}`);
@@ -466,6 +475,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           if (credentialRejected(err.message) && !err.message.startsWith(REJECTED_CREDENTIAL)) err.message = `${REJECTED_CREDENTIAL}\n\n${err.message}`;
           throw err;
         }
+      } finally {
+        progress?.clear();
       }
       if (refused) {
         const note = refusalNote(refused);

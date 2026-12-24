@@ -1,3 +1,4 @@
+import type { StepProgress } from "./progress.js";
 import type { ModelStrategy } from "../tuning.js";
 import { posix, win32 } from "node:path";
 import { addSpend, type ModelSpend } from "../usage-cost.js";
@@ -79,6 +80,8 @@ export interface StepContext {
   idle?: (ms: number) => Promise<void>;
   /** Marks the step as waiting without working, and why (null: working again). Shown on the pages; set before the status event that says it. */
   hold?: (hold: StepHold | null) => void;
+  /** Tells the pages that Claude thinks or writes, while nothing reaches the log (null: neither). Absent: nobody shows it. */
+  progress?: (p: StepProgress | null) => void;
   /** The model this step's Claude runs with (the project's model strategy); undefined: Claude Code's own choice. */
   claudeModel?: () => string | undefined;
   /** The project's model strategy (auditor models, conflict attempts); absent: the balanced one. */
