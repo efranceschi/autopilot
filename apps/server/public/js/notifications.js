@@ -27,7 +27,7 @@ function notifText(n) {
   const p = (tab) => `#/p/${n.projectId}/${tab}`;
   const d = n.data || {};
   switch (n.type) {
-    case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind }).title, body: d.stage && !/^(release|gate):/.test(d.stage) ? stageName({}, d.stage) : "", href: `#/inbox/${n.projectId}/decision/` };
+    case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind, stage: d.stage }).title, body: d.stage && !/^(release|gate):/.test(d.stage) ? stageName({}, d.stage) : "", href: `#/inbox/${n.projectId}/decision/` };
     case "question": return { ic: "hand", title: _t("Responder perguntas"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/question/${d.stepId || ""}` };
     case "permission": return { ic: "shield", title: _t("Autorizar um comando"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
     case "blocked": return { ic: "alert", title: _t("Projeto bloqueado"), body: d.note || _t("Veja o motivo e continue o ciclo."), href: p("overview") };

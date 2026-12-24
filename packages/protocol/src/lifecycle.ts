@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 
-export const DOC_KINDS = ["brief", "prd", "architecture", "ux", "ui", "plan"] as const;
+export const DOC_KINDS = ["brief", "mockup", "prd", "architecture", "ux", "ui", "plan"] as const;
 export const DocKind = z.enum(DOC_KINDS);
 export type DocKind = z.infer<typeof DocKind>;
 
@@ -43,7 +43,7 @@ export const FindingOption = z.object({ label: z.string().min(1).max(200), descr
 /** A finding of a document review, as the reviewer reports it. */
 export const ReviewFinding = Finding.extend({
   /** Other documents that must change with `artifact` for it to be solved. */
-  also: z.array(DocKind).max(6).default([]),
+  also: z.array(DocKind).max(7).default([]),
   /** Ways to solve it, the recommended one (what `suggestion` says) first. */
   options: z.array(FindingOption).max(4).default([]),
   /** The id of the previous or dismissed finding this one is about; empty for a new problem. */
@@ -55,7 +55,7 @@ export type ReviewFinding = z.infer<typeof ReviewFinding>;
 
 /** A finding of a document review as it is kept until it is solved. */
 export const OpenFinding = Finding.extend({
-  also: z.array(DocKind).max(6).optional(),
+  also: z.array(DocKind).max(7).optional(),
   options: z.array(FindingOption).max(4).optional(),
   /** What the person said about how to solve it. */
   note: z.string().max(4000).optional(),
@@ -195,6 +195,8 @@ export const InterviewOutput = z.object({
   title: z.string().min(1).max(200),
   brief_markdown: z.string().min(1).max(200_000),
   has_ui: z.boolean(),
+  /** New products only: seeing a few screens would help the person decide, so a mockup comes before the requirements. */
+  mockup: z.boolean().default(false),
   /**
    * Brownfield: what the survey of the existing code found (stack, structure,
    * features, data, tests, how to run). Empty for a new project.
@@ -204,6 +206,45 @@ export const InterviewOutput = z.object({
   run_command: z.string().max(500).default(""),
   /** Brownfield: the diagrams of the system as it is. */
   ...Diagrams,
+});
+
+// ---- write_mockup --------------------------------------------------------------
+/** How many times a person may ask for changes in the mockup before going on or stopping. */
+export const MAX_MOCKUP_ADJUSTMENTS = 3;
+export const MockupScreen = z.object({
+  /** Links between screens are `href="#<id>"`. */
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+  title: z.string().min(1).max(60),
+  /** The content of the screen's body: static HTML with made-up data, no scripts. */
+  html: z.string().min(1).max(80_000),
+});
+export type MockupScreen = z.infer<typeof MockupScreen>;
+/** What the person looks at: the screens and the style sheet they share. */
+export const MockupPages = z.object({
+  styles: z.string().max(80_000).default(""),
+  screens: z
+    .array(MockupScreen)
+    .min(1)
+    .max(6)
+    .refine((s) => new Set(s.map((x) => x.id)).size === s.length, "repeated screen id"),
+});
+export type MockupPages = z.infer<typeof MockupPages>;
+/**
+ * write_mockup: a few screens of the main flow, for the person to see whether the idea is worth
+ * building before anything is specified. The next documents read what it shows; its HTML is never the product's code.
+ */
+export const WriteMockupInput = z.object({
+  ...Common,
+  sources: z.array(SourceDoc).max(10),
+  /** The current version when the person asked for changes. */
+  previous: MockupPages.extend({ version: z.number().int().min(1), content: z.string().max(400_000) }).optional(),
+  changeRequest: z.string().max(20_000).optional(),
+});
+export const WriteMockupOutput = MockupPages.extend({
+  title: z.string().min(1).max(200),
+  /** The mockup in words, for the documents that follow. */
+  content_markdown: z.string().min(1).max(100_000),
+  summary: z.string().max(4000).default(""),
 });
 
 // ---- write_artifact (prd, architecture, ux, ui) ---------------------------------
@@ -295,6 +336,7 @@ export const WritePlanOutput = z.object({
 
 export const LIFECYCLE_IO = {
   interview: { input: InterviewInput, output: InterviewOutput },
+  write_mockup: { input: WriteMockupInput, output: WriteMockupOutput },
   write_artifact: { input: WriteArtifactInput, output: WriteArtifactOutput },
   review_artifact: { input: ReviewInput, output: ReviewOutput },
   write_plan: { input: WritePlanInput, output: WritePlanOutput },

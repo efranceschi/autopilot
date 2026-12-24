@@ -4,7 +4,7 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
-import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type OpenFinding, type SourceDoc } from "@auto-pilot/protocol";
+import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type MockupScreen, type OpenFinding, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
@@ -15,6 +15,7 @@ export { runClaude };
 
 const DOC_TITLES: Record<string, string> = {
   brief: "Brief (resultado da entrevista)",
+  mockup: "Mockup",
   prd: "PRD",
   architecture: "Arquitetura",
   ux: "Especificação de UX (fluxos)",
@@ -119,6 +120,7 @@ function greenfieldInterview(input: any) {
     input.preset === "prototype"
       ? "This is a PROTOTYPE (a proof of concept): ask only what changes what gets built first (scope, platform, data). Skip compliance, metrics and the long term. When the idea is clear enough, ask nothing."
       : "constraints (security, compliance, budget, deadlines); how success is measured. Skip what the idea already answers. Stop early when you know enough.",
+    "Always set mockup: true when seeing 3 to 5 screens would help the person tell whether the idea is right before it is specified; false when there is no user interface, or the product is so small and clear that the screens would tell them nothing new.",
     "Then write the brief: the idea restated, the answers, the decisions taken, and open points. Leave codebase_markdown and run_command empty.",
     `brief_markdown: ${MARKDOWN_DOC}`,
     "Do not create or edit files.",
@@ -172,10 +174,55 @@ function brownfieldInterview(input: any) {
   ].join("\n");
 }
 
+/** For the documents written after the person approved a mockup. */
+const APPROVED_MOCKUP = [
+  "The sources include the mockup the product owner saw and approved: its screens, flow and look are a decision, so keep them, and say so explicitly where you depart from them.",
+  "Where it disagrees with the brief, the mockup wins. It is a picture with made-up data, not code: never treat its HTML as something to build on.",
+].join(" ");
+
+function mockupPrompt(input: any) {
+  return [
+    "You are the product designer of Auto Pilot. Make a clickable mockup of the product in the brief, so the product owner and the people who will use it can tell whether the idea is worth building, before anything is specified.",
+    [
+      "What to make:",
+      "- 3 to 5 screens of the ONE main flow, in the order a person goes through them, from arriving to getting the value. No sign-in, settings or admin screens unless they are the point of the product.",
+      "- Real-looking, made-up data in every screen (names, dates, amounts that fit the domain); never lorem ipsum, never real people or companies.",
+      "- Looks like a finished product: a clear hierarchy, consistent spacing, one accent colour that fits the domain, readable contrast.",
+      "- Works on a phone (390px) and on a computer (1280px): fluid layout and media queries, no horizontal scrolling.",
+    ].join("\n"),
+    [
+      "How to return it:",
+      "- styles: one plain CSS style sheet shared by all screens. System fonts only.",
+      "- screens: each with id (lowercase letters, digits and hyphens), title (1-3 words) and html (only the content of the body). The first one is where the flow starts.",
+      "- Everything that moves the flow on is a link to another screen, styled as a button when it is one: <a href=\"#screen-id\">. Every screen is reachable and none is a dead end.",
+      "- It runs in a sealed page: no scripts, no event handlers, no external files, fonts or images. Draw pictures and icons with inline SVG or CSS.",
+      "- Keep it light: write only the markup the screen needs.",
+    ].join("\n"),
+    `content_markdown describes the mockup for the authors of the next documents: the flow; each screen with its purpose, what it shows and what the person can do; and the look (exact colours, type, spacing, shapes). ${MARKDOWN_DOC}`,
+    "summary: 2 or 3 short Markdown bullet points (`- `) for the product owner: what the flow shows and what to check in it. No headings.",
+    "Do not create or edit files: return everything in the structured output.",
+    LANGUAGE(input.language),
+    input.previous
+      ? [
+          `This is a revision of version ${input.previous.version}. Change what the product owner asks and keep the rest as it is, the screen ids too. Return every screen, the unchanged ones included.`,
+          `## Change request from the product owner\n${input.changeRequest ?? ""}`,
+          `## Current version\n${input.previous.content}`,
+          `<styles>\n${input.previous.styles}\n</styles>`,
+          ...input.previous.screens.map((s: MockupScreen) => `<screen id="${s.id}" title="${s.title}">\n${s.html}\n</screen>`),
+        ].join("\n\n")
+      : "",
+    docsBlock("Sources", input.sources),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 function prompt(type: LifecycleStepType, input: any): string {
   switch (type) {
     case "interview":
       return input.existing ? brownfieldInterview(input) : greenfieldInterview(input);
+    case "write_mockup":
+      return mockupPrompt(input);
     case "write_artifact":
     case "write_plan": {
       const kind = type === "write_plan" ? "plan" : input.kind;
@@ -218,6 +265,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         guide,
         "You may read files of the workspace (existing code or docs) with Read, Glob and Grep. Do not create or edit files: return the document in the structured output.",
         EXISTING_CODE,
+        input.sources?.some((d: SourceDoc) => d.kind === "mockup") ? APPROVED_MOCKUP : "",
         `The document: ${MARKDOWN_DOC}`,
         MARKDOWN_SUMMARY,
         DIAGRAMS_OF[kind as keyof typeof DIAGRAMS_OF] ? diagramsGuide("planned", DIAGRAMS_OF[kind as keyof typeof DIAGRAMS_OF]) : "",
@@ -255,6 +303,7 @@ function prompt(type: LifecycleStepType, input: any): string {
           : "This round verifies the previous one: check each previous finding, then what changed since (below). Judge a finding that carries a decision of the product owner by that decision. Set `unchanged` to true on a new problem in text that did not change; report one only if it matters.",
         "detail and suggestion are short Markdown (a sentence or a short list; `inline code` for paths and ids). summary, if any, is 2-4 Markdown bullet points.",
         LANGUAGE(input.language),
+        input.sources?.some((d: SourceDoc) => d.kind === "mockup") ? "The mockup is what the product owner saw and approved: where it disagrees with the brief, it wins. It cannot be changed by a finding." : "",
         docsBlock("Documents under review", input.artifacts),
         scopeBlock(input.scope),
         docsBlock("Sources", input.sources ?? []),
@@ -426,6 +475,7 @@ export const pilotChatExecutor: Executor = async (ctx) => {
 
 export const lifecycleExecutors = {
   interview: lifecycleExecutor("interview"),
+  write_mockup: lifecycleExecutor("write_mockup"),
   write_artifact: lifecycleExecutor("write_artifact"),
   review_artifact: lifecycleExecutor("review_artifact"),
   write_plan: lifecycleExecutor("write_plan"),

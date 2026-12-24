@@ -1,6 +1,6 @@
 /**
  * The lifecycle as data: the ordered stages of conception and planning, as in
- * dev-kit 3.x (interview -> PRD -> PRD review -> Confirm PRD -> architecture ->
+ * dev-kit 3.x, plus the mockup (interview -> mockup -> Confirm mockup -> PRD -> PRD review -> Confirm PRD -> architecture ->
  * UX -> UI -> design review -> plan -> plan review -> Confirm plan).
  */
 import type { DocKind, ReviewTarget } from "@auto-pilot/protocol";
@@ -10,11 +10,14 @@ type Phase = "conception" | "planning";
 export type Stage =
   | { key: string; phase: Phase; kind: "produce"; doc: DocKind; sources: DocKind[]; uiOnly?: boolean; label: string }
   | { key: string; phase: Phase; kind: "review"; target: ReviewTarget; docs: DocKind[]; sources: DocKind[]; dimensions: string[]; label: string }
-  | { key: string; phase: Phase; kind: "checkpoint"; doc: DocKind; reopen: [produce: string, review: string]; label: string };
+  | { key: string; phase: Phase; kind: "checkpoint"; doc: DocKind; reopen: [produce: string, review?: string]; label: string };
 
 export const STAGES: readonly Stage[] = [
   { key: "interview", phase: "conception", kind: "produce", doc: "brief", sources: [], label: "Entrevista" },
-  { key: "prd", phase: "conception", kind: "produce", doc: "prd", sources: ["brief"], label: "Requisitos" },
+  // Only for a new product with an interface (mockupApplies): the person sees the idea before it is specified.
+  { key: "mockup", phase: "conception", kind: "produce", doc: "mockup", sources: ["brief"], label: "Mockup" },
+  { key: "mockup_checkpoint", phase: "conception", kind: "checkpoint", doc: "mockup", reopen: ["mockup"], label: "Validar mockup" },
+  { key: "prd", phase: "conception", kind: "produce", doc: "prd", sources: ["brief", "mockup"], label: "Requisitos" },
   {
     key: "prd_review",
     phase: "conception",
@@ -27,8 +30,8 @@ export const STAGES: readonly Stage[] = [
   },
   { key: "prd_checkpoint", phase: "conception", kind: "checkpoint", doc: "prd", reopen: ["prd", "prd_review"], label: "Confirmar requisitos" },
   { key: "architecture", phase: "conception", kind: "produce", doc: "architecture", sources: ["brief", "prd"], label: "Arquitetura" },
-  { key: "ux", phase: "conception", kind: "produce", doc: "ux", sources: ["prd", "architecture"], uiOnly: true, label: "UX" },
-  { key: "ui", phase: "conception", kind: "produce", doc: "ui", sources: ["prd", "ux"], uiOnly: true, label: "UI" },
+  { key: "ux", phase: "conception", kind: "produce", doc: "ux", sources: ["prd", "architecture", "mockup"], uiOnly: true, label: "UX" },
+  { key: "ui", phase: "conception", kind: "produce", doc: "ui", sources: ["prd", "ux", "mockup"], uiOnly: true, label: "UI" },
   {
     key: "design_review",
     phase: "conception",
@@ -57,7 +60,10 @@ export const STAGES: readonly Stage[] = [
  * What a prototype leaves out: the specs and every review. It keeps the interview (one round),
  * the plan, written as a quick plan from the brief, and the plan's confirmation.
  */
-export const PROTOTYPE_SKIPS = ["prd", "prd_review", "prd_checkpoint", "architecture", "ux", "ui", "design_review", "plan_review"];
+export const PROTOTYPE_SKIPS = ["mockup", "mockup_checkpoint", "prd", "prd_review", "prd_checkpoint", "architecture", "ux", "ui", "design_review", "plan_review"];
+
+/** The mockup's stages: skipped together, by the engine or by the person. */
+export const MOCKUP_STAGES = ["mockup", "mockup_checkpoint"];
 
 export function stageByKey(key: string) {
   const s = STAGES.find((x) => x.key === key);
@@ -101,6 +107,7 @@ export function showFix<T extends ShownStage>(stages: T[], fix: { stage: string;
  */
 export const STEP_LIMITS: Record<string, { maxTurns: number; timeoutSec: number }> = {
   interview: { maxTurns: 120, timeoutSec: 4 * 3600 },
+  write_mockup: { maxTurns: 40, timeoutSec: 3600 },
   write_artifact: { maxTurns: 40, timeoutSec: 3600 },
   review_artifact: { maxTurns: 30, timeoutSec: 3600 },
   write_plan: { maxTurns: 50, timeoutSec: 3600 },

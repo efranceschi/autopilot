@@ -43,6 +43,7 @@ const reminderKey = (key: string, i: number) => `${key}|lembrete${i + 1}`;
 const TEXT: Record<string, Record<Lang, string>> = {
   decision: { "pt-BR": "Uma decisão espera por você", en: "A decision is waiting for you" },
   release: { "pt-BR": "Uma release espera a sua aprovação", en: "A release is waiting for your approval" },
+  mockup: { "pt-BR": "O mockup está pronto para você ver", en: "The mockup is ready for you to see" },
   question: { "pt-BR": "Responder perguntas", en: "Answer questions" },
   permission: { "pt-BR": "Autorizar um comando", en: "Authorize a command" },
   blocked: { "pt-BR": "Projeto bloqueado", en: "Project blocked" },
@@ -62,7 +63,7 @@ const TEXT: Record<string, Record<Lang, string>> = {
 export function pushMessage(n: Omit<Notification, "read">, lang: string, count: number, reminder = false): PushMessage {
   const l: Lang = lang === "pt-BR" ? "pt-BR" : "en";
   const d = n.data as Record<string, string | undefined>;
-  const kind = n.type === "decision" && d.checkpointKind === "release" ? "release" : n.type;
+  const kind = n.type === "decision" && d.checkpointKind === "release" ? "release" : n.type === "decision" && d.stage === "mockup_checkpoint" ? "mockup" : n.type;
   const what = (TEXT[kind] ?? TEXT.other!)[l];
   const title = reminder ? TEXT.still![l].replace("{0}", () => what) : what;
   const pid = n.projectId ?? "";

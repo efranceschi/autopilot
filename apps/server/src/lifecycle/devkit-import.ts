@@ -19,7 +19,7 @@ import type { Client } from "../db/db.js";
 import type { Remote } from "../runner/git.js";
 import type { DocKind } from "@auto-pilot/protocol";
 import { audit } from "../steps-repo.js";
-import { STAGES } from "./flow.js";
+import { MOCKUP_STAGES, STAGES } from "./flow.js";
 import type { Autonomy } from "./autonomy.js";
 import type { Preset } from "./scoring.js";
 
@@ -463,6 +463,8 @@ export function parseDevkit(files: DevkitFiles): DevkitImport {
   const laterDoc = (i: number) => STAGES.slice(i + 1).some((s) => s.kind === "produce" && has.has(s.doc));
   let open = false;
   STAGES.forEach((s, i) => {
+    // The dev-kit has no mockup, and an imported project is past it.
+    if (MOCKUP_STAGES.includes(s.key)) return void (stages[s.key] = "skipped");
     if (s.kind === "produce" && s.uiOnly && !hasUi) stages[s.key] = "skipped";
     else if (operate) stages[s.key] = s.key === "interview" && has.has("brief") ? "done" : s.key === "interview" ? "pending" : "skipped";
     else if (building) stages[s.key] = s.kind === "produce" && !has.has(s.doc) ? "skipped" : "done";
