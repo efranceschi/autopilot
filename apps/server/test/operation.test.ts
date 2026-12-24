@@ -232,7 +232,7 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(new Set(light.plan.map((t: any) => t.releaseSeq))).toEqual(new Set([5]));
     expect(light.issues).toBeUndefined();
     expect(light.releases[0].review).toBeUndefined();
-    expect(light.counts).toEqual({ openIssues: 0, maintainableIssues: 0, queuedChanges: 0, failedGates: 0 });
+    expect(light.counts).toEqual({ openIssues: 0, maintainableIssues: 0, queuedChanges: 0, failedGates: 0, newRules: 0 });
 
     const backlog = (await owner.get(`${base}/backlog`)).body;
     expect(backlog.current).toBe(5);

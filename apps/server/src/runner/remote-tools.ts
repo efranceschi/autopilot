@@ -14,6 +14,7 @@ import { programs, type OpResult } from "@auto-pilot/protocol";
 import type { StepContext } from "./executor.js";
 import { trustFolder } from "./git.js";
 import { MachineError } from "./machine.js";
+import { SUBJECTS } from "../conventions.js";
 import { ownToolNames, ownTools, type BasicTools, type OwnToolOptions } from "./own-tools.js";
 
 export const REMOTE_SERVER = "maquina";
@@ -349,9 +350,36 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
     ),
   };
 
+  const memory = ctx.conventions;
+  const conventions = memory
+    ? [
+        tool("read_conventions", "Reads subjects of the project's conventions: what people decided and earlier work learned. Ask for all the ones you need in one call.", { subjects: z.array(z.enum(SUBJECTS)).min(1).max(SUBJECTS.length) }, (a) =>
+          guard(async () => text(await memory.read(a.subjects)))),
+        ...(memory.note
+          ? [
+              tool(
+                "note_convention",
+                "Keeps something this work taught, for the next ones. Subject rules is for how work must be done from now on: it only holds after a person accepts it. The other subjects take facts you checked.",
+                {
+                  subject: z.enum(SUBJECTS),
+                  title: z.string().min(3).max(120).describe("What it says, in one line"),
+                  text: z.string().min(3).max(800).describe("The fact or rule, why it is so, and what it applies to. Short."),
+                  section: z.string().max(80).optional().describe("The ## heading of the subject it belongs under"),
+                  replaces: z.string().max(120).optional().describe("The title of the note this one corrects"),
+                },
+                (a) => guard(async () => {
+                  const r = await memory.note!(a);
+                  return r.kept ? text(r.answer) : fail(r.answer);
+                }),
+              ),
+            ]
+          : []),
+      ]
+    : [];
+
   if (ctx.ownTools) {
     const own = ownTools({ ctx, state, basic: all as unknown as BasicTools, shell, answer, abs, guard }, ownToolNames(names), opts);
-    const tools = Object.values(own);
+    const tools = [...Object.values(own), ...conventions];
     return { server: createSdkMcpServer({ name: REMOTE_SERVER, version: "1.0.0", tools }), tools, all, own };
   }
   const wanted = new Set(names.map((n) => REMOTE_TOOL_NAMES[n]).filter(Boolean) as string[]);
@@ -360,5 +388,6 @@ export function remoteTools(ctx: StepContext, state: RunState, names: string[], 
   const tools = Object.entries(all)
     .filter(([k]) => wanted.has(k))
     .map(([, t]) => t);
+  tools.push(...(conventions as unknown as typeof tools));
   return { server: createSdkMcpServer({ name: REMOTE_SERVER, version: "1.0.0", tools }), tools, all, own: undefined };
 }
