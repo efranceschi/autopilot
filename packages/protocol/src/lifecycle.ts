@@ -223,8 +223,6 @@ export const InterviewOutput = z.object({
 });
 
 // ---- write_mockup --------------------------------------------------------------
-/** How many times a person may ask for changes in the mockup before going on or stopping. */
-export const MAX_MOCKUP_ADJUSTMENTS = 3;
 export const MockupScreen = z.object({
   /** Links between screens are `href="#<id>"`. */
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
@@ -250,6 +248,8 @@ export type MockupPages = z.infer<typeof MockupPages>;
 export const WriteMockupInput = z.object({
   ...Common,
   sources: z.array(SourceDoc).max(10),
+  /** What the person already asked for in earlier versions, oldest first: a new request does not undo it. */
+  history: z.array(z.string().max(20_000)).max(30).default([]),
   /** The current version when the person asked for changes. */
   previous: MockupPages.extend({ version: z.number().int().min(1), content: z.string().max(400_000) }).optional(),
   changeRequest: z.string().max(20_000).optional(),
@@ -259,6 +259,8 @@ export const WriteMockupOutput = MockupPages.extend({
   /** The mockup in words, for the documents that follow. */
   content_markdown: z.string().min(1).max(100_000),
   summary: z.string().max(4000).default(""),
+  /** A revision's answer to the person's request: what changed, or why something did not. */
+  changes: z.string().max(4000).default(""),
 });
 
 // ---- write_artifact (prd, architecture, ux, ui) ---------------------------------

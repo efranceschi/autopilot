@@ -5,14 +5,14 @@ import { raiseOffer } from "../lifecycle/raise.js";
 import { answerCalibration, calibration } from "../calibration.js";
 import { courseReport, loadCourse, logCourse, TOP } from "../course.js";
 import { z } from "zod";
-import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, MAX_MOCKUP_ADJUSTMENTS, ReviewTarget, type MockupScreen } from "@auto-pilot/protocol";
+import { AUTO_DIAGRAM_KINDS, DIAGRAM_KINDS, DiagramKind, DocKind, ReviewTarget } from "@auto-pilot/protocol";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { MOCKUP_STAGES, showFix, STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, FINDING_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
-import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupAdjustments, mockupPages } from "../lifecycle/engine.js";
+import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupPages, mockupVersions } from "../lifecycle/engine.js";
 import { mockupPage } from "../lifecycle/mockup-page.js";
 import { projectAccess, type Req } from "./projects.js";
 import { canProject } from "../permissions.js";
@@ -175,13 +175,9 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       // A "rounds exhausted" decision shows the scores and the open findings of the last round, not only the text summary.
       const openCheckpoint = checkpoints.find((x) => x.status === "open") ?? null;
       if (openCheckpoint) {
-        const adjusted = rows.find((r) => r.stage === "mockup")?.round ?? 0;
-        openCheckpoint.options = checkpointOptions(openCheckpoint.kind, openCheckpoint.stage, adjusted);
+        openCheckpoint.options = checkpointOptions(openCheckpoint.kind, openCheckpoint.stage);
         if (openCheckpoint.stage === "mockup_checkpoint") {
-          openCheckpoint.mockup = {
-            version: artifacts.find((a) => a.kind === "mockup")?.version ?? 1,
-            adjustmentsLeft: Math.max(0, MAX_MOCKUP_ADJUSTMENTS - adjusted),
-          };
+          openCheckpoint.mockup = { version: artifacts.find((a) => a.kind === "mockup")?.version ?? 1 };
         }
         // Requirements a later review changed: the page shows what is different from what the person confirmed.
         openCheckpoint.change = await confirmedChange(c, projectId, rows.find((r) => r.stage === openCheckpoint.stage)?.data.confirmed);
@@ -256,17 +252,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       (
         await c.query(
           `SELECT kind, version, title, content, summary, created_at AS "createdAt",
-                  data->'screens' AS screens,
                   (SELECT max(version) FROM artifacts b WHERE b.project_id = a.project_id AND b.kind = a.kind) AS latest
              FROM artifacts a WHERE project_id = $1 AND kind = $2 AND version = $3`,
           [req.params.projectId, kind.data, version],
         )
       ).rows[0],
     );
-    if (!a) return reply.code(404).send({ error: "documento não encontrado" });
-    // A mockup's screens by name only; what they show comes from GET mockup/:version.
-    const { screens, ...doc } = a;
-    return screens ? { ...doc, screens: (screens as MockupScreen[]).map((s) => ({ id: s.id, title: s.title })) } : doc;
+    return a ?? reply.code(404).send({ error: "documento não encontrado" });
   });
 
   app.get<{ Params: { projectId: string; target: string; round: string } }>(`${P}/reviews/:target/:round`, async (req, reply) => {
@@ -633,7 +625,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         const r = cp.kind === "rounds_exhausted" ? await lastRound(c, projectId, cp.stage) : null;
         const findings = (r?.findings ?? []).slice(0, 30);
         const raise = cp.kind === "rounds_exhausted" ? await raiseOffer(c, projectId, cp.stage) : null;
-        const labels = [...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...checkpointOptions(cp.kind, cp.stage, await mockupAdjustments(c, projectId)).map((o) => o.label)];
+        const labels = [...(raise?.model ? ["Subir o modelo"] : []), ...(raise?.effort ? ["Subir o esforço"] : []), ...checkpointOptions(cp.kind, cp.stage).map((o) => o.label)];
         return {
           language,
           material: [
@@ -1429,14 +1421,23 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     return { ok: true };
   });
 
+  /** The versions of the mockup and what was said about each; the screens by name only (they come from mockup/:version). */
+  app.get<Params>(`${P}/mockup`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    return db.tx(req.params.projectId, (c) => mockupVersions(c, req.params.projectId));
+  });
+
   /** The mockup's screens as a page of their own: shown in a frame, or opened on a phone to show it to someone. */
   app.get<{ Params: { projectId: string; version: string } }>(`${P}/mockup/:version`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
     const version = Number(req.params.version);
     if (!Number.isInteger(version) || version < 1) return reply.code(404).send({ error: "documento não encontrado" });
-    const pages = await db.tx(req.params.projectId, (c) => mockupPages(c, req.params.projectId, version));
+    const { pages, language } = await db.tx(req.params.projectId, async (c) => ({
+      pages: await mockupPages(c, req.params.projectId, version),
+      language: String((await c.query("SELECT language FROM projects WHERE id = $1", [req.params.projectId])).rows[0]?.language ?? ""),
+    }));
     if (!pages) return reply.code(404).send({ error: "documento não encontrado" });
-    const { html, headers } = mockupPage(pages);
+    const { html, headers } = mockupPage(pages, language);
     return reply.headers(headers).type("text/html; charset=utf-8").send(html);
   });
 

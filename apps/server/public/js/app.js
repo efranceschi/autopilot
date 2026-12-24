@@ -2834,6 +2834,7 @@ async function refreshLifecycle() {
     // Nothing changed for this page (another part of the project moved): no redraw.
     const same = JSON.stringify(l) === JSON.stringify(state.lifecycle);
     state.lifecycle = l;
+    mockupSync();
     if (!same) scheduleRender();
   } catch (e) { fail(e); }
 }
@@ -3253,96 +3254,150 @@ async function docChangeDialog(pid, { kind, from, to }) {
   } catch (e) { body.replaceChildren(errorCard(e, () => docChangeDialog(pid, { kind, from, to }))); }
 }
 
-/** What the person wrote on each screen of the mockup: kept in the browser until they decide, because they may show it around first. */
-const mockupNotes = {
-  key: (cp) => `autopilot.mockup.${cp.id}`,
-  read(cp) { try { return JSON.parse(localStorage.getItem(this.key(cp))) || {}; } catch { return {}; } },
-  write(cp, notes) { try { localStorage.setItem(this.key(cp), JSON.stringify(notes)); } catch { /* private mode: only this visit */ } },
-  clear(cp) { try { localStorage.removeItem(this.key(cp)); } catch { /* nothing kept */ } },
+/** A request about the mockup not sent yet: kept in the browser, because the person may show the mockup around first. */
+const mockupDraft = {
+  key: (pid) => `autopilot.mockup.${pid}`,
+  read(pid) { try { return localStorage.getItem(this.key(pid)) || ""; } catch { return ""; } },
+  write(pid, text) { try { if (text) localStorage.setItem(this.key(pid), text); else localStorage.removeItem(this.key(pid)); } catch { /* private mode: only this visit */ } },
 };
+/** The open mockup dialog: `mockupSync` keeps it up to date while the project moves. */
+let mockupOpen = null;
 /**
- * The mockup, screen by screen, in a sealed frame. With its open decision (`cp`), the person also comments
- * on each screen and decides here, looking at it.
+ * The mockup and the conversation about it. The person tries it, asks for changes in their own words, sees it
+ * redrawn right here, as many times as it takes, and confirms it when it works for them.
  */
-async function mockupDialog(pid, version, cp = null) {
+async function mockupDialog(pid) {
   let d = $("mockupDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-xl dialog-tall", id: "mockupDialog", "aria-labelledby": "mockupTitle" }); document.body.append(d); }
   const { x, head } = dialogHead(d, { title: "Mockup", id: "mockupTitle" });
   const body = h("div", { class: "dialog-body" }, skeleton(6));
   d.replaceChildren(head, body);
   if (!d.open) d.showModal();
-  let screens;
-  try { screens = (await api("GET", `/api/projects/${pid}/artifacts/mockup/${version}`)).screens; }
-  catch (e) { body.replaceChildren(errorCard(e, () => mockupDialog(pid, version, cp))); return; }
-  const url = `/api/projects/${pid}/mockup/${version}`;
-  const decides = cp && canDecide(cp);
-  const notes = decides ? mockupNotes.read(cp) : {};
-  let current = screens[0].id;
-  const frame = h("iframe", { class: "mockup-frame", title: "Mockup", sandbox: "allow-scripts", src: url });
-  const stage = h("div", { class: "mockup-stage" }, frame);
-  const tabs = screens.map((s) => h("button", { type: "button", class: "seg-btn seg-text", onclick: () => { frame.src = `${url}#${s.id}`; show(s.id); } }, s.title));
-  const note = h("textarea", { class: "textarea", rows: 2, maxLength: 3000, oninput: () => { notes[current] = note.value; mockupNotes.write(cp, notes); mark(); } });
-  const mark = () => screens.forEach((s, i) => {
-    tabs[i].setAttribute("aria-pressed", String(s.id === current));
-    tabs[i].classList.toggle("has-note", !!(notes[s.id] || "").trim());
-  });
-  function show(id) {
-    const s = screens.find((k) => k.id === id);
-    if (!s) return;
-    current = id;
-    note.value = notes[id] || "";
-    note.placeholder = cp && !cp.mockup.adjustmentsLeft ? _t("O que levar de {0} para os requisitos?", s.title) : _t("O que mudar em {0}?", s.title);
-    note.setAttribute("aria-label", note.placeholder);
-    mark();
+  const load = () => api("GET", `/api/projects/${pid}/mockup`);
+  let talk;
+  try { talk = await load(); if (!talk.versions.length) throw new Error(_t("documento não encontrado")); }
+  catch (e) { body.replaceChildren(errorCard(e, () => mockupDialog(pid))); return; }
+
+  const latest = () => talk.versions[talk.versions.length - 1];
+  let shown = latest(), current = shown.screens[0].id;
+  const url = (v = shown) => `/api/projects/${pid}/mockup/${v.version}`;
+  const frame = h("iframe", { class: "mockup-frame", title: "Mockup", sandbox: "allow-scripts", src: url() });
+  const busyMark = h("div", { class: "mockup-busy", role: "status", hidden: true }, h("span", { class: "spinner", "aria-hidden": "true" }), _t("O Cap. Tom está redesenhando…"));
+  const stage = h("div", { class: "mockup-stage" }, frame, busyMark);
+  const tabs = h("div", { class: "segmented mockup-tabs", role: "group", "aria-label": _t("Telas") });
+  const note = h("p", { class: "mockup-note" });
+  const log = h("ol", { class: "mockup-log", "aria-label": _t("Conversa sobre o mockup") });
+  const ask = h("textarea", { class: "textarea", id: "mockupAsk", rows: 3, maxLength: 3000, placeholder: _t("Ex.: botão em cima, três colunas em vez de duas"),
+    oninput: () => mockupDraft.write(pid, ask.value), onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send.click(); } } });
+  ask.value = mockupDraft.read(pid);
+  const send = btn(_t("Redesenhar"), () => {
+    if (!ask.value.trim()) { ask.focus(); return; }
+    const s = shown.screens.find((k) => k.id === current);
+    return decide(send, "request_changes", `**${s.title}**: ${ask.value.trim()}`, () => { ask.value = ""; mockupDraft.write(pid, ""); });
+  }, { variant: "secondary", ic: "send" });
+  const form = h("div", { class: "stack-sm" }, field(_t("O que você quer mudar?"), ask), h("div", { class: "row", style: "justify-content:flex-end" }, send));
+  const actions = h("div", { class: "dialog-actions" });
+  const full = iconLink(url(), "external", _t("Abrir em tela cheia"));
+  full.target = "_blank"; full.rel = "noopener";
+
+  const checkpoint = () => { const l = state.lifecycle; const cp = l && l.project.id === pid && l.openCheckpoint; return cp && cp.mockup ? cp : null; };
+  async function decide(b, decision, text, done) {
+    const cp = checkpoint();
+    if (!cp) return;
+    await act(b, async () => {
+      await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision, note: text });
+      if (done) done();
+      await refreshLifecycle();
+    }, decision === "approve" ? _t("Mockup confirmado.") : decision === "stop" ? _t("Projeto pausado.") : null);
   }
-  // Links inside the mockup move it too: the tabs and the comment follow the screen on show.
-  const follow = (e) => { if (e.source === frame.contentWindow && e.data && typeof e.data.mockupScreen === "string") show(e.data.mockupScreen); };
+  const confirm = btn(_t("Confirmar mockup"), () => {
+    // A request left in the box would be lost: the person sends it or gives it up.
+    if (ask.value.trim()) { ask.focus(); toast(_t("Envie ou apague o seu pedido antes de confirmar."), "error"); return; }
+    return decide(confirm, "approve", undefined, () => d.close());
+  }, { variant: "primary", ic: "check" });
+  const stop = btn(_t("Parar por aqui"), async () => {
+    if (await confirmDialog({ title: _t("Parar o projeto aqui?"), text: _t("Ele fica pausado, e você pode continuar quando quiser."), ok: _t("Parar por aqui"), danger: false })) await decide(stop, "stop", undefined, () => d.close());
+  }, { variant: "ghost" });
+  const retry = btn(_t("Tentar de novo"), () => act(retry, async () => { await api("POST", `/api/projects/${pid}/lifecycle/resume`); await refreshLifecycle(); }), { variant: "primary", ic: "refresh" });
+
+  function screenShown(id) {
+    if (!shown.screens.some((s) => s.id === id)) return;
+    current = id;
+    for (const t of tabs.children) t.setAttribute("aria-pressed", String(t.dataset.screen === id));
+  }
+  function showVersion(v) {
+    // The new version opens on the screen the person was looking at.
+    const keep = v.screens.some((s) => s.id === current) ? current : v.screens[0].id;
+    shown = v;
+    frame.src = `${url()}#${keep}`;
+    full.href = url();
+    draw();
+    screenShown(keep);
+  }
+  const said = (who, text, extra) => h("li", { class: `mockup-msg${extra === "mine" ? " is-mine" : ""}` },
+    h("div", { class: "mockup-msg-head" }, h("span", { text: who }), extra instanceof Node ? extra : null), mdView(text));
+  function draw() {
+    const st = state.lifecycle && state.lifecycle.stages.find((s) => s.key === "mockup"), cp = checkpoint();
+    const working = !cp && !!st && ["pending", "running"].includes(st.status), failed = !!st && st.status === "failed";
+    const old = shown !== latest(), mine = !!cp && canDecide(cp);
+    tabs.replaceChildren(...shown.screens.map((s) => h("button", { type: "button", class: "seg-btn seg-text", "data-screen": s.id, "aria-pressed": String(s.id === current), onclick: () => { frame.src = `${url()}#${s.id}`; screenShown(s.id); } }, s.title)));
+    note.replaceChildren(icon(old ? "clock" : "info", "icon-sm"), old ? _t("Você está vendo a versão {0}.", shown.version) : _t("É um protótipo para testar se a ideia funciona. O resultado final pode ser diferente."),
+      ...(old ? [btn(_t("Ver a versão atual"), () => showVersion(latest()), { variant: "ghost", size: "sm" })] : []));
+    const tom = _t("Cap. Tom");
+    log.replaceChildren(...talk.versions.flatMap((v) => {
+      const see = v === shown || talk.versions.length < 2 ? null : btn("", () => showVersion(v), { variant: "ghost", size: "sm", ic: "monitor", title: _t("Ver a versão {0}", v.version), ariaLabel: _t("Ver a versão {0}", v.version) });
+      return [v.request ? said(_t("Você"), v.request, "mine") : null, v.answer ? said(`${tom} · ${_t("versão {0}", v.version)}`, v.answer, see) : null].filter(Boolean);
+    }), ...(talk.pending ? [said(_t("Você"), talk.pending, "mine")] : []), ...(failed ? [said(tom, _t("O redesenho falhou."))] : []));
+    log.scrollTop = log.scrollHeight;
+    stage.classList.toggle("is-busy", working);
+    busyMark.hidden = !working;
+    form.hidden = !(mine || working);
+    ask.disabled = send.disabled = working;
+    confirm.disabled = working || old;
+    const buttons = failed && can("resume") ? [retry] : mine || working ? [stop, confirm] : [];
+    stop.disabled = working;
+    actions.replaceChildren(...buttons);
+    actions.hidden = !buttons.length;
+  }
+  // Links inside the mockup move it too: the tabs follow the screen on show.
+  const follow = (e) => { if (e.source === frame.contentWindow && e.data && typeof e.data.mockupScreen === "string") screenShown(e.data.mockupScreen); };
   addEventListener("message", follow);
-  d.addEventListener("close", () => { removeEventListener("message", follow); d.replaceChildren(); }, { once: true });
+  const me = { async sync() {
+    if (!state.lifecycle || state.lifecycle.project.id !== pid) return;
+    const before = latest().version;
+    try { talk = await load(); } catch { return; }
+    if (mockupOpen !== me) return;
+    if (latest().version !== before) showVersion(latest());
+    else { shown = talk.versions.find((v) => v.version === shown.version) || latest(); draw(); }
+  } };
+  mockupOpen = me;
+  d.addEventListener("close", () => { removeEventListener("message", follow); if (mockupOpen === me) mockupOpen = null; d.replaceChildren(); }, { once: true });
   const devices = h("div", { class: "segmented mockup-devices", role: "group", "aria-label": _t("Tamanho da tela") },
     ...[["monitor", _t("Computador")], ["smartphone", _t("Celular")]].map(([ic, label]) => h("button", { type: "button", class: "seg-btn", title: label, "aria-label": label, "aria-pressed": String(ic === "monitor"), onclick: (e) => {
       stage.classList.toggle("is-phone", ic === "smartphone");
       for (const b of devices.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
     } }, icon(ic))));
-  const full = iconLink(url, "external", _t("Abrir em tela cheia"));
-  full.target = "_blank"; full.rel = "noopener";
   head.replaceChildren(head.firstChild, h("div", { class: "row" }, devices, full, x));
-  body.replaceChildren(h("div", { class: "segmented mockup-tabs", role: "group", "aria-label": _t("Telas") }, ...tabs), stage, ...(decides ? [note] : []));
-  show(current);
-  if (!decides) return;
-  const written = () => screens.filter((s) => (notes[s.id] || "").trim()).map((s) => `**${s.title}**: ${notes[s.id].trim()}`).join("\n\n");
-  const decide = (b, decision, done) => act(b, async () => {
-    await api("POST", `/api/projects/${pid}/checkpoints/${cp.id}/decide`, { decision, note: decision === "stop" ? undefined : written() || undefined });
-    if (decision !== "stop") mockupNotes.clear(cp);
-    d.close();
-    await refreshLifecycle();
-  }, done);
-  const RUN = {
-    approve: (b) => decide(b, "approve", _t("Mockup aprovado.")),
-    request_changes: (b) => {
-      if (!written()) { note.focus(); toast(_t("Escreva o que mudar em pelo menos uma tela."), "error"); return; }
-      return decide(b, "request_changes", _t("O Cap. Tom está ajustando o mockup."));
-    },
-    stop: async (b) => {
-      if (await confirmDialog({ title: _t("Parar o projeto aqui?"), text: _t("Ele fica pausado, e você pode continuar quando quiser."), ok: _t("Parar por aqui"), danger: false })) return decide(b, "stop", _t("Projeto pausado."));
-    },
-  };
-  const buttons = cp.options.map((o) => {
-    const last = o.id === "request_changes" && cp.mockup.adjustmentsLeft === 1;
-    const b = btn(last ? _t("Ajustar pela última vez") : o.label, () => RUN[o.id](b), { variant: o.id === "approve" ? "primary" : o.id === "stop" ? "ghost" : "secondary" });
-    return b;
-  });
-  d.append(h("div", { class: "dialog-actions" }, ...buttons.reverse()));
+  body.replaceChildren(note, h("div", { class: "mockup-cols" }, h("div", { class: "mockup-view" }, tabs, stage), h("div", { class: "mockup-talk" }, log, form)));
+  d.append(actions);
+  draw();
 }
-/** The mockup is ready: the card only opens it, because the decision is taken looking at it. */
+function mockupSync() { if (mockupOpen) void mockupOpen.sync(); }
+/** While it is drawn: the first time it can be skipped; a redraw is followed in the mockup itself. */
+function mockupStepButton() {
+  const drawn = state.lifecycle && state.lifecycle.artifacts.some((a) => a.kind === "mockup");
+  if (drawn) return btn(_t("Abrir o mockup"), () => mockupDialog(state.project.id), { variant: "secondary", ic: "monitor" });
+  return can("confirm_checkpoints") ? skipMockupButton() : null;
+}
+/** The mockup is ready to try: the card only opens it, because the decision is taken using it. */
 function mockupCard(pid, cp) {
   const doc = state.lifecycle && state.lifecycle.artifacts.find((a) => a.kind === "mockup");
   const allowed = canDecide(cp);
   return card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
-    h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: _t("O mockup está pronto") })),
+    h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: _t("Teste o mockup") })),
     doc && doc.summary ? h("div", { class: "summary md-box" }, mdView(doc.summary)) : null,
     allowed ? null : tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }),
-    h("div", { class: "btn-group" }, btn(allowed ? _t("Ver e decidir") : _t("Ver o mockup"), () => mockupDialog(pid, cp.mockup.version, cp), { variant: allowed ? "primary" : "secondary", ic: "monitor" })));
+    h("div", { class: "btn-group" }, btn(_t("Abrir o mockup"), () => mockupDialog(pid), { variant: allowed ? "primary" : "secondary", ic: "monitor" })));
 }
 
 function renderCheckpoint(pid, cp) {
@@ -4647,7 +4702,8 @@ function nowCard(l, board) {
     h("h2", { class: "now-title" }, icon("hand"), h("span", { text: pending === 1 ? _t("Uma decisão espera você") : _t("{0} decisões esperam você", pending) })),
     h("a", { class: "btn btn-primary", href: "#decisao", onclick: (e) => { e.preventDefault(); const d = $("decisao") || document.querySelector(".ov-main .card-attention, .ov-main .ask"); if (d) { d.scrollIntoView({ behavior: "smooth", block: "start" }); d.focus({ preventScroll: true }); } } }, _t("Ver agora")));
   if (pr.settings && pr.settings.paused) return h("section", { class: "now-card" },
-    h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado") })), h("p", { class: "small muted", text: _t("Nada novo começa até alguém retomar.") }));
+    h("h2", { class: "now-title" }, icon("pause"), h("span", { text: _t("Pausado") })), h("p", { class: "small muted", text: _t("Nada novo começa até alguém retomar.") }),
+    can("resume") ? unpauseButton() : null);
   const active = [...state.steps.values()].filter((s) => isActive(s) && !inQueue(s) && !isPilotStep(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const waiting = [...state.steps.values()].filter((s) => inQueue(s) && !isPilotStep(s)).length;
   const m = board && board.moment;
@@ -4811,13 +4867,18 @@ function stageRow(st) {
     h("span", { class: "st-label", text: st.label }),
     ["running", "waiting", "failed"].includes(s) ? h("span", { class: "st-state", text: st.fixing ? _t("corrigindo {0}", DOCS[st.fixing]) : STATUS[s] }) : h("span", { class: "visually-hidden", text: STATUS[s] }),
     s === "done" ? tmWhen(st.updatedAt) : null,
-    st.key === "mockup" && ["running", "failed"].includes(s) && can("confirm_checkpoints") ? skipMockupButton() : null,
+    st.key === "mockup" && s === "failed" && can("confirm_checkpoints") ? skipMockupButton({ size: "sm", ic: "minus-circle" }) : null,
     st.kind !== "checkpoint" && s !== "pending" && s !== "skipped" ? execButton({ title: st.label, query: { stage: st.key } }) : null);
 }
 /** Goes on to the requirements without waiting for the mockup. */
-function skipMockupButton() {
-  const b = btn("", () => act(b, async () => { await api("POST", `/api/projects/${state.project.id}/lifecycle/mockup/skip`); await refreshLifecycle(); }, _t("Mockup pulado.")),
-    { variant: "ghost", size: "sm", ic: "minus-circle", title: _t("Pular o mockup"), ariaLabel: _t("Pular o mockup") });
+function skipMockupButton({ size, ic } = {}) {
+  const b = btn(ic ? "" : _t("Pular"), () => act(b, async () => { await api("POST", `/api/projects/${state.project.id}/lifecycle/mockup/skip`); await refreshLifecycle(); }, _t("Mockup pulado.")),
+    { variant: "ghost", size, ic, title: _t("Pular o mockup"), ariaLabel: _t("Pular o mockup") });
+  return b;
+}
+/** Lifts the pause, from the card that says the project is paused (the throttle on the runway does the same). */
+function unpauseButton() {
+  const b = btn(_t("Continuar"), () => act(b, async () => { await api("POST", `/api/projects/${state.project.id}/lifecycle/unpause`); await refreshLifecycle(); }, _t("Projeto retomado.")), { variant: "primary", ic: "play" });
   return b;
 }
 /** Costs, decisions already taken and every stage: history, one click away. */
@@ -5048,7 +5109,7 @@ function docView(pid, a) {
     let d;
     try { d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); }
     catch (e) { state.docBox = null; body.replaceChildren(h("div", { class: "file-md" }, errorCard(e, () => renderProject(true)))); return; }
-    const open = a.kind === "mockup" ? btn("", () => mockupDialog(pid, a.version), { variant: "ghost", size: "sm", ic: "monitor", title: _t("Ver o mockup"), ariaLabel: _t("Ver o mockup") }) : null;
+    const open = a.kind === "mockup" ? btn("", () => mockupDialog(pid), { variant: "ghost", size: "sm", ic: "monitor", title: _t("Ver o mockup"), ariaLabel: _t("Ver o mockup") }) : null;
     const show = () => { body.replaceChildren(h("div", { class: "file-md" }, mdView(d.content))); actions.replaceChildren(...[open, edit].filter(Boolean)); };
     const edit = can("edit_specs") && a.kind !== "plan" && a.kind !== "mockup" ? btn("", () => {
       const ta = h("textarea", { class: "textarea mono", rows: 22, "aria-label": _t("Texto de {0}", DOCS[a.kind] || a.kind) }); ta.value = d.content;
@@ -6647,7 +6708,7 @@ function nowRunning() {
   for (const s of active.slice(0, 3)) {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
-        h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }), h("span", { class: "grow" }), execButton({ stepId: s.stepId, title: stepLabel(s) }), stopButton(s)),
+        h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }), h("span", { class: "grow" }), execButton({ stepId: s.stepId, title: stepLabel(s) }), s.type === "write_mockup" ? mockupStepButton() : null, stopButton(s)),
       // The timeline already shows the current action; the one-liner stays for the raw console and for a paused step.
       s.state === "waiting" || state.verbose ? h("p", { class: "small muted now-last", "data-last": s.stepId, text: s.state === "waiting" ? _t("Esperando sua resposta em Precisa de você. O tempo do passo está parado.") : lastAction(s) }) : null,
       idleWarning(s),
