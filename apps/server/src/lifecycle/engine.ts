@@ -42,6 +42,7 @@ import {
   type NewIssue,
   instructionTask,
   type ProjectSettings,
+  STOPPED_AT_GATE,
   type StepRow,
 } from "./construction.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
@@ -631,6 +632,22 @@ export class Engine {
     ).rows as { key: string; title: string; status: string; blocked_reason: string | null }[];
     for (const t of tasks)
       lines.push(`Task ${t.key} "${t.title}": ${t.status === "doing" ? "in progress" : `stopped (${(t.blocked_reason ?? "").replace(/\s+/g, " ").slice(0, 200)})`}.`);
+    const failing = (
+      await c.query(
+        `SELECT m.label, m.title, r.seq, g.round, g.reasons, g.hard_floor->>'evidence' AS evidence
+           FROM milestones m JOIN releases r ON r.id = m.release_id
+           JOIN LATERAL (SELECT * FROM gates WHERE milestone_id = m.id ORDER BY round DESC LIMIT 1) g ON NOT g.passed
+          WHERE m.project_id = $1 AND m.status IN ('active', 'qa') ORDER BY g.created_at DESC LIMIT 1`,
+        [p.id],
+      )
+    ).rows[0] as { label: string; title: string; seq: number; round: number; reasons: string[]; evidence: string | null } | undefined;
+    if (failing)
+      lines.push(
+        `Milestone ${failing.label} "${failing.title}" did not pass round ${failing.round} of its tests: ${(failing.reasons ?? []).join("; ").slice(0, 600)}. ` +
+          `Its code is on the branch release/R${failing.seq}, usually not the one checked out here. When the person asks to fix it, work on that branch in a git worktree of your own under .autopilot/worktrees and commit there: that request includes the commit, and a change left anywhere else does not reach the milestone. ` +
+          `Run only the tests that failed, never the whole suite. Then remove your worktree and tell the person to choose "Já corrigi: testar de novo" on the decision card, or to resume the project.` +
+          (failing.evidence ? `\nWhat its build and tests said (end):\n${failing.evidence.slice(-3000)}` : ""),
+      );
     const steps = (
       await c.query(
         `SELECT type, state, created_at, machine_id, created_by, stage_meta->>'key' AS key FROM steps
@@ -920,7 +937,8 @@ export class Engine {
       const p = await lockProject(c, s.project_id);
       // A message to Pilot: the project does not move, but a stopped one tries again once Pilot did its part.
       if (s.stage === "pilot_chat") {
-        if (s.state !== "succeeded" || p.engine !== "blocked") return null;
+        // Stopped by a person on a milestone's decision: it goes on, and tests again, only when they say so.
+        if (s.state !== "succeeded" || p.engine !== "blocked" || p.engine_note === STOPPED_AT_GATE) return null;
         await this.unblock(c, s.project_id, s.created_by ?? null);
         return s.project_id as string;
       }

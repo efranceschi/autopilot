@@ -128,6 +128,21 @@ describe.skipIf(!agentBuilt())("the suite run by Auto Pilot", () => {
     expect(log.some((l) => l.text.startsWith("Suíte não repetida: passou há 1 min"))).toBe(true);
   });
 
+  it("takes the failure a correction has just had on the same content, and tests again once the content changes", async () => {
+    const { suites } = memory();
+    const { ws, ctx, log } = setup({ "a.txt": "ruim\n" }, { suites });
+    repo(ws);
+    const check = () => checkSuite(ctx, ws, { test: `${COUNTING} || { echo '=== 1 failed, 1 passed in 0.1s ==='; exit 1; }` }, true);
+    expect((await check())?.suite?.ok).toBe(false);
+    const again = await check();
+    expect(times(ws)).toBe(1);
+    expect(again?.suite).toMatchObject({ ok: false, tests: { failed: 1 } });
+    expect(log.some((l) => l.text.startsWith("Suíte não repetida: a correção a rodou"))).toBe(true);
+    writeFileSync(join(ws, "a.txt"), "bom\n");
+    expect((await check())?.suite?.ok).toBe(true);
+    expect(times(ws)).toBe(2);
+  });
+
   it("run_tests answers from memory, runs again when asked, and a changed file runs it", async () => {
     const { suites } = memory();
     const { ws, ctx } = setup({ "a.txt": "bom\n" }, { suites, ownTools: "guide" });

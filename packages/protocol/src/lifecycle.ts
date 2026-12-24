@@ -476,6 +476,8 @@ export const GateInput = z.object({
   decisions: z.array(Decision).max(30).default([]),
   /** A decision only a person can take is asked; otherwise the recommended option is taken. */
   askDecisions: z.boolean().default(false),
+  /** A task that had to make the suite pass has just ended: its own failed run on this same code is taken as it is. */
+  afterSuiteFix: z.boolean().default(false),
 });
 export const GateOutput = z.object({
   hard_floor: HardFloor,

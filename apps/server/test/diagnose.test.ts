@@ -23,6 +23,8 @@ let passes = false;
 let hold: Promise<void> | null = null;
 let failDiagnosis = false;
 let decided: any[] = [];
+let told = "";
+let afterFix: boolean[] = [];
 const asked: any[] = [], fixes: any[] = [], rounds: number[] = [];
 
 const executors: Partial<Record<StepType, Executor>> = {
@@ -37,6 +39,7 @@ const executors: Partial<Record<StepType, Executor>> = {
   },
   qa_gate: async (c) => {
     rounds.push((c.step.input as any).round);
+    afterFix.push((c.step.input as any).afterSuiteFix);
     decided = (c.step.input as any).decisions;
     return ok({ hard_floor: { build_ok: true, tests_ok: passes, secrets_found: false, evidence: passes ? "" : evidence }, exit_check: { passed: passes, evidence: "" }, findings: [], summary: "", suite_failed: !passes, deferred: passes ? [] : ["tests"] });
   },
@@ -47,6 +50,7 @@ const executors: Partial<Record<StepType, Executor>> = {
     if (failDiagnosis) throw new Error("não deu");
     return ok(diagnosis);
   },
+  pilot_chat: async (c) => { told = (c.step.input as any).status; return ok({ answer_markdown: "Feito." }); },
   release_review: async () => ok({ version: "0.1.0", review_markdown: "# R", summary: "" }),
 };
 
@@ -70,7 +74,7 @@ describe.skipIf(!pgUp || !agentBuilt())("a milestone that keeps failing its test
   /** Starts a project and stops where its milestone ran out of rounds. */
   async function open(key: string) {
     passes = false;
-    asked.length = fixes.length = rounds.length = 0;
+    asked.length = fixes.length = rounds.length = afterFix.length = 0;
     const id = (await owner.post(`/api/projects`, { key, name: key })).body.id as string;
     await owner.put(`/api/machines/${agent.agentId}/projects`, { projectIds: (await owner.get(`/api/projects`)).body.map((p: any) => p.id) });
     await owner.post(`/api/projects/${id}/lifecycle/start`, { idea: "um acervo de documentos" });
@@ -121,6 +125,35 @@ describe.skipIf(!pgUp || !agentBuilt())("a milestone that keeps failing its test
     await until(async () => (await p.life()).gates.at(-1)?.passed, 15_000);
     expect(rounds.slice(-2)).toEqual([last + 1, last + 2]);
     expect(fixes.length).toBe(before);
+  }, 60_000);
+
+  it("a decision is worth one try: failing again, it comes straight back with a new investigation", async () => {
+    const p = await open("umavez");
+    const cp = (await p.done()).openCheckpoint;
+    const last = rounds.at(-1)!;
+    // A strategy with rounds and levels to spare changes nothing.
+    await env.db.tx(p.id, (c) => c.query("UPDATE projects SET quality_preset = 'premium' WHERE id = $1", [p.id]));
+    expect((await p.decide(cp.id, { decision: "guide", note: "Mude VERSAO para 4" })).status).toBe(200);
+    const next = (await until(async () => { const v = await p.life(); return v.openCheckpoint && v.openCheckpoint.id !== cp.id && v.openCheckpoint.diagnosis?.state === "done" && v; }, 15_000)).openCheckpoint;
+    expect(next.review.round).toBe(last + 1);
+    expect(rounds.at(-1)).toBe(last + 1);
+    expect(asked.length).toBe(2);
+    expect(asked[1].decisions[0].answer).toBe("Mude VERSAO para 4");
+    // The failed run of the correction itself may stand for the gate's; the very first gate had no correction before.
+    expect([afterFix[0], afterFix.at(-1)]).toEqual([false, true]);
+
+    // Stopped to be put right by hand: Cap. Tom knows where the code is, and his answer does not start the tests.
+    await p.decide(next.id, { decision: "stop" });
+    await owner.post(`/api/projects/${p.id}/chat`, { text: "Corrija a versão", language: "pt-BR" });
+    await until(() => told !== "", 15_000);
+    expect(told).toMatch(/did not pass round \d+[\s\S]*release\/R1[\s\S]*test_versao_do_marco/);
+    await new Promise((r) => setTimeout(r, 800));
+    expect((await p.life()).project.engine).toBe("blocked");
+    expect(rounds.at(-1)).toBe(last + 1);
+    passes = true;
+    await owner.post(`/api/projects/${p.id}/lifecycle/resume`);
+    await until(async () => (await p.life()).gates.at(-1)?.passed, 15_000);
+    expect(afterFix.at(-1)).toBe(false);
   }, 60_000);
 
   it("can be decided before the diagnosis comes, and asked again when it failed", async () => {

@@ -239,6 +239,10 @@ export class Construction {
         decisions: await decisionsOf(c, p.id),
         askDecisions: !autonomyPolicy(p.autonomy).interview,
         commands: p.settings.commands ?? {},
+        // The correction of the suite ends by running it: when that run failed on this same code, it is the answer.
+        afterSuiteFix: !!(
+          await c.query("SELECT 1 FROM tasks WHERE milestone_id = $1 AND kind = 'fix' AND status = 'done' AND origin->>'suite' = 'true' AND (origin->>'gateRound')::int = $2 LIMIT 1", [ms.id, ms.fix_round])
+        ).rowCount,
       };
       const gateId = await this.host.createStep(c, p.id, "qa_gate", "qa_gate", input, { milestoneId: ms.id, round });
       if (gateId && quality) await this.host.setEngine(c, p.id, "running", `${label}: testando a release inteira`);
@@ -430,7 +434,7 @@ export class Construction {
       } else {
         // Going on after the stop tests again, as a round of its own.
         await this.nextRound(c, id);
-        await this.blockOn(c, p.id, "parado por decisão após esgotar as rodadas do gate");
+        await this.blockOn(c, p.id, STOPPED_AT_GATE);
       }
       return;
     }
@@ -785,9 +789,17 @@ export class Construction {
       await c.query("SELECT count(*)::int AS n FROM gates g JOIN steps s ON s.id = g.step_id WHERE g.milestone_id = $1 AND jsonb_array_length(coalesce(s.output->'deferred', '[]')) > 0", [msId])
     ).rows[0].n as number;
     const outOfRounds = round >= strategyFrom(p.settings.strategy, p.quality_preset).escalation.reviewRounds + ms.extra_rounds + Math.min(early, EARLY_ROUNDS);
+    // This round is the try a person asked for on the decision: it failed too, so it goes back to them at once, whatever rounds the strategy has.
+    const personsTry = !!(
+      await c.query(
+        `SELECT 1 FROM checkpoints WHERE project_id = $1 AND stage = $2 AND status = 'decided' AND decision <> 'accept' AND NOT decided_by_policy
+            AND decided_at > (SELECT created_at FROM gates WHERE milestone_id = $3 AND round < $4 ORDER BY round DESC LIMIT 1) LIMIT 1`,
+        [p.id, `gate:${msId}`, msId, round],
+      )
+    ).rowCount;
     // The corrections go a step up; out of rounds, there may be one last attempt there.
-    const lastTry = await afterFailedGate(c, p.id, msId, { round, outOfRounds });
-    if (!outOfRounds || lastTry) {
+    const lastTry = !personsTry && (await afterFailedGate(c, p.id, msId, { round, outOfRounds }));
+    if (!personsTry && (!outOfRounds || lastTry)) {
       await this.createFixTasks(c, p.id, msId, gate);
       return true;
     }
@@ -1079,6 +1091,9 @@ async function queuedIssues(c: Client, projectId: string): Promise<IssueRow[]> {
     await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class IN ('standard', 'intangible', 'current') ORDER BY seq", [projectId])
   ).rows;
 }
+
+/** Why a project stands still after "Parar" on a gate's decision. */
+export const STOPPED_AT_GATE = "parado por decisão após esgotar as rodadas do gate";
 
 /** How many rounds that stopped before the auditors a milestone gets for free. */
 const EARLY_ROUNDS = 2;
