@@ -28,6 +28,7 @@ import { NO_FOLDER } from "./project-folder.js";
 import { suiteMemory } from "./suite-runs.js";
 import { mapMemory } from "./project-map-store.js";
 import { toolMode } from "./tool-mode.js";
+import { conventionMemory } from "./conventions.js";
 
 export const HEARTBEAT_SEC = 15;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -978,6 +979,7 @@ export class Relay {
         follow,
         suites: suiteMemory(this.db, projectId, s.machineId),
         projectMap: mapMemory(this.db, projectId),
+        conventions: conventionMemory(this.db, projectId, s),
         ownTools,
         cwd: ws.path,
         path: pathFor(ws.platform),

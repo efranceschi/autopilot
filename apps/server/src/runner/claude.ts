@@ -65,7 +65,7 @@ const EXPLORE_INSTRUCTIONS =
  * comes first and is read from the cache by the next one; the folder, which
  * changes from task to task, comes after the boundary.
  */
-export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }, context = "") {
+export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }, context = "", conventions = "") {
   const shared = [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
     own ? "Do not use git to commit, push or change branches unless the task says so." : "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
@@ -79,6 +79,8 @@ export function systemPrompt(root: string, platform: string, instructions: strin
     shared,
     SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
     `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
+    // They grow while a milestone is built: before the boundary, each note would undo the cache of what comes with it.
+    ...(conventions ? [conventions] : []),
   ];
 }
 
@@ -124,6 +126,8 @@ function listSummary(name: string, o: Record<string, unknown>): string | undefin
   else if (name === "git") said = list("operations").map((g) => words(g.op, g.ref, g.paths, g.repo && `in ${g.repo}`));
   else if (name === "edit" && Array.isArray(o.changes)) said = [...new Set(list("changes").map((c) => words(c.path)))];
   else if (name === "http_request") said = list("requests").map((r) => words(r.method ?? "GET", String(r.url ?? "").split("?")[0]));
+  else if (name === "read_conventions") said = [words(o.subjects)];
+  else if (name === "note_convention") said = [words(o.title)];
   else if (name === "run_check") said = [words(Array.isArray(o.checks) ? o.checks.join(", ") : "", Object.keys((o.env as object | undefined) ?? {}).map((k) => `${k}=…`), o.command)];
   else if (name === "run_tests") said = [words(o.scope, o.paths, o.name, Object.keys((o.env as object | undefined) ?? {}).map((k) => `${k}=…`), o.command)];
   else return undefined;
@@ -208,7 +212,9 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   const state = new RunState(root);
   // A worktree of Auto Pilot inside the person's checkout: their files stay out of reach.
   if (root !== ctx.cwd && root.startsWith(ctx.cwd + ctx.path.sep)) state.checkout = ctx.cwd;
-  const { server } = remoteTools(ctx, state, o.tools, o);
+  // Conventions out of reach never stop a step: it works as it did before them.
+  const conventions = await ctx.conventions?.prompt().catch((e: Error) => (ctx.emit("log", `convenções não lidas: ${e.message.slice(0, 300)}`), null));
+  const { server } = remoteTools(conventions === null ? { ...ctx, conventions: undefined } : ctx, state, o.tools, o);
   /** Once: a step does not end with a failed test left behind without a word. */
   let reminded = false;
   const beforeAnswer: HookCallback = async () => {
@@ -256,7 +262,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   }
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
-    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined, context);
+    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined, context, conventions ?? "");
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */

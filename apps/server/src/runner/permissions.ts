@@ -18,7 +18,7 @@ export { isRiskyCommand };
 
 const READ_TOOLS = new Set(["read", "glob", "grep", "explore", "inspect", "git"]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
-const ALWAYS = new Set(["process"]);
+const ALWAYS = new Set(["process", "read_conventions", "note_convention"]);
 const PROJECT_TOOLS = new Set(["run_tests", "run_check", "start_service", "run_script"]);
 const DENIED = "Denied by the project owner in Auto Pilot.";
 /** An auditor judges; waiting for a person would hold the whole gate for something it can do without. */

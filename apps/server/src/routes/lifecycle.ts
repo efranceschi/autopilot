@@ -155,6 +155,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
           [projectId],
         )
       ).rows[0];
+      counts.newRules = (await c.query("SELECT count(*)::int AS n FROM convention_rules WHERE project_id = $1 AND status = 'pending'", [projectId])).rows[0].n;
       // Quality shows in the menu only while a milestone's latest tests did not pass.
       counts.failedGates = (
         await c.query(
@@ -455,6 +456,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         codeSearch: z.object({ enabled: z.boolean() }).optional(),
         // Auto Pilot's own tools instead of bash; on ("strict") when absent.
         tools: z.object({ mode: z.enum(["off", "strict"]) }).optional(),
+        // The project's conventions, read and noted by every step (conventions.ts); on when absent.
+        conventions: z.object({ enabled: z.boolean() }).optional(),
         // "Permitir sempre" rules; the page sends the list without the ones removed.
         allowRules: z.array(AllowRule).max(100).optional(),
         // Empty: the repository's default branch.

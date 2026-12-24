@@ -231,6 +231,7 @@ export async function projectMap(ctx: StepContext, claude: typeof runClaude, dir
         step: { ...ctx.step, limits: { ...ctx.step.limits, maxTurns: Math.min(30, ctx.step.limits.maxTurns ?? 30) } },
         claudeEffort: () => "low",
         progress: undefined,
+        conventions: undefined,
         emit: (kind, text) => ctx.emit(kind, tagged.has(kind) ? `#${LANE} ${text}` : text),
       };
       const opts: ClaudeRunOptions = { tools: ["Read", "Glob", "Grep"], autoAnswer: true, neverAsk: true, cwd: dir, model: (ctx.modelStrategy ?? BALANCED_STRATEGY).models.review };

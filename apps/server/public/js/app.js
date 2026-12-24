@@ -2933,19 +2933,21 @@ function renderProject(keepScroll) {
   appDockSync();
 }
 
+/** Rules waiting for whoever manages the project. */
+const newRules = (l) => (l && l.counts && canManage() && !(l.project.settings && l.project.settings.conventions && l.project.settings.conventions.enabled === false) ? l.counts.newRules || 0 : 0);
 /** The project's sections in the side menu; its name is on the runway. */
 function projectNav(p, l, tab) {
   // Git joins them only when the project's folder is a repository.
   const git = typeof gitEnabled === "function" && gitEnabled(p.id);
   setLocalNav({
-    sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? l.counts.failedGates : 0}:${git}`,
+    sig: `${p.id}:${p.name}:${tab}:${state.route.section || ""}:${l ? pendingCount(l) : 0}:${l && l.counts ? `${l.counts.failedGates}:${newRules(l)}` : 0}:${git}`,
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
     items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key === "git" ? git : key !== "issues"))
       .map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab || (key === "backlog" && tab === "issues"),
-      count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : 0 }))
+      count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : key === "settings" ? newRules(l) : 0 }))
       // Configurações opens into its sections while it is the page on screen.
-      .flatMap((x) => x.key === "settings" && tab === "settings" && canManage() ? [{ ...x, current: false }, ...settingsSections().map((sub) => ({
-        key: `settings-${sub.id}`, href: `#/p/${p.id}/settings/${sub.id}`, label: sub.label, ic: sub.ic, sub: true, current: sub.id === settingsSection().id }))] : [x]),
+      .flatMap((x) => x.key === "settings" && tab === "settings" && canManage() ? [{ ...x, current: false, count: 0 }, ...settingsSections().map((sub) => ({
+        key: `settings-${sub.id}`, href: `#/p/${p.id}/settings/${sub.id}`, label: sub.label, ic: sub.ic, sub: true, current: sub.id === settingsSection().id, count: sub.id === "conventions" ? newRules(l) : 0 }))] : [x]),
   });
 }
 
@@ -6058,6 +6060,8 @@ function toolWords(text) {
     case "glob": return { group: "search", icon: "list", done: _t("Procurou {0}", arg), doing: _t("Procurando {0}", arg), target: arg, arg };
     case "bash": { const d = describeCommand(oneLine(arg).slice(0, 200)); return { group: null, icon: d.icon, done: title || d.done, doing: title || d.doing, arg, command: true }; }
     case "inspect": return { group: "search", icon: "list", done: _t("Consultou {0}", cutText(arg)), doing: _t("Consultando {0}", cutText(arg)), target: cutText(arg), arg };
+    case "read_conventions": return { group: null, icon: "tower", done: _t("Consultou as convenções"), doing: _t("Consultando as convenções"), arg };
+    case "note_convention": return { group: null, icon: "tower", done: _t("Anotou nas convenções: {0}", cutText(arg)), doing: _t("Anotando nas convenções: {0}", cutText(arg)), arg };
     case "git": {
       const what = gitWords(arg);
       const back = /(?:^|, )restore(?: ([^\s,]+))?/.exec(arg);
@@ -7255,6 +7259,7 @@ function agentCard(pid, onSaved) {
 // Project settings, one subject per section (side menu under Configurações): #/p/<id>/settings/<section>.
 const PROJECT_SETTINGS = [
   { id: "general", label: _t("Geral"), ic: "folder" },
+  { id: "conventions", label: _t("Convenções"), ic: "tower" },
   { id: "strategy", label: _t("Estratégia"), ic: "sparkle" },
   { id: "course", label: _t("Esforço"), ic: "fuel" },
   { id: "people", label: _t("Pessoas"), ic: "users", only: () => can("manage_people") },
@@ -7270,8 +7275,87 @@ function settingsSection() {
 function tabSettings(l) {
   if (!canManage()) return card({}, empty("settings", _t("Configurações restritas"), _t("Só quem gerencia o projeto muda as configurações dele.")));
   const sec = settingsSection();
-  const body = { general: settingsGeneral, strategy: settingsStrategy, course: settingsCourse, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
+  const body = { general: settingsGeneral, conventions: settingsConventions, strategy: settingsStrategy, course: settingsCourse, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
   return h("div", { class: "stack-lg settings-body" }, h("h2", { class: "h-section", text: sec.label }), ...[].concat(body).filter(Boolean));
+}
+/** The project's conventions ("Torre de Comando"): documents by subject that the AI consults and adds to. */
+const CONVENTIONS = {
+  rules: ["check-circle", _t("Regras"), _t("O que vale para todo o trabalho")],
+  decisions: ["swap", _t("Decisões"), _t("O que foi decidido, por quê e o que foi descartado")],
+  business: ["users", _t("Negócio"), _t("Termos e regras do negócio")],
+  code: ["code", _t("Código"), _t("Padrões, nomes e ligações entre partes")],
+  pitfalls: ["alert", _t("Armadilhas"), _t("O que já falhou e o que resolveu")],
+  environment: ["terminal", _t("Ambiente"), _t("Serviços, comandos e testes que exigem cuidado")],
+  quality: ["shield", _t("Qualidade"), _t("O que as revisões devolvem e o que é rejeitado")],
+};
+function settingsConventions() {
+  const pid = state.project.id;
+  const box = h("div", { class: "stack-lg" }, card({}, skeleton(5)));
+  const load = async () => {
+    let data;
+    try { data = await api("GET", `/api/projects/${pid}/conventions`); }
+    catch (e) { box.replaceChildren(errorCard(e, load)); return; }
+    const on = onChange(h("input", { type: "checkbox", checked: data.enabled }), async (v) => { if (!(await settingsPatch({ conventions: { enabled: v } }, refreshLifecycle))) on.checked = !v; await load(); });
+    const decide = (r, accept) => (b) => act(b, async () => { await api("POST", `/api/projects/${pid}/conventions/rules/${r.id}`, { accept }); await refreshLifecycle(); await load(); }, accept ? _t("Regra aceita.") : _t("Regra recusada."));
+    const rules = data.enabled ? data.rules : [];
+    box.replaceChildren(...[
+      card({ class: "stack-sm" }, h("label", { class: "check" }, on, _t("Usar a Torre de Comando")),
+        h("p", { class: "small muted", text: _t("A IA consulta estes documentos antes de decidir e anota neles o que aprende.") })),
+      rules.length ? card({ class: "card-attention stack", id: "newRules" }, h("div", { class: "attention-head" }, icon("hand"), h("h3", { text: _t("Regras novas") })),
+        h("ul", { class: "plain-list" }, ...rules.map((r) => {
+          const no = btn("", () => decide(r, false)(no), { variant: "ghost", ic: "x", title: _t("Recusar"), ariaLabel: _t("Recusar a regra {0}", r.title) });
+          const yes = btn("", () => decide(r, true)(yes), { variant: "secondary", ic: "check", title: _t("Aceitar"), ariaLabel: _t("Aceitar a regra {0}", r.title) });
+          return h("li", { class: "convention-rule" }, h("div", { class: "stack-sm" }, h("strong", { translate: "no" }, r.title), mdView(r.text)), h("div", { class: "row" }, no, yes));
+        }))) : null,
+      card({ class: "card-flush" }, h("ul", { class: "plain-list" }, ...data.docs.map((d) => {
+        const [ic, title, about] = CONVENTIONS[d.subject];
+        return h("li", {}, h("button", { type: "button", class: "convention-row", onclick: () => conventionDialog(pid, d, load) },
+          icon(ic), h("span", { class: "convention-text" }, h("span", { class: "convention-title", text: title }), h("span", { class: "small muted", text: about })),
+          d.empty ? h("span", { class: "xs muted", text: _t("Vazio") }) : null, icon("chevron-right")));
+      }))),
+    ].filter(Boolean));
+  };
+  void load();
+  return box;
+}
+/** One of the conventions: to read, and to edit over the version shown. */
+function conventionDialog(pid, doc, saved) {
+  let d = $("conventionDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "conventionDialog", "aria-labelledby": "conventionTitle" }); document.body.append(d); }
+  const x = btn("", () => leave(), { variant: "ghost", ic: "x", ariaLabel: _t("Fechar"), title: _t("Fechar") });
+  const body = h("div", { class: "dialog-body" }), actions = h("div", { class: "dialog-actions" });
+  let text = doc.content;
+  const dirty = () => text !== doc.content;
+  // Leaving with changes asks first, by the X and by Escape alike.
+  const leave = async () => { if (!dirty() || (await confirmDialog({ title: _t("Descartar as alterações?"), ok: _t("Descartar") }))) d.close(); };
+  d.oncancel = (e) => { if (dirty()) { e.preventDefault(); void leave(); } };
+  const save = btn(_t("Salvar"), async () => {
+    if (!(await act(save, () => api("PUT", `/api/projects/${pid}/conventions/${doc.subject}`, { content: text, version: doc.version }), _t("Salvo.")))) return;
+    doc.content = text;
+    d.close();
+    await saved();
+  }, { variant: "primary", ic: "check" });
+  const edit = btn("", () => write(), { variant: "ghost", ic: "edit", title: _t("Editar"), ariaLabel: _t("Editar") });
+  const back = btn("", () => act(back, async () => {
+    text = (await api("GET", `/api/projects/${pid}/conventions/${doc.subject}/${doc.version - 1}`)).content;
+    write();
+  }), { variant: "ghost", ic: "undo", title: _t("Trazer a versão anterior"), ariaLabel: _t("Trazer a versão anterior") });
+  function write() {
+    edit.hidden = true;
+    const sync = () => { save.disabled = !dirty(); };
+    body.replaceChildren(codeView(text, `${doc.subject}.md`, null, null, { readOnly: false, onChange: (t) => { text = t; sync(); }, onSave: () => { if (dirty()) save.click(); } }));
+    actions.hidden = false;
+    sync();
+  }
+  const canEdit = canManage();
+  edit.hidden = !canEdit;
+  back.hidden = !canEdit || !doc.version;
+  const head = h("div", { class: "dialog-head" }, h("h2", { id: "conventionTitle", text: CONVENTIONS[doc.subject][1] }), h("div", { class: "row dialog-x" }, back, edit, x));
+  actions.append(save);
+  actions.hidden = true;
+  d.replaceChildren(head, body, actions);
+  if (doc.empty && canEdit) write(); else body.replaceChildren(h("div", { class: "prose md", translate: "no" }, mdBlocks(doc.content.replace(/^# .*\n+/, ""))));
+  if (!d.open) d.showModal();
 }
 /** Who has access, and whether they may act. Only the project's owner (and server administrators) decide it. */
 function settingsPeople() {
