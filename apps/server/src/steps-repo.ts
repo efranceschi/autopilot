@@ -31,6 +31,7 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     await c.query(
       `SELECT s.id, s.project_id, p.key AS project_key, p.settings->'strategy' AS strategy, p.quality_preset, s.machine_id, s.type, s.stage, s.stage_meta, s.attempt, s.input, s.state,
               s.output, s.error, s.usage, s.traffic, s.created_by, s.created_at, s.finished_at, s.priority, s.events_dropped,
+              (SELECT g.passed FROM gates g WHERE s.type = 'qa_gate' AND g.project_id = s.project_id AND g.step_id = s.id LIMIT 1) AS gate_passed,
               m.hostname AS machine_hostname, m.last_seen AS machine_last_seen, m.revoked_at IS NOT NULL AS machine_revoked
          FROM steps s JOIN projects p ON p.id = s.project_id LEFT JOIN machines m ON m.id = s.machine_id WHERE s.id = $1`,
       [stepId],
@@ -80,6 +81,9 @@ export async function loadStep(c: Client, stepId: string, tail = EVENT_TAIL) {
     /** The task (by key) or the release (by id) the step works on, when it is one of theirs. */
     taskKey: (s.stage_meta?.key as string | undefined) ?? null,
     releaseId: (s.stage_meta?.releaseId as string | undefined) ?? null,
+    /** The milestone a run of tests is about, and whether it passed (null until there is a result). */
+    milestoneId: (s.stage_meta?.milestoneId as string | undefined) ?? null,
+    gatePassed: (s.gate_passed as boolean | null) ?? null,
     attempt: s.attempt as number,
     input: s.input,
     /** Why it runs with its model: kind of work, level, and the level a correction escalated from. */

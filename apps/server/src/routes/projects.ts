@@ -361,14 +361,15 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     stage: z.string().min(1).max(120).optional(),
     task: z.string().min(1).max(60).optional(),
     release: Uuid.optional(),
+    milestone: Uuid.optional(),
   });
   app.get<{ Params: { projectId: string }; Querystring: Record<string, string> }>(`${P}/:projectId/steps`, async (req, reply) => {
     if (!requireUser(req, reply)) return;
     if (!(await access(req, reply, req.params.projectId, "view"))) return;
     const q = StepPage.safeParse(req.query ?? {});
     if (!q.success) return reply.code(400).send({ error: "paginação inválida" });
-    const { stage, task, release } = q.data;
-    const filtered = stage !== undefined || task !== undefined || release !== undefined;
+    const { stage, task, release, milestone } = q.data;
+    const filtered = stage !== undefined || task !== undefined || release !== undefined || milestone !== undefined;
     const paged = filtered || q.data.limit !== undefined || q.data.offset !== undefined;
     const limit = q.data.limit ?? 50;
     const offset = q.data.offset ?? 0;
@@ -378,6 +379,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     else if (stage !== undefined) where.push(`stage = $${args.push(stage)}`);
     if (task !== undefined) where.push(`stage_meta->>'key' = $${args.push(task)}`);
     if (release !== undefined) where.push(`stage_meta->>'releaseId' = $${args.push(release)}`);
+    if (milestone !== undefined) where.push(`stage_meta->>'milestoneId' = $${args.push(milestone)}`);
     const cond = where.join(" AND ");
     return db.tx(req.params.projectId, async (c) => {
       const ids = (

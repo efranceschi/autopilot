@@ -18,7 +18,7 @@ import { likeAny } from "./search.js";
  * lines its integrated diff changed.
  */
 export const TASK_ROW = `r.seq AS "releaseSeq", r.title AS release, r.goal AS "releaseGoal", r.status AS "releaseStatus", r.version, r.started_at AS "releaseStartedAt", r.released_at AS "releasedAt",
-  m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind", m.closed_at AS "milestoneClosedAt",
+  m.id AS "milestoneId", m.seq AS "milestoneSeq", m.title AS milestone, m.label, m.status AS "milestoneStatus", m.kind AS "milestoneKind", m.closed_at AS "milestoneClosedAt",
   m.fix_round AS "fixRound", (SELECT g.overall FROM gates g WHERE g.milestone_id = m.id AND g.passed ORDER BY g.round DESC LIMIT 1) AS "gateScore", m.forced, m.goal AS "milestoneGoal", m.exit_check AS "exitCheck",
   t.key, t.title, t.description, t.class, t.estimate, t.status, t.kind, t.blocked_reason AS "blockedReason", t.commit,
   CASE WHEN t.diff_stat IS NOT NULL THEN t.diff_stat || jsonb_build_object('files', jsonb_array_length(t.files)) END AS changed,
@@ -337,7 +337,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
         milestoneIds.length
           ? (
               await c.query(
-                `SELECT m.id AS "milestoneId", ${TASK_ROW}
+                `SELECT ${TASK_ROW}
                    FROM tasks t JOIN milestones m ON m.id = t.milestone_id JOIN releases r ON r.id = m.release_id
                   WHERE t.project_id = $1 AND t.milestone_id = ANY($2::uuid[]) ORDER BY m.seq, t.priority DESC, t.seq`,
                 [projectId, milestoneIds],

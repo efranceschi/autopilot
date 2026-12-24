@@ -35,7 +35,7 @@ const TONE = {
 translateStatic();
 
 // ── State ──
-const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", liveOpen: localStorage.getItem("autopilot.liveOpen") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
+const state = { verbose: localStorage.getItem("autopilot.verbose") === "1", me: null, projects: [], people: null, project: null, lifecycle: null, steps: new Map(), ws: null, route: null, pendingRefresh: false, openSteps: new Map(), openAgents: new Set(), boardScope: localStorage.getItem("autopilot.boardScope") || "milestone" };
 const $ = (id) => document.getElementById(id);
 
 // ── DOM helpers ──
@@ -4052,16 +4052,20 @@ function taskStep(key) {
   for (const s of state.steps.values()) if (s.taskKey === key && (isActive(s) || inQueue(s)) && (!best || new Date(s.createdAt) > new Date(best.createdAt))) best = s;
   return best;
 }
+/** What a step on the board does now, in one line that follows the run. */
+function liveLine(s) {
+  const text = held(s) ? _t("Pausado") : s.state === "waiting" ? _t("Esperando você") : inQueue(s) ? _t("Na fila") : lastAction(s);
+  return h("span", { class: "bcard-live xs", "data-last": s.stepId, text });
+}
 function boardCard(t, l) {
   const blocked = t.status === "blocked";
   const s = t.status === "doing" ? taskStep(t.key) : null;
-  const live = s ? (held(s) ? _t("Pausado") : s.state === "waiting" ? _t("Esperando você") : inQueue(s) ? _t("Na fila") : lastAction(s)) : null;
   const cost = s && Number(s.costUsd) ? money(s.costUsd) : null;
   const time = runTime(t, s);
   return h("li", { class: "bcard-wrap" }, h("button", { type: "button", class: `bcard${blocked ? " bcard-blocked" : ""}${t.status === "doing" ? " bcard-doing" : ""}`, onclick: () => openTask(t.key),
     "aria-label": _t("{0}{1}. Ver detalhes", t.title, blocked ? _t(" (bloqueada)") : "") },
     h("span", { class: "bcard-title", text: t.title }),
-    live ? h("span", { class: "bcard-live xs", "data-last": s.stepId, text: live }) : null,
+    s ? liveLine(s) : null,
     h("span", { class: "bcard-meta" },
       t.kind === "fix" ? h("span", { class: "bcard-tag", text: _t("correção") }) : t.instruction ? h("span", { class: "bcard-tag", text: _t("pedido") }) : null,
       blocked ? h("span", { class: "bcard-tag bcard-tag-danger" }, icon("alert", "icon-sm"), _t("bloqueada")) : null,
@@ -4150,6 +4154,17 @@ function runTime(t, s) {
   return h("span", { class: "num bcard-time", title: tip, "aria-label": _t("Tempo de execução: {0}", shortTime(ticking ? Date.now() - since : prior)), ...(ticking ? { "data-run": String(since) } : {}),
     text: shortTime(ticking ? Date.now() - since : prior) });
 }
+/** The milestone's (or the release's) tests on the board: what they do now and for how long; a click opens their runs. */
+function gateCard(cur) {
+  const s = [...state.steps.values()].filter((x) => x.stage === "qa_gate" && x.milestoneId === cur.milestoneId && (isActive(x) || inQueue(x))).sort(byNewest)[0] || null;
+  const title = cur.milestoneKind === "quality" ? _t("Testes da release inteira") : _t("Testes do marco");
+  return h("li", { class: "bcard-wrap" }, h("button", { type: "button", class: `bcard bcard-gate${s ? " bcard-doing" : ""}`, "aria-label": _t("{0}{1}. Ver detalhes", title, ""),
+    onclick: () => stepsDialog({ title, query: { milestone: cur.milestoneId } }) },
+    h("span", { class: "bcard-title" }, icon("gauge", "icon-sm"), ` ${title}`),
+    s ? liveLine(s) : null,
+    h("span", { class: "bcard-meta" }, h("span", { text: cur.fixRound ? corrected(cur.fixRound) : _t("testes e revisão") }), s ? runTime({}, s) : null)),
+    s ? h("span", { class: "bcard-actions" }, stopButton(s, true)) : null);
+}
 function constructionBoard(l) {
   const b = boardRelease(l);
   if (!b) return null;
@@ -4168,9 +4183,7 @@ function constructionBoard(l) {
     const cap = c.id === "done" ? 5 : BOARD_CAP;
     const extra = Math.max(0, items.length - cap);
     const list = c.id === "done" ? items.slice(-cap) : items.slice(0, cap);
-    const qa = c.id === "review" && cur.milestoneStatus === "qa" && scope === "milestone" ? h("li", {}, h("a", { class: "bcard bcard-gate", href: `#/p/${state.project.id}/quality` },
-      h("span", { class: "bcard-title" }, icon("gauge", "icon-sm"), cur.milestoneKind === "quality" ? _t(" Testes da release inteira") : _t(" Testes do marco")),
-      h("span", { class: "bcard-meta", text: cur.fixRound ? corrected(cur.fixRound) : _t("testes e revisão") }))) : null;
+    const qa = c.id === "review" && cur.milestoneStatus === "qa" && scope === "milestone" ? gateCard(cur) : null;
     return h("section", { class: `bcol bcol-${c.id}`, "aria-label": `${c.label}: ${items.length}` },
       h("h3", { class: "bcol-head" }, h("span", { text: c.label }), h("span", { class: "bcol-count num", text: String(items.length + (qa ? 1 : 0)) })),
       items.length || qa ? h("ul", { class: "bcol-list" }, qa, ...list.map((t) => boardCard(t, l)),
@@ -4389,8 +4402,8 @@ function overviewLayout(l) {
   const side = h("aside", { class: "ov-side", "aria-label": _t("Situação do projeto") },
     nowCard(l, board), phaseRail(l), overviewTools(l), repoLine());
   const cred = CREDENTIAL_ERROR.test(pr.engine_note || "") ? null : credentialBanner();
-  // The live panel is the "Agora" card opened up: it shows when opened from there or with "Detalhado" on.
-  const live = state.liveOpen || state.verbose ? nowRunning(board ? (s) => !s.taskKey : null, { closable: true }) : null;
+  // Without a board (conception, planning) the run itself is what there is to see; with one, its cards open their runs.
+  const live = board ? null : nowRunning();
   firstTimes(l);
   const main = h("div", { class: "ov-main" }, ...[cred, renderAttention(l, { blocked: false }), calibrationCard(l.calibration), landingBanner(l), board, live, queueCard()].filter(Boolean));
   if (main.children.length === 0) main.append(card({}, empty("activity", _t("Nada rodando agora"), "")));
@@ -4455,7 +4468,7 @@ function nowCard(l, board) {
   if (hs) return heldCard(hs);
   const s = active[0];
   if (s) return h("section", { class: "now-card now-info now-running" },
-    h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), liveToggle()),
+    h("div", { class: "row" }, h("span", { class: "eyebrow grow", text: _t("Agora") }), execButton({ title: stepLabel(s), ...runOf(s) })),
     tomWait(h("p", { class: "now-text" },
       h("span", { class: "grow" }, h("strong", { text: stepLabel(s) }), " ", h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }))),
       { mood: s.state === "waiting" ? "tom-thinking" : "tom-working", live: false }),
@@ -4542,19 +4555,8 @@ async function promoteDialog(button) {
     await refreshLifecycle(); await reloadProjectHeader(); invalidateTabData();
   }, _t("O projeto agora é Equilibrado."));
 }
-/** Opens or closes the live panel beside the board; the choice is remembered. */
-function setLiveOpen(open) {
-  state.liveOpen = open;
-  localStorage.setItem("autopilot.liveOpen", open ? "1" : "0");
-  scheduleRender();
-}
-function liveToggle() {
-  const shown = state.liveOpen || state.verbose;
-  if (state.verbose) return null; // "Detalhado" keeps the panel open; its switch is the way back.
-  const b = btn("", () => setLiveOpen(!shown), { size: "sm", variant: "ghost", ic: "monitor", title: shown ? _t("Esconder o ao vivo") : _t("Acompanhar ao vivo"), ariaLabel: _t("Acompanhar ao vivo") });
-  b.setAttribute("aria-pressed", String(shown));
-  return b;
-}
+/** The executions a running step belongs to: all of its task or of its milestone's tests, or only itself. */
+const runOf = (s) => s.taskKey ? { query: { task: s.taskKey } } : s.stage === "qa_gate" && s.milestoneId ? { query: { milestone: s.milestoneId } } : { stepId: s.stepId };
 /** The phases, top to bottom; the current one says where it is. In conception and planning its stages are the moment, so they show under it. */
 function phaseRail(l) {
   const pr = l.project;
@@ -6400,12 +6402,11 @@ function queueCard() {
 }
 
 // The overview card: what runs right now, with the end of its console.
-function nowRunning(only, { closable = false } = {}) {
+function nowRunning() {
   // A message of the Prompt or the Cap. Tom box runs in its own tab, not in the page's live card.
-  const active = [...state.steps.values()].filter((s) => isActive(s) && !isPilotStep(s) && !inQueue(s) && (!only || only(s))).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const active = [...state.steps.values()].filter((s) => isActive(s) && !isPilotStep(s) && !inQueue(s)).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (!active.length) return null;
-  const close = closable && !state.verbose ? btn("", () => setLiveOpen(false), { size: "sm", variant: "ghost", ic: "x", title: _t("Fechar"), ariaLabel: _t("Fechar o ao vivo") }) : null;
-  const c = card({ class: "now", id: "aoVivo" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), closable ? _t("Ao vivo") : _t("Agora")), verboseSwitch(), close));
+  const c = card({ class: "now" }, cardHead(h("h2", { class: "row" }, h("span", { class: "pulse", "aria-hidden": "true" }), _t("Em execução")), verboseSwitch()));
   for (const s of active.slice(0, 3)) {
     c.append(h("div", { class: "stack-sm" },
       h("div", { class: "row" }, badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { text: stepLabel(s) }),
@@ -6507,8 +6508,11 @@ function stepEntry(s, { open: openDefault } = {}) {
   const tr = trafficBlock(s.traffic || (s.live && s.live.traffic));
   if (tr) details.push(tr);
   const took = isActive(s) || s.state === "queued" ? h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) }) : s.finishedAt ? h("span", { class: "xs muted", text: _t("levou {0}", elapsed(s.createdAt, s.finishedAt)) }) : null;
+  // Tests count their rounds: each correction runs them again.
+  const tries = Math.max(s.attempt, (s.stage === "qa_gate" && s.input && s.input.round) || 1);
   const summary = h("span", { class: "row grow" }, inQueue(s) && s.state !== "queued" ? badge("queued", _t("na fila do servidor")) : badge(s.state, STEP_STATE[s.state] || s.state), h("strong", { class: "small", text: stepLabel(s) }),
-    h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, s.attempt > 1 ? h("span", { class: "badge badge-muted", text: _t("tentativa {0}", s.attempt) }) : null);
+    h("span", { class: "xs muted", text: fmtDate(s.createdAt) }), took, tries > 1 ? h("span", { class: "badge badge-muted", text: _t("tentativa {0}", tries) }) : null,
+    s.gatePassed === null || s.gatePassed === undefined ? null : s.gatePassed ? badge("passed", _t("passou")) : badge("notpassed", _t("não passou")));
   // What the reader opens or closes stays so across live updates.
   const open = state.openSteps.has(s.stepId) ? state.openSteps.get(s.stepId) : openDefault || isActive(s) || s.state === "queued";
   const d = disclosure(summary, details, { open });
@@ -6584,7 +6588,7 @@ function stepsList(v) {
       const q = v.query;
       for (const s of state.steps.values()) {
         if (v.ids.includes(s.stepId)) continue;
-        const hit = (q.stage === "avulso" ? !s.stage : !q.stage || s.stage === q.stage) && (!q.task || s.taskKey === q.task) && (!q.release || s.releaseId === q.release);
+        const hit = (q.stage === "avulso" ? !s.stage : !q.stage || s.stage === q.stage) && (!q.task || s.taskKey === q.task) && (!q.release || s.releaseId === q.release) && (!q.milestone || s.milestoneId === q.milestone);
         if (hit) { v.ids.unshift(s.stepId); v.total += 1; }
       }
     }
@@ -7159,7 +7163,7 @@ function settingsAdvanced() {
 }
 
 // ── Real time ──
-// The top bar shows an activity icon with how many steps are running now, across the person's projects; a click opens the Painel.
+// The top bar shows an activity icon with how many steps are running now, across the person's projects; a click lists them.
 const live = { on: false, running: 0, queued: 0, timer: null };
 function drawLive() {
   // A pulse with how many run now (even one), red while the connection is down; nothing when all is quiet.
@@ -7175,6 +7179,49 @@ function drawLive() {
   count.textContent = live.running > 99 ? "99+" : String(live.running || "");
   $("stopAll").hidden = !(live.on && live.running);
 }
+const runs = { data: null, error: null };
+async function loadRuns() {
+  try { runs.data = await api("GET", "/api/dashboard"); runs.error = null; liveCounts(runs.data); }
+  catch (e) { runs.error = e; }
+  if (!$("runsPanel").hidden) drawRuns();
+}
+function drawRuns() {
+  const body = $("runsBody"), d = runs.data;
+  if (!d) return body.replaceChildren(h("div", { class: "notif-empty" }, runs.error ? h("span", { class: "small", text: _t("Não foi possível carregar.") }) : skeleton(2)));
+  // The dashboard keeps the steps that wait for a person apart: here they are runs like the others.
+  const waiting = d.needsYou.filter((n) => n.stepId).map((n) => ({ ...n, type: n.stepType, waiting: true }));
+  const seen = new Set();
+  const items = [...waiting, ...d.inFlight.filter((s) => s.state !== "queued")].filter((s) => !seen.has(s.stepId) && seen.add(s.stepId));
+  if (!items.length) return body.replaceChildren(h("div", { class: "notif-empty" }, icon("activity"), h("span", { class: "small", text: _t("Nada em execução") })));
+  // A redraw keeps the reader's place in the list.
+  const at = [...body.querySelectorAll("a")].findIndex((a) => a === document.activeElement);
+  body.replaceChildren(h("ul", { class: "notif-list" }, ...items.map((s) => {
+    const known = state.steps.get(s.stepId);
+    return h("li", {}, h("a", { class: "notif-item", href: `#/p/${s.projectId}/step/${s.stepId}`, onclick: () => closeRuns(false) },
+      s.waiting ? icon("hand") : h("span", { class: "spinner", "aria-hidden": "true" }),
+      h("span", { class: "notif-main" }, h("strong", { class: "small", text: s.projectName }),
+        h("span", { class: "small", text: known ? stepLabel(known) : s.taskKey ? s.taskTitle || s.taskKey : STEP_TYPE[s.type] || s.type }),
+        s.waiting ? h("span", { class: "xs muted", text: _t("Esperando você") }) : h("span", { class: "xs muted", "data-since": s.createdAt, text: _t("há {0}", elapsed(s.createdAt)) })),
+      icon("chevron-right", "icon-sm")));
+  })));
+  if (at >= 0) (body.querySelectorAll("a")[at] || $("runsPanel")).focus();
+}
+function openRuns() {
+  closeUserMenu(false);
+  $("runsPanel").hidden = false; $("liveDot").setAttribute("aria-expanded", "true");
+  drawRuns();
+  $("runsPanel").focus();
+  loadRuns();
+}
+function closeRuns(returnFocus = true) {
+  if ($("runsPanel").hidden) return;
+  $("runsPanel").hidden = true; $("liveDot").setAttribute("aria-expanded", "false");
+  if (returnFocus) $("liveDot").focus();
+}
+$("liveDot").addEventListener("click", () => ($("runsPanel").hidden ? openRuns() : closeRuns()));
+$("runsPanel").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeRuns(); } });
+document.addEventListener("click", (e) => { if (e.target.isConnected && !e.target.closest(".runs")) closeRuns(false); });
+document.addEventListener("focusin", (e) => { if (!$("runsPanel").hidden && !e.target.closest(".runs")) closeRuns(false); });
 /** "Parar tudo": pauses every project with something running and interrupts it. */
 async function stopAll() {
   const b = $("stopAll");
@@ -7194,6 +7241,7 @@ function liveCounts(d) {
 }
 async function refreshLive() {
   live.timer = null;
+  if (!$("runsPanel").hidden) return loadRuns();
   try { liveCounts({ totals: await api("GET", "/api/live") }); } catch {}
 }
 function livePoke(delay = 1500) { if (!live.timer) live.timer = setTimeout(refreshLive, delay); }
