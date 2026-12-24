@@ -19,8 +19,10 @@ const SEVERITY = { critical: _t("crítica"), high: _t("alta"), medium: _t("médi
 const STEP_STATE = { queued: _t("na fila"), dispatched: _t("executando"), succeeded: _t("concluído"), timed_out: _t("tempo esgotado"), running: _t("em andamento"), waiting: _t("aguardando você"), done: _t("feito"), failed: _t("falhou"), cancelled: _t("cancelado") };
 const TABS = [
   ["overview", _t("Visão geral"), "layers"], ["backlog", "Backlog", "list"], ["quality", _t("Qualidade"), "gauge"],
-  ["issues", "Issues", "bug"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["time", _t("Tempo"), "clock"], ["course", _t("Esforço"), "gauge"], ["settings", _t("Configurações"), "settings"],
+  ["issues", "Issues", "bug"], ["conventions", _t("Convenções"), "tower"], ["docs", _t("Documentos"), "file"], ["diagrams", _t("Diagramas"), "diagram"], ["files", _t("Arquivos"), "folder"], ["git", "Git", "branch"], ["costs", _t("Custos"), "coin"], ["time", _t("Tempo"), "clock"], ["course", _t("Esforço"), "gauge"], ["settings", _t("Configurações"), "settings"],
 ];
+/** The side menu's groups: the heading before the first section of each; "" is only a line. */
+const TAB_GROUPS = { conventions: _t("Conhecimento"), files: _t("Código"), costs: _t("Relatórios"), settings: "" };
 
 // Tone + icon for every status we show. A status is never color alone.
 const TONE = {
@@ -1114,12 +1116,12 @@ function setView(...nodes) {
  */
 function setLocalNav(spec) {
   const nav = $("localnav"), shell = $("appView");
-  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.heading || x.href, x.label, !!x.current, x.count || 0])]) : "";
+  const sig = spec ? JSON.stringify([spec.sig || "", spec.items.map((x) => [x.heading ?? x.href, x.label, !!x.current, x.count || 0])]) : "";
   if (nav.dataset.sig === sig) return;
   nav.dataset.sig = sig;
   shell.dataset.local = String(!!spec);
   $("localnavHead").replaceChildren(...(spec && spec.head ? [spec.head] : []));
-  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => x.heading ? h("span", { class: "nav-group", role: "presentation", text: x.heading }) : h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
+  $("localnavLinks").replaceChildren(...(spec ? spec.items.map((x) => x.heading !== undefined ? h("span", { class: x.heading ? "nav-group" : "nav-group nav-line", role: "presentation", text: x.heading }) : h("a", { href: x.href, title: x.label, class: x.sub ? "nav-sub" : null, "data-section": x.key, "aria-current": x.current ? "page" : null },
     icon(x.ic), h("span", { class: "nav-label", text: x.label }), x.count ? h("span", { class: "badge badge-muted nav-count", text: String(x.count) }) : null)) : []));
   // Phones: the current section stays visible in the strip.
   const cur = spec && nav.querySelector('[aria-current="page"]');
@@ -2924,7 +2926,7 @@ function renderProject(keepScroll) {
   } else {
     // Decisions show in full on the overview only; the menu item carries their count elsewhere.
     const attention = tab === "overview" ? renderAttention(l) : null;
-    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, time: tabTime, course: tabCourse, settings: tabSettings }[tab];
+    const render = { overview: tabOverview, backlog: tabBacklog, quality: tabQuality, conventions: tabConventions, issues: tabIssues, docs: tabDocs, diagrams: tabDiagrams, files: () => tabFiles(), git: tabGit, costs: tabCosts, time: tabTime, course: tabCourse, settings: tabSettings }[tab];
     panel.append(...[].concat(render(l)).filter(Boolean));
     setView(attention, panel);
   }
@@ -2944,10 +2946,11 @@ function projectNav(p, l, tab) {
     // Four sections; Qualidade joins them only while tests failed (or while it is open), Issues live in the Backlog.
     items: TABS.filter(([key]) => key === tab || (key === "quality" ? !!(l && l.counts && l.counts.failedGates) : key === "git" ? git : key !== "issues"))
       .map(([key, label, ic]) => ({ key, href: `#/p/${p.id}/${key}`, label, ic, current: key === tab || (key === "backlog" && tab === "issues"),
-      count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : key === "settings" ? newRules(l) : 0 }))
+      count: key === "overview" && l ? pendingCount(l) : key === "quality" && l && l.counts ? l.counts.failedGates : key === "conventions" ? newRules(l) : 0 }))
       // Configurações opens into its sections while it is the page on screen.
-      .flatMap((x) => x.key === "settings" && tab === "settings" && canManage() ? [{ ...x, current: false, count: 0 }, ...settingsSections().map((sub) => ({
-        key: `settings-${sub.id}`, href: `#/p/${p.id}/settings/${sub.id}`, label: sub.label, ic: sub.ic, sub: true, current: sub.id === settingsSection().id, count: sub.id === "conventions" ? newRules(l) : 0 }))] : [x]),
+      .flatMap((x) => x.key === "settings" && tab === "settings" && canManage() ? [{ ...x, current: false }, ...settingsSections().map((sub) => ({
+        key: `settings-${sub.id}`, href: `#/p/${p.id}/settings/${sub.id}`, label: sub.label, ic: sub.ic, sub: true, current: sub.id === settingsSection().id }))] : [x])
+      .flatMap((x) => x.key in TAB_GROUPS ? [{ heading: TAB_GROUPS[x.key] }, x] : [x]),
   });
 }
 
@@ -7259,10 +7262,9 @@ function agentCard(pid, onSaved) {
 // Project settings, one subject per section (side menu under Configurações): #/p/<id>/settings/<section>.
 const PROJECT_SETTINGS = [
   { id: "general", label: _t("Geral"), ic: "folder" },
-  { id: "conventions", label: _t("Convenções"), ic: "tower" },
-  { id: "strategy", label: _t("Estratégia"), ic: "sparkle" },
-  { id: "course", label: _t("Esforço"), ic: "fuel" },
   { id: "people", label: _t("Pessoas"), ic: "users", only: () => can("manage_people") },
+  { id: "strategy", label: _t("Estratégia"), ic: "sparkle" },
+  { id: "course", label: _t("Ajuste automático"), ic: "fuel" },
   { id: "execution", label: _t("Execução"), ic: "gauge" },
   { id: "permissions", label: _t("Permissões"), ic: "check-circle" },
   { id: "advanced", label: _t("Avançado"), ic: "settings" },
@@ -7275,7 +7277,7 @@ function settingsSection() {
 function tabSettings(l) {
   if (!canManage()) return card({}, empty("settings", _t("Configurações restritas"), _t("Só quem gerencia o projeto muda as configurações dele.")));
   const sec = settingsSection();
-  const body = { general: settingsGeneral, conventions: settingsConventions, strategy: settingsStrategy, course: settingsCourse, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
+  const body = { general: settingsGeneral, strategy: settingsStrategy, course: settingsCourse, people: settingsPeople, execution: settingsExecution, permissions: settingsPermissions, advanced: settingsAdvanced }[sec.id](l);
   return h("div", { class: "stack-lg settings-body" }, h("h2", { class: "h-section", text: sec.label }), ...[].concat(body).filter(Boolean));
 }
 /** The project's conventions ("Torre de Comando"): documents by subject that the AI consults and adds to. */
@@ -7288,19 +7290,19 @@ const CONVENTIONS = {
   environment: ["terminal", _t("Ambiente"), _t("Serviços, comandos e testes que exigem cuidado")],
   quality: ["shield", _t("Qualidade"), _t("O que as revisões devolvem e o que é rejeitado")],
 };
-function settingsConventions() {
+function tabConventions() {
   const pid = state.project.id;
-  const box = h("div", { class: "stack-lg" }, card({}, skeleton(5)));
+  const box = h("div", { class: "stack-lg settings-body" }, card({}, skeleton(5)));
   const load = async () => {
     let data;
     try { data = await api("GET", `/api/projects/${pid}/conventions`); }
     catch (e) { box.replaceChildren(errorCard(e, load)); return; }
     const on = onChange(h("input", { type: "checkbox", checked: data.enabled }), async (v) => { if (!(await settingsPatch({ conventions: { enabled: v } }, refreshLifecycle))) on.checked = !v; await load(); });
     const decide = (r, accept) => (b) => act(b, async () => { await api("POST", `/api/projects/${pid}/conventions/rules/${r.id}`, { accept }); await refreshLifecycle(); await load(); }, accept ? _t("Regra aceita.") : _t("Regra recusada."));
-    const rules = data.enabled ? data.rules : [];
+    const rules = data.enabled && canManage() ? data.rules : [];
     box.replaceChildren(...[
-      card({ class: "stack-sm" }, h("label", { class: "check" }, on, _t("Usar a Torre de Comando")),
-        h("p", { class: "small muted", text: _t("A IA consulta estes documentos antes de decidir e anota neles o que aprende.") })),
+      canManage() ? card({ class: "stack-sm" }, h("label", { class: "check" }, on, _t("Usar a Torre de Comando")),
+        h("p", { class: "small muted", text: _t("A IA consulta estes documentos antes de decidir e anota neles o que aprende.") })) : null,
       rules.length ? card({ class: "card-attention stack", id: "newRules" }, h("div", { class: "attention-head" }, icon("hand"), h("h3", { text: _t("Regras novas") })),
         h("ul", { class: "plain-list" }, ...rules.map((r) => {
           const no = btn("", () => decide(r, false)(no), { variant: "ghost", ic: "x", title: _t("Recusar"), ariaLabel: _t("Recusar a regra {0}", r.title) });

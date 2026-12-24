@@ -1,6 +1,6 @@
 /**
  * Automatic course correction: each project climbs and descends a five-step ladder of model and effort for its
- * code, without asking (Configurações › Esforço; on by default). Documents and reviews keep the strategy's choice.
+ * code, without asking (Configurações › Ajuste automático; on by default). Documents and reviews keep the strategy's choice.
  *
  * - A failed gate: the milestone's corrections go one step up, to the project's ceiling.
  * - Rounds run out: one last attempt a step above, once per milestone, when it is expected to cost within the limit.

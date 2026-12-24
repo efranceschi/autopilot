@@ -91,6 +91,7 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
 /* Group heading inside the side menu (Administração: Sua conta / Servidor). Collapsed, it becomes a thin line. */
 .nav-group { padding: var(--space-3) var(--space-3) var(--space-1); font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nav-group:first-child { padding-top: var(--space-1); }
+.nav-group.nav-line { flex: none; height: 1px; padding: 0; margin: var(--space-2) var(--space-3); background: var(--border); border: 0; }
 /* The bar and the side menu stay in place while the page scrolls (the menu scrolls on its own if it is taller than the window). */
 @media (min-width: 768px) {
   .localnav { position: sticky; top: var(--stick-h); height: calc(100vh - var(--topbar-h) - var(--rwy-now, 0px)); height: calc(100dvh - var(--topbar-h) - var(--rwy-now, 0px)); overflow-y: auto; overscroll-behavior: contain; align-self: start; }
@@ -326,7 +327,7 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
   html:not([data-nav="expanded"]) .localnav-head { display: none; }
   html:not([data-nav="expanded"]) .localnav a, .nav-toggle { justify-content: center; padding: 0; }
   html:not([data-nav="expanded"]) .localnav .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  html:not([data-nav="expanded"]) .localnav .nav-count { position: absolute; top: 2px; right: 6px; margin: 0; }
+  html:not([data-nav="expanded"]) .localnav .nav-count { position: absolute; top: 2px; right: 2px; min-width: 18px; padding: 0 4px; justify-content: center; background: var(--surface); margin: 0; }
   html:not([data-nav="expanded"]) .nav-toggle .icon { transform: scaleX(-1); }
 }
 @media (min-width: 1200px) {
@@ -334,7 +335,7 @@ code, kbd, pre { font-family: var(--font-mono); font-size: var(--text-sm); }
   html[data-nav="collapsed"] .localnav-head { display: none; }
   html[data-nav="collapsed"] .localnav a, .nav-toggle { justify-content: center; padding: 0; }
   html[data-nav="collapsed"] .localnav .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  html[data-nav="collapsed"] .localnav .nav-count { position: absolute; top: 2px; right: 6px; margin: 0; }
+  html[data-nav="collapsed"] .localnav .nav-count { position: absolute; top: 2px; right: 2px; min-width: 18px; padding: 0 4px; justify-content: center; background: var(--surface); margin: 0; }
   html[data-nav="collapsed"] .nav-toggle .icon { transform: scaleX(-1); }
 }
 @media (min-width: 768px) and (max-width: 1199px) {
@@ -1203,7 +1204,7 @@ kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid 
 html[data-nav="collapsed"] .localnav a.nav-sub { padding-left: var(--space-3); }
 @media (max-width: 767px) { .localnav a.nav-sub { padding-left: var(--space-3); } }
 .settings-body { max-width: 960px; }
-/* Configurações › Convenções: a row per document, and the rules waiting for an answer. */
+/* Convenções: a row per document, and the rules waiting for an answer. */
 .convention-row { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 56px; padding: var(--space-2) var(--space-4); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .convention-row:hover { background: var(--bg-hover); }
 li + li > .convention-row { border-top: 1px solid var(--border); }
@@ -1259,8 +1260,8 @@ li + li > .convention-row { border-top: 1px solid var(--border); }
 .toasts { pointer-events: none; }
 .toasts > * { pointer-events: auto; }
 
-@media (min-width: 768px) and (max-width: 1199px) { html:not([data-nav="expanded"]) .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html:not([data-nav="expanded"]) .nav-group:first-child { display: none; } }
-@media (min-width: 768px) { html[data-nav="collapsed"] .nav-group { font-size: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html[data-nav="collapsed"] .nav-group:first-child { display: none; } }
+@media (min-width: 768px) and (max-width: 1199px) { html:not([data-nav="expanded"]) .nav-group { flex: none; height: 1px; font-size: 0; line-height: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html:not([data-nav="expanded"]) .nav-group:first-child { display: none; } }
+@media (min-width: 768px) { html[data-nav="collapsed"] .nav-group { flex: none; height: 1px; font-size: 0; line-height: 0; padding: 0; margin: var(--space-2) var(--space-3); border-top: 1px solid var(--border); } html[data-nav="collapsed"] .nav-group:first-child { display: none; } }
 @media (max-width: 767px) { .localnav .nav-group { display: none; } }
 
 /* "Novo pedido": the interview before the card. */

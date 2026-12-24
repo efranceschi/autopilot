@@ -1,6 +1,6 @@
 // ── Project: Esforço ──
 // The automatic course correction of model and effort (src/course.ts): the report tab (where the project is on the
-// five steps, what each milestone needed and every change) and Configurações › Esforço (on or off, floor and
+// five steps, what each milestone needed and every change) and Configurações › Ajuste automático (on or off, floor and
 // ceiling, the rules). Uses app.js and usage.js helpers.
 
 /** A step of the ladder as people read it: "Sonnet · Alto". */
@@ -107,7 +107,7 @@ function courseTable(d) {
       td(_t("Tentativas"), m.attempts ? String(m.attempts) : "–", "num"), td(_t("Custo"), est(m.costUsd), "num"))));
 }
 
-// ── Configurações › Esforço ──
+// ── Configurações › Ajuste automático ──
 function courseFlow(d) {
   return flightMap({
     label: _t("Plano de voo"),

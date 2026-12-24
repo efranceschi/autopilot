@@ -2883,4 +2883,7 @@ window.I18N_EN = {
   "O documento mudou enquanto você editava. Copie o seu texto e abra de novo.": "The document changed while you were editing. Copy your text and open it again.",
   "Esta regra já foi decidida.": "This rule was already decided.",
   "O documento de regras está cheio. Encurte-o antes de aceitar mais uma.": "The rules document is full. Shorten it before you accept another one.",
+  "Conhecimento": "Knowledge",
+  "Relatórios": "Reports",
+  "Ajuste automático": "Auto adjustment",
 };
