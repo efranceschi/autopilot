@@ -286,6 +286,112 @@ describe.skipIf(!pgUp || !agentBuilt())("lifecycle engine", () => {
     expect(audit).toEqual(expect.arrayContaining(["lifecycle.started", "review.failed", "review.passed", "checkpoint.decided", "lifecycle.planning_done"]));
   });
 
+  /** Starts a project and answers and approves whatever comes until the checkpoint of `stage`. */
+  async function runTo(p: Awaited<ReturnType<typeof newProject>>, stage: string, kind = "rounds_exhausted") {
+    return until(async () => {
+      const step = (await owner.get(`${p.base}/steps`)).body.find((s: any) => s.type === "interview" && s.asks.some((a: any) => !a.answered));
+      if (step) await owner.post(`${p.base}/steps/${step.stepId}/answers`, { askId: step.asks.find((a: any) => !a.answered).askId, answers: { "Qual plataforma?": "Web" } });
+      const x = await p.life();
+      const cp = x.openCheckpoint;
+      if (cp?.stage === stage && cp.kind === kind) return x;
+      if (cp?.stage === "prd_checkpoint") await owner.post(`${p.base}/checkpoints/${cp.id}/decide`, { decision: "approve" });
+      return false;
+    }, 20000);
+  }
+  const callsOf = (project: string, type: string) => calls.filter((c) => c.project === project && c.type === type).map((c) => c.input);
+
+  it("fixes a finding in the document it is about, even a source, and confirms the requirements again", async () => {
+    const p = await newProject("origem", {
+      review: (target, round) => (target === "design" && round === 1 ? [{ dimension: "spec", artifact: "prd", also: ["ux"] } as any] : []),
+    });
+    await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
+    let l = await runTo(p, "design_review", "confirm");
+    expect(l.openCheckpoint.change).toEqual({ kind: "prd", from: 1, to: 2 });
+    expect(l.openCheckpoint.options.map((o: any) => o.id)).toEqual(["approve", "request_changes"]);
+    const revised = callsOf("origem", "write_artifact").filter((i) => i.previous);
+    // The requirements first, reading what was decided after them; then UX, on the new requirements.
+    expect(revised.map((i) => i.kind)).toEqual(["prd", "ux"]);
+    expect(revised[0].later.map((d: any) => d.kind)).toEqual(["architecture", "ux", "ui"]);
+    expect(revised[1].sources.find((d: any) => d.kind === "prd").version).toBe(2);
+    const second = callsOf("origem", "review_artifact").filter((i) => i.target === "design")[1];
+    expect(second.changes).toMatch(/### prd \(version 1 to 2\)/);
+    expect(second.changes).not.toMatch(/### ui/);
+
+    // Asking for changes revises the requirements, reviews the design again and asks once more, against what was confirmed.
+    await owner.post(`${p.base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "request_changes", note: "sem e-mail" });
+    const first = l.openCheckpoint.id;
+    l = await until(async () => {
+      const x = await p.life();
+      return x.openCheckpoint?.stage === "design_review" && x.openCheckpoint.id !== first && x;
+    });
+    expect(l.openCheckpoint.change).toEqual({ kind: "prd", from: 1, to: 3 });
+    expect((await owner.post(`${p.base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);
+    l = await runTo(p, "plan_checkpoint", "confirm");
+    expect(l.openCheckpoint.change).toBeNull();
+  });
+
+  it("fixes with the person's notes, forgets what was dismissed, and hands what was accepted to the plan", async () => {
+    const p = await newProject("achados", {
+      review: (target, round) => {
+        if (target !== "design") return [];
+        if (round <= 3) return [{ id: "F-1", dimension: "spec", artifact: "ux" }, { id: "F-2", dimension: "security", artifact: "architecture" }];
+        // The dismissed one comes back, the noted one is still open, and a late one shows up in text nobody touched.
+        return [
+          { id: "F-1", dimension: "security", artifact: "architecture", repeats: "D-1" },
+          { id: "F-2", dimension: "spec", artifact: "ux", repeats: "F-1", title: "ainda" },
+          { id: "F-3", dimension: "a11y", artifact: "ui", unchanged: true, title: "tarde" },
+        ] as any;
+      },
+    });
+    await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
+    let l = await runTo(p, "design_review");
+    expect(l.openCheckpoint.options.map((o: any) => o.id)).toEqual(["fix", "accept", "stop"]);
+    const url = `${p.base}/checkpoints/${l.openCheckpoint.id}/decide`;
+    expect((await owner.post(url, { decision: "another_round" })).status).toBe(400);
+    expect((await owner.post(url, { decision: "fix", findings: [{ id: "F-9", dismiss: true }] })).status).toBe(400);
+    expect((await owner.post(url, { decision: "fix", findings: [{ id: "F-1", note: "resposta uniforme" }, { id: "F-2", dismiss: true }] })).status).toBe(200);
+    const before = l.openCheckpoint.id;
+    l = await until(async () => {
+      const x = await p.life();
+      return x.openCheckpoint && x.openCheckpoint.id !== before && x;
+    });
+    const revision = callsOf("achados", "write_artifact").filter((i) => i.previous).at(-1);
+    expect(revision).toMatchObject({ kind: "ux", findings: [{ id: "F-1", note: "resposta uniforme" }] });
+    const review = callsOf("achados", "review_artifact").filter((i) => i.target === "design").at(-1);
+    expect(review.dismissed.map((f: any) => f.id)).toEqual(["D-1"]);
+    // Only the open one counts: security and accessibility are back at 100.
+    expect(l.openCheckpoint.review.findings.map((f: any) => [f.title, f.note, !!f.advisory])).toEqual([["ainda", "resposta uniforme", false], ["tarde", undefined, true]]);
+    expect(l.openCheckpoint.review.scores.filter((s: any) => !s.ok).map((s: any) => s.dimension)).toEqual(["spec"]);
+
+    await owner.post(`${p.base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "accept" });
+    await runTo(p, "plan_checkpoint", "confirm");
+    expect(callsOf("achados", "write_plan")[0].accepted.map((f: any) => f.title)).toEqual(["ainda", "tarde"]);
+    expect(callsOf("achados", "review_artifact").find((i) => i.target === "plan").accepted).toHaveLength(2);
+  });
+
+  it("goes on at once when what failed the review was dismissed", async () => {
+    const p = await newProject("dispensa", { review: (target) => (target === "design" ? [{ dimension: "spec", artifact: "ux" }] : []) });
+    await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
+    const l = await runTo(p, "design_review");
+    await owner.post(`${p.base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "fix", findings: [{ id: "F-1", dismiss: true }] });
+    const done = await runTo(p, "plan_checkpoint", "confirm");
+    expect(done.reviews.filter((r: any) => r.target === "design").map((r: any) => r.passed)).toEqual([false, false, true]);
+    expect(done.stages.find((s: any) => s.key === "design_review")).toMatchObject({ status: "done", forced: false, round: 3 });
+  });
+
+  it("reviews again before fixing when the round comes from an older version", async () => {
+    let fixed = false;
+    const p = await newProject("antigo", { review: (target) => (target === "design" && !fixed ? [{ dimension: "spec", artifact: "ux" }] : []) });
+    await owner.post(`${p.base}/lifecycle/start`, { idea: "um roteiro de viagens compartilhado" });
+    const l = await runTo(p, "design_review");
+    await env.db.tx(p.id, (c) => c.query("UPDATE project_stages SET data = data - 'seen' WHERE project_id = $1 AND stage = 'design_review'", [p.id]));
+    const writes = callsOf("antigo", "write_artifact").length;
+    fixed = true;
+    await owner.post(`${p.base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "fix" });
+    await runTo(p, "plan_checkpoint", "confirm");
+    expect(callsOf("antigo", "write_artifact")).toHaveLength(writes);
+  });
+
   it("decides by policy when unattended, and blocks until a machine is there", async () => {
     const { base, life, id } = await newProject(
       "auto",

@@ -23,7 +23,10 @@ const fakes: Record<string, Executor> = {
     calls.push({ type: "write_artifact", input: i });
     return ok({ title: i.kind, content_markdown: `# ${i.kind}\n${i.changeRequest ?? ""}`, summary: "s", ...(i.kind === "prd" ? { has_ui: false } : {}) });
   },
-  review_artifact: async () => ok({ findings: [], summary: "" }),
+  review_artifact: async (ctx) => {
+    calls.push({ type: "review_artifact", input: ctx.step.input });
+    return ok({ findings: [], summary: "" });
+  },
   write_plan: async (c) => {
     const i = c.step.input as any;
     calls.push({ type: "write_plan", input: i });
@@ -183,6 +186,12 @@ describe.skipIf(!pgUp || !agentBuilt())("operation (issues, hotfix, maintenance,
     expect(prd.input.previous.version).toBe(1);
     const plan = calls.filter((c) => c.type === "write_plan").at(-1)!;
     expect(plan.input.delivered).toMatch(/R1 Posts \(released 0.1.0\)/);
+    // Whoever writes and whoever reviews knows the scope changed: the brief still tells the old one.
+    expect(plan.input.changeRequest).toMatch(/remover ou adaptar o que já foi construído/);
+    for (const step of [prd, plan, calls.filter((c) => c.type === "review_artifact" && c.input.target === "prd").at(-1)!]) {
+      expect(step.input.scope).toMatch(/Comentários nos posts/);
+      expect(step.input.scope).toMatch(/Curtidas nos comentários/);
+    }
     expect(l.releases.map((x: any) => [x.seq, x.title, x.status])).toEqual([
       [1, "Posts", "released"],
       [2, "Hotfix I-001", "released"],
