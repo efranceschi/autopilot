@@ -35,8 +35,13 @@ var fallbackRisks = []struct {
 }
 
 var (
-	shells   = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true}
-	wrappers = map[string]bool{"env": true, "nohup": true, "time": true, "command": true, "exec": true, "nice": true, "xargs": true, "timeout": true, "stdbuf": true, "setsid": true}
+	shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true}
+	// Programs that run the command after them, and the shell's own words before one (do curl …).
+	wrappers = set("env nohup time command exec nice xargs timeout stdbuf setsid do then else elif if while until ! {")
+	// Options of the wrappers that take the next word as their value.
+	wrapperValues = map[string]map[string]bool{
+		"xargs": set("-I -n -P -L -s -d -E -a"), "env": set("-u -C"), "nice": set("-n"), "timeout": set("-s -k"), "stdbuf": set("-i -o -e"),
+	}
 	assignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	digitsRe = regexp.MustCompile(`^\d+$`)
 )
@@ -59,7 +64,7 @@ func RiskOf(cmd string, inside ...string) *CommandRisk {
 // Only the server builds an argv: its own calls to gh (open or merge the
 // project's pull request) are what the project was set up to do.
 func RiskOfArgv(argv []string, inside ...string) *CommandRisk {
-	r := wordsRisk(argv, 0, inside)
+	r := wordsRisk(argv, 0, inside, nil)
 	if r != nil && r.ID == "forge_write" {
 		return nil
 	}
@@ -74,6 +79,8 @@ func mkRisk(id string, words []string) *CommandRisk {
 	return &CommandRisk{ID: id, Command: c}
 }
 
+// readRisk is the first risk of a command. A read of another address only
+// counts when there is nothing worse.
 func readRisk(src string, depth int, inside []string) *CommandRisk {
 	if depth > 4 {
 		return mkRisk("sudo", []string{src})
@@ -85,11 +92,26 @@ func readRisk(src string, depth int, inside []string) *CommandRisk {
 				return &CommandRisk{ID: f.id, Command: m}
 			}
 		}
+		if !httpToolRe.MatchString(src) {
+			return nil
+		}
+		urls := urlRe.FindAllString(src, -1)
+		for _, u := range urls {
+			if !hereURL(u) {
+				return mkRisk("http_read", []string{u})
+			}
+		}
+		if len(urls) == 0 {
+			return mkRisk("http_read", []string{src})
+		}
 		return nil
 	}
+	vars := assignments(parsed)
+	var read *CommandRisk
 	for _, pipeline := range parsed {
 		for i, words := range pipeline {
-			if r := wordsRisk(words, depth, inside); r != nil {
+			r := wordsRisk(words, depth, inside, vars)
+			if r != nil && r.ID != "http_read" {
 				return r
 			}
 			if i > 0 && shells[commandName(words)] {
@@ -99,9 +121,12 @@ func readRisk(src string, depth int, inside []string) *CommandRisk {
 					return mkRisk("curl_sh", w)
 				}
 			}
+			if read == nil {
+				read = r
+			}
 		}
 	}
-	return nil
+	return read
 }
 
 func baseName(w string) string { return path.Base(strings.ReplaceAll(w, "\\", "/")) }
@@ -125,6 +150,9 @@ func stripWrappers(words []string) []string {
 		}
 		w = w[1:]
 		for len(w) > 0 && (strings.HasPrefix(w[0], "-") || (name == "timeout" && len(w[0]) > 0 && w[0][0] >= '0' && w[0][0] <= '9')) {
+			if wrapperValues[name][w[0]] && len(w) > 1 {
+				w = w[1:]
+			}
 			w = w[1:]
 		}
 	}
@@ -222,11 +250,6 @@ var (
 	dotsRe        = regexp.MustCompile(`(^|/)\.\.(/|$)`)
 	tempRe        = regexp.MustCompile(`^(/tmp|/private/tmp|/var/tmp|/var/folders|/private/var/folders|\$TMPDIR|\$\{TMPDIR\})/.`)
 	remotePathRe  = regexp.MustCompile(`^(rsync|sftp|scp|ssh)://|^[^/\s:]+:`)
-	httpRe        = regexp.MustCompile(`(?i)^https?://`)
-	localHostRe   = regexp.MustCompile(`(?i)^https?://(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|[^/:?#@]+\.(localhost|test))([/:?#]|$)`)
-	dataFlagRe    = regexp.MustCompile(`^(-d.*|--data.*|--json(=.*)?|-F.*|--form.*|-T.*|--upload-file(=.*)?|--post-.*|--body-.*)$`)
-	writeMethodRe = regexp.MustCompile(`(?i)^(POST|PUT|PATCH|DELETE)$`)
-	httpMethodRe  = regexp.MustCompile(`^(?:-X|--request=|--method=)(.+)$`)
 	apiMethodRe   = regexp.MustCompile(`^(?:-X|--method=)(.+)$`)
 	apiFieldRe    = regexp.MustCompile(`^(-f|-F|--field|--raw-field|--input|--form)(=|$)`)
 	serviceReadRe = regexp.MustCompile(`^(is-|list-|get-)`)
@@ -252,28 +275,6 @@ func outside(p string, inside []string) bool {
 		}
 	}
 	return true
-}
-
-func httpWrites(args []string) bool {
-	away := false
-	for _, a := range args {
-		away = away || (httpRe.MatchString(a) && !localHostRe.MatchString(a))
-	}
-	if !away || hasArg(args, "-G", "--get") {
-		return false
-	}
-	for i, a := range args {
-		if dataFlagRe.MatchString(a) {
-			return true
-		}
-		if (a == "-X" || a == "--request" || a == "--method") && writeMethodRe.MatchString(nth(args, i+1)) {
-			return true
-		}
-		if m := httpMethodRe.FindStringSubmatch(a); m != nil && writeMethodRe.MatchString(m[1]) {
-			return true
-		}
-	}
-	return false
 }
 
 func set(words string) map[string]bool {
@@ -359,7 +360,7 @@ func dockerRisk(args []string) string {
 var recursiveRe = regexp.MustCompile(`^-[a-zA-Z]*[rR]`)
 var chmodRRe = regexp.MustCompile(`^-[a-zA-Z]*R`)
 
-func wordsRisk(words []string, depth int, inside []string) *CommandRisk {
+func wordsRisk(words []string, depth int, inside []string, vars map[string]*string) *CommandRisk {
 	w := stripWrappers(words)
 	if len(w) == 0 {
 		return nil
@@ -442,8 +443,8 @@ func wordsRisk(words []string, depth int, inside []string) *CommandRisk {
 		}
 		return nil
 	case "curl", "wget":
-		if httpWrites(args) {
-			return mkRisk("http_write", w)
+		if id := httpRisk(name, words[:len(words)-len(w)], args, vars); id != "" {
+			return mkRisk(id, w)
 		}
 		return nil
 	case "crontab":

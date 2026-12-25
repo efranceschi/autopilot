@@ -5,13 +5,14 @@
  * folders and away from secret files. So do commands that only look, in any
  * step. Writes inside the workspace and safe commands (when the step allows
  * Bash) go through too. Only what can do harm needs a person: a write outside
- * the workspace, a risky command, or a command that changes something in a
+ * the workspace, a risky command, a call to an address outside the machine
+ * (even a read: what it asks for can carry data away), or a command that changes something in a
  * step that does not run commands.
  */
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { commandRisk, isReadOnlyCommand, isRiskyCommand, type Question } from "@auto-pilot/protocol";
 import type { PermissionRisk, StepContext } from "./executor.js";
-import { asList, commandOf, httpKey, outsideWrites } from "./own-tools.js";
+import { asList, commandOf, httpKey, outsideRequests } from "./own-tools.js";
 import { shortName, type RunState } from "./remote-tools.js";
 
 export { isRiskyCommand };
@@ -77,9 +78,16 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
       if (changedPaths(input, root).every(inside)) return { behavior: "allow" };
     }
     if (name === "http_request" && opts.allowBash) {
-      const outside = outsideWrites(input);
+      const outside = outsideRequests(input);
       if (!outside.length) return { behavior: "allow" };
-      const r = await permit(name, outside.join("\n").slice(0, 2000), { title: "Altera dados em um endereço fora desta máquina", command: outside[0]!.slice(0, 300), level: "medium" });
+      const write = outside.find((o) => o.writes);
+      const known = !write && outside.every((o) => o.site);
+      const r = await permit(name, outside.map((o) => o.text).join("\n").slice(0, 2000), {
+        title: write ? "Altera dados em um endereço fora desta máquina" : "Acessa um endereço fora desta máquina",
+        command: (write ?? outside[0]!).text.slice(0, 300),
+        level: "medium",
+        sites: known ? [...new Set(outside.map((o) => o.site!))] : [],
+      });
       if (r.behavior === "allow") state.approved.add(httpKey(input));
       return r;
     }
@@ -89,7 +97,7 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
     const danger = command !== null ? commandRisk(command, [root, ctx.cwd]) : null;
     if (command !== null && !danger && (opts.allowBash || isReadOnlyCommand(command))) return { behavior: "allow" };
     const risk: PermissionRisk = danger
-      ? { title: danger.title, command: danger.command, level: danger.level }
+      ? { title: danger.title, command: danger.command, level: danger.level, ...(danger.sites && { sites: danger.sites }) }
       : command !== null
         ? { title: "Esta etapa não deveria rodar comandos", level: "low" }
         : name && WRITE_TOOLS.has(name)

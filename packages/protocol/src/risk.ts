@@ -18,6 +18,12 @@ export interface CommandRisk {
   command: string;
   /** How bad it can get: high = can destroy the machine or run code from the internet; medium = reaches outside. */
   level: "high" | "medium";
+  /**
+   * Only for calls to other addresses: the sites it reads from, which a person
+   * may allow for good. Empty when they can't be told from the command, or
+   * when it also sends data.
+   */
+  sites?: string[];
 }
 
 const TITLES: Record<string, string> = {
@@ -38,6 +44,7 @@ const TITLES: Record<string, string> = {
   forge_write: "Altera o GitHub ou o GitLab",
   pkg_publish: "Publica um pacote",
   http_write: "Envia dados para outro servidor",
+  http_read: "Acessa um endereço fora desta máquina",
   cron: "Altera as tarefas agendadas da máquina",
   service: "Altera um serviço da máquina",
   git_global: "Altera a configuração global do git",
@@ -73,31 +80,45 @@ export function isRiskyCommand(cmd: string) {
  * --dry-run) never does. `inside` are the folders it may delete in.
  */
 export function commandRisk(cmd: string, inside: readonly string[] = []): CommandRisk | null {
-  const code = withoutWrittenText(cmd);
-  const parsed = parseShell(code, 0);
+  return readRisk(withoutWrittenText(cmd), 0, inside);
+}
+
+/** A command, or one inside another (bash -c "...", eval): the first risk in it. A read of another address only counts when there is nothing worse. */
+function readRisk(src: string, depth: number, inside: readonly string[]): CommandRisk | null {
+  if (depth > 4) return risk("sudo", [src]); // too deep to read: treat as risky
+  const parsed = parseShell(src, depth);
   if (!parsed) {
     for (const [id, re] of FALLBACK) {
-      const m = re.exec(code);
-      if (m) return { id, title: TITLES[id]!, command: m[0], level: levelOf(id) };
+      const m = re.exec(src);
+      if (m) return { id, title: TITLES[id]!, command: depth ? src.slice(0, 300) : m[0], level: levelOf(id) };
     }
-    return null;
+    if (!/\b(curl|wget)\b/.test(src)) return null;
+    const urls = src.match(/https?:\/\/[^\s'"`)<>]+/gi) ?? [];
+    return urls.length && urls.every((u) => siteOf(u) === "") ? null : { ...risk("http_read", [urls.find((u) => siteOf(u) !== "") ?? src]), sites: [] };
   }
+  const vars = assignments(parsed);
+  const reads: CommandRisk[] = [];
   for (const pipeline of parsed) {
     for (let i = 0; i < pipeline.length; i++) {
-      const found = wordsRisk(pipeline[i]!, 0, inside);
-      if (found) return found;
-      const name = commandName(pipeline[i]!);
-      if (i > 0 && SHELLS.has(name ?? "")) {
+      const found = wordsRisk(pipeline[i]!, depth, inside, vars);
+      if (found && found.id !== "http_read") return found;
+      if (i > 0 && SHELLS.has(commandName(pipeline[i]!) ?? "")) {
         const prev = commandName(pipeline[i - 1]!);
         if (prev === "curl" || prev === "wget") return risk("curl_sh", [...pipeline[i - 1]!, "|", ...pipeline[i]!]);
       }
+      if (found) reads.push(found);
     }
   }
-  return null;
+  if (!reads.length) return null;
+  const known = reads.every((r) => r.sites?.length);
+  return { ...reads[0]!, sites: known ? [...new Set(reads.flatMap((r) => r.sites!))] : [] };
 }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
-const WRAPPERS = new Set(["env", "nohup", "time", "command", "exec", "nice", "xargs", "timeout", "stdbuf", "setsid"]);
+/** Programs that run the command after them, and the shell's own words before one (do curl …). */
+const WRAPPERS = new Set("env nohup time command exec nice xargs timeout stdbuf setsid do then else elif if while until ! {".split(" "));
+/** Options of the wrappers that take the next word as their value. */
+const WRAPPER_VALUES: Record<string, string[]> = { __proto__: null as never, xargs: ["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"], env: ["-u", "-C"], nice: ["-n"], timeout: ["-s", "-k"], stdbuf: ["-i", "-o", "-e"] };
 
 /** The words of one simple command without assignments and wrappers (env, nohup, xargs…). */
 function strip(words: string[]): string[] {
@@ -110,7 +131,7 @@ function strip(words: string[]): string[] {
     if (name === "command" && (w[1] === "-v" || w[1] === "-V")) return [];
     w = w.slice(1);
     // Their own options and, for timeout, the duration.
-    while (w.length && (w[0]!.startsWith("-") || (name === "timeout" && /^\d/.test(w[0]!)))) w = w.slice(1);
+    while (w.length && (w[0]!.startsWith("-") || (name === "timeout" && /^\d/.test(w[0]!)))) w = w.slice(WRAPPER_VALUES[name]?.includes(w[0]!) ? 2 : 1);
   }
 }
 
@@ -166,19 +187,115 @@ function outside(p: string, inside: readonly string[]) {
 
 /** host:path or a remote URL, as scp, sftp and rsync take them. */
 const REMOTE_PATH = /^(rsync|sftp|scp|ssh):\/\/|^[^/\s:]+:/;
-const LOCAL_HOST = /^https?:\/\/(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|[^/:?#@]+\.(localhost|test))([/:?#]|$)/i;
-const DATA_FLAG = /^(-d.*|--data.*|--json(=.*)?|-F.*|--form.*|-T.*|--upload-file(=.*)?|--post-.*|--body-.*)$/;
-const WRITE_METHOD = /^(POST|PUT|PATCH|DELETE)$/i;
+const LOCAL_SITE = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|[a-z0-9._-]+\.(localhost|test))$/;
+/** Where an address goes: "" for this machine, the site's name, or null when it can't be told. */
+export function siteOf(url: string): string | null {
+  const m = /^(?:([a-z][a-z0-9+.-]*):\/\/)?([^/?#\\]*)(\\?)/i.exec(url)!;
+  if (m[1]?.toLowerCase() === "file") return "";
+  if (m[3]) return null;
+  // What comes before the last @ is a user, not the site: http://localhost@evil.com
+  const host = m[2]!.slice(m[2]!.lastIndexOf("@") + 1).toLowerCase().replace(/:(\d*|\$\w+|\$\{\w+(:-\d+)?\})$/, "");
+  if (LOCAL_SITE.test(host)) return "";
+  return /^([a-z0-9][a-z0-9._-]*|\[[0-9a-f:.]+\])$/.test(host) ? host : null;
+}
 
-function httpWrites(args: string[]) {
-  if (!args.some((a) => /^https?:\/\//i.test(a) && !LOCAL_HOST.test(a))) return false;
-  if (has(args, "-G", "--get")) return false;
-  return args.some(
-    (a, i) =>
-      DATA_FLAG.test(a) ||
-      (/^(-X|--request|--method)$/.test(a) && WRITE_METHOD.test(args[i + 1] ?? "")) ||
-      WRITE_METHOD.test(/^(?:-X|--request=|--method=)(.+)$/.exec(a)?.[1] ?? ""),
-  );
+/** What the command line itself gives each variable; null when that depends on the moment. */
+type Vars = Map<string, string | null>;
+function assignments(parsed: string[][][]): Vars {
+  const vars: Vars = new Map();
+  const put = (name: string, value: string | null) => vars.set(name, vars.has(name) && vars.get(name) !== value ? null : value);
+  for (const all of parsed.flat()) {
+    let words = all;
+    while (WRAPPERS.has(words[0] ?? "")) words = words.slice(1);
+    if (words[0] === "for" || words[0] === "read" || words[0] === "select") for (const v of words.slice(1)) put(v, null);
+    if (["export", "local", "readonly", "declare", "typeset"].includes(words[0] ?? "")) words = words.slice(1);
+    if (!words.every((w) => /^([A-Za-z_]\w*\+?=|-|[A-Za-z_]\w*$)/.test(w))) continue;
+    for (const w of words) {
+      const m = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(w);
+      if (m) put(m[1]!, m[2] ? null : m[3]!);
+    }
+  }
+  return vars;
+}
+function expand(word: string, vars: Vars) {
+  let out = word;
+  for (let i = 0; i < 4; i++) out = out.replace(/\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/g, (all, a, b) => vars.get(a ?? b) ?? all);
+  // More than one word, or an option: not the single address it looks like.
+  return out !== word && /\s|^-/.test(out) ? null : out;
+}
+
+interface HttpFlags {
+  /** Short and long options that take a value. */
+  short: string;
+  long: Set<string>;
+  /** Those that send data, and those that can change where the call goes. */
+  sends: RegExp;
+  moves: RegExp;
+}
+const HTTP_FLAGS: Record<"curl" | "wget", HttpFlags> = {
+  curl: {
+    short: "AbcCdDeEFHKmoPQrtTuUwxXyYz",
+    long: new Set(
+      "url request data data-ascii data-binary data-raw data-urlencode json form form-string upload-file header user-agent user output output-dir write-out max-time connect-timeout retry retry-delay retry-max-time cookie cookie-jar referer cacert capath cert key cert-type key-type pass range continue-at limit-rate max-redirs max-filesize dump-header interface local-port proxy-user proxy-header noproxy resolve connect-to unix-socket abstract-unix-socket config proxy preproxy socks4 socks4a socks5 socks5-hostname ciphers tls-max aws-sigv4 oauth2-bearer rate speed-limit speed-time time-cond trace trace-ascii stderr netrc-file pinnedpubkey proto proto-redir proto-default parallel-max etag-save etag-compare keepalive-time url-query variable doh-url dns-servers".split(" "),
+    ),
+    sends: /^(d|F|T|data.*|json|form.*|upload-file)$/,
+    moves: /^(K|x|config|resolve|connect-to|proxy|preproxy|socks.*|doh-url|dns-servers)$/,
+  },
+  wget: {
+    short: "aoeiBtOTwQPUlARDIX",
+    long: new Set(
+      "output-document output-file append-output directory-prefix header user-agent user password http-user http-password tries timeout dns-timeout connect-timeout read-timeout wait waitretry quota limit-rate referer load-cookies save-cookies post-data post-file body-data body-file method level accept reject domains ca-certificate certificate private-key base input-file execute config max-redirect progress report-speed cut-dirs secure-protocol prefer-family bind-address".split(" "),
+    ),
+    sends: /^(post-.*|body-.*)$/,
+    moves: /^(e|i|B|execute|input-file|config|base)$/,
+  },
+};
+
+/** curl and wget: what a call to another address does. Asking a service of this machine is free. */
+function httpRisk(name: "curl" | "wget", before: string[], args: string[], w: string[], vars: Vars): CommandRisk | null {
+  const flags = HTTP_FLAGS[name];
+  const targets: string[] = [];
+  // xargs adds words that are not written here, unless it is told where they go.
+  let unknown = before.some((x) => base(x) === "xargs") && !before.some((x) => /^(-I|--replace)/.test(x));
+  if (before.some((x) => /^(https?|all)_proxy=/i.test(x))) unknown = true;
+  let sends = false;
+  let get = false;
+  let method = "";
+  const option = (key: string, value: string) => {
+    if (flags.sends.test(key)) sends = true;
+    if (flags.moves.test(key)) unknown = true;
+    if (key === "url") targets.push(value);
+    if (key === "X" || key === "request" || key === "method") method = value;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      targets.push(...args.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const key = a.slice(2, eq < 0 ? undefined : eq);
+      if (key === "get") get = true;
+      if (flags.long.has(key)) option(key, eq < 0 ? (args[++i] ?? "") : a.slice(eq + 1));
+    } else if (a.startsWith("-") && a.length > 1) {
+      for (let j = 1; j < a.length; j++) {
+        if (name === "curl" && a[j] === "G") get = true;
+        if (!flags.short.includes(a[j]!)) continue;
+        option(a[j]!, a.slice(j + 1) || (args[++i] ?? ""));
+        break;
+      }
+    } else targets.push(a);
+  }
+  const sites = targets.map((t) => {
+    const url = expand(t, vars);
+    return url === null ? null : siteOf(url);
+  });
+  if (sites.includes(null)) unknown = true;
+  const away = [...new Set(sites.filter((s): s is string => !!s))];
+  if (!unknown && !away.length) return null;
+  const writes = method ? !/^(GET|HEAD|OPTIONS)$/i.test(method) : sends && !get;
+  return writes ? { ...risk("http_write", w), sites: [] } : { ...risk("http_read", w), sites: unknown ? [] : away };
 }
 
 const FORGE_WRITES = new Set("merge close create comment note delete edit update review reopen upload publish sync fork archive unarchive rename transfer lock unlock pin unpin ready approve revoke rebase run rerun cancel retry trigger enable disable set remove add import".split(" "));
@@ -216,7 +333,7 @@ const PUBLISH: Record<string, string[]> = {
 const SERVICE_READS = new Set(["status", "show", "cat", "help", "list", "print", "blame", ""]);
 const serviceReads = (verb: string) => SERVICE_READS.has(verb) || /^(is-|list-|get-)/.test(verb);
 
-function wordsRisk(words: string[], depth: number, inside: readonly string[]): CommandRisk | null {
+function wordsRisk(words: string[], depth: number, inside: readonly string[], vars: Vars): CommandRisk | null {
   const w = strip(words);
   if (!w.length) return null;
   const name = base(w[0]!);
@@ -255,7 +372,7 @@ function wordsRisk(words: string[], depth: number, inside: readonly string[]): C
       return forgeWrites(args) ? risk("forge_write", w) : null;
     case "curl":
     case "wget":
-      return httpWrites(args) ? risk("http_write", w) : null;
+      return httpRisk(name, words.slice(0, words.length - w.length), args, w, vars);
     case "crontab":
       return has(args, "-l") ? null : risk("cron", w);
     case "systemctl":
@@ -268,38 +385,17 @@ function wordsRisk(words: string[], depth: number, inside: readonly string[]): C
     case "dd":
       return args.some((a) => a.startsWith("if=") || a.startsWith("of=")) ? risk("dd", w) : null;
     case "eval":
-      return nested(args.join(" "), depth, inside);
+      return readRisk(args.join(" "), depth + 1, inside);
     default:
       if (INFRA[name]?.includes(plain(args)[0] ?? "")) return has(args, "--dry-run", "--dry-run=client", "--dry-run=server") ? null : risk("infra", w);
       if (PUBLISH[name]?.includes(plain(args)[0] ?? "")) return has(args, "--dry-run") ? null : risk("pkg_publish", w);
       if (name.startsWith("mkfs")) return risk("mkfs", w);
       if (SHELLS.has(name)) {
         const i = args.indexOf("-c");
-        if (i >= 0 && args[i + 1] !== undefined) return nested(args[i + 1]!, depth, inside);
+        if (i >= 0 && args[i + 1] !== undefined) return readRisk(args[i + 1]!, depth + 1, inside);
       }
       return null;
   }
-}
-
-/** A command inside another (bash -c "...", eval, $(...)): read it too. */
-function nested(src: string, depth: number, inside: readonly string[]): CommandRisk | null {
-  if (depth > 4) return risk("sudo", [src]); // too deep to read: treat as risky
-  const parsed = parseShell(src, depth + 1);
-  if (!parsed) {
-    for (const [id, re] of FALLBACK) if (re.test(src)) return { id, title: TITLES[id]!, command: src.slice(0, 300), level: levelOf(id) };
-    return null;
-  }
-  for (const pipeline of parsed) {
-    for (let i = 0; i < pipeline.length; i++) {
-      const found = wordsRisk(pipeline[i]!, depth + 1, inside);
-      if (found) return found;
-      if (i > 0 && SHELLS.has(commandName(pipeline[i]!) ?? "")) {
-        const prev = commandName(pipeline[i - 1]!);
-        if (prev === "curl" || prev === "wget") return risk("curl_sh", [...pipeline[i - 1]!, "|", ...pipeline[i]!]);
-      }
-    }
-  }
-  return null;
 }
 
 /**

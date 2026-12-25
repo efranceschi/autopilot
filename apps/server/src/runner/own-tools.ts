@@ -6,7 +6,7 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
-import { isReadOnlyCommand, parseShell, type OpArgs, type OpResult } from "@auto-pilot/protocol";
+import { isReadOnlyCommand, parseShell, siteOf, type OpArgs, type OpResult } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { commandKind } from "../step-timing.js";
 import type { StepContext } from "./executor.js";
@@ -156,14 +156,14 @@ export function commandOf(name: string | null, input: Record<string, unknown>): 
   return null;
 }
 
-const LOCAL = /^https?:\/\/(localhost|[\w-]+(\.[\w-]+)*\.localhost|127(\.\d+){3}|\[::1\])(:\d+)?([/?#]|$)/i;
-/** The requests of a call that change something outside the machine. */
-export function outsideWrites(input: Record<string, unknown>): string[] {
+/** The requests of a call that leave this machine. A read is shown with its query, which is what can carry data away. */
+export function outsideRequests(input: Record<string, unknown>) {
   const list = Array.isArray(input.requests) ? (input.requests as { method?: unknown; url?: unknown }[]) : [];
   return list
     .map((r) => ({ method: String(r?.method ?? "GET").toUpperCase(), url: String(r?.url ?? "") }))
-    .filter((r) => !["GET", "HEAD", "OPTIONS"].includes(r.method) && !LOCAL.test(r.url))
-    .map((r) => `${r.method} ${r.url.split("?")[0]}`);
+    .map((r) => ({ ...r, writes: !["GET", "HEAD", "OPTIONS"].includes(r.method) }))
+    .map((r) => ({ text: `${r.method} ${r.writes ? r.url.split("?")[0] : r.url}`, site: siteOf(r.url), writes: r.writes }))
+    .filter((r) => r.site !== "");
 }
 /** How an allowed http_request is remembered. */
 export const httpKey = (input: Record<string, unknown>) => `http ${JSON.stringify(input.requests ?? [])}`;

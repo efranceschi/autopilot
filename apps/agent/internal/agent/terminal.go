@@ -47,7 +47,7 @@ func (o *Ops) terminalRun(ctx context.Context, a *TerminalArgs, onOutput OutputF
 	if r := RiskOf(a.Command); r != nil && r.ID == "sudo" {
 		return nil, deny("sudo is not available in the terminal")
 	}
-	if err := o.checkCommand(a.Command, a.Approved); err != nil {
+	if err := o.checkTyped(a.Command, a.Approved); err != nil {
 		return nil, err
 	}
 	if runtime.GOOS != "linux" {

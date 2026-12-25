@@ -1,4 +1,4 @@
-import { ruleFor, sameRule, type AllowRule } from "../allow-rules.js";
+import { ruleFor, sameRule, siteRules, type AllowRule } from "../allow-rules.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -453,7 +453,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
         answers: z.record(z.string(), z.string().max(5000)).default({}),
         allow: z.boolean().optional(),
         // "Permitir sempre": also leave a rule on the project for this kind of request.
-        remember: z.enum(["exact", "prefix"]).optional(),
+        remember: z.enum(["exact", "prefix", "site"]).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
@@ -466,13 +466,14 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     if (!(await access(req, reply, req.params.projectId, needed))) return;
     const ok = await relay.answer(s.projectId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id);
     if (ok && body.data.allow && body.data.remember && ask.kind === "permission" && (ask.risk?.level ?? "high") !== "high") {
-      const rule = ruleFor(ask.tool ?? "", ask.detail ?? "", body.data.remember);
+      const added = body.data.remember === "site" ? siteRules(ask.risk?.sites ?? []) : [ruleFor(ask.tool ?? "", ask.detail ?? "", body.data.remember)];
       await db.tx(s.projectId, async (c) => {
         const cur = (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1 FOR UPDATE", [s.projectId])).rows[0]?.r;
         const list: AllowRule[] = Array.isArray(cur) ? cur : [];
-        if (list.some((r) => sameRule(r, rule))) return;
-        await c.query("UPDATE projects SET settings = jsonb_set(settings, '{allowRules}', $2::jsonb) WHERE id = $1", [s.projectId, JSON.stringify([...list, rule].slice(-100))]);
-        await audit(c, s.projectId, "permission.rule_added", { userId: req.user!.id, target: s.projectId, detail: rule });
+        const fresh = added.filter((rule) => !list.some((r) => sameRule(r, rule)));
+        if (!fresh.length) return;
+        await c.query("UPDATE projects SET settings = jsonb_set(settings, '{allowRules}', $2::jsonb) WHERE id = $1", [s.projectId, JSON.stringify([...list, ...fresh].slice(-100))]);
+        for (const rule of fresh) await audit(c, s.projectId, "permission.rule_added", { userId: req.user!.id, target: s.projectId, detail: rule });
       });
     }
     if (!ok) {

@@ -967,7 +967,7 @@ export class Relay {
       // A rule the project's people left ("Permitir sempre") answers it, never for a high risk.
       const allowedAlways = async (tool: string, detail: string, risk?: PermissionRisk) => {
         const rules = await this.db.tx(projectId, async (c) => (await c.query("SELECT settings->'allowRules' AS r FROM projects WHERE id = $1", [projectId])).rows[0]?.r);
-        const rule = allowedByRule(rules, tool, detail, risk?.level);
+        const rule = allowedByRule(rules, tool, detail, risk?.level, risk?.sites);
         if (rule) put("log", `permitido pela regra do projeto: ${rule.match === "prefix" ? `${rule.text} …` : rule.text}`);
         return !!rule;
       };

@@ -3694,7 +3694,8 @@ function renderAsk(step, ask) {
 
 /**
  * "Permitir sempre…": allows this request and leaves a rule on the project, so the same kind stops asking.
- * Never offered for a high risk. A command's rule covers its first two words ("npm install") or the exact text.
+ * Never offered for a high risk. A command's rule covers its first two words ("npm install") or the exact text;
+ * a read from another address, its site.
  */
 function alwaysAllowButton(step, ask, high, send) {
   if (high || !ask.detail) return null;
@@ -3707,7 +3708,10 @@ function alwaysAllowButton(step, ask, high, send) {
     const pick = (match) => { d.close(); send(b, {}, true, match); };
     const opt = (label, sub, match) => h("button", { type: "button", class: "move-opt", onclick: () => pick(match) },
       h("span", { class: "stack-sm", style: "gap:0" }, h("span", { class: "opt-label" }, label), sub ? h("span", { class: "opt-desc", text: sub }) : null));
-    const opts = ask.tool === "bash" && prefix !== detail
+    const sites = ask.risk && ask.risk.sites;
+    const opts = sites && sites.length
+      ? [opt(h("span", {}, _t("Leituras em "), h("code", { text: sites.join(", ") })), null, "site"), opt(_t("Só este pedido exato"), null, "exact")]
+      : ask.tool === "bash" && prefix !== detail && !sites
       ? [opt(h("span", {}, _t("Comandos que começam com "), h("code", { text: prefix })), _t("Qualquer variação deste comando"), "prefix"), opt(_t("Só este comando exato"), null, "exact")]
       : [opt(_t("Só este pedido exato"), null, "exact")];
     d.replaceChildren(head, h("div", { class: "dialog-body stack-sm" }, ...opts,
@@ -7583,7 +7587,7 @@ function settingsPermissions(l) {
   const rules = Array.isArray(st.allowRules) ? st.allowRules : [];
   if (!rules.length) return card({}, empty("check-circle", _t("Nenhum comando sempre permitido"), _t("Ao autorizar um comando, escolha Permitir sempre para ele aparecer aqui.")));
   const ruleRows = rules.map((r, i) => h("li", { class: "row-between rule-row" },
-    h("span", { class: "row" }, icon("check-circle"), h("code", { text: r.match === "prefix" ? `${r.text} …` : r.text })),
+    h("span", { class: "row" }, icon("check-circle"), r.match === "site" ? h("span", {}, _t("Leituras em "), h("code", { text: r.text })) : h("code", { text: r.match === "prefix" ? `${r.text} …` : r.text })),
     btn("", async () => {
       if (await patch({ allowRules: rules.filter((_, j) => j !== i) }, refreshLifecycle)) renderProject(true);
     }, { variant: "ghost", size: "sm", ic: "trash", title: _t("Remover regra"), ariaLabel: _t("Remover a regra {0}", r.text) })));

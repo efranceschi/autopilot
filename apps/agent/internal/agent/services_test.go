@@ -84,10 +84,12 @@ func TestHTTP(t *testing.T) {
 	if a[4].Error == "" {
 		t.Fatalf("%+v", a[4])
 	}
-	// Changing something outside this machine needs a person; "localhost.x" is not this machine.
+	// Reaching an address outside this machine needs a person, a read included; "localhost.x" is not this machine.
 	for _, u := range []string{"https://example.com/x", "http://localhost.example.com/", "http://127.0.0.1.nip.io/"} {
-		if _, err := run(t, o, "http", map[string]any{"requests": []map[string]any{{"url": u, "method": "DELETE"}}}); !IsDenied(err) {
-			t.Fatalf("%s: %v", u, err)
+		for _, method := range []string{"DELETE", "GET"} {
+			if _, err := run(t, o, "http", map[string]any{"requests": []map[string]any{{"url": u, "method": method}}}); !IsDenied(err) {
+				t.Fatalf("%s %s: %v", method, u, err)
+			}
 		}
 	}
 	if _, err := run(t, o, "http", map[string]any{"requests": []map[string]any{{"url": "file:///etc/passwd"}}}); err == nil {

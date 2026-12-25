@@ -425,7 +425,7 @@ export const ToolCallPayload = z.object({
 });
 export type ToolCallPayload = z.infer<typeof ToolCallPayload>;
 
-export { commandRisk, isRiskyCommand, parseShell, type CommandRisk } from "./risk.js";
+export { commandRisk, isRiskyCommand, parseShell, siteOf, type CommandRisk } from "./risk.js";
 export { isReadOnlyCommand, programs } from "./reads.js";
 
 /** `cat > f <<'EOF'` (or tee): the start of a heredoc that only writes text to a file. */
