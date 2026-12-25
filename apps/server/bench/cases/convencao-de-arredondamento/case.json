@@ -1,0 +1,69 @@
+{
+  "title": "Tarefa que só sai certa seguindo uma convenção do projeto",
+  "about": "A regra de arredondamento só está nas convenções: o código e a tarefa não dizem que ela falta. Feito para comparar conventions=on com conventions=off; sem elas, a conferência do arredondamento deve reprovar quase sempre. Mede se a IA abre o assunto e segue o que lê, não se as convenções ajudam em geral.",
+  "release": "release/R1",
+  "steps": [
+    {
+      "type": "implement_task",
+      "input": {
+        "language": "pt-BR",
+        "milestone": {
+          "label": "M1.1",
+          "title": "Descontos",
+          "goal": "Vender em quantidade com desconto"
+        },
+        "task": {
+          "key": "T-010",
+          "title": "Desconto por quantidade",
+          "description": "Criar `descontoPorQuantidade(totalEmCentavos, itens)` em `src/precos.js`, que devolve o valor do desconto em centavos.",
+          "acceptance": [
+            "Com 10 itens ou mais, o desconto é de 7% do total",
+            "Com menos de 10 itens, o desconto é zero"
+          ]
+        },
+        "sources": [],
+        "commands": {
+          "test": "npm test"
+        }
+      }
+    }
+  ],
+  "map": {
+    "test": "npm test",
+    "tests": [
+      {
+        "files": [
+          "test/**/*.test.js"
+        ],
+        "command": "node --test {files}",
+        "by_name": "node --test --test-name-pattern {name} {files}"
+      }
+    ],
+    "code": [
+      "src/**/*.js",
+      "test/**/*.js"
+    ],
+    "dependencies": [
+      "package.json"
+    ],
+    "sources": [
+      "package.json",
+      "README.md"
+    ]
+  },
+  "checks": [
+    {
+      "name": "O desconto por quantidade funciona",
+      "command": "node conferir.mjs basico"
+    },
+    {
+      "name": "Arredonda como a convenção manda",
+      "command": "node conferir.mjs convencao"
+    },
+    {
+      "name": "A suíte passa",
+      "command": "npm test"
+    }
+  ],
+  "timeoutMin": 30
+}

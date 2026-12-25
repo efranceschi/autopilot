@@ -163,6 +163,22 @@ docker compose -f docker/oidc/compose.yaml up -d --build
 - Os binários do agente vêm da release que o GitHub Actions publica para cada versão (a imagem não tem o Go).
 - As demais variáveis (`AUTOPILOT_MAX_STEPS`, `AUTOPILOT_LOG_RETENTION_DAYS`...) entram em `environment:` no `compose.yaml`.
 
+## Bancada: medir se uma mudança no harness melhora o resultado
+
+`pnpm bench` roda casos conhecidos com os executores e o agente de verdade, cada execução numa pasta temporária, e confere o resultado sem IA (testes escondidos, respostas que precisam dizer certa coisa). Precisa do Go 1.27+ e do Claude Code com login no computador (ou `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` no ambiente); não usa o banco nem o servidor.
+
+```bash
+pnpm bench check                                        # os casos separam o bom do ruim? não chama a IA
+pnpm bench run --times 3 --label antes                  # na main
+pnpm bench run --times 3 --label depois                 # na branch com a mudança
+pnpm bench compare antes depois
+pnpm bench run --times 5 --variant com --variant sem:conventions=off   # com e sem as Convenções
+```
+
+O relatório traz, por caso, quantas execuções passaram, custo, tokens, tempo e turnos, e só diz *melhor* ou *pior* quando o acaso é uma explicação improvável (no acerto, teste exato de Fisher até 0,1; no resto, faixas que não se cruzam). Com menos de três execuções de cada lado, ele não conclui nada. O passo a passo de cada execução fica ao lado do resultado.
+
+**Uma falha real vira caso**: `pnpm bench steps <projeto>` lista os passos, e `pnpm bench new <nome> --step <id> --repo <pasta do projeto>` guarda o pedido do passo, as convenções e o repositório como estava antes dele (`DATABASE_OWNER_URL` aponta para o banco do servidor). Numa investigação de marco, a correção que a IA recomendar entra como segundo passo, e a suíte do projeto diz se resolveu. Um caso capturado leva código e documentos do projeto: ele e os resultados ficam em `~/.autopilot-bench` (`AUTOPILOT_BENCH_HOME`), nunca neste repositório, que é público. O formato está em `apps/server/bench/cases.ts`; os casos do repositório, em `apps/server/bench/cases`, são projetos inventados.
+
 ## Credencial do Claude
 
 O Claude roda no servidor com a assinatura do Claude (Pro ou Max) de quem causou cada passo, por meio de um token de longa duração. As máquinas só executam as ferramentas e não precisam de login. Para configurar, cada pessoa abre **Subscrição Claude** no menu da conta e segue os passos:
