@@ -13,7 +13,7 @@
 #   /srv/autopilot  o clone do git e as dependências
 #   /data           as chaves (assinatura das máquinas, cifra dos tokens do Claude):
 #                   faça backup junto com o banco
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
