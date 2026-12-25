@@ -34,6 +34,8 @@ export interface PermissionRisk {
   command?: string;
   /** high: can destroy the machine or run code from the internet; the page shows it in red. */
   level?: "high" | "medium" | "low";
+  /** A call to other addresses: the sites a person may allow reading from for good (empty: none can be). */
+  sites?: string[];
 }
 
 /** Why a step waits without working. */

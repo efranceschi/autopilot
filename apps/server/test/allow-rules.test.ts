@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowedByRule, ruleFor } from "../src/allow-rules.js";
+import { allowedByRule, ruleFor, siteRules } from "../src/allow-rules.js";
 
 describe("Permitir sempre", () => {
   it("a command's rule covers its first two words, or the exact text", () => {
@@ -20,5 +20,14 @@ describe("Permitir sempre", () => {
     expect(allowedByRule(rules, "bash", "npm install x", "high")).toBeNull();
     expect(allowedByRule(rules, "write", "npm install x", "low")).toBeNull();
     expect(allowedByRule("junk", "bash", "npm install x", "low")).toBeNull();
+  });
+
+  it("a site's rule covers reads from it by any tool, and first words never cover a call to another address", () => {
+    const rules = [...siteRules(["a.com", "b.com"]), ruleFor("bash", "curl -s https://a.com", "prefix")];
+    expect(allowedByRule(rules, "bash", "curl https://a.com/x", "medium", ["a.com"])).toMatchObject({ match: "site" });
+    expect(allowedByRule(rules, "http_request", "GET https://b.com/", "medium", ["b.com", "a.com"])).toMatchObject({ match: "site" });
+    expect(allowedByRule(rules, "bash", "curl -s https://a.com https://evil.com", "medium", ["a.com", "evil.com"])).toBeNull();
+    expect(allowedByRule(rules, "bash", "curl -s $URL", "medium", [])).toBeNull();
+    expect(allowedByRule(rules, "bash", "git push", "medium")).toBeNull();
   });
 });

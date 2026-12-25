@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -184,7 +183,7 @@ const httpBytes = 5 << 20
 func (o *Ops) http(ctx context.Context, a *HTTPArgs) (map[string][]HTTPAnswer, error) {
 	for _, r := range a.Requests {
 		u, _ := url.Parse(r.URL)
-		if !thisMachine(u.Hostname()) && !slices.Contains([]string{"GET", "HEAD", "OPTIONS"}, r.Method) {
+		if !hereURL(r.URL) {
 			if err := o.checkRisk(&CommandRisk{Command: r.Method + " " + u.Scheme + "://" + u.Host + u.Path}, a.Approved); err != nil {
 				return nil, err
 			}

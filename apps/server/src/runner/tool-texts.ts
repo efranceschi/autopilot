@@ -107,7 +107,7 @@ Idle means alive but doing nothing. Read its output before you decide: it may wa
 To end a process, always use stop, never kill or pkill.`,
   http_request: `Calls HTTP addresses and returns status, headers and body. JSON comes formatted. Use it to check a service you started.
 Takes a list of requests, made in order, and keeps cookies between them, so a login and the pages after it fit in one call. A redirect is shown, not followed.
-Requests that change data outside this machine need a person's approval.
+Any request to an address outside this machine, even a read, needs a person's approval: write the address in full.
 Example: {"requests": [{"method": "POST", "url": "http://127.0.0.1:8000/login", "body": "{\\"user\\": \\"a\\"}"}, {"url": "http://127.0.0.1:8000/me"}]}`,
   run_script: `Runs a script of the project (file, with args), or short code you write (code, in python, node or sh).
 Use it to compute, to reproduce a bug or to try an idea against the project's code. It runs in the project's folder; when the project has its own interpreter, name it in runner ("uv run python", ".venv/bin/python").

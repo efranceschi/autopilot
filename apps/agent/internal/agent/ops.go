@@ -404,8 +404,14 @@ func (o *Ops) checkReadable(real string) error {
 	return nil
 }
 
-func (o *Ops) checkCommand(text string, approved bool) error {
-	return o.checkRisk(RiskOf(text, o.roots()...), approved)
+// checkTyped checks a command a person wrote and started (the terminal, the
+// app): reading another address is theirs to do.
+func (o *Ops) checkTyped(text string, approved bool) error {
+	r := RiskOf(text, o.roots()...)
+	if r != nil && r.ID == "http_read" {
+		return nil
+	}
+	return o.checkRisk(r, approved)
 }
 
 // checkRisk refuses a risky command unless a person approved it, and names

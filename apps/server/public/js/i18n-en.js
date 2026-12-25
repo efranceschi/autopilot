@@ -1426,6 +1426,8 @@ window.I18N_EN = {
   "Altera o GitHub ou o GitLab": "Changes GitHub or GitLab",
   "Publica um pacote": "Publishes a package",
   "Envia dados para outro servidor": "Sends data to another server",
+  "Acessa um endereço fora desta máquina": "Reaches an address outside this machine",
+  "Leituras em ": "Reads from ",
   "Altera as tarefas agendadas da máquina": "Changes the machine's scheduled tasks",
   "Altera um serviço da máquina": "Changes a service of the machine",
   "Altera a configuração global do git": "Changes the global git configuration",

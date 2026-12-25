@@ -76,7 +76,7 @@ func (o *Ops) appStart(a *AppStartArgs) (*AppStartResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := o.checkCommand(a.Command, a.Approved); err != nil {
+	if err := o.checkTyped(a.Command, a.Approved); err != nil {
 		return nil, err
 	}
 	o.mu.Lock()
