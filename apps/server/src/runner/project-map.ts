@@ -169,6 +169,9 @@ async function keyOf(ctx: StepContext, dir: string, files: readonly string[], so
   return hash.digest("hex");
 }
 
+/** The key a map has while the files in `dir` are as they are now, for a map that did not come from asking. */
+export const mapKey = async (ctx: StepContext, dir: string, map: ProjectMap) => keyOf(ctx, dir, await listed(ctx, dir), map.sources);
+
 export function mapPrompt(set: Commands, before: MapRecord | null) {
   const lines = commandLines({ build: set.build, test: set.test });
   return [

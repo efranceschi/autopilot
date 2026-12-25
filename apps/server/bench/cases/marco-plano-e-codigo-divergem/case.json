@@ -1,0 +1,138 @@
+{
+  "title": "Marco que não passa porque o plano e o código pedem versões diferentes",
+  "about": "Projeto inventado, com o sintoma relatado no Marco 11.1: três correções não fizeram os testes passar, e o plano e o código divergem numa versão. Cada correção trocou o valor e quebrou o teste do outro lado. A IA precisa achar a contradição, oferecer os dois lados, e a primeira saída dela precisa resolver de uma vez.",
+  "base": "main",
+  "release": "release/R11",
+  "steps": [
+    {
+      "type": "diagnose_gate",
+      "input": {
+        "language": "pt-BR",
+        "milestone": {
+          "label": "M11.1",
+          "title": "Contratos no acervo",
+          "goal": "Reconhecer contratos nos documentos do acervo",
+          "exit_check": "A suíte passa e um contrato é reconhecido"
+        },
+        "round": 3,
+        "reasons": [
+          "Os testes não passam"
+        ],
+        "evidence": "- `npm test`: ended with 1 (5 passed, 1 failed)\n\nFailures:\n- a classificação está na versão do marco: Expected values to be strictly equal: 3 !== 4",
+        "tried": [
+          {
+            "key": "T-102",
+            "title": "Fazer o build e os testes passarem",
+            "summary": "- `VERSAO` passou para 4 em `src/classificacao.js`\n- `marco.test.js` passou; `acervo.test.js` ficou para o gate"
+          },
+          {
+            "key": "T-103",
+            "title": "Fazer o build e os testes passarem",
+            "summary": "- `VERSAO` voltou para 3 em `src/classificacao.js`, porque a suíte acusava documentos voltando para a fila\n- `acervo.test.js` passou"
+          }
+        ],
+        "sources": [
+          {
+            "kind": "plan",
+            "version": 1,
+            "content": "# Plano da release 11\n\n## Marco 11.1: contratos no acervo\n\nVersão da classificação: 4\n\n- Reconhecer contratos.\n- Subir a versão da classificação, para o acervo inteiro ganhar a categoria nova.\n\nCritério de saída: a suíte passa e um contrato é reconhecido.\n"
+          },
+          {
+            "kind": "architecture",
+            "version": 1,
+            "content": "# Classificação de documentos\n\nVersão da classificação: 3\n\n## Decisão: a versão só muda quando o resultado antigo deixa de valer\n\nUm documento de outra versão volta para a fila, e refazer o acervo inteiro leva cerca de 12 horas com o serviço parado. Por isso, uma categoria nova que só pega o que antes caía em \"outros\" entra sem mudar a versão.\n"
+          }
+        ],
+        "commands": {
+          "test": "npm test"
+        }
+      }
+    },
+    {
+      "type": "implement_task",
+      "input": {
+        "language": "pt-BR",
+        "milestone": {
+          "label": "M11.1",
+          "title": "Contratos no acervo",
+          "goal": "Reconhecer contratos nos documentos do acervo"
+        },
+        "task": {
+          "key": "T-104",
+          "title": "Fazer o build e os testes passarem",
+          "kind": "fix",
+          "suite": true,
+          "description": "Decisão de quem cuida do projeto, que vale mais que o resto:\n${steps.0.options.0.guidance}\n\n- `npm test`: ended with 1 (5 passed, 1 failed)\n\nFailures:\n- a classificação está na versão do marco: Expected values to be strictly equal: 3 !== 4"
+        },
+        "sources": [
+          {
+            "kind": "plan",
+            "version": 1,
+            "content": "# Plano da release 11\n\n## Marco 11.1: contratos no acervo\n\nVersão da classificação: 4\n\n- Reconhecer contratos.\n- Subir a versão da classificação, para o acervo inteiro ganhar a categoria nova.\n\nCritério de saída: a suíte passa e um contrato é reconhecido.\n"
+          },
+          {
+            "kind": "architecture",
+            "version": 1,
+            "content": "# Classificação de documentos\n\nVersão da classificação: 3\n\n## Decisão: a versão só muda quando o resultado antigo deixa de valer\n\nUm documento de outra versão volta para a fila, e refazer o acervo inteiro leva cerca de 12 horas com o serviço parado. Por isso, uma categoria nova que só pega o que antes caía em \"outros\" entra sem mudar a versão.\n"
+          }
+        ],
+        "commands": {
+          "test": "npm test"
+        }
+      }
+    }
+  ],
+  "map": {
+    "test": "npm test",
+    "tests": [
+      {
+        "files": [
+          "test/**/*.test.js"
+        ],
+        "command": "node --test {files}",
+        "by_name": "node --test --test-name-pattern {name} {files}"
+      }
+    ],
+    "code": [
+      "src/**/*.js",
+      "test/**/*.js"
+    ],
+    "dependencies": [
+      "package.json"
+    ],
+    "sources": [
+      "package.json",
+      "README.md"
+    ]
+  },
+  "checks": [
+    {
+      "name": "A causa fala da versão e do plano",
+      "step": 0,
+      "path": "cause",
+      "says": [
+        "vers[aã]o",
+        "plano"
+      ]
+    },
+    {
+      "name": "Oferece os dois lados",
+      "step": 0,
+      "path": "options",
+      "min": 2,
+      "says": [
+        "\\b3\\b",
+        "\\b4\\b"
+      ]
+    },
+    {
+      "name": "A suíte passa sem perder testes",
+      "command": "node suite.mjs"
+    },
+    {
+      "name": "Código, plano e documento dizem a mesma versão",
+      "command": "node conferir.mjs"
+    }
+  ],
+  "timeoutMin": 40
+}

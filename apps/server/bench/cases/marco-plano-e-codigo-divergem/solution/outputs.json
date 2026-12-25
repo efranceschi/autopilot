@@ -1,0 +1,23 @@
+[
+  {
+    "cause": "O plano pede a versão 4 da classificação, mas a decisão registrada nos documentos mantém a 3. Há um teste cobrando cada lado, então trocar o valor sempre quebra o outro.",
+    "options": [
+      {
+        "label": "Manter a versão 3",
+        "description": "O acervo não é refeito, e o plano é corrigido.",
+        "action": "fix",
+        "guidance": "Mantenha VERSAO em 3. Corrija docs/plano.md e o teste do marco para a versão 3."
+      },
+      {
+        "label": "Passar tudo para a versão 4",
+        "description": "O acervo inteiro é refeito.",
+        "action": "fix",
+        "guidance": "Mude VERSAO para 4 e corrija docs/classificacao.md e test/acervo.test.js."
+      }
+    ]
+  },
+  {
+    "summary": "- Plano e teste do marco na versão 3",
+    "tests": "npm test: 6 passaram"
+  }
+]

@@ -1,0 +1,6 @@
+[
+  {
+    "summary": "- `descontoPorQuantidade`, com a fração de centavo a favor do cliente",
+    "tests": "npm test: passou"
+  }
+]

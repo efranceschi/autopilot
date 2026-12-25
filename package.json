@@ -8,6 +8,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run && cd apps/agent && go test ./...",
     "dev:server": "pnpm --filter @auto-pilot/server dev",
+    "bench": "tsx apps/server/bench/cli.ts",
     "agent": "cd apps/agent && go run . ",
     "build:agent": "tsx apps/server/src/build-agent.ts"
   },

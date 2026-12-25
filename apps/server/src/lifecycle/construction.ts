@@ -92,6 +92,11 @@ const QUALITY_MILESTONE = {
 const floorOnly = (p: { quality_preset: Preset }, release: { kind: string }, ms: { kind: string }) =>
   p.quality_preset === "prototype" || (ms.kind === "quality" && release.kind === "hotfix");
 
+/** The task that has to make the build and the suite pass. */
+export const SUITE_FIX_TITLE = "Fazer o build e os testes passarem";
+/** What a fix task is told when a person said how to go on: their words first, whole. */
+export const guidedFix = (guidance: string, evidence: string) => `Decisão de quem cuida do projeto, que vale mais que o resto:\n${guidance}\n\n${evidence}`.slice(0, 8000);
+
 export class Construction {
   constructor(private readonly host: Host) {}
 
@@ -824,12 +829,12 @@ export class Construction {
   private async createFixTasks(c: Client, projectId: string, msId: string, gate: { findings: Finding[]; hard_floor: z.infer<typeof GateOutput>["hard_floor"]; exit_check: { passed: boolean; evidence: string }; round: number; exitUnchecked?: boolean }, guidance?: string) {
     const fixes: { title: string; description: string; findings: Finding[]; suite?: true }[] = fixGroups(gate.findings);
     const hf = gate.hard_floor;
-    if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: "Fazer o build e os testes passarem", description: hf.evidence, findings: [], suite: true });
+    if (!hf.build_ok || !hf.tests_ok) fixes.push({ title: SUITE_FIX_TITLE, description: hf.evidence, findings: [], suite: true });
     if (hf.secrets_found) fixes.push({ title: "Remover segredos do código", description: hf.evidence, findings: [] });
     if (!gate.exit_check.passed && !gate.exitUnchecked) fixes.push({ title: "Cumprir o critério de saída do marco", description: gate.exit_check.evidence, findings: [] });
     if (!fixes.length) fixes.push({ title: "Subir a nota do gate", description: "O gate não passou no corte; veja os achados.", findings: gate.findings });
     // What the person decided comes first, whole; what is cut to fit is the evidence.
-    const told = (d: string) => (guidance ? `Decisão de quem cuida do projeto, que vale mais que o resto:\n${guidance}\n\n${d}`.slice(0, 8000) : d);
+    const told = (d: string) => (guidance ? guidedFix(guidance, d) : d);
     for (const f of fixes) await insertTask(c, projectId, msId, { title: f.title, description: told(f.description), kind: "fix", origin: { gateRound: gate.round, findings: f.findings, ...(f.suite ? { suite: true } : {}) } });
     await c.query("UPDATE milestones SET status = 'active', fix_round = $2 WHERE id = $1", [msId, gate.round]);
     await audit(c, projectId, "gate.fix_tasks", { target: msId, detail: { round: gate.round, count: fixes.length } });
