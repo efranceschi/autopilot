@@ -4,13 +4,14 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
-import { ASKING, SKETCH } from "./asking.js";
+import { answerWords, ASKING, SKETCH } from "./asking.js";
 import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, ImportConventionsInput, ImportConventionsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type MockupScreen, type OpenFinding, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
 import { diagramsGuide, exportDiagrams } from "./diagrams.js";
-import type { Executor, StepContext } from "./executor.js";
+import { analystPrompt, AnalystOutput, answered, judge, requirementsMarkdown, type AnalystInput } from "../requirements.js";
+import { addUsage, type Executor, type StepContext } from "./executor.js";
 import { FINDING_TEXT } from "./explain.js";
 
 export { runClaude };
@@ -365,6 +366,22 @@ export async function projectFiles(ctx: Pick<StepContext, "machine" | "cwd" | "p
     .slice(0, limit);
 }
 
+/**
+ * Before the brief goes on, an analyst that did not write it looks for what the person never said, and asks them:
+ * at every autonomy level, since a guess here is built into everything after it.
+ */
+async function settleRequirements(ctx: StepContext, i: AnalystInput) {
+  ctx.emit("log", "requisitos: conferindo se falta algo antes de seguir");
+  const r = await runClaude(ctx, analystPrompt(i), AnalystOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
+  const { settled, missing } = judge(i, r.output as AnalystOutput);
+  ctx.emit("log", missing.length ? `requisitos: ${missing.length} ponto(s) para a pessoa responder` : "requisitos: nada falta");
+  const answers: Record<string, string> = {};
+  for (let n = 0; n < missing.length; n += 4) Object.assign(answers, (await ctx.askQuestions(missing.slice(n, n + 4).map(({ area: _, ...q }) => q))).answers);
+  const given = answered(missing, Object.fromEntries(Object.entries(answers).map(([q, a]) => [q, answerWords(a)])), i.language);
+  if (!given) throw new Error("faltam respostas sobre os requisitos");
+  return { markdown: requirementsMarkdown([...settled, ...given], i.language), usage: r.usage };
+}
+
 function lifecycleExecutor(type: LifecycleStepType): Executor {
   const io = LIFECYCLE_IO[type];
   return async (ctx) => {
@@ -377,9 +394,24 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
       ctx.emit("log", input.existing ? "projeto existente: estudando o código antes de perguntar" : "projeto novo: entrevista a partir da ideia");
     }
     const tools = type === "interview" ? ["Read", "Glob", "Grep", "AskUserQuestion"] : ["Read", "Glob", "Grep"];
-    const r = await runClaude(ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer });
+    /** What a person answered; an answer given by the autonomy level is a suggestion nobody confirmed. */
+    const answers: { question: string; answer: string }[] = [];
+    const listening: StepContext = {
+      ...ctx,
+      askQuestions: async (qs) => {
+        const a = await ctx.askQuestions(qs);
+        for (const q of qs) if (a.answers[q.question]) answers.push({ question: q.question, answer: a.answers[q.question]! });
+        return a;
+      },
+    };
+    const r = await runClaude(type === "interview" ? listening : ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer });
     const o = r.output as any;
     if (type === "interview") {
+      if (input.requirements) {
+        const checked = await settleRequirements(ctx, { language: input.language, said: input.ideaIsOurs ? [] : [input.idea], answers, project: o.codebase_markdown ?? "", draft: o.brief_markdown, short: input.requirements === "short" });
+        if (checked.markdown) o.brief_markdown = `${o.brief_markdown.trim()}\n\n${checked.markdown}\n`;
+        Object.assign(r.usage, addUsage(r.usage, checked.usage));
+      }
       await exportDoc(ctx, "brief", o.brief_markdown);
       if (o.codebase_markdown?.trim()) await exportDoc(ctx, "codebase", o.codebase_markdown);
       if (input.existing) await exportDiagrams(ctx, o.diagrams, input.language);
@@ -517,6 +549,7 @@ export const pilotChatExecutor: Executor = async (ctx) => {
       "If it asks for something to be done, do it here and check that it worked: for example clear a lock file left by a git that died, run a command, or make a small change.",
       "Other steps of the project may be running right now, in this folder or in `.autopilot/worktrees`: do not touch their worktrees or stop their processes, and only remove a lock file after checking that no git process is using it.",
       "Never push, force, reset or rewrite git history, delete branches, or discard someone's uncommitted work. Do not commit unless the person asked for it.",
+      "When what to build is not clear from the message and different answers would give a different product (a rule, an exception, who may do it), do not guess and do not build: ask what is missing in your answer, in one or two short questions with an example.",
       "When the request is a larger piece of work (a feature, a refactor), do not build it: say that it fits better as an issue of the project (the Issues page), which the plan will take in.",
       "Answer in a few short sentences or bullet points of Markdown (`inline code` for files and commands): what you found or did, and what the person may want to do next.",
     ].join("\n"),

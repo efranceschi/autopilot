@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { askHaiku, explainPrompt, type Haiku } from "./runner/explain.js";
 import { Intake } from "./intake.js";
+import { RequirementsAnalyst } from "./requirements.js";
 import { Summaries } from "./summaries.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyCookie from "@fastify/cookie";
@@ -119,6 +120,8 @@ export interface ServerOptions {
   signInPort?: number | null;
   /** The small model that writes plain-words summaries (permission requests, failures, reviews, conflicts). Default: Claude Haiku with the project's credential; false turns them off. */
   haiku?: Haiku | false;
+  /** false: requests are built as they come, without the requirements analyst (tests of everything else). */
+  requirements?: false;
   /** How notices reach the phones (tests pass a fake; default: the browsers' push services). */
   pushSend?: PushSender;
   /** How often conditions without an event are looked at for notices (default 60 s; 0: never). */
@@ -265,12 +268,14 @@ export async function buildServer(opts: ServerOptions) {
       if (online) appRunner.machineOnline(machineId);
     },
   });
+  const analyst = haiku && opts.requirements !== false ? new RequirementsAnalyst(db, credentials, haiku, () => engine, (e) => app.log.warn({ err: e }, "requirements not checked")) : undefined;
   const engine: Engine = new Engine({
     db,
     isOnline: (id) => relay.isOnline(id),
     dispatch: (projectId, stepId) => relay.dispatch(projectId, stepId),
     changed: (projectId) => void notifyProject(projectId).catch(() => {}),
     maxParallel: () => serverSettings.maxParallel,
+    requirements: analyst,
   });
   const serverSettings = new ServerSettings(db, relay.slots.capacity, (n) => relay.setMaxConcurrent(n));
   await serverSettings.load();
@@ -282,7 +287,10 @@ export async function buildServer(opts: ServerOptions) {
       .reconcileTasks()
       .then((n) => n && app.log.warn(`${n} task(s) left in progress without a step were settled`))
       .catch((e) => app.log.error(e, "task reconciliation failed"));
-  const reconcileTimer = setInterval(reconcile, 60_000);
+  const reconcileTimer = setInterval(() => {
+    reconcile();
+    void analyst?.sweep().catch((e) => app.log.warn({ err: e }, "requirements not checked"));
+  }, 60_000);
   reconcileTimer.unref();
 
   await app.register(fastifyCookie);
@@ -431,7 +439,7 @@ export async function buildServer(opts: ServerOptions) {
   await push.start();
   // The project's own app, started from the page; its output goes to those who manage the project.
   const appRunner: AppRunner = new AppRunner(db, relay, (projectId, message) => void broadcast(projectId, message, { watchers: true, can: "manage_project" }).catch(() => {}));
-  const ctx = { app, db, relay, engine, appRunner, haiku, opts, publicOrigin, updater, credentials, summaries, intake, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
+  const ctx = { app, db, relay, engine, appRunner, haiku, opts, publicOrigin, updater, credentials, summaries, intake, analyst, agentBins, agentUpdates, serverSettings, tlsIdentity, push };
   registerAuthRoutes(ctx);
   registerPasskeyRoutes(ctx);
   registerPushRoutes(ctx);
@@ -554,6 +562,7 @@ export type AppContext = {
   /** Plain-words summaries of dense screens; null when they are off. */
   summaries: Summaries | null;
   intake: Intake | null;
+  analyst: RequirementsAnalyst | undefined;
   /** Notices on the phone (Web Push). */
   push: PushNotifier;
 };

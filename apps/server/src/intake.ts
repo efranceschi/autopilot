@@ -13,6 +13,7 @@ import type { Db } from "./db/db.js";
 import type { ModelProviders } from "./model-provider.js";
 import { ASKING, SKETCH_CHARS } from "./runner/asking.js";
 import type { Haiku } from "./runner/explain.js";
+import { analyse, answered, AREAS, complete, projectSettled, Requirements, type Requirement } from "./requirements.js";
 import { projectStrategy } from "./tuning.js";
 
 /** Rounds of questions before the card is written; the last one always writes it. */
@@ -23,9 +24,11 @@ export const IntakeInput = z.object({
   /** What the person wants, in their words. */
   text: z.string().trim().min(10).max(5000),
   /** The questions already answered, in order. */
-  answers: z.array(z.object({ question: z.string().max(3000), answer: z.string().max(5000) })).max(30).default([]),
+  answers: z.array(z.object({ question: z.string().max(3000), answer: z.string().max(5000), area: z.enum(AREAS).optional() })).max(40).default([]),
   /** Rounds of questions already asked. */
-  round: z.number().int().min(0).max(INTAKE_ROUNDS).default(0),
+  round: z.number().int().min(0).max(INTAKE_ROUNDS + 1).default(0),
+  /** What the analyst found settled when it asked its questions; with it, only the card is left to write. */
+  met: Requirements.optional(),
   language: z.string().max(10).optional(),
   /** The type the person picked; without it the model proposes one. */
   kind: z.enum(["bug", "improvement", "change"]).optional(),
@@ -44,6 +47,8 @@ const Question = z.object({
   options: z.array(Option).min(2).max(5),
   recommended: z.number().int().min(0).max(99).optional().default(0),
   multi: z.boolean().optional().default(false),
+  /** The point it settles, when the requirements analyst asks. */
+  area: z.enum(AREAS).optional(),
 });
 const Draft = z.object({
   title: z.string().min(3).max(300),
@@ -53,6 +58,8 @@ const Draft = z.object({
 });
 const Reply = z.union([z.object({ questions: z.array(Question).min(1).max(6) }), z.object({ draft: Draft })]);
 export type IntakeReply = { questions: z.infer<typeof Question>[] } | { draft: z.infer<typeof Draft> };
+/** What the page gets: the analyst's questions come with what is already settled, and the card with everything. */
+export type IntakeStep = { questions: z.infer<typeof Question>[]; met?: Requirement[] } | { draft: z.infer<typeof Draft>; requirements: Requirement[] };
 
 export class IntakeError extends Error {
   constructor(
@@ -71,12 +78,13 @@ export class Intake {
   ) {}
 
   /** The next round: questions, or the finished card. */
-  async next(projectId: string, userId: string, input: IntakeInput): Promise<IntakeReply> {
+  async next(projectId: string, userId: string, input: IntakeInput): Promise<IntakeStep> {
     const credential = await this.credentials.forUser(userId);
     if (!credential) throw new IntakeError("Configure seu provedor de modelos para o Cap. Tom preparar o pedido.", 409);
     const context = await this.context(projectId);
     const language = input.language || context.language;
-    const mustWrite = input.round >= INTAKE_ROUNDS;
+    const settled = input.met && this.settled(input, language, context.prototype);
+    const mustWrite = !!settled || input.round >= INTAKE_ROUNDS;
     const prompt = intakePrompt({ ...input, language }, context.text, mustWrite);
     const model = (await this.db.tx(projectId, (c) => projectStrategy(c, projectId))).models.docs || undefined;
     let reply: IntakeReply | null = null;
@@ -97,14 +105,29 @@ export class Intake {
     else {
       if (input.kind) reply.draft.kind = input.kind; // the person's choice wins
       if (reply.draft.kind !== "bug") reply.draft.severity = null;
+      if (settled) return { ...reply, requirements: settled };
+      // The card is written; before the person sees it, someone else looks for what is missing.
+      const found = await analyse(this.credentials, this.ask, userId, model, {
+        language, short: context.prototype, said: [input.text], answers: input.answers, project: await projectSettled(this.db, projectId), draft: reply.draft.description,
+      });
+      if (!found) throw new IntakeError("O Cap. Tom não conseguiu conferir o pedido. Tente de novo.");
+      if (!found.missing.length) return { ...reply, requirements: found.settled };
+      return { questions: found.missing.map(({ multiSelect: _, ...q }) => ({ ...q, options: q.options.map((o) => ({ ...o, preview: o.preview })), recommended: 0, multi: false })), met: found.settled };
     }
     return reply;
+  }
+
+  /** What was settled when the analyst asked plus its answers; undefined when a point is still open. */
+  private settled(input: IntakeInput, language: string, short: boolean) {
+    const given = input.answers.flatMap((a) => (a.area ? [{ area: a.area, question: a.question, answer: a.answer }] : []));
+    const all = [...input.met!, ...(answered(given, Object.fromEntries(given.map((g) => [g.question, g.answer])), language) ?? [])];
+    return complete(all, short) ? all : undefined;
   }
 
   /** What the model knows of the project: its description, documents, what was delivered and what is already asked. */
   private async context(projectId: string) {
     return this.db.tx(projectId, async (c) => {
-      const p = (await c.query("SELECT name, description, language FROM projects WHERE id = $1", [projectId])).rows[0];
+      const p = (await c.query("SELECT name, description, language, quality_preset FROM projects WHERE id = $1", [projectId])).rows[0];
       if (!p) throw new IntakeError("projeto não encontrado", 404);
       const docs = (
         await c.query<{ kind: string; title: string | null; content: string; summary: string | null }>(
@@ -121,7 +144,7 @@ export class Intake {
       for (const d of docs) parts.push(`<document kind="${d.kind}"${d.title ? ` title="${d.title}"` : ""}>\n${(d.content || d.summary || "").slice(0, DOC_CHARS)}\n</document>`);
       if (releases.length) parts.push(`Releases: ${releases.map((r) => `R${r.seq} ${r.title} (${r.status})`).join("; ")}`);
       if (issues.length) parts.push(`Requests already in the backlog: ${issues.map((i) => `${i.key} ${i.title} (${i.kind})`).join("; ")}`);
-      return { language: p.language as string, text: parts.filter(Boolean).join("\n") };
+      return { language: p.language as string, prototype: p.quality_preset === "prototype", text: parts.filter(Boolean).join("\n") };
     });
   }
 }
@@ -144,7 +167,7 @@ export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean
     ASKING,
     `- Draw (\`preview\`) at most two of the questions of a round, the ones where seeing it helps most.`,
     `- Use "multi": true only when several options can hold at once.`,
-    `- The card leaves nothing open: anything the person did not settle becomes a decision, the option you suggested, stated as such.`,
+    `- The card leaves no technical matter open: what the person did not settle becomes a decision, stated as such. What changes the product (who, rules, exceptions, permissions, limits) and nobody settled is never decided for them: ask while there are rounds left, or leave it out of the card.`,
     `- If it duplicates a request already in the backlog, say so in a question with options (join it, keep both, …).`,
     i.kind ? `- The person says this request is ${KIND_WORDS[i.kind]}: the card's "kind" is "${i.kind}". Do not ask about its type.${i.kind === "bug" ? " Ask how serious it is if that is not clear." : ""}` : "",
     `- Write everything (questions, options, title, description) in ${lang}. Short, plain words.`,

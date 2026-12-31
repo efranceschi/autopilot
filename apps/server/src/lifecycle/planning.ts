@@ -33,7 +33,7 @@ export type MoveTarget = { pool: true } | { release: number; milestone?: number 
 export const LOOSE_TITLE = "A organizar";
 
 type Source =
-  | { kind: "issue"; issue: { id: string; key: string; title: string; description: string; kind: string; class: string } }
+  | { kind: "issue"; issue: { id: string; key: string; title: string; description: string; kind: string; class: string; requirements: unknown } }
   | { kind: "task"; task: { id: string; key: string; milestone_id: string | null; issue_id: string | null; release_id: string | null } };
 
 /** What a key (T-012 or I-034) names on the board, if it can still be moved. */
@@ -122,6 +122,7 @@ export async function moveItem(c: Client, projectId: string, userId: string | nu
   if (src.kind === "issue") {
     if (milestoneId && release) {
       const i = src.issue;
+      if (!i.requirements) throw new PlanningError("este pedido ainda espera respostas: abra-o e responda antes de levá-lo a uma release");
       const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM tasks WHERE project_id = $1", [projectId])).rows[0].n as number;
       taskKey = `T-${String(n).padStart(3, "0")}`;
       const taskId = (

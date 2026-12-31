@@ -577,8 +577,8 @@ export async function applyDevkit(c: Client, projectId: string, userId: string, 
     const tid = i.taskKey ? (taskId.get(i.taskKey) ?? null) : null;
     const issueId = (
       await c.query(
-        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, status, task_id, reported_by, created_at, closed_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($12::timestamptz, now()),$13) RETURNING id`,
+        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, status, task_id, reported_by, created_at, closed_at, requirements)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($12::timestamptz, now()),$13,'[]') RETURNING id`,
         [
           projectId, i.key, i.seq, i.title, i.description, i.kind, i.severity, i.class, tid ? i.status : i.status === "scheduled" ? "open" : i.status,
           tid, userId, i.createdAt, i.status === "done" || i.status === "rejected" ? (i.closedAt ?? new Date().toISOString()) : null,

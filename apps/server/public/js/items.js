@@ -40,6 +40,7 @@ const itemList = (title, list) => list.length ? h("div", { class: "stack-sm" }, 
 
 const ITEM_BODY = {
   issue: ({ issue: i, releases = [] }) => [
+    openRequirements(i),
     kvList([
       [_t("Tipo"), h("span", { text: `${{ bug: "Bug", improvement: _t("Melhoria"), change: _t("Mudança de escopo") }[i.kind] || i.kind}${i.severity ? " · " + SEVERITY[i.severity] : ""}` })],
       [_t("Estado"), badge(i.status, ISSUE[i.status] || i.status)],
@@ -67,6 +68,45 @@ const ITEM_BODY = {
     itemList(_t("Tarefas"), m.tasks.map((t) => h("li", {}, refLink(t.key), h("span", { class: "grow", text: t.title }), badge(t.status, TASK[t.status] || t.status)))),
   ],
 };
+/** What holds a request before it is built, as a small mark: the person's answers, or the analyst still reading it. */
+function waitsMark(waits) {
+  if (!waits) return null;
+  const text = waits === "answers" ? _t("Espera respostas") : _t("Conferindo se falta algo");
+  return h("span", { class: waits === "answers" ? "waits-mark waits-answers" : "waits-mark", title: text }, icon(waits === "answers" ? "hand" : "clock", "icon-sm"), h("span", { class: "visually-hidden", text }));
+}
+/** On the request itself: what is missing, and the way to answer it. */
+function openRequirements(i) {
+  if (!i.waits) return null;
+  const mayAnswer = i.mine ? canReport() : canManage();
+  const answers = i.waits === "answers", n = answers ? i.questions.length : 0;
+  const text = !answers ? _t("Conferindo se falta algo antes de construir.")
+    : i.status === "done" ? _t("O hotfix saiu. Confirme como ficou.")
+    : n === 1 ? _t("Falta uma resposta para construir.") : _t("Faltam {0} respostas para construir.", n);
+  const again = (e) => act(e.currentTarget, () => api("POST", `/api/projects/${state.project.id}/issues/${i.id}/requirements`, { again: true }), _t("Conferindo de novo."));
+  return h("div", { class: "card card-attention" }, h("div", { class: "row-between" }, h("span", { class: "row", style: "flex-wrap:nowrap" }, icon(answers ? "hand" : "clock"), h("span", { text })),
+    !mayAnswer ? null : answers ? btn(_t("Responder"), () => requirementsDialog(i), { variant: "primary" })
+      : btn("", again, { variant: "ghost", ic: "refresh", title: _t("Conferir de novo"), ariaLabel: _t("Conferir de novo") })));
+}
+/** The analyst's questions about a request, one at a time. */
+function requirementsDialog(i) {
+  let d = $("requirementsDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "requirementsDialog", "aria-labelledby": "requirementsDialogTitle" }); document.body.append(d); }
+  const { head } = dialogHead(d, { eyebrow: i.key, title: i.title, id: "requirementsDialogTitle" });
+  const body = h("div", { class: "dialog-body stack" }), foot = h("div", { class: "dialog-actions decision-foot" });
+  d.replaceChildren(head, body, foot);
+  const pid = state.project.id, key = `requirements:${i.id}`;
+  askFlow({ key, body, foot, questions: i.questions.map((q) => ({ ...q, recommended: 0 })),
+    submit: async (b, list) => {
+      let r = null;
+      if (!(await act(b, async () => { r = await api("POST", `/api/projects/${pid}/issues/${i.id}/requirements`, { answers: Object.fromEntries(list.map((x) => [x.question, x.answer])) }); }))) return;
+      askDrafts.delete(key);
+      d.close();
+      toast(r.opened ? _t("{0} foi aberto com o que você quer diferente.", r.opened) : i.status === "done" ? _t("Confirmado.") : _t("{0} já pode ser construído.", i.key));
+      await refreshLifecycle(); invalidateTabData(); scheduleRender();
+      if ($("itemDialog")?.open) await openItem(i.key);
+    } });
+  d.showModal();
+}
 /** Where the item lives: the document that defines it, or its release in the Backlog. */
 function itemHome(it) {
   const pid = state.project.id;

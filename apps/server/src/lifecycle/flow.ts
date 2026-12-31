@@ -118,3 +118,7 @@ export const STEP_LIMITS: Record<string, { maxTurns: number; timeoutSec: number 
   qa_gate: { maxTurns: 60, timeoutSec: 3 * 3600 },
   diagnose_gate: { maxTurns: 60, timeoutSec: 3600 },
 };
+
+/** The request when the product owner takes over existing code without saying what to change. */
+export const TAKE_OVER =
+  "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";

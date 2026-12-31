@@ -75,15 +75,37 @@ describe.skipIf(!pgUp)("issue interview", () => {
     expect(prompts.at(-1)).toContain("<request>\nquero filtrar a busca por preço");
     expect(prompts.at(-1)).toContain("Project: Loja");
 
-    answer = (p) => (p.includes("<interview>") ? JSON.stringify(DRAFT) : null);
+    const analyst = (p: string) => p.startsWith("You are the requirements analyst");
+    const areas = ["who", "behavior", "rules", "exceptions", "permissions", "out", "done"];
+    answer = (p) => (analyst(p) ? JSON.stringify({ points: areas.map((area) => ({ area, status: "untouched", text: "não muda" })) }) : p.includes("<interview>") ? JSON.stringify(DRAFT) : null);
     const answers = [{ question: "Onde fica o filtro?", answer: "Na lista" }, { question: "Qual a faixa?", answer: "Livre" }];
     const r2 = await owner.post(url, { text, answers, round: 1 });
     expect(r2.status).toBe(200);
     expect(r2.body.draft).toMatchObject({ title: "Filtro por preço", kind: "improvement", severity: null });
-    expect(prompts.at(-1)).toContain("Q: Onde fica o filtro?\nA: Na lista");
+    expect(r2.body.requirements).toHaveLength(7);
+    expect(prompts.at(-2)).toContain("Q: Onde fica o filtro?\nA: Na lista");
+    expect(prompts.at(-1)).toContain("Question: Onde fica o filtro?\nThe person answered: Na lista");
     // The type the person picked wins over the model's.
     const r3 = await owner.post(url, { text, answers, round: 1, kind: "change" });
     expect(r3.body.draft).toMatchObject({ kind: "change", severity: null });
+
+    // What the analyst finds missing is asked before the person sees the card; the answers settle it.
+    const written = answer;
+    const charge = { area: "rules", status: "missing", ask: { header: "Faixa", question: "Ana digita 100 a 50. O que acontece?", options: [{ label: "Inverte", description: "Mostra de 50 a 100." }, { label: "Avisa", description: "" }] } };
+    answer = (p) => (analyst(p) ? JSON.stringify({ points: [charge, { area: "who", status: "said", quote: "quero filtrar", text: "quem busca" }, { area: "behavior", status: "said", quote: "inventado", text: "Some o que está fora" }, ...areas.slice(3).map((area) => ({ area, status: "untouched" }))] }) : written(p));
+    const r4 = await owner.post(url, { text, answers, round: 3 });
+    expect(r4.body.questions.map((q: any) => q.area)).toEqual(["behavior", "rules"]);
+    expect(r4.body.questions[0].question).toContain("Entendi assim: Some o que está fora");
+    expect(r4.body.questions[1].options.map((o: any) => o.label)).toEqual(["Inverte", "Avisa", "Não se aplica"]);
+    const more = [...answers, { question: r4.body.questions[0].question, answer: "É isso mesmo", area: "behavior" }, { question: charge.ask.question, answer: "Inverte (Mostra de 50 a 100.)", area: "rules" }];
+    const n = prompts.length;
+    const r5 = await owner.post(url, { text, answers: more, round: 4, met: r4.body.met });
+    expect(prompts.length).toBe(n + 1);
+    expect(r5.body.requirements).toHaveLength(7);
+    expect(r5.body.requirements.find((r: any) => r.area === "rules")).toEqual({ area: "rules", how: "answered", text: "Ana digita 100 a 50. O que acontece? **Inverte (Mostra de 50 a 100.)**" });
+    // An analyst that does not answer lets nothing through.
+    answer = (p) => (analyst(p) ? "não sei" : written(p));
+    expect((await owner.post(url, { text, answers, round: 1 })).status).toBe(502);
 
     // On the last round only a card is accepted.
     answer = () => JSON.stringify(QUESTIONS);
