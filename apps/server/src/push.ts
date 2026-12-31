@@ -45,6 +45,7 @@ const TEXT: Record<string, Record<Lang, string>> = {
   release: { "pt-BR": "Uma release espera a sua aprovação", en: "A release is waiting for your approval" },
   mockup: { "pt-BR": "O mockup está pronto para você ver", en: "The mockup is ready for you to see" },
   question: { "pt-BR": "Responder perguntas", en: "Answer questions" },
+  requirements: { "pt-BR": "Um pedido espera suas respostas", en: "A request is waiting for your answers" },
   permission: { "pt-BR": "Autorizar um comando", en: "Authorize a command" },
   blocked: { "pt-BR": "Projeto bloqueado", en: "Project blocked" },
   credential_missing: { "pt-BR": "Você está sem provedor de modelos", en: "You have no model provider" },
@@ -70,6 +71,7 @@ export function pushMessage(n: Omit<Notification, "read">, lang: string, count: 
   const url =
     n.type === "decision" ? `/#/inbox/${pid}/decision/`
     : n.type === "question" || n.type === "permission" ? `/#/inbox/${pid}/${n.type}/${d.stepId ?? ""}`
+    : n.type === "requirements" ? `/#/p/${pid}/task/${d.key}`
     : n.type === "blocked" ? `/#/p/${pid}/overview`
     : n.type === "machines_offline" ? "/#/machines"
     : n.type.startsWith("credential") || n.type === "provider_paused" ? "/#/claude"

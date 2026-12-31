@@ -6,6 +6,7 @@
  * - issues: by state, paginated, searchable;
  * - quality: reviews and gates.
  */
+import { WAITS } from "../requirements.js";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { requireUser, type AppContext } from "../app.js";
@@ -141,11 +142,11 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
       const like = text ? `$${args.push(likeAny(text))}` : null;
       // One list for both kinds of item, in the order they came in (keys grow with time).
       const poolSql = `
-        SELECT i.key, NULL AS task, i.title, CASE WHEN i.kind = 'bug' THEN 'bug' ELSE 'improvement' END AS type, NULL AS estimate, i.id AS "issueId", i.created_at AS at
+        SELECT i.key, NULL AS task, i.title, CASE WHEN i.kind = 'bug' THEN 'bug' ELSE 'improvement' END AS type, NULL AS estimate, i.id AS "issueId", i.created_at AS at, ${WAITS} AS waits
           FROM issues i WHERE i.project_id = $1 AND i.status = 'open' AND i.class IN ('standard', 'intangible', 'current')
            ${like ? `AND (i.key ILIKE ${like} OR i.title ILIKE ${like})` : ""}
         UNION ALL
-        SELECT ${ITEM_ROW_POOL}, i.id AS "issueId", coalesce(i.created_at, now()) AS at
+        SELECT ${ITEM_ROW_POOL}, i.id AS "issueId", coalesce(i.created_at, now()) AS at, NULL AS waits
           FROM tasks t LEFT JOIN issues i ON i.id = t.issue_id WHERE t.project_id = $1 AND t.milestone_id IS NULL
            ${like ? `AND (t.key ILIKE ${like} OR t.title ILIKE ${like} OR i.key ILIKE ${like})` : ""}`;
       const pool = (
@@ -397,7 +398,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
       const items = (
         await c.query(
           `SELECT i.id, i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt",
-                  u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
+                  u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq", ${WAITS} AS waits
              FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id
              LEFT JOIN releases r ON r.id = i.release_id
             WHERE ${where.join(" AND ")}
@@ -410,7 +411,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
       const counts = { open: 0, scheduled: 0, done: 0, rejected: 0 } as Record<string, number>;
       for (const r of byState) counts[r.status] = r.n;
       // Open issues that a maintenance release would take (scope changes go to planning).
-      const maintainable = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [projectId])).rows[0].n as number;
+      const maintainable = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change' AND requirements IS NOT NULL", [projectId])).rows[0].n as number;
       return { items, total, offset, limit, status, counts, maintainable };
     });
   });

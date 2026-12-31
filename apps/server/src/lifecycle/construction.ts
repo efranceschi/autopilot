@@ -24,6 +24,7 @@ import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
 import { raiseOffer } from "./raise.js";
 import { LAST_RELEASED } from "../issue-origin.js";
+import type { Requirement } from "../requirements.js";
 import { afterFailedGate, afterMilestone, milestoneLevel } from "../course.js";
 
 /** Keeps the command that makes a fresh copy ready, the first time one is found; never over one that is set. */
@@ -74,6 +75,8 @@ export interface Host {
   setEngine(c: Client, projectId: string, engine: "running" | "waiting" | "blocked" | "done", note: string | null): Promise<void>;
   /** Most tasks a project may run together: the server's limit caps the project's own choice. */
   maxParallel(): number;
+  /** A requirements analyst looks at each request before it is built. */
+  asksRequirements(): boolean;
 }
 
 export type ActResult = { dispatch: string[]; stop: boolean };
@@ -486,9 +489,11 @@ export class Construction {
     const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM issues WHERE project_id = $1", [projectId])).rows[0].n as number;
     const issue = (
       await c.query(
-        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, external, origin_release_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $6 = 'bug' THEN ${LAST_RELEASED} END) RETURNING *`,
-        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId, i.external ? JSON.stringify(i.external) : null],
+        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, external, requirements, origin_release_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $6 = 'bug' THEN ${LAST_RELEASED} END) RETURNING *`,
+        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId, i.external ? JSON.stringify(i.external) : null,
+          // What Auto Pilot files by itself, or a server without an analyst, has nobody to ask.
+          i.requirements ? JSON.stringify(i.requirements) : userId && this.host.asksRequirements() ? null : "[]"],
       )
     ).rows[0] as IssueRow;
     await audit(c, projectId, "issue.reported", { userId, target: issue.id, detail: { key: issue.key, class: cls } });
@@ -499,6 +504,7 @@ export class Construction {
   /** Applies an issue's class (also after a person reclassifies it). */
   async route(c: Client, projectId: string, issue: IssueRow) {
     if (issue.class === "expedite") return this.openHotfix(c, projectId, issue);
+    if (!issue.requirements) return;
     if (issue.class === "current") {
       const ms = (
         await c.query(
@@ -1077,6 +1083,8 @@ export interface NewIssue {
   class?: IssueClass;
   /** Where it came from, when imported (GitHub). */
   external?: { source: "github"; number: number; url: string };
+  /** What the person said or confirmed of it (requirements.ts); without it the analyst looks before it is built. */
+  requirements?: Requirement[] | null;
 }
 
 export type IssueClass = "expedite" | "current" | "standard" | "intangible" | "change";
@@ -1089,6 +1097,8 @@ export interface IssueRow {
   severity: string | null;
   class: IssueClass;
   status: string;
+  /** Null: it does not say enough yet, so it waits (a hotfix does not). */
+  requirements: Requirement[] | null;
 }
 
 /** dev-kit's proposal: a critical or high bug is a hotfix; other bugs and improvements wait for maintenance; a change reopens conception. */
@@ -1098,9 +1108,10 @@ export function proposeClass(kind: string, severity?: string | null): IssueClass
   return "standard";
 }
 
+/** The queued requests that say enough to be built. */
 async function queuedIssues(c: Client, projectId: string): Promise<IssueRow[]> {
   return (
-    await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class IN ('standard', 'intangible', 'current') ORDER BY seq", [projectId])
+    await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND requirements IS NOT NULL AND class IN ('standard', 'intangible', 'current') ORDER BY seq", [projectId])
   ).rows;
 }
 

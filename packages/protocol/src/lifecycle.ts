@@ -225,6 +225,10 @@ export const InterviewInput = z.object({
   maxRounds: z.number().int().min(1).max(10).default(4),
   /** idea: a new product; existing: take over the code in the folder. Absent: decided from the folder's contents. */
   mode: z.enum(["idea", "existing"]).optional(),
+  /** What the brief must settle with the person before it goes on: every point, or the short list of a prototype. */
+  requirements: z.enum(["full", "short"]).optional(),
+  /** The idea is Auto Pilot's own text, not something the person wrote. */
+  ideaIsOurs: z.boolean().optional(),
 });
 /** The project's commands: setup (makes a fresh copy of the repository ready), build, tests, and run (starts the app for development, Iniciar on the page). */
 /** A command may be a script of several lines (preparing the environment, then the command itself). */

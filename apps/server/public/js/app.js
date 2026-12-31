@@ -1037,7 +1037,7 @@ function parseRoute() {
   }
   // #/p/<id>/backlog/<seq> shows one release of the backlog; #/p/<id>/backlog/releases all of them.
   if (parts[0] === "p" && parts[1]) return { page: "project", id: parts[1], tab: TABS.some((t) => t[0] === parts[2]) ? parts[2] : "overview", step: parts[2] === "step" ? parts[3] : null,
-    task: parts[2] === "task" && /^T-\d{3,7}$/.test(parts[3] || "") ? parts[3] : null,
+    task: parts[2] === "task" && /^[TI]-\d{3,7}$/.test(parts[3] || "") ? parts[3] : null,
     release: parts[2] === "backlog" && /^\d+$/.test(parts[3] || "") ? Number(parts[3]) : null, allReleases: parts[2] === "backlog" && parts[3] === "releases",
     doc: (parts[2] === "docs" || parts[2] === "diagrams") && parts[3] ? (() => { try { return decodeURIComponent(parts[3]); } catch { return parts[3]; } })() : null,
     section: parts[2] === "settings" && parts[3] ? parts[3] : null };
@@ -4855,11 +4855,15 @@ function stableCard(l) {
   const waiting = (l.counts && l.counts.maintainableIssues) || 0;
   const changes = (l.counts && l.counts.queuedChanges) || 0;
   const planned = (l.releases || []).filter((r) => r.status === "planned").length;
-  const text = planned ? (planned === 1 ? _t("Uma release planejada espera para começar.") : _t("{0} releases planejadas esperam para começar.", planned))
+  // What was asked but still says too little to be built comes first: nothing else moves it.
+  const open = canManage() ? (l.counts && l.counts.openRequirements) || [] : [];
+  const text = open.length ? (open.length === 1 ? _t("Um pedido espera suas respostas.") : _t("{0} pedidos esperam suas respostas.", open.length))
+    : planned ? (planned === 1 ? _t("Uma release planejada espera para começar.") : _t("{0} releases planejadas esperam para começar.", planned))
     : changes ? (changes === 1 ? _t("Uma mudança de escopo espera o planejamento.") : _t("{0} mudanças de escopo esperam o planejamento.", changes))
     : waiting ? (waiting === 1 ? _t("Um pedido espera uma release.") : _t("{0} pedidos esperam uma release.", waiting))
     : _t("Pronto. Nada depende de você.");
   const start = !canManage() ? null
+    : open.length ? btn(_t("Responder"), (e) => openRef(open[0], e.currentTarget), { variant: "primary", ic: "hand" })
     : planned || (waiting && !changes) ? btn(_t("Começar a release"), (e) => act(e.currentTarget, async () => {
         await api("POST", planned ? `/api/projects/${pid}/backlog/start` : `/api/projects/${pid}/maintenance`);
         await refreshLifecycle(); invalidateTabData();
@@ -4869,13 +4873,13 @@ function stableCard(l) {
         await refreshLifecycle(); invalidateTabData();
       }, _t("O planejamento começou.")), { variant: "primary", ic: "play" })
     : null;
-  const attention = planned || changes || waiting;
+  const attention = open.length || planned || changes || waiting;
   const add = canReport() ? btn(_t("Novo pedido"), () => newItemDialog(), { variant: start ? "secondary" : "primary", ic: "plus" }) : null;
   const promote = canManage() && l.project.quality_preset === "prototype" && !start ? btn(_t("Passar para Equilibrado"), (e) => promoteDialog(e.currentTarget), { variant: "secondary", ic: "shield" }) : null;
   return h("section", { class: `now-card${attention ? " now-attention" : ""}` },
     attention ? null : h("img", { class: "ill now-ill", src: "/brand/ill/release.webp", alt: "", width: 366, height: 400, decoding: "async" }),
     h("p", { class: "now-text" }, icon(attention ? "list" : "check-circle"), h("span", { text })),
-    changes && !planned ? queuedChanges(changes) : null,
+    changes && !planned && !open.length ? queuedChanges(changes) : null,
     start || add || promote ? h("div", { class: "now-actions" }, start, promote, add) : null);
 }
 /** The scope changes waiting for planning; who manages the project can send one to the Backlog as an improvement instead. */
@@ -5286,7 +5290,7 @@ function backlogBoard(l) {
   // Sem release.
   const pool = h("div", { class: "pcol pcol-pool", "aria-label": _t("Sem release") },
     h("div", { class: "pcol-head" }, h("div", { class: "row-between" }, h("span", { class: "pcol-title", text: _t("Sem release") }), h("span", { class: "bcol-count num", text: String(p.pool.total) }))),
-    ...p.pool.items.map((x) => planCard(x, p, { drag: manage, from: { pool: true } })),
+    ...p.pool.items.map((x) => planCard(x, p, { drag: manage && !x.waits, from: { pool: true } })),
     p.pool.total ? null : h("p", { class: "xs muted pcol-empty", text: _t("Nada esperando.") }),
     pager({ offset: p.pool.offset, limit: p.pool.limit, total: p.pool.total, label: _t("itens"), onpage: (o) => { ui.offset = o; scheduleRender(); } }));
   if (manage) dropZone(pool, { pool: true });
@@ -5357,7 +5361,7 @@ function planCard(x, p, { drag, from }) {
       onclick: open, onkeydown: (e) => { if (e.target === el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } } },
     h("span", { class: "pcard-title", text: x.title }),
     h("span", { class: "pcard-meta" }, h("span", { class: `pcard-type pcard-${x.type}`, title: label }, icon(ic)), h("span", { class: "visually-hidden", text: label }),
-      h("span", { class: "mono", text: x.key }), x.estimate ? h("span", { text: `· ${x.estimate}` }) : null));
+      h("span", { class: "mono", text: x.key }), x.estimate ? h("span", { text: `· ${x.estimate}` }) : null, waitsMark(x.waits)));
   if (drag) {
     const more = btn("", (e) => { e.stopPropagation(); moveDialog(x, p, from); }, { size: "sm", variant: "ghost", ic: "more", title: _t("Mover para…"), ariaLabel: _t("Mover {0} para…", x.key) });
     more.classList.add("pcard-more");
@@ -5444,7 +5448,7 @@ function newItemDialog() {
   let d = $("newItemDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
   const pid = state.project.id;
-  const s = { text: "", kind: "", answers: [], round: 0, questions: null, draft: null };
+  const s = { text: "", kind: "", answers: [], round: 0, questions: null, draft: null, met: undefined, requirements: null };
   const frame = (title, body, actions, eyebrow) => {
     const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
     return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];
@@ -5455,10 +5459,10 @@ function newItemDialog() {
     d.replaceChildren(...frame(_t("Novo pedido"), tomWait(h("p", { text: writing ? _t("O Cap. Tom está analisando suas respostas…") : _t("O Cap. Tom está preparando as perguntas…") }),
       { mood: writing ? "tom-working" : "tom-thinking", size: "lg" }), []));
     try {
-      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, language: LANG, ...(s.kind ? { kind: s.kind } : {}) });
+      const r = await api("POST", `/api/projects/${pid}/issues/interview`, { text: s.text, answers: s.answers, round: s.round, met: s.met, language: LANG, ...(s.kind ? { kind: s.kind } : {}) });
       if (!d.open) return;
-      if (r.questions) { s.round++; s.questions = r.questions; showQuestions(); }
-      else { s.draft = r.draft; showDraft(); }
+      if (r.questions) { s.round++; s.questions = r.questions; s.met = r.met; showQuestions(); }
+      else { s.draft = r.draft; s.requirements = r.requirements; showDraft(); }
     } catch (e) {
       if (!d.open) return;
       d.replaceChildren(...frame(_t("Novo pedido"), errorCard(e, () => next()), []));
@@ -5479,19 +5483,19 @@ function newItemDialog() {
     };
     syncKind();
     const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
-    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.kind = kind; s.answers = []; s.round = 0; next(); },
+    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.kind = kind; s.answers = []; s.round = 0; s.met = undefined; next(); },
       frame(_t("Novo pedido"), [h("div", { class: "field" }, h("span", { class: "label", text: _t("Tipo") }), seg, kindHint), field(_t("O que você quer?"), text)], ok)));
     text.focus();
   };
   const showQuestions = () => {
     const key = `intake:${pid}:${s.round}`;
     askDrafts.delete(key);
-    const { head } = dialogHead(d, { title: _t("Algumas perguntas"), id: "newItemDialogTitle" });
+    const { head } = dialogHead(d, { title: s.met ? _t("Falta combinar") : _t("Algumas perguntas"), id: "newItemDialogTitle" });
     const body = h("div", { class: "dialog-body stack" }), foot = h("div", { class: "dialog-actions decision-foot" });
     d.replaceChildren(head, body, foot);
     askFlow({ key, body, foot, submitLabel: _t("Continuar"),
       questions: s.questions.map((q) => ({ ...q, multiSelect: q.multi, full: true })),
-      submit: (_b, list) => { askDrafts.delete(key); s.answers.push(...list.map(({ question, answer }) => ({ question, answer }))); next(); } });
+      submit: (_b, list) => { askDrafts.delete(key); s.answers.push(...list.map(({ question, answer }, i) => ({ question, answer, area: s.questions[i].area }))); next(); } });
   };
   const showDraft = () => {
     const x = s.draft;
@@ -5518,7 +5522,7 @@ function newItemDialog() {
     d.replaceChildren(asForm(async () => {
       let i = null;
       const done = await act(ok, async () => {
-        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, requirements: s.requirements, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
       });
       if (!done) return;
       d.close();
@@ -5814,7 +5818,7 @@ function tabIssues(l) {
       td(_t("Título"), h("div", {}, h("div", { text: i.title }), i.description ? h("div", { class: "xs muted", text: i.description.slice(0, 140) + (i.description.length > 140 ? "…" : "") }) : null)),
       td(_t("Tipo"), h("span", { class: "small muted", text: `${{ bug: "bug", improvement: _t("melhoria"), change: _t("mudança") }[i.kind] || i.kind}${i.severity ? " · " + SEVERITY[i.severity] : ""}` })),
       td(_t("Classe"), h("span", { class: `badge ${i.class === "expedite" ? "badge-danger" : "badge-muted"}`, text: i.class })),
-      td(_t("Estado"), h("div", { class: "row" }, badge(i.status, ISSUE[i.status] || i.status), i.taskKey ? h("span", { class: "mono xs" }, refLink(i.taskKey)) : null, i.releaseSeq ? h("span", { class: "mono xs" }, refLink("R" + i.releaseSeq)) : null)),
+      td(_t("Estado"), h("div", { class: "row" }, badge(i.status, ISSUE[i.status] || i.status), waitsMark(i.waits), i.taskKey ? h("span", { class: "mono xs" }, refLink(i.taskKey)) : null, i.releaseSeq ? h("span", { class: "mono xs" }, refLink("R" + i.releaseSeq)) : null)),
       td("", h("div", { class: "row" }, i.taskKey ? execButton({ title: `${i.key}: ${i.title}`, query: { task: i.taskKey } }) : null)));
   });
   out.push(card({ class: "card-flush" }, table(["Issue", _t("Título"), _t("Tipo"), _t("Classe"), _t("Estado"), ""], rows),

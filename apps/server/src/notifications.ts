@@ -73,12 +73,17 @@ async function collect({ db, relay, updater, credentials }: Sources, user: Sessi
   const rows = new Map(
     (await db.pool.query("SELECT * FROM user_notification_sources($1, $2, $3)", [user.id, WINDOW_DAYS, Object.keys(EVENT_SEVERITY)])).rows.map((x) => [x.id as string, x]),
   );
+  const open = (await db.pool.query("SELECT * FROM user_open_requirements($1)", [user.id])).rows;
   for (const p of mine) {
     // Server administrators and the project's owner may do everything in it.
     const admin = user.isAdmin || p.owner;
     if (!canProject(admin, p.my_roles, "view")) continue;
     if (canProject(admin, p.my_roles, "run_steps") || canProject(admin, p.my_roles, "confirm_checkpoints")) acts = true;
     const ref = { projectId: p.id, projectKey: p.key, projectName: p.name };
+    for (const i of open) {
+      if (i.project_id !== p.id || (i.reported_by !== user.id && !canProject(admin, p.my_roles, "manage_project"))) continue;
+      out.push({ key: `requirements:${i.issue_id}:${iso(i.at)}`, type: "requirements", severity: "important", pending: true, at: iso(i.at), ...ref, data: { key: i.key, title: i.title } });
+    }
     const x = rows.get(p.id);
     if (!x) continue;
     const r = {

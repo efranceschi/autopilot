@@ -13,6 +13,8 @@ import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { MOCKUP_STAGES, showFix, STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
+import { TAKE_OVER } from "../lifecycle/flow.js";
+import { complete, Requirements, WAITS } from "../requirements.js";
 import { suggestOrigin } from "../issue-origin.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, FINDING_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupPages, mockupVersions } from "../lifecycle/engine.js";
@@ -50,11 +52,7 @@ export const OPERATE =
 /** Folders that alone do not make a project: Auto Pilot's own docs and caches. */
 const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 
-/** The request when the product owner takes over existing code without saying what to change. */
-export const TAKE_OVER =
-  "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
-
-export function registerLifecycleRoutes({ app, db, engine, relay, summaries, intake, serverSettings, haiku, credentials }: AppContext) {
+export function registerLifecycleRoutes({ app, db, engine, relay, summaries, intake, analyst, serverSettings, haiku, credentials }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -153,8 +151,9 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const counts = (
         await c.query(
           `SELECT count(*) FILTER (WHERE status = 'open')::int AS "openIssues",
-                  count(*) FILTER (WHERE status = 'open' AND class <> 'change')::int AS "maintainableIssues",
-                  count(*) FILTER (WHERE status = 'open' AND class = 'change')::int AS "queuedChanges"
+                  count(*) FILTER (WHERE status = 'open' AND class <> 'change' AND requirements IS NOT NULL)::int AS "maintainableIssues",
+                  count(*) FILTER (WHERE status = 'open' AND class = 'change')::int AS "queuedChanges",
+                  (SELECT coalesce(jsonb_agg(x.key ORDER BY x.seq), '[]') FROM (SELECT i.key, i.seq FROM issues i WHERE i.project_id = $1 AND ${WAITS} = 'answers' ORDER BY i.seq LIMIT 20) x) AS "openRequirements"
              FROM issues WHERE project_id = $1`,
           [projectId],
         )
@@ -1322,9 +1321,13 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         kind: z.enum(["bug", "improvement", "change"]),
         severity: z.enum(["critical", "high", "medium", "low"]).optional(),
         class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(),
+        requirements: Requirements.optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    // A list with gaps is as good as none: the analyst looks at the request itself.
+    const prototype = body.data.requirements && (await db.tx(req.params.projectId, (c) => c.query("SELECT quality_preset = 'prototype' AS yes FROM projects WHERE id = $1", [req.params.projectId]))).rows[0]?.yes;
+    if (body.data.requirements && !complete(body.data.requirements, prototype)) delete body.data.requirements;
     // Only who manages the project may pick the class; others get dev-kit's proposal.
     if (body.data.class && !canProject(r.admin, r.roles, "manage_project")) return reply.code(403).send({ error: "só quem gerencia o projeto escolhe a classe" });
     let issue: { id: string; kind: string } | undefined;
@@ -1332,6 +1335,26 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     // Nobody waits for it: the bug already has the last release as its origin until the model says better.
     if (haiku && issue?.kind === "bug") void suggestOrigin({ db, credentials, haiku }, req.params.projectId, req.user!.id, issue.id).catch((e) => app.log.warn(e, "bug origin not suggested"));
     return reply.code(201).send(issue);
+  });
+
+  /** What was missing in a request, answered by who asked for it or who manages the project. `again`: the analyst looks once more. */
+  app.post<{ Params: { projectId: string; issueId: string } }>(`${P}/issues/:issueId/requirements`, async (req, reply) => {
+    const r = await guard(req as Req, reply, "comment");
+    if (!r) return;
+    const { projectId, issueId } = req.params;
+    const body = z.union([z.object({ answers: z.record(z.string(), z.string().max(5000)) }), z.object({ again: z.literal(true) })]).safeParse(req.body);
+    if (!body.success || !z.string().uuid().safeParse(issueId).success) return reply.code(400).send({ error: "dados inválidos" });
+    const issue = (await db.tx(projectId, (c) => c.query("SELECT reported_by FROM issues WHERE id = $1 AND project_id = $2", [issueId, projectId]))).rows[0];
+    if (!issue) return reply.code(404).send({ error: "issue não encontrada" });
+    if (issue.reported_by !== req.user!.id && !canProject(r.admin, r.roles, "manage_project")) return reply.code(403).send({ error: "só quem pediu ou quem gerencia o projeto responde" });
+    if ("again" in body.data) {
+      analyst?.retry(projectId, issueId);
+      return reply.code(202).send({ ok: true });
+    }
+    const { answers } = body.data;
+    let opened: string | null = null;
+    if (!(await run(reply, async () => (opened = await engine.answerRequirements(projectId, issueId, req.user!.id, answers))))) return;
+    return { ok: true, opened };
   });
 
   /** Imports the repository's open GitHub issues (gh on the project's agent). */

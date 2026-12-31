@@ -25,7 +25,7 @@ import { audit } from "../steps-repo.js";
 import { currentPayer, withPayer } from "../payer.js";
 import { autonomyPolicy, presenceOf, type Autonomy } from "./autonomy.js";
 import { raiseOffer } from "./raise.js";
-import { MOCKUP_STAGES, PROTOTYPE_SKIPS, STAGES, producerOf, stageByKey, type Stage } from "./flow.js";
+import { MOCKUP_STAGES, PROTOTYPE_SKIPS, STAGES, TAKE_OVER, producerOf, stageByKey, type Stage } from "./flow.js";
 import { applyChoices, concerns, counted, fixable, lineChanges, questions, settleFindings, toRevise, type FindingChoice } from "./review.js";
 import { scoreReview, type Preset } from "./scoring.js";
 import { strategyFrom } from "../tuning.js";
@@ -45,6 +45,7 @@ import {
   STOPPED_AT_GATE,
   type StepRow,
 } from "./construction.js";
+import { answered, type Found, type Requirement, requirementsMarkdown } from "../requirements.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
 import { NO_FOLDER } from "../project-folder.js";
 import { applyDevkit, type DevkitImport, type ImportCounts } from "./devkit-import.js";
@@ -57,6 +58,8 @@ export interface EngineDeps {
   changed: (projectId: string) => void;
   /** Most tasks a project may run together (the server's limit, set by administrators). */
   maxParallel?: () => number;
+  /** Looks at what was asked before it is built; without it requests go on as they come. */
+  requirements?: { check(projectId: string): void };
 }
 
 interface ProjectRow {
@@ -169,6 +172,7 @@ export class Engine {
       sources: buildSources,
       openCheckpoint: (c, projectId, stage, kind, summary, decided) => openCheckpoint(c, projectId, stage, kind, summary, decided),
       maxParallel: () => this.deps.maxParallel?.() ?? 6,
+      asksRequirements: () => !!this.deps.requirements,
       setEngine: async (c, projectId, engine, note) => {
         await c.query("UPDATE projects SET engine = $2, engine_note = $3 WHERE id = $1", [projectId, engine, note]);
       },
@@ -370,6 +374,63 @@ export class Engine {
     return n;
   }
 
+  /** The analyst found nothing missing in a request, or a person answered what was: it goes on. */
+  async settle(projectId: string, issueId: string, requirements: Requirement[], userId: string | null = null) {
+    await this.deps.db.tx(projectId, async (c) => {
+      const p = await lockProject(c, projectId);
+      const issue = (await c.query("SELECT * FROM issues WHERE id = $1 AND requirements IS NULL AND status <> 'rejected' FOR UPDATE", [issueId])).rows[0] as IssueRow | undefined;
+      if (!issue) return;
+      const answers = requirementsMarkdown(requirements.filter((r) => r.how === "answered"), p.language);
+      const next = { ...issue, requirements, description: answers ? `${issue.description.trim()}\n\n${answers}`.trim() : issue.description };
+      await c.query("UPDATE issues SET requirements = $2, missing = NULL, description = $3 WHERE id = $1", [issueId, JSON.stringify(requirements), next.description]);
+      if (userId) await audit(c, projectId, "issue.requirements_answered", { userId, target: issueId, detail: { key: issue.key } });
+      if (issue.status !== "open") return;
+      await this.construction.route(c, projectId, next);
+      await this.afterRouting(c, p, next);
+    });
+    await this.advance(projectId);
+  }
+
+  /** The analyst's questions about a request: it waits for a person. */
+  async missing(projectId: string, issueId: string, found: Found) {
+    await this.deps.db.tx(projectId, (c) =>
+      c.query("UPDATE issues SET missing = $2 WHERE id = $1 AND requirements IS NULL", [issueId, JSON.stringify({ ...found, at: new Date().toISOString() })]),
+    );
+    this.deps.changed(projectId);
+  }
+
+  /**
+   * A person answers what was missing in a request. For a hotfix that is out already, an answer other than what was
+   * built is an improvement of its own, which says enough to be built. Returns its key, if one was opened.
+   */
+  async answerRequirements(projectId: string, issueId: string, userId: string, answers: Record<string, string>) {
+    const found = await this.deps.db.tx(projectId, async (c) => {
+      const i = (
+        await c.query("SELECT i.key, i.title, i.status, i.missing, p.language FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = $1 AND i.project_id = $2 AND i.requirements IS NULL", [issueId, projectId])
+      ).rows[0] as { key: string; title: string; status: string; missing: Found | null; language: string } | undefined;
+      if (!i?.missing) throw new EngineError("não há perguntas abertas neste pedido");
+      return { ...i, missing: i.missing };
+    });
+    const given = answered(found.missing.missing, answers, found.language);
+    if (!given) throw new EngineError("responda a todas as perguntas", 400);
+    const requirements = [...found.missing.settled, ...given];
+    await this.settle(projectId, issueId, requirements, userId);
+    if (found.status !== "done") return null;
+    const different = given.filter((g, n) => {
+      const built = found.missing.missing[n]!.options[0]!.label, said = answers[found.missing.missing[n]!.question]!.trim();
+      return g.how === "answered" && said !== built && !said.startsWith(`${built} (`);
+    });
+    if (!different.length) return null;
+    const pt = found.language.toLowerCase().startsWith("pt");
+    const issue = await this.reportIssue(projectId, userId, {
+      title: `${pt ? "Ajustar" : "Adjust"} ${found.key}: ${found.title}`.slice(0, 300),
+      description: `${pt ? `O hotfix ${found.key} já foi publicado, mas deve funcionar de outro jeito.` : `The hotfix ${found.key} is out, but it should work differently.`}\n\n${requirementsMarkdown(different, found.language)}`,
+      kind: "improvement",
+      requirements,
+    });
+    return issue.key as string;
+  }
+
   /** A person changes an open issue's class, or rejects it. */
   async reclassify(projectId: string, issueId: string, userId: string, change: { class?: IssueClass; reject?: boolean }) {
     await this.deps.db.tx(projectId, async (c) => {
@@ -421,13 +482,16 @@ export class Engine {
       // A person asking for work on a stopped project means "go on": the request would otherwise wait
       // behind the very problem it may be about (the same as Retomar, which tries what failed again).
       if (p.engine === "blocked") await this.unblock(c, projectId, userId);
-      const t = await this.construction.instruct(c, projectId, text, userId);
+      // With an analyst it joins the milestone being built only once it says enough.
+      const asks = !!this.deps.requirements;
+      const t = asks ? null : await this.construction.instruct(c, projectId, text, userId);
       if (t) {
         if (p.engine === "done") await c.query("UPDATE projects SET engine = 'running', engine_note = NULL, phase = 'construction' WHERE id = $1", [projectId]);
         return { task: t.key, queued: false };
       }
       const { title, description } = instructionTask(text);
-      const issue = await this.construction.reportIssue(c, projectId, userId, { title, description, kind: "improvement", class: "standard" });
+      const issue = await this.construction.reportIssue(c, projectId, userId, { title, description, kind: "improvement", class: asks ? "current" : "standard" });
+      if (asks) return { issue: issue.key, queued: true };
       const pending = (await c.query("SELECT 1 FROM releases WHERE project_id = $1 AND status NOT IN ('released', 'planned') LIMIT 1", [projectId])).rowCount;
       if (pending) return { issue: issue.key, queued: true };
       await this.construction.openMaintenance(c, projectId, userId);
@@ -745,13 +809,14 @@ export class Engine {
    * they can file every request first and the replan sees them all at once.
    */
   private async afterRouting(c: Client, p: ProjectRow, issue: IssueRow) {
+    if (!issue.requirements && issue.class !== "expedite") return; // it waits for its answers, not for a release
     const queued = (await c.query("SELECT status FROM issues WHERE id = $1", [issue.id])).rows[0]?.status === "open";
     if (queued && p.engine === "done") {
       // Stable project: unattended ones open a maintenance release at once; supervised ones wait for the product owner.
       if (autonomyPolicy(p.autonomy).maintenance)
         await c.query("UPDATE projects SET engine = 'running', phase = CASE WHEN phase = 'stable' THEN 'construction'::project_phase ELSE phase END WHERE id = $1", [p.id]);
       else {
-        const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change'", [p.id])).rows[0].n;
+        const n = (await c.query("SELECT count(*)::int AS n FROM issues WHERE project_id = $1 AND status = 'open' AND class <> 'change' AND requirements IS NOT NULL", [p.id])).rows[0].n;
         await c.query("UPDATE projects SET engine_note = $2 WHERE id = $1", [p.id, `Todas as releases foram entregues. ${n} item(ns) sem release: arraste para uma release no Backlog.`]);
       }
     }
@@ -770,6 +835,8 @@ export class Engine {
       const p = await lockProject(c, projectId);
       if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes");
       const changes = (await c.query("SELECT * FROM issues WHERE project_id = $1 AND status = 'open' AND class = 'change' ORDER BY seq", [projectId])).rows as IssueRow[];
+      // They are replanned together: one with open questions holds the others, or it would need a second replan.
+      if (changes.some((i) => !i.requirements)) throw new EngineError("Há mudanças de escopo esperando respostas. Responda antes de planejar.");
       if (!changes.length) throw new EngineError("não há mudanças de escopo na fila");
       const stages = await stageRows(c, projectId);
       if (stages.some((s) => s.status !== "done" && s.status !== "skipped")) throw new EngineError("o planejamento já está em andamento");
@@ -1029,6 +1096,7 @@ export class Engine {
     });
     for (const id of toDispatch) await this.deps.dispatch(projectId, id);
     this.deps.changed(projectId);
+    this.deps.requirements?.check(projectId);
   }
 
   // ---- internals ---------------------------------------------------------------
@@ -1044,7 +1112,7 @@ export class Engine {
       if (stage.doc === "brief") {
         // Maintenance only: the interview studies the code and asks nothing; no PRD, design or plan follow.
         if (p.start_mode === "operate") return this.newStep(c, p, stage.key, "interview", { ...common, autoAnswer: true, idea: p.idea ?? "", mode: "existing" }, {});
-        return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", ...(prototype ? { maxRounds: 1 } : {}), ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
+        return this.newStep(c, p, stage.key, "interview", { ...common, idea: p.idea ?? "", requirements: prototype ? "short" : "full", ...(p.idea === TAKE_OVER ? { ideaIsOurs: true } : {}), ...(prototype ? { maxRounds: 1 } : {}), ...(p.start_mode ? { mode: p.start_mode } : {}) }, {});
       }
       if (stage.doc === "mockup") {
         // Nobody is there to look at it: the project decides its documents by itself.

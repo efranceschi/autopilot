@@ -29,6 +29,7 @@ function notifText(n) {
   switch (n.type) {
     case "decision": return { ic: "hand", title: NEED.decision({ checkpointKind: d.checkpointKind, stage: d.stage }).title, body: d.stage && !/^(release|gate):/.test(d.stage) ? stageName({}, d.stage) : "", href: `#/inbox/${n.projectId}/decision/` };
     case "question": return { ic: "hand", title: _t("Responder perguntas"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/question/${d.stepId || ""}` };
+    case "requirements": return { ic: "hand", title: _t("{0} espera suas respostas", d.key), body: d.title, href: p(`task/${d.key}`) };
     case "permission": return { ic: "shield", title: _t("Autorizar um comando"), body: stepName(d.stepType), href: `#/inbox/${n.projectId}/permission/${d.stepId || ""}` };
     case "blocked": return { ic: "alert", title: _t("Projeto bloqueado"), body: d.note || _t("Veja o motivo e continue o ciclo."), href: p("overview") };
     case "step_failed": return { ic: "x-circle", title: _t("Falhou: {0}", stepName(d.stepType)), body: d.error, mono: true, href: d.stepId ? p(`step/${d.stepId}`) : p("overview") };
