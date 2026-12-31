@@ -22,6 +22,7 @@ import { fixGroups } from "./fix-groups.js";
 import { strategyFrom } from "../tuning.js";
 import { announceAdvice } from "../strategy-advice.js";
 import { raiseOffer } from "./raise.js";
+import { LAST_RELEASED } from "../issue-origin.js";
 import { afterFailedGate, afterMilestone, milestoneLevel } from "../course.js";
 
 /** Keeps the command that makes a fresh copy ready, the first time one is found; never over one that is set. */
@@ -281,7 +282,8 @@ export class Construction {
     for (const t of runnable) {
       const input = {
         language: p.language,
-        autoAnswer: autonomyPolicy(p.autonomy).taskQuestions,
+        // A prototype is about speed: it takes the recommended answers too.
+        autoAnswer: autonomyPolicy(p.autonomy).taskQuestions || p.quality_preset === "prototype",
         preset: p.quality_preset,
         ...baseOf(p),
         releaseBranch: branch,
@@ -483,8 +485,8 @@ export class Construction {
     const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM issues WHERE project_id = $1", [projectId])).rows[0].n as number;
     const issue = (
       await c.query(
-        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, external)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, external, origin_release_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $6 = 'bug' THEN ${LAST_RELEASED} END) RETURNING *`,
         [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId, i.external ? JSON.stringify(i.external) : null],
       )
     ).rows[0] as IssueRow;
@@ -1103,17 +1105,33 @@ export const STOPPED_AT_GATE = "parado por decisão após esgotar as rodadas do 
 /** How many rounds that stopped before the auditors a milestone gets for free. */
 const EARLY_ROUNDS = 2;
 
-/** The product decisions taken in the project's gates, the latest answer to each question. */
+/** SQL: the answers of an ask (step_asks a), by question. */
+export const ANSWERS = "CASE WHEN jsonb_typeof(a.answer->'answers') = 'object' THEN a.answer->'answers' ELSE '{}'::jsonb END";
+/** SQL: an answered question about the product, not Auto Pilot's own about a step that takes long. */
+export const PRODUCT_ASK = "a.kind = 'question' AND a.answered_at IS NOT NULL AND coalesce(a.payload->'questions'->0->>'header', '') <> 'Passo longo'";
+
+/**
+ * The product decisions taken in the project's gates and while its tasks were built, by a person or by the
+ * recommendation, the latest answer to each question. One a person corrected later (routes/project-accuracy.ts)
+ * holds as corrected.
+ */
 export async function decisionsOf(c: Client, projectId: string): Promise<Decision[]> {
   const rows = (
     await c.query(
-      `SELECT d.value AS d FROM steps s, jsonb_array_elements(coalesce(s.output->'decisions', '[]')) d
-        WHERE s.project_id = $1 AND s.stage = 'qa_gate' AND s.state = 'succeeded' ORDER BY s.created_at DESC LIMIT 100`,
+      `SELECT question, answer FROM (
+         (SELECT d.value->>'question' AS question, d.value->>'answer' AS answer, s.created_at AS at
+            FROM steps s, jsonb_array_elements(coalesce(s.output->'decisions', '[]')) d
+           WHERE s.project_id = $1 AND s.stage = 'qa_gate' AND s.state = 'succeeded' ORDER BY s.created_at DESC LIMIT 100)
+         UNION ALL
+         (SELECT x.key, coalesce(a.corrected->>x.key, x.value), coalesce(a.corrected_at, a.answered_at)
+            FROM step_asks a JOIN steps s ON s.id = a.step_id, jsonb_each_text(${ANSWERS}) x
+           WHERE a.project_id = $1 AND s.stage IN ('implement', 'qa_gate') AND ${PRODUCT_ASK} ORDER BY 3 DESC LIMIT 100)
+       ) d WHERE question <> '' AND answer <> '' ORDER BY at DESC`,
       [projectId],
     )
-  ).rows;
+  ).rows as Decision[];
   const byQuestion = new Map<string, Decision>();
-  for (const { d } of rows as { d: Decision }[]) if (!byQuestion.has(d.question)) byQuestion.set(d.question, d);
+  for (const d of rows) if (!byQuestion.has(d.question)) byQuestion.set(d.question, { question: d.question.slice(0, 500), answer: d.answer.slice(0, 2000) });
   // What a person decided about a milestone that did not pass wins over the documents too: the next gates do not ask for the opposite.
   const guided = (
     await c.query(

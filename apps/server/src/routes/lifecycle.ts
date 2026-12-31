@@ -11,6 +11,7 @@ import { requireUser, type AppContext } from "../app.js";
 import { CURRENT_RELEASE, TASK_ROW } from "./project-data.js";
 import { MOCKUP_STAGES, showFix, STAGES } from "../lifecycle/flow.js";
 import { IntakeError, IntakeInput } from "../intake.js";
+import { suggestOrigin } from "../issue-origin.js";
 import { AGENT_LINE_STYLE, COMMAND_STYLE, FINDING_STYLE, oneLineOf, SUMMARY_ASK, type SummaryKind } from "../summaries.js";
 import { CHAT_START, EngineError, checkpointOptions, confirmedChange, mockupPages, mockupVersions } from "../lifecycle/engine.js";
 import { mockupPage } from "../lifecycle/mockup-page.js";
@@ -51,7 +52,7 @@ const OWN_FOLDERS = new Set(["docs", "__pycache__"]);
 export const TAKE_OVER =
   "Assumir o projeto existente: entender o que ele faz hoje, documentar o estado atual e definir com o product owner os próximos passos.";
 
-export function registerLifecycleRoutes({ app, db, engine, relay, summaries, intake, serverSettings }: AppContext) {
+export function registerLifecycleRoutes({ app, db, engine, relay, summaries, intake, serverSettings, haiku, credentials }: AppContext) {
   const P = "/api/projects/:projectId";
 
   const guard = async (req: Req, reply: FastifyReply, action: Parameters<typeof projectAccess>[4]) => {
@@ -1307,8 +1308,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
     // Only who manages the project may pick the class; others get dev-kit's proposal.
     if (body.data.class && !canProject(r.admin, r.roles, "manage_project")) return reply.code(403).send({ error: "só quem gerencia o projeto escolhe a classe" });
-    let issue: unknown;
+    let issue: { id: string; kind: string } | undefined;
     if (!(await run(reply, async () => (issue = await engine.reportIssue(req.params.projectId, req.user!.id, body.data))))) return;
+    // Nobody waits for it: the bug already has the last release as its origin until the model says better.
+    if (haiku && issue?.kind === "bug") void suggestOrigin({ db, credentials, haiku }, req.params.projectId, req.user!.id, issue.id).catch((e) => app.log.warn(e, "bug origin not suggested"));
     return reply.code(201).send(issue);
   });
 

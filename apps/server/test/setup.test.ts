@@ -68,7 +68,11 @@ describe.skipIf(!agentBuilt())("making a copy ready", () => {
       return { learned: (r.output as any).setup_command, prompt, ran: log.filter((l) => l.includes("Prepara o ambiente")).join() };
     };
     const node = { "package.json": '{"name":"x","version":"1.0.0"}', "package-lock.json": '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"}}}' };
-    const alone = await run(node, undefined, () => undefined);
+    let tools: string[] = [];
+    const alone = await run(node, undefined, (o) => void (tools = o.tools));
+    // The task can stop for a product decision, and is told when.
+    expect(tools).toContain("AskUserQuestion");
+    expect(alone.prompt).toMatch(/## Product decisions[\s\S]*Never ask about technical matters/);
     expect(alone.ran).toContain("cp lock deps/");
     expect(alone.prompt).toMatch(/already ran this here[\s\S]*cp lock deps/);
     expect(alone.learned).toBe("mkdir -p deps && cp lock deps/");

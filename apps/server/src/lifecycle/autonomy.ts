@@ -9,7 +9,10 @@ export const AUTONOMY_MIN = 1;
 export const AUTONOMY_MAX = 4;
 
 export interface AutonomyPolicy {
-  /** Questions Claude asks while building a task: answered by the recommended option. */
+  /**
+   * Product questions Claude asks while building a task: answered by the recommended option, and kept as decisions.
+   * Below that they stop the task for a person ("o produto fica com você"), and the other tasks go on.
+   */
   taskQuestions: boolean;
   /** A quality gate out of rounds with nothing serious open: accepted. */
   gateRounds: boolean;
@@ -25,7 +28,7 @@ export interface AutonomyPolicy {
 
 export function autonomyPolicy(level: number): AutonomyPolicy {
   return {
-    taskQuestions: level >= 2,
+    taskQuestions: level >= 3,
     gateRounds: level >= 2,
     interview: level >= 3,
     documents: level >= 3,

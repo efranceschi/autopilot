@@ -39,13 +39,14 @@ const kvList = (rows) => h("dl", { class: "kv" }, ...rows.filter(Boolean).flatMa
 const itemList = (title, list) => list.length ? h("div", { class: "stack-sm" }, h("h3", { text: title }), h("ul", { class: "item-list" }, ...list)) : null;
 
 const ITEM_BODY = {
-  issue: ({ issue: i }) => [
+  issue: ({ issue: i, releases = [] }) => [
     kvList([
       [_t("Tipo"), h("span", { text: `${{ bug: "Bug", improvement: _t("Melhoria"), change: _t("Mudança de escopo") }[i.kind] || i.kind}${i.severity ? " · " + SEVERITY[i.severity] : ""}` })],
       [_t("Estado"), badge(i.status, ISSUE[i.status] || i.status)],
       i.reportedBy ? [_t("Quem pediu"), h("span", {}, `${i.reportedBy} · ${fmtDate(i.createdAt)}`)] : [_t("Quando"), h("span", { text: fmtDate(i.createdAt) })],
       i.taskKey ? [_t("Tarefa"), refLink(i.taskKey)] : null,
       i.releaseSeq ? ["Release", refLink(`R${i.releaseSeq}`)] : null,
+      i.kind === "bug" && i.originSeq !== undefined && releases.length ? [_t("Release de origem"), originControl({ key: i.key, release: i.originSeq, confirmed: i.originConfirmed, releases })] : null,
       i.external && i.external.url ? ["GitHub", safeLink(i.external.url, `#${i.external.number}`)] : null,
     ]),
     i.description ? h("div", { class: "md" }, mdBlocks(i.description)) : null,

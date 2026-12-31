@@ -77,13 +77,20 @@ export function registerItemRoutes({ app, db }: AppContext) {
         const issue = (
           await c.query(
             `SELECT i.key, i.title, i.description, i.kind, i.severity, i.class, i.status, i.external, i.created_at AS "createdAt", i.closed_at AS "closedAt",
-                    u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq"
-               FROM issues i LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN releases r ON r.id = i.release_id
+                    u.name AS "reportedBy", t.key AS "taskKey", r.seq AS "releaseSeq",
+                    o.seq AS "originSeq", i.origin_confirmed AS "originConfirmed"
+               FROM issues i LEFT JOIN releases o ON o.id = i.origin_release_id LEFT JOIN users u ON u.id = i.reported_by LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN releases r ON r.id = i.release_id
               WHERE i.project_id = $1 AND i.key = $2`,
             [projectId, key],
           )
         ).rows[0];
-        return issue && { type: "issue", key, issue };
+        return issue && {
+          type: "issue",
+          key,
+          issue,
+          // The ones a bug may have come from.
+          releases: issue.kind === "bug" ? (await c.query("SELECT seq, title FROM releases WHERE project_id = $1 AND status = 'released' ORDER BY seq DESC", [projectId])).rows : [],
+        };
       }
       const rel = /^R(\d{1,6})$/.exec(key);
       if (rel) {

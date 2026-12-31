@@ -58,3 +58,30 @@
 .time-ai { background: var(--success); }
 .time-wait { background: var(--warning); }
 .time-split { display: flex; gap: 1px; height: var(--space-2); min-width: 8rem; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-sunken); }
+
+/* ── Project: Assertividade tab ── */
+.acc-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.acc-trend { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-3) var(--space-4); align-items: end; padding: 0 var(--space-4) var(--space-4); }
+.acc-row { display: contents; }
+.acc-cols, .acc-marks { display: grid; gap: 2px; }
+.acc-cols { height: 40px; border-bottom: 1px solid var(--border); }
+.acc-col { position: relative; display: flex; align-items: flex-end; min-width: 2px; height: 100%; }
+.acc-col:hover { background: var(--bg-hover); }
+.acc-col > span { width: 100%; max-width: 40px; margin: 0 auto; border-radius: 3px 3px 0 0; }
+.acc-good { background: var(--success); }
+.acc-warn { background: var(--warning); }
+.acc-bad { background: var(--danger); }
+.acc-cost { background: var(--text-subtle); }
+.acc-value { text-align: right; }
+.acc-mark { display: flex; flex-wrap: wrap; justify-content: center; color: var(--text-muted); }
+.acc-axis { display: flex; justify-content: space-between; }
+.acc-group th { background: var(--surface-sunken); text-align: left; }
+.acc-origin { max-width: 18rem; }
+.acc-origin-row { flex-wrap: nowrap; }
+.acc-question { max-width: 60ch; white-space: pre-line; }
+@media (max-width: 1023px) { .acc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 767px) {
+  .acc-trend { grid-template-columns: minmax(0, 1fr); padding: 0 var(--space-3) var(--space-3); }
+  .acc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .acc-row > .acc-cols, .acc-row > .acc-marks, .acc-row > .acc-axis { grid-column: 1 / -1; grid-row: 2; }
+}

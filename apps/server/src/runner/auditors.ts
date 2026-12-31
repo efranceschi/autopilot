@@ -578,6 +578,9 @@ async function decide(ctx: StepContext, findings: (Finding & { decision?: { ques
     f.detail = `${f.detail}\n\n${lang === "pt" ? "Decidido" : "Decided"}: ${question} ${answer}`.trim().slice(-4000);
     delete f.decision;
   }
-  if (!ask) ctx.emit("log", `decidido pela política: ${questions.map((q) => `${q.question} ${answers[q.question]}`).join("; ")}`);
+  if (!ask) {
+    ctx.emit("log", `decidido pela política: ${questions.map((q) => `${q.question} ${answers[q.question]}`).join("; ")}`);
+    await ctx.answeredByPolicy?.(questions, answers);
+  }
   return questions.slice(0, 20).map((q) => ({ question: q.question, answer: answers[q.question]!.slice(0, 2000) }));
 }

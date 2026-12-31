@@ -2,6 +2,8 @@
  * Construction and releases end to end: real server and Postgres, scripted
  * executors. Conception and planning run unattended to get here quickly.
  */
+import { makeCanUseTool } from "../src/runner/permissions.js";
+import { RunState } from "../src/runner/remote-tools.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +20,10 @@ const events: string[] = [];
 let askOn: string | null = null;
 const asked = new Map<string, string>();
 const prompts: string[] = [];
+/** The task that has a product question to ask. */
+let questionOn: string | null = null;
+/** While set, gates wait for it. */
+let gateHold: Promise<void> | null = null;
 let gateScript: (label: string, round: number) => { findings?: object[]; tests_ok?: boolean; exit?: boolean; more?: object } = () => ({});
 
 const ok = (o: object) => ({ output: o });
@@ -55,6 +61,15 @@ const fakes: Record<string, Executor> = {
       const allowed = await c.askPermission("bash", "git push origin main", { title: "Envia código para o repositório remoto", command: "git push origin main" });
       events.push(`${allowed ? "allowed" : "denied"} ${t.key}`);
     }
+    if (questionOn === t.key) {
+      const question = "Ana cancela um pedido já pago. O dinheiro volta na hora?";
+      const r = await makeCanUseTool(c, new RunState("/w"), { autoAnswer: (c.step.input as any).autoAnswer })(
+        "AskUserQuestion",
+        { questions: [{ question, header: "Estorno", options: [{ label: "Na hora", description: "Ana recebe já." }, { label: "Em 7 dias", description: "Ana espera." }] }] },
+        { signal: c.signal } as never,
+      );
+      events.push(`answer ${t.key}: ${(r as any).updatedInput.answers[question]}`);
+    }
     // Holds until its neighbour starts, however slow the machine is: the test sees them run together.
     if (t.key === "T-001") await until(() => events.includes("start T-003"), 3000).catch(() => {});
     await new Promise((r) => setTimeout(r, 30));
@@ -63,6 +78,7 @@ const fakes: Record<string, Executor> = {
   },
   qa_gate: async (c) => {
     const i = c.step.input as any;
+    await gateHold;
     events.push(`gate ${i.milestone.label}#${i.round}`);
     if (i.scope === "release") events.push(`scope ${i.milestone.label}: ${i.tasks.map((t: any) => t.key).join(",")}`);
     const s = gateScript(i.milestone.label, i.round);
@@ -426,5 +442,63 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(tasks.find((t: any) => t.task.title === "Fazer o build e os testes passarem").task.suite).toBe(true);
     // Documentation came back in two milestones in a row: from then on it is a rule.
     expect(tasks.find((t: any) => t.milestone.label === "M1.2" && t.task.kind === "fix")).toMatchObject({ decisions: [decision], recurring: [{ dimension: "docs", titles: ["README desatualizado", "CHANGELOG sem a tarefa"] }] });
+  });
+
+  /** Starts a project, approving its documents, until `ready`. */
+  const build = async (key: string, autonomy: number, ready: () => boolean) => {
+    const id = (await owner.post(`/api/projects`, { key, name: key })).body.id as string;
+    const base = `/api/projects/${id}`;
+    const current = (await owner.get(`/api/machines`)).body.find((m: any) => m.id === machineId).project_ids;
+    await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [...current, id] });
+    // One task at a time: only a paused task can let another one start.
+    await owner.patch(`${base}/settings`, { parallel: 1 });
+    gateScript = () => ({});
+    events.length = 0;
+    expect((await owner.post(`${base}/lifecycle/start`, { idea: "uma loja que devolve o dinheiro", autonomy })).status).toBe(201);
+    await until(async () => {
+      if (ready()) return true;
+      for (const { id: cp } of (await env.db.tx(id, (c) => c.query("SELECT id FROM checkpoints WHERE project_id = $1 AND status = 'open' AND kind = 'confirm'", [id]))).rows) await owner.post(`${base}/checkpoints/${cp}/decide`, { decision: "approve" });
+      return false;
+    }, 20000);
+    const inputs = async () => (await env.db.tx(id, (c) => c.query("SELECT input FROM steps WHERE project_id = $1 AND type = 'implement_task' ORDER BY created_at", [id]))).rows.map((r: any) => r.input);
+    return { id, base, inputs };
+  };
+
+  it("a task stops for a product decision, the others go on, and the next ones follow the answer", async () => {
+    questionOn = "T-001";
+    // T-003 does not depend on T-001: it starts while T-001 waits for the person.
+    const { base, id, inputs } = await build("para", 2, () => events.includes("done T-003"));
+    expect(events).not.toContain("done T-001");
+    const step = (await env.db.tx(id, (c) => c.query("SELECT id FROM steps WHERE project_id = $1 AND stage_meta->>'key' = 'T-001'", [id]))).rows[0].id;
+    const ask = (await owner.get(`${base}/steps/${step}`)).body.asks[0];
+    expect(ask).toMatchObject({ kind: "question", answered: false, questions: [{ header: "Estorno" }] });
+    expect((await owner.post(`${base}/steps/${step}/answers`, { askId: ask.askId, answers: { [ask.questions[0].question]: "Em 7 dias" } })).status).toBe(200);
+    await until(() => events.includes("start T-002"), 15000);
+    questionOn = null;
+    expect(events).toContain("answer T-001: Em 7 dias");
+    expect((await inputs()).find((i: any) => i.task.key === "T-002").decisions).toEqual([{ question: ask.questions[0].question, answer: "Em 7 dias" }]);
+    // A person's answer is not one the AI gave for them.
+    expect((await owner.get(`${base}/accuracy?days=7`)).body.answers).toEqual([]);
+  });
+
+  it("where the project decides alone, the recommended answer is kept, and a correction reaches the next tasks", async () => {
+    questionOn = "T-001";
+    let release = () => {};
+    gateHold = new Promise((r) => (release = r)); // the second milestone starts only after the correction
+    const { base, inputs } = await build("segue", 3, () => events.some((e) => e.startsWith("answer T-001")));
+    questionOn = null;
+    expect(events).toContain("answer T-001: Na hora");
+    const { answers } = (await owner.get(`${base}/accuracy?days=7`)).body;
+    expect(answers).toMatchObject([{ answer: "Na hora", corrected: null, task: "T-001", options: [{ label: "Na hora" }, { label: "Em 7 dias" }] }]);
+    const path = `${base}/answers/${answers[0].askId}`;
+    expect((await approver.put(path, { question: answers[0].question, answer: "Nunca" })).status).toBe(404);
+    expect((await owner.put(path, { question: "outra", answer: "Nunca" })).status).toBe(404);
+    expect((await owner.put(path, { question: answers[0].question, answer: "Em 7 dias" })).status).toBe(200);
+    const after = (await owner.get(`${base}/accuracy?days=7`)).body;
+    expect(after.answers[0].corrected).toBe("Em 7 dias");
+    release();
+    gateHold = null;
+    const next = await until(async () => (await inputs()).find((i: any) => i.task.key === "T-004"), 15000);
+    expect(next.decisions).toEqual([{ question: answers[0].question, answer: "Em 7 dias" }]);
   });
 });
