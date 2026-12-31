@@ -10,6 +10,7 @@
  * Their answers become one GateOutput.
  */
 import type { ProjectMap } from "./project-map.js";
+import { ASKING, SKETCH_CHARS } from "./asking.js";
 import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines, type Decision, type Question } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { modelsOf, spendOfBoth, type StepContext, type StepUsage } from "./executor.js";
@@ -248,6 +249,9 @@ export const GATE_DIMENSIONS = AUDITORS.flatMap((a) => a.dimensions);
 /** The dimensions that only make sense for a product with a user interface. */
 export const UI_DIMENSIONS = AUDITORS.filter((a) => a.ui).flatMap((a) => a.dimensions);
 
+/** A product choice behind a finding, as the person reads it. */
+type ProductDecision = Omit<Question, "multiSelect">;
+
 /** What one auditor answers. The floor auditor also fills hard_floor, exit_check and commands. */
 export const AuditOutput = z.object({
   applicable: z.boolean().default(true),
@@ -255,7 +259,13 @@ export const AuditOutput = z.object({
     .array(
       Finding.omit({ artifact: true }).extend({
         /** Only when a person must decide before anyone can fix it. */
-        decision: z.object({ question: z.string().min(1).max(500), options: z.array(z.string().min(1).max(200)).min(2).max(4) }).optional(),
+        decision: z
+          .object({
+            header: z.string().max(40).default(""),
+            question: z.string().min(1).max(1500),
+            options: z.array(z.object({ label: z.string().min(1).max(200), description: z.string().max(500).default(""), preview: z.string().optional() })).min(2).max(4),
+          })
+          .optional(),
       }),
     )
     .max(100),
@@ -332,6 +342,7 @@ export function gateContext(input: z.infer<typeof GateInput>, base: string, chan
     "Severity: critical = unsafe, loses data or breaks a core flow; high = wrong or missing behaviour of an acceptance criterion, or a real risk; medium = should fix; low = polish.",
     "Do not invent problems: good work gets few or no findings.",
     "decision: only when the documents leave open a product choice that nobody but the product owner can make, so no fix is possible before it. Give the question and 2 to 4 options, the recommended one first. Never use it for a technical choice, or for something decided below.",
+    ASKING,
     "summary is one sentence for the person who follows the project: what you checked and the verdict.",
     LANGUAGE(input.language),
     `## ${release ? "Release" : "Milestone"}\nGoal: ${input.milestone.goal || "-"}\nExit check: ${input.milestone.exit_check || `the ${unit} goal is met`}`,
@@ -487,7 +498,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   const results = [...(first ? [first] : []), ...(holds ? others.map((a) => answered[order.indexOf(a)]!) : [])];
   const ran = team.filter((a) => !later.includes(a) && !noApp.includes(a)).sort((a, b) => Number(!!b.floor) - Number(!!a.floor));
 
-  const findings: (Finding & { decision?: { question: string; options: string[] } })[] = [];
+  const findings: (Finding & { decision?: ProductDecision })[] = [];
   const skipped: string[] = [];
   const summary: string[] = [];
   let floor: z.infer<typeof FloorOutput> | undefined;
@@ -558,15 +569,13 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
  * by the recommended option when the project decides alone. The answer goes into
  * the finding, so its fix is something a task can finish.
  */
-async function decide(ctx: StepContext, findings: (Finding & { decision?: { question: string; options: string[] } })[], ask: boolean, lang: "pt" | "en"): Promise<Decision[]> {
+async function decide(ctx: StepContext, findings: (Finding & { decision?: ProductDecision })[], ask: boolean, lang: "pt" | "en"): Promise<Decision[]> {
   const open = findings.filter((f) => f.decision);
   if (!open.length) return [];
   const byQuestion = new Map<string, Question>();
   for (const f of open) {
-    const { question, options } = f.decision!;
-    if (!byQuestion.has(question)) {
-      byQuestion.set(question, { question, header: lang === "pt" ? "Decisão" : "Decision", multiSelect: false, options: options.map((label) => ({ label, description: "" })) });
-    }
+    const { header, question, options } = f.decision!;
+    if (!byQuestion.has(question)) byQuestion.set(question, { question, header: header || (lang === "pt" ? "Decisão" : "Decision"), multiSelect: false, options: options.map(({ preview, ...o }) => (preview && preview.length <= SKETCH_CHARS ? { ...o, preview } : o)) });
   }
   const questions = [...byQuestion.values()];
   const answers: Record<string, string> = {};
@@ -574,7 +583,7 @@ async function decide(ctx: StepContext, findings: (Finding & { decision?: { ques
   for (let i = 0; ask && i < questions.length; i += 4) Object.assign(answers, (await ctx.askQuestions(questions.slice(i, i + 4))).answers);
   for (const f of open) {
     const { question, options } = f.decision!;
-    const answer = (answers[question] ||= options[0]!);
+    const answer = (answers[question] ||= options[0]!.label);
     f.detail = `${f.detail}\n\n${lang === "pt" ? "Decidido" : "Decided"}: ${question} ${answer}`.trim().slice(-4000);
     delete f.decision;
   }
@@ -582,5 +591,5 @@ async function decide(ctx: StepContext, findings: (Finding & { decision?: { ques
     ctx.emit("log", `decidido pela política: ${questions.map((q) => `${q.question} ${answers[q.question]}`).join("; ")}`);
     await ctx.answeredByPolicy?.(questions, answers);
   }
-  return questions.slice(0, 20).map((q) => ({ question: q.question, answer: answers[q.question]!.slice(0, 2000) }));
+  return questions.slice(0, 20).map((q) => ({ question: q.question, answer: answers[q.question]!.slice(0, 6000) }));
 }

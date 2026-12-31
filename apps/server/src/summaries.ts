@@ -52,15 +52,30 @@ export class Summaries {
     return job;
   }
 
-  private async write(projectId: string, key: string, hash: string, ask: string, material: string, style: string, payer: string) {
+  /** The answer to a question about this material, after what was already said of it. Not kept: it belongs to that conversation. */
+  async reply(projectId: string, m: SummaryMaterial, said: { q: string; a: string }[], question: string, payer: string) {
+    return this.say(projectId, [
+      m.ask,
+      `They read an explanation and still have a question. Answer that question. Write in ${m.language ?? "pt-BR"}, plain friendly words, 20 to 100 words, no preamble. Use only the material; when it does not tell, say so. Do not choose for them.`,
+      "", "<material>", m.material.slice(0, MAX_MATERIAL), "</material>",
+      ...said.map((s) => `<said>\nQuestion: ${s.q}\nAnswer: ${s.a}\n</said>`),
+      `<question>\n${question}\n</question>`,
+    ].join("\n"), payer);
+  }
+
+  /** One reply of the small model, with the reader's own subscription; null when there is none. */
+  private async say(projectId: string, prompt: string, payer: string) {
     const credential = await this.credentials.forUser(payer);
     if (!credential) return null;
-    let text: string | null;
     try {
-      text = await this.haiku(credential.env, [ask, style, "", "<material>", material, "</material>"].join("\n"), credential.observe, credential.model?.((await this.db.tx(projectId, (c) => projectStrategy(c, projectId))).models.summary || undefined));
+      return await this.haiku(credential.env, prompt, credential.observe, credential.model?.((await this.db.tx(projectId, (c) => projectStrategy(c, projectId))).models.summary || undefined));
     } finally {
       await credential.dispose();
     }
+  }
+
+  private async write(projectId: string, key: string, hash: string, ask: string, material: string, style: string, payer: string) {
+    const text = await this.say(projectId, [ask, style, "", "<material>", material, "</material>"].join("\n"), payer);
     if (!text) return null;
     await this.db.tx(projectId, (c) =>
       c.query(

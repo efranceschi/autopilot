@@ -38,7 +38,14 @@ export const Question = z.object({
   header: z.string().max(40).default(""),
   multiSelect: z.boolean().default(false),
   options: z
-    .array(z.object({ label: z.string().min(1), description: z.string().default("") }))
+    .array(
+      z.object({
+        label: z.string().min(1),
+        description: z.string().default(""),
+        /** A quick drawing of the option: a fragment of HTML the page shows sealed (no scripts, nothing from outside). */
+        preview: z.string().optional(),
+      }),
+    )
     .min(2)
     .max(4),
 });

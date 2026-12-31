@@ -38,7 +38,12 @@ export const Finding = z.object({
 export type Finding = z.infer<typeof Finding>;
 
 /** One way to solve a finding, for the person to pick. */
-export const FindingOption = z.object({ label: z.string().min(1).max(200), description: z.string().max(500).default("") });
+export const FindingOption = z.object({
+  label: z.string().min(1).max(200),
+  description: z.string().max(500).default(""),
+  /** A quick drawing of it, as in a Question. */
+  preview: z.string().optional(),
+});
 
 /** A finding told to a person who is busy with other things: a title, what is going on in plain words, and the question. */
 export const FindingFrame = z.object({
@@ -411,7 +416,7 @@ export const TaskSpec = z.object({
 });
 
 /** A product decision a person (or the project's policy) already took: nobody asks for it again. */
-export const Decision = z.object({ question: z.string().max(500), answer: z.string().max(2000) });
+export const Decision = z.object({ question: z.string().max(1500), answer: z.string().max(6000) });
 export type Decision = z.infer<typeof Decision>;
 /** What the last gates kept finding, one entry per dimension: the next tasks check it before they finish. */
 export const Recurring = z.object({ dimension: z.string().max(40), titles: z.array(z.string().max(300)).max(5) });
