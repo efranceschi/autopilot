@@ -66,6 +66,7 @@ export function makeCanUseTool(ctx: StepContext, state: RunState, opts: { autoAn
       if (opts.autoAnswer) {
         const answers = Object.fromEntries(questions.map((q) => [q.question, q.options[0]?.label ?? ""]));
         ctx.emit("log", `answered by policy: ${JSON.stringify(answers)}`);
+        await ctx.answeredByPolicy?.(questions, answers);
         return { behavior: "allow", updatedInput: { ...input, answers } };
       }
       const { answers } = await ctx.askQuestions(questions);

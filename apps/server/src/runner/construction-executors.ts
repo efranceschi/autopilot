@@ -86,6 +86,18 @@ const CHECK_BEFORE_DONE = [
   "- the same thing has the same name on every screen, message and document. Use the word the project already uses.",
 ].join("\n");
 
+/** When a task stops for a product decision, and how it asks: the answer waits for a person who did not follow the work. */
+const PRODUCT_QUESTIONS = [
+  "## Product decisions",
+  "When the task needs a choice that changes what the people who use the product see or can do, and neither the task, the project documents nor the decisions already taken settle it, do not guess: ask with the AskUserQuestion tool and go on with the answer. Such a guess is what gets built twice.",
+  "Never ask about technical matters (libraries, structure, names in the code, tests, commands), about anything the documents answer, or to confirm what you already know: those you settle yourself. Most tasks need no question. Look for the open points before you write code and ask them together, at most 3.",
+  "The person does not remember this task. In each question:",
+  "- `header`: the subject in 1 to 3 plain words;",
+  "- `question`: 2 to 4 short sentences in the project's language. First how this part works for who uses the product, then an example with a named person when it helps, last one short question that the options answer directly;",
+  "- 2 or 3 options, the one you recommend first: `label` is the answer in a few words, `description` is one sentence with what then happens to the people who use it, good and bad.",
+  "Leave out ids, file names, document names and technical terms.",
+].join("\n");
+
 /** What two milestones in a row were sent back for becomes a rule of the project. */
 function recurringBlock(recurring: z.infer<typeof ImplementInput>["recurring"]) {
   if (!recurring.length) return "";
@@ -201,13 +213,14 @@ export function implementExecutor(claude: Runner = runClaude): Executor {
         recurringBlock(input.recurring),
         onDemand(input.sources) ? cited(input.sources, named) : "",
         decisionsBlock(input.decisions),
+        PRODUCT_QUESTIONS,
         commandsBlock(commands),
         LANGUAGE(input.language),
       ]
         .filter(Boolean)
         .join("\n\n");
       const r = await claude(ctx, prompt, ImplementClaudeOutput, {
-        tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],
+        tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "AskUserQuestion"],
         autoAnswer: input.autoAnswer,
         cwd: dir,
         allowBash: true,

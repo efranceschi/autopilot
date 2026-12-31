@@ -72,6 +72,8 @@ export interface StepContext {
   signal: AbortSignal;
   emit(kind: EventKind, text: string): void;
   askQuestions(questions: Question[]): Promise<AskAnswer>;
+  /** Keeps the answers the recommendation gave instead of a person, as decisions they can see and correct. Absent: only the log says it. */
+  answeredByPolicy?(questions: Question[], answers: Record<string, string>): Promise<void>;
   /** Asks a person to allow a tool call; risk says, in plain words, what could happen. */
   askPermission(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
   /** Whether the project's people already allowed this kind of call ("Permitir sempre"), without asking anyone. */

@@ -990,6 +990,7 @@ export class Relay {
           put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
+        answeredByPolicy: (questions, answers) => record(() => this.recordPolicyAnswer(projectId, s.stepId, questions, answers)),
         allowedAlways,
         askPermission: async (tool, detail, risk) => (await allowedAlways(tool, detail, risk)) || (await ask("permission", { tool, detail, risk })).allow === true,
         claudeCredential: this.opts.claudeCredential && (() => this.opts.claudeCredential!(projectId, s.stepId)),
@@ -1109,6 +1110,19 @@ export class Relay {
         text ?? "",
       ]),
     ).catch(() => {});
+  }
+
+  /** An answer nobody was asked for: the project's autonomy took the recommendation. It counts as a decision a person may correct. */
+  private recordPolicyAnswer(projectId: string, stepId: string, questions: Question[], answers: Record<string, string>) {
+    return this.write(projectId, stepId, (c) =>
+      c.query("INSERT INTO step_asks(project_id, step_id, ask_id, kind, payload, answer, answered_at) VALUES ($1,$2,$3,'question',$4,$5,now())", [
+        projectId,
+        stepId,
+        `ask_${randomUUID()}`,
+        JSON.stringify({ questions, policy: true }),
+        JSON.stringify({ answers }),
+      ]),
+    );
   }
 
   private recordAsk(projectId: string, stepId: string, askId: string, kind: string, extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) {

@@ -40,6 +40,8 @@ O que já funciona:
   - **Revisões** com a pontuação do dev-kit: penalidades 40/20/8/2 (baixas somam no máximo 10), teto 40 com crítico e 69 com alto, mínimos por dimensão (segurança 90, spec 85, testes 80, a11y 80, demais 70) e corte por preset (protótipo 70, padrão 80, premium 88 nos documentos). Até 3 rodadas de revisão e correção; esgotadas, a decisão vai para uma pessoa.
   - **Checkpoints**: Product Owner ou administrador aprova ou pede mudanças (com nota, que volta ao autor e passa por nova revisão).
   - **Presença**: `supervisionado` (para nas confirmações e nas perguntas) ou `autônomo` (escolhe a opção recomendada e registra a decisão como política).
+  - **Dúvida de produto durante a tarefa**: nos níveis de autonomia Passo a passo e Técnica, a tarefa para e pergunta o que os documentos não respondem (nunca detalhe técnico), e as outras que não dependem dela seguem. Em Entregas, Máxima e nos protótipos vale a resposta recomendada, guardada como decisão, que a pessoa pode corrigir na aba Assertividade; as próximas tarefas seguem a correção.
+  - **Assertividade** (`routes/project-accuracy.ts`): acerto de primeira, entendimento do pedido, aceite da release, retrabalho e defeito que escapou, sempre com a contagem, ao lado do custo e das trocas de estratégia ou versão. Todo bug novo recebe uma sugestão de release de origem, que uma pessoa confirma.
   - **Documentos versionados** no banco e exportados para `docs/` no workspace da máquina; o plano vira releases, marcos e tarefas (`T-001`…) com dependências.
   - Um passo que falha bloqueia o projeto até alguém clicar em *Continuar*.
 
