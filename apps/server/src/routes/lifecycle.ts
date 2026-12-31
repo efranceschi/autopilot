@@ -1,4 +1,6 @@
 import { AllowRule } from "../allow-rules.js";
+import { ASK_FILES_MAX, askFiles, putInFolder } from "../ask-files.js";
+import { openReview, RELEASE_ASK } from "./delivery.js";
 import type { FastifyReply } from "fastify";
 import { AUTONOMY_MAX, AUTONOMY_MIN, autonomyFromPresence, presenceOf, type Autonomy } from "../lifecycle/autonomy.js";
 import { raiseOffer } from "../lifecycle/raise.js";
@@ -183,6 +185,9 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
           openCheckpoint.mockup = { version: artifacts.find((a) => a.kind === "mockup")?.version ?? 1 };
         }
         // Requirements a later review changed: the page shows what is different from what the person confirmed.
+        if (openCheckpoint.kind === "release") {
+          openCheckpoint.delivery = (await c.query("SELECT delivery FROM releases WHERE project_id = $1 AND 'release:' || id = $2", [projectId, openCheckpoint.stage])).rows[0]?.delivery ?? null;
+        }
         openCheckpoint.change = await confirmedChange(c, projectId, rows.find((r) => r.stage === openCheckpoint.stage)?.data.confirmed);
       }
       if (openCheckpoint?.kind === "rounds_exhausted") {
@@ -1490,15 +1495,39 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     return { ok: true };
   });
 
+  /** The files that go with a change asked on a release, put in the project's folder first: it is never taken without them. */
+  const sentFiles = async (projectId: string, checkpointId: string, ids: string[]) => {
+    const list = await db.tx(projectId, async (c) => {
+      const review = await openReview(c, projectId, checkpointId);
+      return review && askFiles(c, review.stepId, RELEASE_ASK, ids);
+    });
+    if (!list) return { status: 400, error: "arquivo não encontrado" };
+    try {
+      const remote = await projectRemote(db, relay, projectId, AbortSignal.timeout(30_000));
+      if ("offline" in remote) return { status: 409, error: offlineMessage(remote) };
+      const out: { name: string; path: string }[] = [];
+      for (const f of list) {
+        const path = await putInFolder(remote.machine, remote.path, remote.cwd, f);
+        await db.tx(projectId, (c) => c.query("UPDATE ask_files SET path = $2 WHERE id = $1", [f.id, path]));
+        out.push({ name: f.name, path });
+      }
+      return out;
+    } catch {
+      return { status: 409, error: "Não foi possível enviar os arquivos para o agente. Tente de novo." };
+    }
+  };
+
   app.post<{ Params: { projectId: string; checkpointId: string } }>(`${P}/checkpoints/:checkpointId/decide`, async (req, reply) => {
     if (!(await guard(req as Req, reply, "view"))) return;
-    const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional(), findings: FindingChoices.optional() }).safeParse(req.body);
+    const body = z.object({ decision: z.string().min(1).max(40), note: z.string().max(20_000).optional(), findings: FindingChoices.optional(), files: z.array(z.string().uuid()).max(ASK_FILES_MAX).default([]) }).safeParse(req.body);
     if (!body.success || !z.string().uuid().safeParse(req.params.checkpointId).success) return reply.code(400).send({ error: "dados inválidos" });
     // Releases are approved by approvers; the other checkpoints by the product owner.
     const action = await engine.checkpointAction(req.params.projectId, req.params.checkpointId);
     if (!(await guard(req as Req, reply, action))) return;
+    const sent = body.data.files.length ? await sentFiles(req.params.projectId, req.params.checkpointId, body.data.files) : [];
+    if ("error" in sent) return reply.code(sent.status).send({ error: sent.error });
     const ok = await run(reply, () =>
-      engine.decide(req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note, body.data.findings),
+      engine.decide(req.params.projectId, req.params.checkpointId, req.user!.id, body.data.decision, body.data.note, body.data.findings, sent),
     );
     if (!ok) return;
     // Decided before the diagnosis came: nobody waits for it anymore.

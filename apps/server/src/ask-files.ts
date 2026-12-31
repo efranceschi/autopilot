@@ -3,13 +3,18 @@
  * Kept in the database while they write; when the answer goes, each one is put in the project's folder
  * (.autopilot/anexos, which never reaches git), where this step and the next ones open it.
  */
+import { randomUUID } from "node:crypto";
+import type { posix } from "node:path";
 import type { Client } from "./db/db.js";
+import type { Machine } from "./runner/machine.js";
 import { PICTURE_EXT, pictureType, type Picture } from "./pictures.js";
 
 export const ASK_FILES_MAX = 6;
 export const ASK_FILE_BYTES = 5_000_000;
 /** Uploads of one question, sent or not. */
 const PER_ASK = 40;
+/** How long putting a file in the project's folder may take before the person is told it failed. */
+const FILE_WAIT_MS = 60_000;
 
 export class AskFileError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -53,6 +58,14 @@ async function pdfText(data: Buffer) {
   } catch {
     throw new AskFileError("Não foi possível abrir este PDF.");
   }
+}
+
+/** Puts a file in the project's folder on its machine, out of git's sight; returns where. */
+export async function putInFolder(machine: Machine, path: typeof posix, ws: string, f: { name: string; data: Buffer }) {
+  const to = path.join(ws, ".autopilot", "anexos", `${randomUUID().slice(0, 8)}-${f.name}`);
+  await machine.call("mkdir", { path: path.dirname(to) }, { signal: AbortSignal.timeout(FILE_WAIT_MS) });
+  await machine.call("write_file", { path: to, content: f.data.toString("base64"), encoding: "base64" }, { signal: AbortSignal.timeout(FILE_WAIT_MS) });
+  return to;
 }
 
 export async function keepAskFile(c: Client, of: { projectId: string; stepId: string; askId: string; userId: string }, f: { name: string; mime: string; data: Buffer }) {

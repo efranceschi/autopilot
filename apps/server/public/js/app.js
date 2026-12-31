@@ -3503,6 +3503,8 @@ function renderCheckpoint(pid, cp) {
   if (cp.mockup) return mockupCard(pid, cp);
   if (cp.review && cp.review.decide.length) return reviewDecision(pid, cp);
   if (cp.kind === "rounds_exhausted" && cp.stage.startsWith("gate:")) return gateDecision(pid, cp);
+  const release = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
+  if (release && cp.delivery) return deliveryCard(pid, cp, release);
   const title = { confirm: _t("Sua confirmação"), rounds_exhausted: _t("As rodadas de revisão acabaram: decida"), release: _t("Aprovação da release") }[cp.kind] || _t("Decisão pendente");
   const allowed = canDecide(cp);
   const c = card({ class: "card-attention", id: "decisao", tabindex: "-1", "aria-labelledby": "cpTitle" },
@@ -3510,8 +3512,7 @@ function renderCheckpoint(pid, cp) {
     cp.kind === "rounds_exhausted" ? haikuSummary("checkpoint", cp.id) : null,
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
   if (cp.kind === "confirm" && cp.change) c.append(h("div", {}, btn(_t("Ver o que mudou"), () => docChangeDialog(pid, cp.change), { ic: "columns", variant: "ghost" })));
-  const rel = cp.kind === "release" && state.lifecycle && state.lifecycle.releases.find((r) => `release:${r.id}` === cp.stage);
-  if (rel) c.append(h("div", { class: "stack-sm" }, prLine(rel), h("div", {}, btn(_t("Ver mudanças"), () => releaseChanges(rel), { ic: "branch", variant: "ghost" }))));
+  if (release) c.append(h("div", { class: "stack-sm" }, prLine(release), h("div", {}, btn(_t("Ver mudanças"), () => releaseChanges(release), { ic: "branch", variant: "ghost" }))));
   if (!allowed) { c.append(tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
   const note = h("textarea", { class: "textarea", rows: 3, placeholder: _t("Escreva e clique de novo para enviar") });
   // The note opens only for a decision that needs it (send back with changes); approving takes one click.
@@ -5644,6 +5645,9 @@ function releaseBlock(l, r, ui, isCurrent) {
   if (r.goal) bits.push(h("p", { class: "muted prose small", text: r.goal }));
   if (r.pr) bits.push(h("div", { class: "row small" }, icon("branch", "icon-sm"), safeLink(r.pr.url, _t("PR #{0} no GitHub", r.pr.number))));
   if (r.deploy) bits.push(h("p", { class: "small", text: r.deploy.skipped ? _t("Sem deploy neste agente.") : r.deploy.deployed ? _t("Deploy no ar.") : r.deploy.rolledBack ? _t("Deploy falhou e foi revertido.") : _t("Deploy falhou.") }));
+  const told = d.data && d.data.release.delivery;
+  if (told) bits.push(h("p", { class: "prose" }, h("strong", { text: told.headline })));
+  if (told && told.shots.length) bits.push(h("div", {}, btn(_t("Ver antes e depois"), () => shotsDialog(pid, told.shots), { ic: "eye" })));
   if (d.data && d.data.release.review) bits.push(disclosure(_t("Revisão da release"), h("div", { class: "summary md-box" }, mdView(d.data.release.review))));
   const wait = tabDataState(d, 4);
   return h("div", { class: "stack" }, h("div", { class: "stack-sm" }, ...bits),
@@ -5735,7 +5739,7 @@ function tabQuality() {
       td("Release", h("a", { class: "mono xs", href: `#/p/${pid}/backlog/${g.releaseSeq}`, title: g.release, text: `R${g.releaseSeq}` })),
       td(_t("Marco"), h("strong", { text: _t("{0} · rodada {1}", g.label, g.round) })), td(_t("Nota"), scoreCell(g.overall, g.cutoff, g.passed)),
       td(_t("Piso"), g.hardFloor ? (g.hardFloor.ok === false ? badge("failed", _t("não cumprido")) : badge("done", _t("cumprido"))) : "–"),
-      td(_t("Motivos"), h("span", { class: "small muted" }, mdInline((g.reasons || []).join("; ") || "–"))), td(_t("Achados"), reviewFindings(pid, g)),
+      td(_t("Motivos"), h("span", { class: "small muted" }, mdInline((g.reasons || []).join("; ") || "–"))), td(_t("Achados"), g.screens && g.screens.length ? h("div", { class: "row" }, btn("", () => shotsDialog(pid, g.screens), { variant: "ghost", size: "sm", ic: "eye", title: _t("Ver as telas conferidas"), ariaLabel: _t("Ver as telas conferidas") }), reviewFindings(pid, g)) : reviewFindings(pid, g)),
       td("", h("div", { class: "row" }, g.stepId ? execButton({ title: _t("Testes de {0} · tentativa {1}", g.milestone || g.label, g.round), stepId: g.stepId }) : null, old ? null : roundsToggle(`M${g.milestoneId}`, g.rounds))));
     const rows = gates.items.flatMap((g) => [row(g, false), ...earlier(`M${g.milestoneId}`, { milestone: g.milestoneId }, row)]);
     out.push(card({ class: "card-flush" }, cardHead(_t("Testes de cada etapa"), filter),

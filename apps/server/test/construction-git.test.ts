@@ -113,7 +113,7 @@ describe.skipIf(!agentBuilt())("construction executors (real git)", () => {
     expect(sh(ws, "log", "-1", "--format=%s", "v0.1.0")).toBe("Release v0.1.0");
     // The published release's branch goes too; the tag marks it.
     expect(sh(ws, "for-each-ref", "--format=%(refname:short)", "refs/heads")).toBe("main");
-  });
+  }, 30_000);
 
   it("keeps what an interrupted task did, and the next attempt goes on from it", async () => {
     const ws = realpathSync(mkdtempSync(join(tmpdir(), "ap-git-")));

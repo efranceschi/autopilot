@@ -10,6 +10,7 @@
  * Their answers become one GateOutput.
  */
 import type { ProjectMap } from "./project-map.js";
+import { keepShot } from "./captures.js";
 import { ASKING, SKETCH_CHARS } from "./asking.js";
 import { Commands, Finding, GateInput, GateOutput, HardFloor, commandLines, type Decision, type Question } from "@auto-pilot/protocol";
 import { z } from "zod";
@@ -238,7 +239,7 @@ export const AUDITORS: readonly Auditor[] = [
       "at desktop (1440x900) and phone (390x844) sizes, in light and dark mode when the product has both. Save them under .autopilot/screens/ in the current folder and look at each one with Read.",
       "Dimension visual: layout breaks, overflow and clipped text, alignment and spacing, broken images, colours and typography against the UI specification.",
       "Dimension usability: the flows of the UX specification can be completed, the main action is obvious, loading, empty, error and success states exist, feedback after actions, nothing confusing.",
-      "Name the screenshot file in each finding. If the app cannot be started or no headless browser is available, say why in summary and set applicable to false. Stop the app before you answer.",
+      "Name the screenshot file in each finding, and list in screens the 1 to 6 that best show what the milestone delivers, each with a plain title for someone who uses the product. If the app cannot be started or no headless browser is available, say why in summary and set applicable to false. Stop the app before you answer.",
       "Do not run the whole test suite.",
     ].join(" "),
   },
@@ -270,6 +271,8 @@ export const AuditOutput = z.object({
     )
     .max(100),
   summary: z.string().max(1000).default(""),
+  /** The screens it photographed, for the person who follows the project. */
+  screens: z.array(z.object({ file: z.string().max(500), title: z.string().max(160).default("") })).max(40).default([]),
   hard_floor: HardFloor.optional(),
   exit_check: z.object({ passed: z.boolean(), evidence: z.string().max(4000).default("") }).optional(),
   commands: Commands.optional(),
@@ -425,6 +428,8 @@ async function pool<T, R>(items: readonly T[], limit: number, job: (item: T) => 
   return out;
 }
 
+/** Screens of a gate kept for the person. */
+const SCREENS_KEPT = 6;
 /** Auditors at once in one gate. */
 export const AUDIT_PARALLEL = 4;
 
@@ -500,6 +505,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
 
   const findings: (Finding & { decision?: ProductDecision })[] = [];
   const skipped: string[] = [];
+  const photos: { file: string; title: string }[] = [];
   const summary: string[] = [];
   let floor: z.infer<typeof FloorOutput> | undefined;
   const usage: StepUsage = { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 };
@@ -530,9 +536,11 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
     if (a.floor) floor = o as z.infer<typeof FloorOutput>;
     if (!o.applicable && !a.floor) skipped.push(...a.dimensions);
     for (const f of o.findings) findings.push({ ...f, dimension: a.dimensions.includes(f.dimension) ? f.dimension : a.dimensions[0]!, artifact: "code" } as Finding);
+    if (a.id === "audux") photos.push(...o.screens.slice(0, SCREENS_KEPT));
     const line = o.summary.replace(/\s+/g, " ").trim();
     if (line) summary.push(`- **${a.label[lang]}:** ${line}`);
   });
+  for (const s of photos) await keepShot(ctx, dir, s.file, s.title);
   // Who did not run again keeps what it had left open (lows) and what it could not judge, so the score stays honest.
   const idleDims = new Set(idle.flatMap((a) => a.dimensions));
   const deferred = later.flatMap((a) => a.dimensions);
@@ -545,7 +553,7 @@ export async function runAudits(ctx: StepContext, claude: Runner, input: z.infer
   if (later.length) summary.push(`- **${lang === "pt" ? "Ficam para a próxima rodada" : "Left for the next round"}:** ${later.map((a) => a.label[lang]).join(", ")}`);
   const decisions = await decide(ctx, findings, input.askDecisions ?? false, lang);
   if (broken) {
-    floor = { applicable: true, findings: [], summary: "", hard_floor: broken, exit_check: { passed: false, evidence: "not checked: the build or the tests failed first" }, commands: {} };
+    floor = { applicable: true, findings: [], summary: "", screens: [], hard_floor: broken, exit_check: { passed: false, evidence: "not checked: the build or the tests failed first" }, commands: {} };
     summary.unshift(lang === "pt" ? "- **Build e testes:** reprovaram; os auditores ficam para depois da correção" : "- **Build and tests:** failed; the auditors wait for the fix");
   }
   if (!floor?.hard_floor || !floor.exit_check) throw new Error("the floor auditor did not report the build, the tests and the exit check");

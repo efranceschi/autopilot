@@ -1,5 +1,6 @@
 import { allowedByRule } from "./allow-rules.js";
-import { AskFileError, type AskFile } from "./ask-files.js";
+import type { Picture } from "./pictures.js";
+import { AskFileError, type AskFile, putInFolder } from "./ask-files.js";
 import { withFiles } from "./runner/asking.js";
 import { storeTiming } from "./step-timing.js";
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
@@ -154,9 +155,6 @@ interface PendingCall {
   timer: NodeJS.Timeout | null;
   meter?: CallMeter;
 }
-
-/** How long putting a person's file in the project's folder may take before they are told it failed. */
-const FILE_WAIT_MS = 60_000;
 
 interface RunningStep {
   projectId: string;
@@ -915,12 +913,7 @@ export class Relay {
       // Never in the agent's whole shared folder: a project without a folder of its own does not run.
       if (!chosen) throw new Error(NO_FOLDER);
       const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen }, { signal: r.abort.signal });
-      r.putFile = async (name, data) => {
-        const path = pathFor(ws.platform).join(ws.path, ".autopilot", "anexos", `${randomUUID().slice(0, 8)}-${name}`);
-        await machine.call("mkdir", { path: pathFor(ws.platform).dirname(path) }, { signal: AbortSignal.timeout(FILE_WAIT_MS) });
-        await machine.call("write_file", { path, content: data.toString("base64"), encoding: "base64" }, { signal: AbortSignal.timeout(FILE_WAIT_MS) });
-        return path;
-      };
+      r.putFile = (name, data) => putInFolder(machine, pathFor(ws.platform), ws.path, { name, data });
       // While a person is asked, the step gives its place to other steps and takes one again when answered.
       let asking = 0;
       const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) =>
@@ -1003,6 +996,7 @@ export class Relay {
           put(kind, text.slice(0, 16_000));
         },
         askQuestions: (questions) => ask("question", { questions }),
+        keepCapture: (shot) => this.keepCapture(projectId, s.stepId, shot),
         answeredByPolicy: (questions, answers) => record(() => this.recordPolicyAnswer(projectId, s.stepId, questions, answers)),
         allowedAlways,
         askPermission: async (tool, detail, risk) => (await allowedAlways(tool, detail, risk)) || (await ask("permission", { tool, detail, risk })).allow === true,
@@ -1123,6 +1117,20 @@ export class Relay {
         text ?? "",
       ]),
     ).catch(() => {});
+  }
+
+  /** A picture of the product, for the release or the milestone of the step. Each keeps those of its last look. */
+  private keepCapture(projectId: string, stepId: string, shot: Picture & { title: string }) {
+    return this.db.tx(projectId, async (c) => {
+      await c.query("DELETE FROM captures x USING steps s WHERE s.id = $1 AND (x.milestone_id::text = s.stage_meta->>'milestoneId' OR (x.milestone_id IS NULL AND s.stage_meta->>'milestoneId' IS NULL AND x.release_id::text = s.stage_meta->>'releaseId')) AND x.step_id <> s.id", [stepId]);
+      return (
+        await c.query(
+          `INSERT INTO captures(project_id, step_id, release_id, milestone_id, title, mime, data)
+           SELECT project_id, id, (stage_meta->>'releaseId')::uuid, (stage_meta->>'milestoneId')::uuid, $2, $3, $4 FROM steps WHERE id = $1 RETURNING id`,
+          [stepId, shot.title, shot.mime, shot.data],
+        )
+      ).rows[0].id as string;
+    });
   }
 
   /** An answer nobody was asked for: the project's autonomy took the recommendation. It counts as a decision a person may correct. */

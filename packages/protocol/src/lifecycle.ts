@@ -556,15 +556,35 @@ export const ReleaseReviewInput = z.object({
   milestones: z.array(z.object({ label: z.string(), title: z.string(), gate: z.string().max(2000).default("") })).max(50),
   sources: z.array(SourceDoc).max(10),
   previousVersion: z.string().max(40).optional(),
+  /** The product has screens: they are photographed before and after. */
+  captures: z.boolean().default(false),
+  commands: Commands.default({}),
+  /** What the AI answered for the person while it built this release. */
+  decided: z.array(Decision).max(30).default([]),
   rejection: z.string().max(20_000).optional(),
   /** Push the release branch and open (or update) its pull request on GitHub, from the machine. */
   github: z.boolean().default(false),
 });
+/**
+ * What a release delivers, for the person who approves it: in their words, with the screens before and after.
+ * Claude names the picture files; the server keeps them and puts the id of each in their place.
+ */
+export const Delivery = z.object({
+  headline: z.string().min(1).max(160),
+  story: z.string().max(1200).default(""),
+  shots: z.array(z.object({ title: z.string().max(160).default(""), before: z.string().max(500).default(""), after: z.string().max(500), note: z.string().max(300).default("") })).max(8).default([]),
+  /** What nobody was asked about and changes what people see or can do. */
+  chosen: z.array(z.object({ what: z.string().max(300), why: z.string().max(400).default("") })).max(10).default([]),
+  checked: z.array(z.string().max(300)).max(10).default([]),
+  unchecked: z.array(z.object({ what: z.string().max(300), why: z.string().max(400).default("") })).max(10).default([]),
+});
+export type Delivery = z.infer<typeof Delivery>;
 const PrRef = z.object({ number: z.number().int().min(1), url: z.string().max(500) });
 export const ReleaseReviewOutput = z.object({
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
   review_markdown: z.string().min(1).max(200_000),
   summary: z.string().max(4000).default(""),
+  delivery: Delivery.optional(),
   /** Filled by the agent when the project publishes through GitHub. */
   pr: PrRef.optional(),
 });

@@ -41,6 +41,7 @@ import { registerConventionRoutes } from "./routes/conventions.js";
 import { registerItemRoutes } from "./routes/items.js";
 import { registerProjectDataRoutes } from "./routes/project-data.js";
 import { registerAppRunRoutes } from "./routes/app-run.js";
+import { registerDeliveryRoutes } from "./routes/delivery.js";
 import { AppRunner } from "./app-runner.js";
 import { ModelProviders, SecretBox, type CredentialProbe } from "./model-provider.js";
 import type { PlanUsage } from "./plan-usage.js";
@@ -453,6 +454,7 @@ export async function buildServer(opts: ServerOptions) {
   registerItemRoutes(ctx);
   registerConventionRoutes(ctx);
   registerAppRunRoutes(ctx);
+  registerDeliveryRoutes(ctx);
 
   app.get("/v1/agent", { websocket: true }, (socket) => relay.handleConnection(socket));
 

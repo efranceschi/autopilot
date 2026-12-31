@@ -295,7 +295,7 @@ export class Engine {
   }
 
   /** A person settles the open checkpoint. */
-  async decide(projectId: string, checkpointId: string, userId: string, decision: string, note?: string, choices: FindingChoice[] = []) {
+  async decide(projectId: string, checkpointId: string, userId: string, decision: string, note?: string, choices: FindingChoice[] = [], files: { name: string; path: string }[] = []) {
     await this.deps.db.tx(projectId, async (c) => {
       const p = await lockProject(c, projectId);
       const cp = (
@@ -319,7 +319,7 @@ export class Engine {
         "UPDATE checkpoints SET status = 'decided', decision = $2, note = $3, decided_by = $4, decided_at = now() WHERE id = $1",
         [checkpointId, decision, note ?? null, userId],
       );
-      if (cp.stage.includes(":")) await this.construction.decide(c, p, cp.stage, decision, note);
+      if (cp.stage.includes(":")) await this.construction.decide(c, p, cp.stage, decision, note, files);
       else await this.applyDecision(c, projectId, cp.stage, cp.kind, decision, note, choices);
       // "Parar por aqui": the project is paused, and going on brings the same decision back.
       if (cp.stage === "mockup_checkpoint" && decision === "stop") {

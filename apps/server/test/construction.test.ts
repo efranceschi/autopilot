@@ -94,7 +94,8 @@ const fakes: Record<string, Executor> = {
   release_review: async (c) => {
     const i = c.step.input as any;
     events.push(`review R${i.release.seq}${i.rejection ? " (após rejeição)" : ""}`);
-    return ok({ version: "0.1.0", review_markdown: `# Revisão R${i.release.seq}`, summary: `${i.milestones.length} marco(s)` });
+    return ok({ version: "0.1.0", review_markdown: `# Revisão R${i.release.seq}`, summary: `${i.milestones.length} marco(s)`,
+      delivery: { headline: "Já dá para comprar", shots: [{ title: "Catálogo", before: "", after: await c.keepCapture!({ title: "Catálogo", mime: "image/png", data: Buffer.from(`R${i.release.seq}`) }) }], unchecked: [{ what: "cartão real" }] } });
   },
   finalize_release: async (c) => {
     events.push(`finalize ${(c.step.input as any).version}`);
@@ -174,6 +175,10 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     }, 15000);
     expect(l.project).toMatchObject({ phase: "quality", engine: "waiting" });
     expect(l.releases[0]).toMatchObject({ status: "awaiting_approval", version: "0.1.0" });
+    // What it delivers comes with the decision, and its pictures from their own address.
+    expect(l.openCheckpoint.delivery).toMatchObject({ headline: "Já dá para comprar", story: "", chosen: [], unchecked: [{ what: "cartão real", why: "" }] });
+    const picture = `${base}/captures/${l.openCheckpoint.delivery.shots[0].after}`;
+    expect((await po.raw("GET", picture)).headers.get("content-type")).toBe("image/png");
 
     // Dependencies and parallelism: T-002 starts only after T-001 is done; T-001 and T-003 run together.
     expect(events.indexOf("start T-002")).toBeGreaterThan(events.indexOf("done T-001"));
@@ -225,6 +230,7 @@ describe.skipIf(!pgUp || !agentBuilt())("construction and releases", () => {
     expect(events.filter((e) => e.startsWith("gate")).slice(5)).toEqual(["gate M1.3#1", "gate Q1#3"]);
     expect(l.project.phase).toBe("quality");
     expect(events).toContain("review R1 (após rejeição)");
+    expect((await po.raw("GET", picture)).status).toBe(404); // the new review's pictures took its place
 
     expect((await approver.post(`${base}/checkpoints/${l.openCheckpoint.id}/decide`, { decision: "approve" })).status).toBe(200);
     l = await until(async () => {

@@ -12,10 +12,14 @@ import type { AppInfo } from "@auto-pilot/protocol";
 import type { Db } from "./db/db.js";
 import type { Relay } from "./relay.js";
 import { MachineError, type Machine } from "./runner/machine.js";
+import { addWorktree, GitError, removeWorktree, worktreeDir } from "./runner/git.js";
 import { offlineMessage, projectRemote } from "./runner/workspace.js";
 
 /** Characters of the app's output kept on the server (the tail). */
 export const APP_LOG_KEEP = 256 * 1024;
+
+/** The copy of a release a person tries. */
+const TRY_FOLDER = "testar";
 
 export type AppStatus = "stopped" | "running" | "exited" | "unknown";
 
@@ -30,6 +34,8 @@ export interface AppView {
   signal?: string | null;
   /** The first address the app printed (http://localhost:3000). */
   url?: string | null;
+  /** The release being tried, when it is not the product as published. */
+  release?: string | null;
   log: string;
 }
 
@@ -38,6 +44,7 @@ interface Entry {
   info: AppInfo | null;
   log: string;
   url: string | null;
+  release: string | null;
   follow: AbortController | null;
 }
 
@@ -94,6 +101,7 @@ export class AppRunner {
       code: i.code,
       signal: i.signal,
       url: e.url,
+      release: e.release,
       log: e.log,
     };
   }
@@ -128,15 +136,27 @@ export class AppRunner {
     let e = this.apps.get(projectId);
     if (!e || e.machineId !== machineId) {
       e?.follow?.abort();
-      e = { machineId, info: null, log: "", url: null, follow: null };
+      e = { machineId, info: null, log: "", url: null, release: null, follow: null };
       this.apps.set(projectId, e);
     }
     return e;
   }
 
-  async start(projectId: string, command: string): Promise<AppView> {
+  /** `trying`: the app as a release leaves it, from a copy of its branch that goes away when it stops. */
+  async start(projectId: string, command: string, trying?: { release: string; branch: string; setup?: string }): Promise<AppView> {
     const r = await this.remote(projectId);
-    const res = await r.machine.call("app_start", { key: projectId, cwd: r.cwd, command }, { signal: AbortSignal.timeout(30_000) }).catch((err) => {
+    let cwd = r.cwd;
+    if (trying) {
+      await this.stop(projectId);
+      try {
+        cwd = await addWorktree({ ...r, signal: AbortSignal.timeout(120_000) }, r.cwd, TRY_FOLDER, trying.branch);
+      } catch (e) {
+        throw e instanceof GitError ? new AppError(409, `O agente não conseguiu: ${e.message.slice(0, 300)}`) : explain(e);
+      }
+      // The copy comes without what git leaves out: it is prepared first, in sight on the console.
+      if (trying.setup) command = r.path.sep === "\\" ? `${trying.setup} && ${command}` : `( set -e\n${trying.setup}\n) || exit 1\n${command}`;
+    }
+    const res = await r.machine.call("app_start", { key: projectId, cwd, command }, { signal: AbortSignal.timeout(30_000) }).catch((err) => {
       throw explain(err);
     });
     const e = this.entry(projectId, r.machine.id);
@@ -145,6 +165,7 @@ export class AppRunner {
       e.follow = null;
       e.log = "";
       e.url = null;
+      e.release = trying?.release ?? null;
     }
     e.info = res.app;
     this.follow(projectId, r.machine);
@@ -159,6 +180,8 @@ export class AppRunner {
     });
     const e = this.entry(projectId, r.machine.id);
     if (res.app) e.info = res.app;
+    e.release = null;
+    await removeWorktree(r, r.cwd, worktreeDir(r, r.cwd, TRY_FOLDER)).catch(() => {});
     this.changed(projectId);
     return this.view(e);
   }
