@@ -1603,3 +1603,29 @@ body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6))
 
 /* The proposal to adjust the strategy when a milestone closes: beside the work, never in the attention colour. */
 .calibration > .row > .icon { color: var(--accent); }
+
+/* What a release delivers: the screens before and after, what was decided alone and what was checked. */
+.delivery h3 { font-size: var(--text-md, 1rem); }
+.delivery .attention-head strong { color: var(--attention); }
+.shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.shots.is-new { grid-template-columns: minmax(0, 1fr); }
+.shot { display: grid; align-content: start; gap: var(--space-1); margin: 0; min-width: 0; }
+.shot figcaption { color: var(--text-muted); font-weight: var(--weight-semibold); }
+.shot img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.shot > img, .shot-open { border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-sunken); overflow: hidden; }
+.shot-open { width: 100%; padding: 0; cursor: zoom-in; }
+.shot-open img { max-height: 360px; object-fit: contain; }
+.shot-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.shot-nav { display: flex; align-items: center; gap: var(--space-1); }
+.delivery-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--space-5); }
+.delivery-list { list-style: none; margin: 0; padding: 0; }
+.delivery-list li { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.delivery-list li:last-child { border-bottom: 0; }
+.delivery-list li > span { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.delivery-list .is-checked > .icon { color: var(--success); }
+.delivery-list .is-unchecked > .icon { color: var(--warning); }
+.delivery-list .is-marked strong { color: var(--accent); }
+@media (max-width: 640px) { .shots { gap: var(--space-2); } }
+.shot-nav .decision-count { color: var(--text-muted); }
+.delivery .decision-foot { flex-wrap: wrap; }
+.delivery h3 + ul.small { margin: 0; padding-left: var(--space-5); }

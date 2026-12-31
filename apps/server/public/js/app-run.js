@@ -213,6 +213,7 @@ function appDockSize() {
 }
 
 function appDockDraw() {
+  tryReleaseSync();
   const e = appRun.el, v = appRun.view, busy = appRun.busy;
   const tab = appRunTab();
   const isApp = tab === "app";

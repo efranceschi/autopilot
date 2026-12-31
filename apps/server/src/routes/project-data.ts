@@ -326,7 +326,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
     return db.tx(projectId, async (c) => {
       const rel = (
         await c.query(
-          `SELECT id, seq, title, goal, kind, status, version, tag, deploy, pr, review_markdown AS review,
+          `SELECT id, seq, title, goal, kind, status, version, tag, deploy, pr, review_markdown AS review, delivery,
                   started_at AS "startedAt", released_at AS "releasedAt"
              FROM releases WHERE project_id = $1 AND seq = $2`,
           [projectId, seq],
@@ -480,6 +480,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
         await c.query(
           `SELECT m.id AS "milestoneId", m.label, r.seq AS "releaseSeq", r.title AS release, x.round, x.overall, x.cutoff, x.passed, x.reasons, x.scores,
                   x.hard_floor AS "hardFloor", x.exit_check AS "exitCheck", jsonb_array_length(x.findings) AS "findingCount",
+                    (SELECT coalesce(json_agg(json_build_object('after', k.id, 'title', k.title) ORDER BY k.created_at), '[]') FROM captures k WHERE k.step_id = x.step_id) AS screens,
                   x.created_at AS "createdAt", x.step_id AS "stepId", x.rounds
              FROM (${last}) x JOIN milestones m ON m.id = x.milestone_id JOIN releases r ON r.id = m.release_id
             WHERE ($2::boolean IS FALSE OR NOT x.passed)
@@ -516,6 +517,7 @@ export function registerProjectDataRoutes({ app, db }: AppContext) {
           await c.query(
             `SELECT m.id AS "milestoneId", m.label, r.seq AS "releaseSeq", r.title AS release, g.round, g.overall, g.cutoff, g.passed, g.reasons, g.scores,
                     g.hard_floor AS "hardFloor", g.exit_check AS "exitCheck", jsonb_array_length(g.findings) AS "findingCount",
+                    (SELECT coalesce(json_agg(json_build_object('after', k.id, 'title', k.title) ORDER BY k.created_at), '[]') FROM captures k WHERE k.step_id = g.step_id) AS screens,
                     g.created_at AS "createdAt", g.step_id AS "stepId"
                FROM gates g JOIN milestones m ON m.id = g.milestone_id JOIN releases r ON r.id = m.release_id
               WHERE g.project_id = $1 AND g.milestone_id = $2 ORDER BY g.created_at`,

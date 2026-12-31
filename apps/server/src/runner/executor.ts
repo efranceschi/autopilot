@@ -3,6 +3,7 @@ import type { ModelStrategy } from "../tuning.js";
 import { posix, win32 } from "node:path";
 import { addSpend, type ModelSpend } from "../usage-cost.js";
 import type { Question, StepEnvelope } from "@auto-pilot/protocol";
+import type { Picture } from "../pictures.js";
 import type { Machine } from "./machine.js";
 import type { MapMemory } from "./project-map.js";
 import type { ConventionMemory } from "../conventions.js";
@@ -74,6 +75,8 @@ export interface StepContext {
   askQuestions(questions: Question[]): Promise<AskAnswer>;
   /** Keeps the answers the recommendation gave instead of a person, as decisions they can see and correct. Absent: only the log says it. */
   answeredByPolicy?(questions: Question[], answers: Record<string, string>): Promise<void>;
+  /** Keeps a picture of the running product (captures); returns its id. */
+  keepCapture?(shot: Picture & { title: string }): Promise<string>;
   /** Asks a person to allow a tool call; risk says, in plain words, what could happen. */
   askPermission(tool: string, detail: string, risk?: PermissionRisk): Promise<boolean>;
   /** Whether the project's people already allowed this kind of call ("Permitir sempre"), without asking anyone. */

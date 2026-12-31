@@ -358,8 +358,8 @@ export class Construction {
         if (!ok) return this.blockOn(c, p.id, `Revisão da release: ${err}`);
         const o = parse(ReleaseReviewOutput, s.output);
         const r = (await c.query("SELECT seq FROM releases WHERE id = $1", [s.stage_meta.releaseId])).rows[0];
-        await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3, pr = coalesce($4::jsonb, pr) WHERE id = $1", [
-          s.stage_meta.releaseId, o.version, o.review_markdown, o.pr ? JSON.stringify(o.pr) : null,
+        await c.query("UPDATE releases SET status = 'awaiting_approval', version = $2, review_markdown = $3, pr = coalesce($4::jsonb, pr), delivery = $5 WHERE id = $1", [
+          s.stage_meta.releaseId, o.version, o.review_markdown, o.pr ? JSON.stringify(o.pr) : null, o.delivery ? JSON.stringify(o.delivery) : null,
         ]);
         const summary = `**Release R${r.seq}** · versão ${o.version}\n\n${o.summary}`;
         // Highest autonomy: a release whose milestones all passed their gates (none accepted with findings) is approved by the policy.
@@ -412,7 +412,7 @@ export class Construction {
   }
 
   /** A person (or the policy) settles a gate or release checkpoint. */
-  async decide(c: Client, p: ConstructionProject, stage: string, decision: string, note?: string) {
+  async decide(c: Client, p: ConstructionProject, stage: string, decision: string, note?: string, files: { name: string; path: string }[] = []) {
     const [kind, id] = stage.split(":") as [string, string];
     if (kind === "gate") {
       if (decision === "accept") {
@@ -462,8 +462,8 @@ export class Construction {
           [p.id, id, seq, `Correções da release R${r.seq}`, "Atender ao que foi pedido na rejeição da release", "As mudanças pedidas estão feitas e testadas"],
         )
       ).rows[0].id as string;
-      await insertTask(c, p.id, ms, { title: `Mudanças pedidas na release R${r.seq}`, description: note ?? "", kind: "fix", origin: { rejection: true } });
-      await c.query("UPDATE releases SET status = 'building', version = NULL, review_markdown = NULL WHERE id = $1", [id]);
+      await insertTask(c, p.id, ms, { title: `Mudanças pedidas na release R${r.seq}`, description: withFiles(note ?? "", files), kind: "fix", origin: { rejection: true } });
+      await c.query("UPDATE releases SET status = 'building', version = NULL, review_markdown = NULL, delivery = NULL WHERE id = $1", [id]);
       await audit(c, p.id, "release.rejected", { target: id, detail: { note } });
     }
   }
@@ -913,6 +913,10 @@ export class Construction {
       ...(prev?.version ? { previousVersion: prev.version } : {}),
       ...(rejection?.note ? { rejection: rejection.note } : {}),
       github: !!p.settings.github?.enabled,
+      // A prototype goes out by itself: nobody looks at the pictures before it does.
+      captures: p.quality_preset !== "prototype" && !!(await c.query("SELECT 1 FROM artifacts WHERE project_id = $1 AND kind = 'ui' LIMIT 1", [p.id])).rowCount,
+      commands: p.settings.commands ?? {},
+      decided: await decidedAlone(c, release.id),
     };
   }
 
@@ -1110,6 +1114,21 @@ const EARLY_ROUNDS = 2;
 export const ANSWERS = "CASE WHEN jsonb_typeof(a.answer->'answers') = 'object' THEN a.answer->'answers' ELSE '{}'::jsonb END";
 /** SQL: an answered question about the product, not Auto Pilot's own about a step that takes long. */
 export const PRODUCT_ASK = "a.kind = 'question' AND a.answered_at IS NOT NULL AND coalesce(a.payload->'questions'->0->>'header', '') <> 'Passo longo'";
+
+/** What the recommendation answered for the person while a release was built (corrected ones hold as corrected, and need no telling). */
+async function decidedAlone(c: Client, releaseId: string): Promise<Decision[]> {
+  const rows = (
+    await c.query(
+      `SELECT x.key AS question, x.value AS answer FROM step_asks a JOIN steps s ON s.id = a.step_id, jsonb_each_text(${ANSWERS}) x
+        WHERE a.payload->>'policy' = 'true' AND ${PRODUCT_ASK} AND NOT coalesce(a.corrected ? x.key, false)
+          AND (s.stage_meta->>'milestoneId' IN (SELECT id::text FROM milestones WHERE release_id = $1)
+            OR s.stage_meta->>'taskId' IN (SELECT t.id::text FROM tasks t JOIN milestones m ON m.id = t.milestone_id WHERE m.release_id = $1))
+        ORDER BY a.answered_at DESC LIMIT 30`,
+      [releaseId],
+    )
+  ).rows as Decision[];
+  return rows.map((d) => ({ question: d.question.slice(0, 1500), answer: d.answer.slice(0, 6000) }));
+}
 
 /**
  * The product decisions taken in the project's gates and while its tasks were built, by a person or by the

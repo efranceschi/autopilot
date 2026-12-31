@@ -8,6 +8,7 @@
  * can never push or rewrite history.
  */
 import { ASKING } from "./asking.js";
+import { keepShot } from "./captures.js";
 import {
   DeployInput,
   DiagnoseInput,
@@ -20,6 +21,7 @@ import {
   OrganizeInput,
   OrganizeOutput,
   ReleaseReviewClaudeOutput,
+  type Delivery,
   ReleaseReviewInput,
 } from "@auto-pilot/protocol";
 import { closeIssue, GitHubError, mergePr, openOrUpdatePr, prStatus, pushRef } from "./github.js";
@@ -441,12 +443,14 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
     const input = parseInput(ReleaseReviewInput, ctx);
     const ws = ctx.cwd;
     const name = `release-R${input.release.seq}`;
-    const { dir, baseBranch } = await withLock(ctx, ws, async () => {
+    const { dir, baseBranch, before } = await withLock(ctx, ws, async () => {
       const baseBranch = await ensureRepo(ctx, ws, input.baseBranch);
       await ensureBranch(ctx, ws, input.releaseBranch, baseBranch);
-      return { dir: await addWorktree(ctx, ws, name, input.releaseBranch), baseBranch };
+      const dir = await addWorktree(ctx, ws, name, input.releaseBranch);
+      return { dir, baseBranch, before: input.captures && (await hasProduct(ctx, ws, baseBranch)) ? await addWorktree(ctx, ws, `${name}-antes`, baseBranch) : null };
     });
     try {
+      if (input.captures) for (const d of [dir, before]) if (d) await prepareFolder(ctx, d, input.commands.setup);
       const prompt = [
         `You write the release review of release R${input.release.seq} (${input.release.title}) for the person who approves it.`,
         `The current folder is the release branch. Read the code, the history (\`git log ${baseBranch}..HEAD\`) and the tests; do not edit files.`,
@@ -458,6 +462,7 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
           ? `The previous version is ${input.previousVersion}: propose the next semantic version (minor for new features, patch for fixes only).`
           : "This is the first release: propose 0.1.0, or 1.0.0 only if the PRD's must-have stories are all delivered.",
         input.rejection ? `The approver rejected the previous review with: "${input.rejection}". Say how each point was handled.` : "",
+        deliveryGuide(input, dir, before),
         LANGUAGE(input.language),
         `## Milestones\n${input.milestones.map((m) => `- ${m.label} ${m.title}: ${m.gate}`).join("\n")}`,
         docsBlock("PRD", input.sources),
@@ -465,9 +470,10 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
         .filter(Boolean)
         .join("\n\n");
       const r = await claude(ctx, prompt, ReleaseReviewClaudeOutput, { tools: ["Read", "Glob", "Grep", "Bash"], autoAnswer: true, cwd: dir, allowBash: true });
-      if (!input.github) return r;
-      // The release goes to GitHub as a pull request: the team reviews it there and CI runs on it.
       const out = r.output as z.infer<typeof ReleaseReviewClaudeOutput>;
+      if (out.delivery) out.delivery = { ...out.delivery, shots: await keepShots(ctx, dir, input.captures ? (out.delivery.shots ?? []) : []) };
+      if (!input.github) return { ...r, output: out };
+      // The release goes to GitHub as a pull request: the team reviews it there and CI runs on it.
       const pr = await withLock(ctx, ws, async () => {
         await pushRef(ctx, ws, input.releaseBranch);
         return openOrUpdatePr(ctx, ws, {
@@ -482,9 +488,52 @@ export function releaseReviewExecutor(claude: Runner = runClaude): Executor {
       ctx.emit("log", `pull request #${pr.number}: ${pr.url}`);
       return { ...r, output: { ...out, pr } };
     } finally {
-      await withLock(ctx, ws, () => removeWorktree(ctx, ws, worktreeDir(ctx, ws, name)));
+      await withLock(ctx, ws, async () => {
+        await removeWorktree(ctx, ws, worktreeDir(ctx, ws, name));
+        if (before) await removeWorktree(ctx, ws, before);
+      });
     }
   };
+}
+
+/** Whether the base branch already holds a product, and not only Auto Pilot's documents and the repository's own files. */
+async function hasProduct(ctx: StepContext, ws: string, base: string) {
+  const files = await git(ctx, ws, "ls-tree", "-r", "--name-only", base);
+  return files.split("\n").some((f) => f && !/^(docs\/|\.)|^[^/]+\.(md|txt)$|^LICENSE/i.test(f));
+}
+
+/** What the person who approves reads first: the delivery in their words, with the screens before and after. */
+function deliveryGuide(input: z.infer<typeof ReleaseReviewInput>, dir: string, before: string | null) {
+  return [
+    "## delivery: what the person who approves sees first",
+    "They use the product and did not follow the work. No ids, file names or technical terms in it.",
+    "- `headline`: what people can do now that they could not, in one sentence of at most 12 words;",
+    "- `story`: 1 or 2 short sentences with a named person and a concrete case;",
+    "- `chosen`: what was decided without asking anyone and changes what people see or can do (from the list below and from what you find in the code against the PRD), the ones they are most likely to want otherwise first; `why` is the reason in a few words. Empty when there is none;",
+    "- `checked`: what was really tried or tested and works, each as something a person does. `unchecked`: what nobody could verify (a real payment, a real e-mail, another device) and why. Be honest: these are what the approval rests on.",
+    input.captures
+      ? [
+          `- \`shots\`: photograph 1 to 4 screens that best show what changed. Start the app${input.commands.run ? ` (\`${input.commands.run}\`)` : ""} in the background on a free port, with made-up data that fits the story, and take each picture with a headless browser that is installed (Playwright, Puppeteer, or Chrome/Chromium with --headless --screenshot) at 1280x800, or 390x844 when it is made for a phone. Save them as PNG in .autopilot/capturas/ of the current folder (${dir}), look at each one with Read, and take it again if it is blank, loading or broken.`,
+          before
+            ? `  \`before\` is the same screen, with the same data and size, in the product as it was: run it from ${before}, on another port, and save that picture in the current folder's .autopilot/capturas/ too. Leave \`before\` empty for a screen that did not exist.`
+            : "  This is the first version: leave `before` empty.",
+          "  `before` and `after` are the paths of the pictures; `title` names the screen as its users do; `note` says what to look at, in a few words. Never use a picture of something else, or an edited one. If the app does not start or no browser is available, leave shots empty and say it in unchecked. Stop every app you started.",
+        ].join("\n")
+      : "- `shots`: leave it empty.",
+    input.decided.length ? `Decided for the person by the recommendation while this was built:\n${input.decided.map((d) => `- ${d.question}\n  ${d.answer}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** The pictures of the delivery, each in the server's keeping: one that has no "after" is not shown. */
+async function keepShots(ctx: StepContext, dir: string, shots: Delivery["shots"]): Promise<Delivery["shots"]> {
+  const out: Delivery["shots"] = [];
+  for (const s of shots) {
+    const after = await keepShot(ctx, dir, s.after, s.title);
+    if (after) out.push({ ...s, after, before: (await keepShot(ctx, dir, s.before, s.title)) ?? "" });
+  }
+  return out;
 }
 
 /**
