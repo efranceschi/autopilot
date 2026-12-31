@@ -11,6 +11,7 @@
 import { z } from "zod";
 import type { Db } from "./db/db.js";
 import type { ModelProviders } from "./model-provider.js";
+import { ASKING, SKETCH_CHARS } from "./runner/asking.js";
 import type { Haiku } from "./runner/explain.js";
 import { projectStrategy } from "./tuning.js";
 
@@ -22,7 +23,7 @@ export const IntakeInput = z.object({
   /** What the person wants, in their words. */
   text: z.string().trim().min(10).max(5000),
   /** The questions already answered, in order. */
-  answers: z.array(z.object({ question: z.string().max(500), answer: z.string().max(2000) })).max(30).default([]),
+  answers: z.array(z.object({ question: z.string().max(3000), answer: z.string().max(5000) })).max(30).default([]),
   /** Rounds of questions already asked. */
   round: z.number().int().min(0).max(INTAKE_ROUNDS).default(0),
   language: z.string().max(10).optional(),
@@ -31,9 +32,15 @@ export const IntakeInput = z.object({
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
 
-const Option = z.object({ label: z.string().min(1).max(160), description: z.string().max(300).optional().default("") });
+const Option = z.object({
+  label: z.string().min(1).max(160),
+  description: z.string().max(500).optional().default(""),
+  /** A quick drawing of it; one too long is left out. */
+  preview: z.string().optional().transform((p) => (p && p.trim() && p.length <= SKETCH_CHARS ? p : undefined)),
+});
 const Question = z.object({
-  question: z.string().min(3).max(400),
+  header: z.string().max(80).optional().default(""),
+  question: z.string().min(3).max(3000),
   options: z.array(Option).min(2).max(5),
   recommended: z.number().int().min(0).max(99).optional().default(0),
   multi: z.boolean().optional().default(false),
@@ -76,7 +83,7 @@ export class Intake {
     try {
       // Two tries: a reply that is not the JSON asked for is asked again once.
       for (let n = 0; n < 2 && !reply; n++) {
-        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(model), { maxChars: 24_000, timeoutMs: 150_000 });
+        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(model), { maxChars: 80_000, timeoutMs: 240_000 });
         if (!text) break;
         reply = parseReply(text);
         if (reply && "questions" in reply && (mustWrite || (input.round === 0 && reply.questions.length < 2))) reply = null;
@@ -133,14 +140,16 @@ export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean
     `You are the product analyst of a software project that is built automatically. A person is filing a new request (a bug, an improvement or a scope change). Interview them briefly so the request has everything a developer needs to build it without asking again.`,
     `Rules:`,
     `- Ask about what is really unclear in what they wrote, about this project: who uses it, where in the app, expected behaviour, edge cases, data, permissions, how to know it is done. Skip what the documents already answer.`,
-    `- Every question comes with 2 to 4 concrete options drawn from the project's context, never vague ones like "other". Mark the one you suggest with its index in "recommended", and give each option a one-line description of what it implies.`,
+    `- Every question comes with 2 to 4 concrete options drawn from the project's context, never vague ones like "other". Mark the one you suggest with its index in "recommended".`,
+    ASKING,
+    `- Draw (\`preview\`) at most two of the questions of a round, the ones where seeing it helps most.`,
     `- Use "multi": true only when several options can hold at once.`,
     `- The card leaves nothing open: anything the person did not settle becomes a decision, the option you suggested, stated as such.`,
     `- If it duplicates a request already in the backlog, say so in a question with options (join it, keep both, …).`,
     i.kind ? `- The person says this request is ${KIND_WORDS[i.kind]}: the card's "kind" is "${i.kind}". Do not ask about its type.${i.kind === "bug" ? " Ask how serious it is if that is not clear." : ""}` : "",
     `- Write everything (questions, options, title, description) in ${lang}. Short, plain words.`,
     `- The card: "title" (at most 80 characters, says the outcome), "kind" (bug | improvement | change; change only when it alters the product's scope), "severity" (bug only: critical | high | medium | low, else null), "description" in Markdown with these sections, headings in ${lang}: context and goal; what to do; acceptance criteria as a checklist (- [ ]); out of scope; decisions taken in the interview.`,
-    `- Reply with JSON only, no prose and no code fence: {"questions":[{"question":"…","options":[{"label":"…","description":"…"}],"recommended":0,"multi":false}]} or {"draft":{"title":"…","kind":"improvement","severity":null,"description":"…"}}.`,
+    `- Reply with JSON only, no prose and no code fence: {"questions":[{"header":"…","question":"…","options":[{"label":"…","description":"…","preview":"…"}],"recommended":0,"multi":false}]} or {"draft":{"title":"…","kind":"improvement","severity":null,"description":"…"}}.`,
     step,
     ``,
     `<project>\n${context}\n</project>`,

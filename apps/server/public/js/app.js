@@ -3130,8 +3130,8 @@ function haikuSummary(kind, ref = "", version = "") {
 const summaryCache = new Map();
 
 /** "Me explique": a longer explanation of what is going on, for when the person is unsure how to answer. */
-function explainButton(kind, ref = "") {
-  return btn(_t("Me explique"), () => explainDialog(kind, ref), { variant: "ghost", ic: "sparkle" });
+function explainButton(kind, ref = "", label = _t("Me explique")) {
+  return btn(label, () => explainDialog(kind, ref), { variant: "ghost", ic: "sparkle" });
 }
 async function explainDialog(kind, ref) {
   const pid = state.project.id;
@@ -3147,8 +3147,31 @@ async function explainDialog(kind, ref) {
     text = await api("GET", `/api/projects/${pid}/summary/${kind}?detail=1${ref ? `&ref=${encodeURIComponent(ref)}` : ""}`).then((r) => r.text || null, () => null);
     if (text) summaryCache.set(key, text);
   }
-  body.replaceChildren(text ? h("div", { class: "md-box" }, mdView(text))
-    : h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: _t("Não foi possível explicar agora.") }),
+  if (!body.isConnected) return;
+  if (text) {
+    // Still in doubt: they go on asking, and each answer stays above the next question.
+    const said = [], log = h("div", { class: "stack", "aria-live": "polite" });
+    const input = h("input", { class: "input", maxlength: "1000", placeholder: _t("Ainda em dúvida? Pergunte"), "aria-label": _t("Ainda em dúvida? Pergunte") });
+    const ask = btn("", null, { type: "submit", variant: "secondary", ic: "send", title: _t("Perguntar"), ariaLabel: _t("Perguntar") });
+    const form = h("form", { class: "ask-line", onsubmit: (e) => {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (q.length < 2) return;
+      void act(ask, async () => {
+        const wait = skeleton(2), turn = h("div", { class: "stack-sm" }, h("strong", { text: q }), wait);
+        log.append(turn); input.value = ""; turn.scrollIntoView({ block: "nearest" });
+        try {
+          const a = (await api("POST", `/api/projects/${pid}/summary/${kind}/question`, { ref, question: q, said: said.slice(-6) })).text;
+          if (!a) throw new Error(_t("Não foi possível explicar agora."));
+          said.push({ q, a }); wait.replaceWith(h("div", { class: "prose md" }, mdBlocks(a)));
+        } catch (err) { turn.remove(); input.value = q; throw err; }
+      }).then(() => input.focus());
+    } }, input, ask);
+    d.append(h("div", { class: "dialog-actions explain-ask" }, form));
+    body.replaceChildren(h("div", { class: "md-box" }, mdView(text)), log);
+    return;
+  }
+  body.replaceChildren(h("div", { class: "alert alert-warning" }, icon("alert"), h("div", { class: "alert-body" }, h("span", { class: "alert-title", text: _t("Não foi possível explicar agora.") }),
       h("span", { class: "small", text: _t("Confira o seu provedor de modelos e tente de novo.") }))));
 }
 
@@ -3277,7 +3300,8 @@ function reviewDecision(pid, cp) {
       q.loading ? h("div", { role: "status", "aria-busy": "true" }, skeleton(6)) : title(plain(q.headline)),
       ...[...(q.loading ? [] : [
         q.context ? h("div", { class: "decision-context prose md" }, mdBlocks(q.context)) : null,
-        h("h3", { id: "cpAsk", text: plain(q.question) }),
+        h("div", { class: "ask-line-q" }, h("h3", { id: "cpAsk", text: plain(q.question) }),
+          peekButton({ title: plain(q.question), options: options.map((o, i) => ({ id: i, label: plain(o.label), description: plain(o.description), preview: findingOptions(f)[i]?.preview })), picked: () => (x.dismiss ? null : x.pick), pick: (i) => { x.pick = i; x.dismiss = false; sync(); } })),
         h("div", { class: "options", role: "radiogroup", "aria-labelledby": "cpAsk" }, ...opts, own)]),
         details,
         h("div", { class: "decision-foot" }, d.step > 0 && !d.editing ? btn(_t("Voltar"), () => go(d.step - 1)) : null, next)].filter(Boolean));
@@ -3628,9 +3652,10 @@ function optLabel(text) {
   return h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: label }), m ? h("span", { class: "badge badge-accent", text: _t("Recomendado") }) : null);
 }
 function renderAsk(step, ask) {
-  const send = (b, answers, allow, remember) => act(b, async () => {
+  const send = (b, answers, allow, remember, files) => act(b, async () => {
     try {
-      const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow, remember });
+      const s = await api("POST", `/api/projects/${step.projectId}/steps/${step.stepId}/answers`, { askId: ask.askId, answers, allow, remember, files });
+      askDrafts.delete(ask.askId);
       keepStep(s); scheduleRender();
     } catch (e) {
       // A request that is no longer pending leaves the screen with the step as it is now.
@@ -3667,29 +3692,7 @@ function renderAsk(step, ask) {
   }
   if (!canAnswer(ask)) return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Cap. Tom tem perguntas") })),
     tomWait(h("p", { class: "small muted", text: _t("Aguardando resposta de quem participa do projeto.") }), { mood: "tom-thinking", live: false }));
-  const answers = {};
-  const qs = ask.questions.map((q) => {
-    // One choice shows a radio dot; several choices (multiSelect) show checkboxes. The mark fills when chosen, so the state is never only a tint.
-    const multi = Boolean(q.multiSelect);
-    const picked = new Set();
-    const sync = () => {
-      for (const x of opts) x.setAttribute("aria-checked", String(picked.has(x.dataset.label)));
-      if (picked.size) answers[q.question] = q.options.map((o) => o.label).filter((l) => picked.has(l)).join(", ");
-      else if (!free.value) delete answers[q.question];
-    };
-    const opts = q.options.map((o) => h("button", { type: "button", class: "option", role: multi ? "checkbox" : "radio", "aria-checked": "false", "data-label": o.label, onclick: () => {
-      if (multi) { if (picked.has(o.label)) picked.delete(o.label); else picked.add(o.label); }
-      else { picked.clear(); picked.add(o.label); }
-      free.value = ""; sync();
-    } }, h("span", { class: `opt-mark ${multi ? "opt-mark-check" : "opt-mark-radio"}`, "aria-hidden": "true" }, multi ? icon("check", "icon-sm") : null),
-      h("span", { class: "stack-sm", style: "gap:0" }, optLabel(o.label), o.description ? h("span", { class: "opt-desc", text: o.description }) : null)));
-    const free = h("input", { class: "input", oninput: (e) => { picked.clear(); sync(); if (e.target.value) answers[q.question] = e.target.value; } });
-    return h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field(_t("Ou responda com suas palavras"), free));
-  });
-  const submit = btn(_t("Enviar respostas"), () => send(submit, answers), { variant: "primary" });
-  return card({ class: "card-attention" }, h("div", { class: "attention-head" }, icon("hand"), h("h2", { text: _t("O Cap. Tom tem perguntas") })),
-    h("p", { class: "small muted", text: _t("{0}. Escolha uma opção ou escreva a resposta.", stepLabel(step)) }), ...qs,
-    h("div", { class: "btn-group" }, submit, explainButton("ask", `${step.stepId}/${ask.askId}`)));
+  return questionCard(step, ask, (b, answers, files) => send(b, answers, undefined, undefined, files));
 }
 
 /**
@@ -5480,30 +5483,14 @@ function newItemDialog() {
     text.focus();
   };
   const showQuestions = () => {
-    const pending = s.questions.map((q) => {
-      const multi = Boolean(q.multi), picked = new Set(multi ? [] : [q.recommended]);
-      const free = h("input", { class: "input" });
-      const sync = () => { for (const [n, x] of opts.entries()) x.setAttribute("aria-checked", String(picked.has(n))); };
-      const opts = q.options.map((o, n) => h("button", { type: "button", class: "option", role: multi ? "checkbox" : "radio", "aria-checked": "false", onclick: () => {
-        if (multi) { if (picked.has(n)) picked.delete(n); else picked.add(n); } else { picked.clear(); picked.add(n); }
-        free.value = ""; sync();
-      } }, h("span", { class: `opt-mark ${multi ? "opt-mark-check" : "opt-mark-radio"}`, "aria-hidden": "true" }, multi ? icon("check", "icon-sm") : null),
-        h("span", { class: "stack-sm", style: "gap:0" },
-          h("span", { class: "row", style: "gap:var(--space-2)" }, h("span", { class: "opt-label", text: o.label }), n === q.recommended ? h("span", { class: "badge badge-accent", text: _t("Sugestão") }) : null),
-          o.description ? h("span", { class: "opt-desc", text: o.description }) : null)));
-      free.addEventListener("input", () => { if (free.value.trim()) { picked.clear(); sync(); } });
-      sync();
-      const answer = () => free.value.trim() || q.options.filter((_, n) => picked.has(n)).map((o) => o.description ? `${o.label} (${o.description})` : o.label).join("; ");
-      const el = h("div", { class: "question" }, h("h3", { text: q.question }), h("div", { class: "options", role: multi ? "group" : "radiogroup", "aria-label": q.question }, ...opts), field(_t("Ou responda com suas palavras"), free));
-      return { q, el, answer };
-    });
-    const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
-    d.replaceChildren(asForm(() => {
-      const missing = pending.find((p) => !p.answer());
-      if (missing) { toast(_t("Responda: {0}", missing.q.question)); return; }
-      s.answers.push(...pending.map((p) => ({ question: p.q.question, answer: p.answer() })));
-      next();
-    }, frame(_t("Algumas perguntas"), [h("blockquote", { class: "intake-quote small muted", text: s.text }), ...pending.map((p) => p.el)], ok, _t("Rodada {0}", s.round))));
+    const key = `intake:${pid}:${s.round}`;
+    askDrafts.delete(key);
+    const { head } = dialogHead(d, { title: _t("Algumas perguntas"), id: "newItemDialogTitle" });
+    const body = h("div", { class: "dialog-body stack" }), foot = h("div", { class: "dialog-actions decision-foot" });
+    d.replaceChildren(head, body, foot);
+    askFlow({ key, body, foot, submitLabel: _t("Continuar"),
+      questions: s.questions.map((q) => ({ ...q, multiSelect: q.multi, full: true })),
+      submit: (_b, list) => { askDrafts.delete(key); s.answers.push(...list.map(({ question, answer }) => ({ question, answer }))); next(); } });
   };
   const showDraft = () => {
     const x = s.draft;

@@ -1,4 +1,6 @@
 import { allowedByRule } from "./allow-rules.js";
+import { AskFileError, type AskFile } from "./ask-files.js";
+import { withFiles } from "./runner/asking.js";
 import { storeTiming } from "./step-timing.js";
 import { createPublicKey, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { effortForStep, modelForStep, projectStrategy } from "./tuning.js";
@@ -153,6 +155,9 @@ interface PendingCall {
   meter?: CallMeter;
 }
 
+/** How long putting a person's file in the project's folder may take before they are told it failed. */
+const FILE_WAIT_MS = 60_000;
+
 interface RunningStep {
   projectId: string;
   machineId: string;
@@ -173,6 +178,8 @@ interface RunningStep {
   /** Claude thinks or writes now, with nothing in the log yet. */
   progress?: StepProgress | null;
   asks: Map<string, (a: AskAnswer) => void>;
+  /** Puts a file a person sent with an answer in the project's folder; returns where. */
+  putFile?: (name: string, data: Buffer) => Promise<string>;
   /** Bytes and time of this step's calls to its machine. */
   traffic: TrafficMeter;
 }
@@ -908,6 +915,12 @@ export class Relay {
       // Never in the agent's whole shared folder: a project without a folder of its own does not run.
       if (!chosen) throw new Error(NO_FOLDER);
       const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen }, { signal: r.abort.signal });
+      r.putFile = async (name, data) => {
+        const path = pathFor(ws.platform).join(ws.path, ".autopilot", "anexos", `${randomUUID().slice(0, 8)}-${name}`);
+        await machine.call("mkdir", { path: pathFor(ws.platform).dirname(path) }, { signal: AbortSignal.timeout(FILE_WAIT_MS) });
+        await machine.call("write_file", { path, content: data.toString("base64"), encoding: "base64" }, { signal: AbortSignal.timeout(FILE_WAIT_MS) });
+        return path;
+      };
       // While a person is asked, the step gives its place to other steps and takes one again when answered.
       let asking = 0;
       const ask = (kind: "question" | "permission", extra: { questions?: Question[]; tool?: string; detail?: string; risk?: PermissionRisk }) =>
@@ -1173,8 +1186,12 @@ export class Relay {
     this.opts.onFinal?.(projectId, stepId);
   }
 
-  /** Records an answer and hands it to the running step. Returns false if already answered, unknown, or not running. */
-  async answer(projectId: string, stepId: string, askId: string, answers: Record<string, string>, allow: boolean | undefined, userId: string) {
+  /**
+   * Records an answer and hands it to the running step. Returns false if already answered, unknown, or not running.
+   * `sent`: the files of each question (ask_files). They go to the project's folder first: an answer is never
+   * taken without what came with it.
+   */
+  async answer(projectId: string, stepId: string, askId: string, answers: Record<string, string>, allow: boolean | undefined, userId: string, sent: Record<string, AskFile[]> = {}) {
     const running = this.running.get(stepId);
     if (!running || running.projectId !== projectId) return false;
     if (!running.asks.has(askId)) {
@@ -1182,13 +1199,22 @@ export class Relay {
       await this.db.tx(projectId, (c) => c.query(`UPDATE step_asks SET answer = '{"expired":true}', answered_at = now() WHERE step_id = $1 AND ask_id = $2 AND answered_at IS NULL`, [stepId, askId]));
       return false;
     }
+    const files: Record<string, { name: string; path: string }[]> = {};
+    for (const [question, list] of Object.entries(sent)) {
+      for (const f of list) {
+        const path = await running.putFile?.(f.name, f.data).catch(() => undefined);
+        if (!path) throw new AskFileError("Não foi possível enviar os arquivos para o agente. Tente de novo.", 409);
+        (files[question] ??= []).push({ name: f.name, path });
+        await this.db.tx(projectId, (c) => c.query("UPDATE ask_files SET path = $2 WHERE id = $1", [f.id, path]));
+      }
+    }
     const step = await this.db.tx(projectId, async (c) => {
       const s = await loadStep(c, stepId);
       if (!s || FINAL_STATES.includes(s.state)) return null;
       const r = await c.query(
         `UPDATE step_asks SET answer = $3, answered_by = $4, answered_at = now()
           WHERE step_id = $1 AND ask_id = $2 AND answered_at IS NULL RETURNING kind`,
-        [stepId, askId, JSON.stringify({ answers, allow }), userId],
+        [stepId, askId, JSON.stringify({ answers, allow, ...(Object.keys(files).length ? { files } : {}) }), userId],
       );
       if (!r.rowCount) return null;
       const open = await c.query("SELECT 1 FROM step_asks WHERE step_id = $1 AND answered_at IS NULL", [stepId]);
@@ -1203,7 +1229,7 @@ export class Relay {
     if (!step) return false;
     const resolveAsk = running.asks.get(askId);
     running.asks.delete(askId);
-    resolveAsk?.({ answers, ...(allow === undefined ? {} : { allow }) });
+    resolveAsk?.({ answers: Object.fromEntries(Object.entries(answers).map(([q, a]) => [q, withFiles(a, files[q])])), ...(allow === undefined ? {} : { allow }) });
     this.notify(step);
     return true;
   }

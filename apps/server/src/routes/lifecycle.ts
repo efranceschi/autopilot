@@ -595,6 +595,20 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     return { text: await summaries.get(projectId, `${kind}:${ref}${detailed ? ":detail" : ""}`, { ask: SUMMARY_ASK[kind], ...built, detailed, style: kind === "command" ? COMMAND_STYLE(built.language) : undefined }, payer) };
   });
 
+  /** Another question about what "Me explique" explains: the person goes on asking until it is clear. */
+  app.post<{ Params: { projectId: string; kind: string } }>(`${P}/summary/:kind/question`, async (req, reply) => {
+    if (!(await guard(req as Req, reply, "view"))) return;
+    const kind = req.params.kind as SummaryKind;
+    if (!(kind in SUMMARY_ASK)) return reply.code(404).send({ error: "resumo desconhecido" });
+    const body = z
+      .object({ ref: z.string().max(300).default(""), question: z.string().trim().min(2).max(1000), said: z.array(z.object({ q: z.string().max(1000), a: z.string().max(4000) })).max(8).default([]) })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    const built = summaries && (await summaryMaterial(req.params.projectId, kind, body.data.ref));
+    if (!built) return { text: null };
+    return { text: await summaries!.reply(req.params.projectId, { ask: SUMMARY_ASK[kind], ...built }, body.data.said, body.data.question, (req as Req).user.id) };
+  });
+
   /** The data each summary is written from, as text; null when there is nothing to summarize. */
   async function summaryMaterial(projectId: string, kind: SummaryKind, ref: string): Promise<{ material: string; language: string } | null> {
     const p = await db.tx(projectId, async (c) => (await c.query("SELECT engine, engine_note, language FROM projects WHERE id = $1", [projectId])).rows[0]);

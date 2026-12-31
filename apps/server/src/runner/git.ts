@@ -137,13 +137,14 @@ async function prepareRepo(r: Remote, ws: string, base?: string) {
     await git(r, ws, "config", "user.email", "autopilot@localhost");
     await git(r, ws, "config", "user.name", "Auto Pilot");
   }
+  // Before the first commit: what a person sent with an answer may be there already.
+  await ignoreOwnFolder(r, ws);
   if (!(await tryGit(r, ws, "rev-parse", "--verify", "-q", "HEAD"))) {
     const ignore = r.path.join(ws, ".gitignore");
     if (!(await exists(r, ignore))) await r.machine.call("write_file", { path: ignore, content: ".autopilot/\nnode_modules/\n" });
     await git(r, ws, "add", "-A");
     await git(r, ws, "commit", "-q", "--allow-empty", "-m", "Início do projeto (Auto Pilot)");
   }
-  await ignoreOwnFolder(r, ws);
   await unionChangelog(r, ws);
 }
 

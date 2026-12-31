@@ -11,6 +11,7 @@
  */
 import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { commandRisk, isReadOnlyCommand, isRiskyCommand, type Question } from "@auto-pilot/protocol";
+import { SKETCH_CHARS } from "./asking.js";
 import type { PermissionRisk, StepContext } from "./executor.js";
 import { asList, commandOf, httpKey, outsideRequests } from "./own-tools.js";
 import { shortName, type RunState } from "./remote-tools.js";
@@ -42,6 +43,7 @@ export function toQuestions(input: Record<string, unknown>): Question[] {
     options: (Array.isArray(q?.options) ? q.options : []).slice(0, 4).map((o: any) => ({
       label: String(o?.label ?? ""),
       description: String(o?.description ?? ""),
+      ...(typeof o?.preview === "string" && o.preview.trim() && o.preview.length <= SKETCH_CHARS ? { preview: o.preview } : {}),
     })),
   }));
 }

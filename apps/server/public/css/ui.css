@@ -526,6 +526,36 @@ body.has-dock :is(.ov-main, .ov-rail) { padding-bottom: calc(var(--dock-h, 48px)
 .decision-answer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .decision-answer > div { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 
+/* ── What the AI asks: own words, files, what was understood, drawings (js/ask.js) ── */
+.ask-title { font-size: var(--text-xl); line-height: var(--lh-xl); text-wrap: balance; outline: none; scroll-margin-top: 180px; }
+.ask-line-q { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.ask-line-q h3 { flex: 1 1 260px; font-size: 1.125rem; line-height: 1.625rem; text-wrap: balance; }
+.foot-end { margin-left: auto; }
+.answer-box { border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); }
+.answer-box:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.answer-box.is-over { border-color: var(--accent); background: var(--accent-soft); }
+.answer-box .textarea, .answer-box .textarea:focus-visible { border: 0; outline: 0; box-shadow: none; background: transparent; }
+.answer-tools { padding: 0 var(--space-1) var(--space-1); }
+.answer-files { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.answer-box > .answer-files { padding: 0 var(--space-3) var(--space-2); }
+.answer-file { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; min-height: 44px; padding: var(--space-1) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-sunken); font-size: var(--text-sm); }
+.answer-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.answer-file img { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; }
+.answer-own { margin: 0; white-space: pre-wrap; }
+.understood { display: grid; gap: var(--space-2); margin: 0; }
+.understood dt { font-size: var(--text-sm); color: var(--text-muted); }
+.understood dd { margin: 0; font-weight: var(--weight-semibold); }
+.understood-doubt { padding-top: var(--space-2); }
+.understood-doubt .option { min-height: 44px; }
+.sketches { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--space-4); }
+.sketch { display: grid; grid-template-rows: 440px 1fr; margin: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-card, 12px); overflow: hidden; }
+.sketch.is-picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.sketch-frame { width: 100%; height: 100%; border: 0; background: #ffffff; color-scheme: light; }
+.sketch figcaption { display: grid; align-content: start; gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--border); }
+.sketch figcaption .btn { justify-self: start; align-self: end; }
+.explain-ask .ask-line { flex: 1; }
+.explain-ask .input { flex: 1; min-width: 0; }
+
 /* ── Pager (activity) ── */
 .pager { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); flex-wrap: wrap; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }
 .list + .pager { border-bottom: 0; border-top: 1px solid var(--border); }
@@ -1253,7 +1283,6 @@ li + li > .convention-row { border-top: 1px solid var(--border); }
 
 
 /* "Novo pedido": the interview before the card. */
-.intake-quote { margin: 0; padding: var(--space-2) var(--space-3); border-left: 3px solid var(--accent); background: var(--surface-sunken); border-radius: 0 var(--radius-control) var(--radius-control) 0; white-space: pre-wrap; }
 .intake-draft { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); }
 /* The editor's search and go-to-line panels, in the app's own controls */
 .cm-panels .cm-search, .cm-panels .cm-gotoLine { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-2) var(--space-6) var(--space-2) var(--space-3) !important; font-family: var(--font-sans); font-size: var(--text-xs); }

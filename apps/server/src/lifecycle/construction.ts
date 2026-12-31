@@ -10,6 +10,7 @@
  * Everything here runs inside the engine's transaction, with the project row
  * locked; nothing is kept in memory.
  */
+import { withFiles } from "../runner/asking.js";
 import { DeployOutput, FinalizeOutput, GateOutput, ImplementOutput, OrganizeOutput, ReleaseReviewOutput, type Decision, type Finding } from "@auto-pilot/protocol";
 import type { z } from "zod";
 import type { Client } from "../db/db.js";
@@ -1118,20 +1119,20 @@ export const PRODUCT_ASK = "a.kind = 'question' AND a.answered_at IS NOT NULL AN
 export async function decisionsOf(c: Client, projectId: string): Promise<Decision[]> {
   const rows = (
     await c.query(
-      `SELECT question, answer FROM (
-         (SELECT d.value->>'question' AS question, d.value->>'answer' AS answer, s.created_at AS at
+      `SELECT question, answer, files FROM (
+         (SELECT d.value->>'question' AS question, d.value->>'answer' AS answer, s.created_at AS at, NULL::jsonb AS files
             FROM steps s, jsonb_array_elements(coalesce(s.output->'decisions', '[]')) d
            WHERE s.project_id = $1 AND s.stage = 'qa_gate' AND s.state = 'succeeded' ORDER BY s.created_at DESC LIMIT 100)
          UNION ALL
-         (SELECT x.key, coalesce(a.corrected->>x.key, x.value), coalesce(a.corrected_at, a.answered_at)
+         (SELECT x.key, coalesce(a.corrected->>x.key, x.value), coalesce(a.corrected_at, a.answered_at), CASE WHEN a.corrected ? x.key THEN NULL ELSE a.answer->'files'->x.key END
             FROM step_asks a JOIN steps s ON s.id = a.step_id, jsonb_each_text(${ANSWERS}) x
            WHERE a.project_id = $1 AND s.stage IN ('implement', 'qa_gate') AND ${PRODUCT_ASK} ORDER BY 3 DESC LIMIT 100)
        ) d WHERE question <> '' AND answer <> '' ORDER BY at DESC`,
       [projectId],
     )
-  ).rows as Decision[];
+  ).rows as (Decision & { files: { name: string; path: string }[] | null })[];
   const byQuestion = new Map<string, Decision>();
-  for (const d of rows) if (!byQuestion.has(d.question)) byQuestion.set(d.question, { question: d.question.slice(0, 500), answer: d.answer.slice(0, 2000) });
+  for (const d of rows) if (!byQuestion.has(d.question)) byQuestion.set(d.question, { question: d.question.slice(0, 1500), answer: withFiles(d.answer, d.files ?? []).slice(0, 6000) });
   // What a person decided about a milestone that did not pass wins over the documents too: the next gates do not ask for the opposite.
   const guided = (
     await c.query(

@@ -202,11 +202,11 @@ describe("QA gate auditors", () => {
   });
 
   it("asks a pending product decision once, or takes the recommended option, and writes it in the finding", async () => {
-    const decision = { question: "O prazo é em dias úteis?", options: ["Dias úteis", "Dias corridos"] };
+    const decision = { question: "O prazo é em dias úteis?", options: [{ label: "Dias úteis", description: "Ana ganha o fim de semana." }, { label: "Dias corridos" }] };
     const claude = (async (_c: StepContext, prompt: string) =>
       prefixOf(prompt) === "TST" ? { output: floorSays({}) } : { output: { findings: [{ id: "SPC-1", dimension: "spec", severity: "medium", title: "a", detail: "Aberto.", decision }, { id: "SPC-2", dimension: "spec", severity: "medium", title: "b", decision }] } }) as never;
     const asked: string[][] = [];
-    const c = { ...ctx([]), askQuestions: async (q: { question: string }[]) => (asked.push(q.map((x) => x.question)), { answers: { [decision.question]: "Dias corridos" } }) } as StepContext;
+    const c = { ...ctx([]), askQuestions: async (q: { question: string; options: { description: string }[] }[]) => (asked.push(q.map((x) => x.question)), expect(q[0]!.options[0]!.description).toBe("Ana ganha o fim de semana."), { answers: { [decision.question]: "Dias corridos" } }) } as StepContext;
     const out = (await runAudits(c, claude, GateInput.parse({ ...input(["spec"]), askDecisions: true }), "/w", "abc")).output as any;
     expect(asked).toEqual([[decision.question]]);
     expect(out.decisions).toEqual([{ question: decision.question, answer: "Dias corridos" }]);

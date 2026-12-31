@@ -316,6 +316,8 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
           disallowedTools: LOCAL_TOOLS,
           // With its own tools the arguments differ from Claude Code's: only the shell's names still fit.
           toolAliases: Object.fromEntries(Object.entries(REMOTE_TOOL_NAMES).filter(([, short]) => !ctx.ownTools || short === "bash" || short === "process").map(([native, short]) => [native, remoteName(short)])),
+          // The drawings that come with a question are shown on the page.
+          toolConfig: { askUserQuestion: { previewFormat: "html" } },
           mcpServers: { [server.name]: server },
           strictMcpConfig: true,
           ...(o.testsMustPass ? { hooks: { PreToolUse: [{ matcher: "StructuredOutput", hooks: [beforeAnswer] }] } } : {}),

@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireAdmin, requireUser, type AppContext, type SessionUser } from "../app.js";
+import { ASK_FILE_BYTES, ASK_FILES_MAX, AskFileError, askFiles, keepAskFile, readable, type AskFile } from "../ask-files.js";
+import { projectStrategy } from "../tuning.js";
+import { understand } from "../understanding.js";
 import { EngineError } from "../lifecycle/engine.js";
 import { STAGES } from "../lifecycle/flow.js";
 import type { Client, Db } from "../db/db.js";
@@ -60,7 +63,7 @@ export async function projectAccess(db: Db, req: Req, reply: FastifyReply, proje
   return r;
 }
 
-export function registerProjectRoutes({ app, db, relay, engine, opts }: AppContext) {
+export function registerProjectRoutes({ app, db, relay, engine, opts, haiku, credentials }: AppContext) {
   /** A step as the pages see it: with where it stands now, if it waits. */
   const loadStep = async (c: Client, stepId: string, tail?: number) => {
     const st = await loadStepRow(c, stepId, tail);
@@ -450,7 +453,9 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     const body = z
       .object({
         askId: z.string().min(1).max(128),
-        answers: z.record(z.string(), z.string().max(5000)).default({}),
+        answers: z.record(z.string(), z.string().max(12_000)).default({}),
+        // The files sent with each answer (…/asks/:askId/files), by question.
+        files: z.record(z.string(), z.array(z.uuid()).max(ASK_FILES_MAX)).default({}),
         allow: z.boolean().optional(),
         // "Permitir sempre": also leave a rule on the project for this kind of request.
         remember: z.enum(["exact", "prefix", "site"]).optional(),
@@ -464,7 +469,19 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
     // Questions: anyone who may answer questions. Tool permissions: only who may authorize sensitive actions.
     const needed: ProjectAction = ask.kind === "permission" ? "authorize_sensitive" : "answer_questions";
     if (!(await access(req, reply, req.params.projectId, needed))) return;
-    const ok = await relay.answer(s.projectId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id);
+    const sent: Record<string, AskFile[]> = {};
+    for (const [question, ids] of Object.entries(body.data.files)) {
+      const list = await db.tx(s.projectId, (c) => askFiles(c, s.stepId, ask.askId, ids));
+      if (!list) return reply.code(400).send({ error: "arquivo não encontrado" });
+      if (list.length) sent[question] = list;
+    }
+    let ok: boolean;
+    try {
+      ok = await relay.answer(s.projectId, s.stepId, body.data.askId, body.data.answers, body.data.allow, req.user.id, sent);
+    } catch (e) {
+      if (!(e instanceof AskFileError)) throw e;
+      return reply.code(e.status).send({ error: e.message });
+    }
     if (ok && body.data.allow && body.data.remember && ask.kind === "permission" && (ask.risk?.level ?? "high") !== "high") {
       const added = body.data.remember === "site" ? siteRules(ask.risk?.sites ?? []) : [ruleFor(ask.tool ?? "", ask.detail ?? "", body.data.remember)];
       await db.tx(s.projectId, async (c) => {
@@ -484,6 +501,65 @@ export function registerProjectRoutes({ app, db, relay, engine, opts }: AppConte
       return reply.code(409).send({ error: gone ? "Este pedido não está mais pendente." : "O agente está offline. Tente de novo quando ele voltar.", step: now });
     }
     return db.tx(s.projectId, (c) => loadStep(c, s.stepId));
+  });
+
+  // ---- what a person sends with an answer, and what the AI understood of it ----
+  type AskParams = { Params: { projectId: string; stepId: string; askId: string } };
+  /** The open question and its step, for who may answer it. */
+  const openAsk = async (req: Req, reply: FastifyReply, p: AskParams["Params"]) => {
+    const s = await stepOf(req, reply, p.projectId, p.stepId, "answer_questions");
+    if (!s) return null;
+    const ask = s.asks.find((a) => a.askId === p.askId && a.kind === "question");
+    if (ask && !ask.answered) return { s, ask };
+    void reply.code(ask ? 409 : 404).send({ error: ask ? "Este pedido não está mais pendente." : "pergunta não encontrada" });
+    return null;
+  };
+
+  app.post<AskParams>(`${P}/:projectId/steps/:stepId/asks/:askId/files`, { bodyLimit: Math.ceil(ASK_FILE_BYTES * 1.4) + 1000 }, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const open = await openAsk(req, reply, req.params);
+    if (!open) return;
+    const body = z.object({ name: z.string().min(1).max(300), data: z.string() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
+    try {
+      const file = await readable(body.data.name, Buffer.from(body.data.data, "base64"));
+      const kept = await db.tx(open.s.projectId, (c) => keepAskFile(c, { projectId: open.s.projectId, stepId: open.s.stepId, askId: open.ask.askId, userId: req.user!.id }, file));
+      return reply.code(201).send({ id: kept.id, name: body.data.name, image: file.mime.startsWith("image/") });
+    } catch (e) {
+      if (!(e instanceof AskFileError)) throw e;
+      return reply.code(e.status).send({ error: e.message });
+    }
+  });
+
+  app.get<{ Params: AskParams["Params"] & { fileId: string } }>(`${P}/:projectId/steps/:stepId/asks/:askId/files/:fileId`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const { projectId, stepId, askId, fileId } = req.params;
+    if (!(await access(req, reply, projectId, "view"))) return;
+    const ok = Uuid.safeParse(stepId).success && Uuid.safeParse(fileId).success;
+    const f = ok ? (await db.tx(projectId, (c) => askFiles(c, stepId, askId, [fileId])))?.[0] : null;
+    if (!f || !f.mime.startsWith("image/")) return reply.code(404).send({ error: "não encontrado" });
+    // Someone else's file: shown as a picture and nothing more.
+    return reply
+      .headers({ "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff", "cache-control": "private, max-age=86400, immutable" })
+      .type(f.mime)
+      .send(f.data);
+  });
+
+  app.post<AskParams>(`${P}/:projectId/steps/:stepId/asks/:askId/understood`, async (req, reply) => {
+    if (!requireUser(req, reply)) return;
+    const open = await openAsk(req, reply, req.params);
+    if (!open) return;
+    const body = z.object({ question: z.string().min(1).max(20_000), answer: z.string().max(5000).default(""), files: z.array(z.uuid()).max(ASK_FILES_MAX).default([]) }).safeParse(req.body);
+    if (!body.success || !open.ask.questions.some((q: { question: string }) => q.question === body.data.question)) return reply.code(400).send({ error: "dados inválidos" });
+    const { projectId, stepId } = open.s;
+    const found = await db.tx(projectId, async (c) => ({
+      files: await askFiles(c, stepId, open.ask.askId, body.data.files),
+      language: (await c.query("SELECT language FROM projects WHERE id = $1", [projectId])).rows[0].language as string,
+      model: (await projectStrategy(c, projectId)).models.summary || undefined,
+    }));
+    if (!found.files) return reply.code(400).send({ error: "arquivo não encontrado" });
+    if (!haiku) return { understood: null };
+    return { understood: await understand(credentials, haiku, req.user.id, found.model, { language: found.language, question: body.data.question, answer: body.data.answer, files: found.files }) };
   });
 
   // Runs a step that failed, timed out or was cancelled again. A step of the

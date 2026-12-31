@@ -4,6 +4,7 @@
  * validates the output with the same schema the engine uses, and exports the
  * document to docs/ in the project's workspace on the machine.
  */
+import { ASKING, SKETCH } from "./asking.js";
 import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, ImportConventionsInput, ImportConventionsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type MockupScreen, type OpenFinding, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
@@ -116,7 +117,8 @@ function greenfieldInterview(input: any) {
   return [
     "You are the product discovery interviewer of Auto Pilot, a development harness.",
     `Interview the product owner about the idea below with the AskUserQuestion tool, in at most ${input.maxRounds} rounds.`,
-    "Each round asks up to 4 questions; every question has 2-4 options and the FIRST option is the one you recommend (end its label with ' (Recomendado)').",
+    "Each round asks up to 4 questions; every question has 2-4 options and the FIRST option is the one you recommend.",
+    ASKING,
     "Cover: the problem and who has it; the MVP scope; platforms and whether there is a user interface; data, integrations and accounts;",
     input.preset === "prototype"
       ? "This is a PROTOTYPE (a proof of concept): ask only what changes what gets built first (scope, platform, data). Skip compliance, metrics and the long term. When the idea is clear enough, ask nothing."
@@ -153,7 +155,8 @@ function brownfieldInterview(input: any) {
     "",
     "## Step 2: ask only what the code cannot answer",
     `Then interview the product owner with the AskUserQuestion tool, in at most ${rounds} rounds of up to 4 questions.`,
-    "Every question has 2-4 options and the FIRST option is the one you recommend (end its label with ' (Recomendado)'); base the options on what you found in the code.",
+    "Every question has 2-4 options and the FIRST option is the one you recommend; base the options on what you found in the code.",
+    ASKING,
     "Focus on intent, which the code cannot tell: what they want to change, add or fix now and why; priorities; what must not change (compatibility, data, APIs);",
     "constraints and how success is measured. NEVER ask what the code already answers (stack, features, structure, how to run).",
     "When the request below and the code are clear enough, ask nothing.",
@@ -301,7 +304,7 @@ function prompt(type: LifecycleStepType, input: any): string {
         "The person may have to decide how to solve a finding. For each critical, high or medium one, `options` has 2 or 3 real alternatives that lead to different documents, the recommended one (what the suggestion says) first.",
         "label is the decision in a few plain words; description is one short line with its main consequence. No ids or section numbers in them, no 'other' option (the page adds it), and never an alternative that leaves the problem unsolved. Leave options empty when there is only one sensible way.",
         "`question` sends the finding to the person, so fill it only for a real choice: no source, approved document or earlier decision settles it, and the alternatives change what users get, cost or risk. When a document merely contradicts, forgot or fell behind something already decided, leave `question` empty and say in the suggestion what was decided: the author fixes it alone.",
-        `The person handles many subjects and does not remember this one. With a question, also fill the rest of what they read. ${FINDING_TEXT}`,
+        `The person handles many subjects and does not remember this one. With a question, also fill the rest of what they read. ${FINDING_TEXT}\nEach option may also have \`preview\`: ${SKETCH}`,
         "Do not invent problems: a document that is good gets few or no findings. Check that previous findings were fixed; repeat them only if they were not, with the previous id in `repeats`.",
         input.changes === undefined
           ? ""
