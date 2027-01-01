@@ -112,6 +112,37 @@ describe.skipIf(!pgUp)("the Assertividade tab", () => {
     expect((await admin.put(`${base}/issues/${idea.key}/origin`, { release: 1 })).status).toBe(404);
   });
 
+  it("counts the questions a person answered, those that took the suggestion and the usual wait", async () => {
+    const before = (await get(7)).body;
+    expect(before).toMatchObject({ total: { asked: { ok: 0, n: 0 } }, askedWaitMs: null });
+    const q = (question: string, header = "") => ({ question, header, options: [{ label: "Sim", description: "fica assim" }, { label: "Não" }] });
+    await env.db.tx(pid, async (c) => {
+      const step = (await c.query("SELECT id FROM steps WHERE project_id = $1 LIMIT 1", [pid])).rows[0].id;
+      const ask = (id: string, questions: object[], answers: object, minutes: number, by: string | null, policy = false, kind = "question") =>
+        c.query("INSERT INTO step_asks(project_id, step_id, ask_id, kind, payload, answer, answered_by, created_at, answered_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [
+          pid, step, id, kind, JSON.stringify({ questions, policy }), JSON.stringify({ answers }), by, new Date(ago(1).getTime() - minutes * 60_000), ago(1)]);
+      await ask("a", [q("Q1"), q("Q2")], { Q1: "Sim", Q2: "Do meu jeito" }, 10, adminId);
+      await ask("b", [q("Q3")], { Q3: "Não" }, 600, adminId);
+      await ask("politica", [q("Q4")], { Q4: "Sim" }, 0, null, true); // the AI answered for the person
+      await ask("longo", [q("Q5", "Passo longo")], { Q5: "Sim" }, 1, adminId); // not about the product
+      await ask("permissao", [], {}, 1, adminId, false, "permission");
+    });
+    // "Novo pedido": the page tells how the interview went.
+    const body = { title: "Trocar produto", kind: "improvement" };
+    expect((await admin.post(`${base}/issues`, { ...body, asked: { n: 2, suggested: 3 } })).status).toBe(400);
+    const issue = (await admin.post(`${base}/issues`, { ...body, asked: { n: 3, suggested: 2 } })).body;
+    expect((await get(7)).body).toMatchObject({ total: { asked: { ok: 3, n: 6 } }, askedWaitMs: 600_000 });
+    // The requirements of a request that came without the interview.
+    const missing = { settled: [], missing: [{ ...q("Até quando troca?"), area: "rules" }, { ...q("Quem troca?"), area: "who" }], at: new Date(Date.now() - 30 * 60_000) };
+    await env.db.tx(pid, (c) => c.query("UPDATE issues SET requirements = NULL, missing = $2 WHERE id = $1", [issue.id, JSON.stringify(missing)]));
+    expect((await admin.post(`${base}/issues/${issue.id}/requirements`, { answers: { "Até quando troca?": "Sim (fica assim)", "Quem troca?": "Só o dono" } })).status).toBe(200);
+    const after = (await get(7)).body;
+    expect(after.total.asked).toEqual({ ok: 4, n: 8 });
+    expect(after.askedWaitMs).toBeGreaterThanOrEqual(30 * 60_000);
+    expect(after.askedWaitMs).toBeLessThan(31 * 60_000);
+    expect(after.total.request).toEqual({ ok: before.total.request.ok + 1, n: before.total.request.n + 1 }); // only the AI's own answer
+  });
+
   it("is only for who sees the project", async () => {
     expect((await get(7, outsider)).status).toBe(404);
   });

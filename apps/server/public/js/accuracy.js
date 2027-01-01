@@ -1,5 +1,5 @@
 // ── Project: Assertividade tab ──
-// How often the project gets it right, in five indicators over time, with the cost beside them and a mark
+// How often the project gets it right, in five indicators over time, and how much it asks the person, with the cost beside them and a mark
 // where the strategy or Auto Pilot changed; below, the bugs by the release they came from and what the AI
 // answered for the person. Uses app.js, usage.js, costs.js and items.js helpers.
 /** Key, name, color, and whether a low share is the good one. */
@@ -9,7 +9,10 @@ const ACCURACY = [
   ["release", _t("Aceite da release"), "acc-good", _t("Releases aprovadas sem pedir mudanças")],
   ["rework", _t("Retrabalho"), "acc-warn", _t("Tarefas prontas que só corrigiram o que o gate ou a revisão devolveu")],
   ["escaped", _t("Defeito que escapou"), "acc-bad", _t("Bugs abertos depois da primeira release")],
+  ["asked", _t("Perguntas a você"), "acc-ask", _t("Perguntas sobre o produto que você respondeu, e a espera típica até a resposta")],
 ];
+/** The ones that are a count, not a share. */
+const COUNTED = ["escaped", "asked"];
 
 function tabAccuracy() {
   const pid = state.project.id;
@@ -26,15 +29,16 @@ function tabAccuracy() {
   return [bar, accuracyKpis(d), accuracyTrend(d), accuracyBugs(d), accuracyAnswers(d)].filter(Boolean);
 }
 
-const accuracyValue = (key, x) => !x.n ? "–" : key === "escaped" ? String(x.n) : `${percent(x.ok, x.n)}%`;
-const accuracyCount = (key, x) => !x.n || key === "escaped" ? "" : _t("{0} de {1}", x.ok, x.n);
+const accuracyValue = (key, x) => !x.n ? "–" : COUNTED.includes(key) ? String(x.n) : `${percent(x.ok, x.n)}%`;
+const accuracyCount = (key, x) => !x.n || COUNTED.includes(key) ? "" : _t("{0} de {1}", x.ok, x.n);
 
 function accuracyKpis(d) {
   const tile = ([key, name, , title]) => {
     const x = d.total[key], before = d.previous && d.previous[key];
     const note = [key === "rework" && d.reworkUsd ? `${accuracyCount(key, x)} · ${est(d.reworkUsd)}` : accuracyCount(key, x)].filter(Boolean);
+    if (key === "asked" && x.n) note.push(_t("{0} com a resposta sugerida", x.ok), ...(d.askedWaitMs === null ? [] : [_t("espera: {0}", minutes(d.askedWaitMs))]));
     // What a small number says is weak: the count comes before the comparison.
-    if (before && before.n) note.push(key === "escaped" ? _t("antes: {0}", before.n) : _t("antes: {0} ({1})", accuracyValue(key, before), accuracyCount(key, before)));
+    if (before && before.n) note.push(COUNTED.includes(key) ? _t("antes: {0}", before.n) : _t("antes: {0} ({1})", accuracyValue(key, before), accuracyCount(key, before)));
     return h("div", { class: "costs-kpi", title }, h("span", { class: "small muted", text: name }), h("strong", { class: "num", text: accuracyValue(key, x) }),
       ...note.map((n) => h("span", { class: "xs muted num", text: n })));
   };
@@ -52,12 +56,12 @@ function accuracyTrend(d) {
   const bar = (share, cls, title) => h("div", { class: "acc-col", title }, share === null ? null : h("span", { class: cls, style: `height:${Math.max(share * 100, 4)}%` }));
   const marks = new Map(d.marks.map((m) => [m.key, m]));
   const markText = (m) => [m.strategy ? _t("Estratégia alterada") : "", m.version ? _t("Auto Pilot atualizado") : ""].filter(Boolean).join("\n");
-  const maxBugs = Math.max(...d.series.map((x) => x.escaped.n)), maxCost = Math.max(...d.series.map((x) => x.costUsd));
+  const maxOf = (key) => Math.max(...d.series.map((x) => x[key].n)), maxCost = Math.max(...d.series.map((x) => x.costUsd));
   const rows = ACCURACY.map(([key, name, cls]) => line(name, accuracyValue(key, d.total[key]), d.series.map((x) => {
     const v = x[key];
     if (!v.n) return bar(null, cls, `${when(x.key)}: –`);
-    return key === "escaped" ? bar(v.n / maxBugs, cls, `${when(x.key)}: ${v.n}`) : bar(v.ok / v.n, cls, `${when(x.key)}: ${accuracyValue(key, v)} (${accuracyCount(key, v)})`);
-  }), `${name}: ${d.series.filter((x) => x[key].n).map((x) => `${when(x.key)} ${key === "escaped" ? x[key].n : accuracyCount(key, x[key])}`).join("; ")}`));
+    return COUNTED.includes(key) ? bar(v.n / maxOf(key), cls, `${when(x.key)}: ${v.n}`) : bar(v.ok / v.n, cls, `${when(x.key)}: ${accuracyValue(key, v)} (${accuracyCount(key, v)})`);
+  }), `${name}: ${d.series.filter((x) => x[key].n).map((x) => `${when(x.key)} ${COUNTED.includes(key) ? x[key].n : accuracyCount(key, x[key])}`).join("; ")}`));
   const cost = line(_t("Custo"), est(d.total.costUsd), d.series.map((x) => bar(x.costUsd ? x.costUsd / maxCost : null, "acc-cost", `${when(x.key)}: ${est(x.costUsd)}`)), `${_t("Custo")}: ${est(d.total.costUsd)}`);
   const legend = h("div", { class: "costs-legend" },
     d.marks.some((m) => m.strategy) ? h("span", { class: "costs-key" }, icon("settings", "icon-sm"), _t("Estratégia alterada")) : null,

@@ -5448,7 +5448,7 @@ function newItemDialog() {
   let d = $("newItemDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
   const pid = state.project.id;
-  const s = { text: "", kind: "", answers: [], round: 0, questions: null, draft: null, met: undefined, requirements: null };
+  const s = { text: "", kind: "", answers: [], suggested: 0, round: 0, questions: null, draft: null, met: undefined, requirements: null };
   const frame = (title, body, actions, eyebrow) => {
     const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
     return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];
@@ -5483,7 +5483,7 @@ function newItemDialog() {
     };
     syncKind();
     const ok = btn(_t("Continuar"), null, { variant: "primary", type: "submit", ic: "chevron-right" });
-    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.kind = kind; s.answers = []; s.round = 0; s.met = undefined; next(); },
+    d.replaceChildren(asForm(() => { s.text = text.value.trim(); s.kind = kind; s.answers = []; s.suggested = 0; s.round = 0; s.met = undefined; next(); },
       frame(_t("Novo pedido"), [h("div", { class: "field" }, h("span", { class: "label", text: _t("Tipo") }), seg, kindHint), field(_t("O que você quer?"), text)], ok)));
     text.focus();
   };
@@ -5495,7 +5495,12 @@ function newItemDialog() {
     d.replaceChildren(head, body, foot);
     askFlow({ key, body, foot, submitLabel: _t("Continuar"),
       questions: s.questions.map((q) => ({ ...q, multiSelect: q.multi, full: true })),
-      submit: (_b, list) => { askDrafts.delete(key); s.answers.push(...list.map(({ question, answer }, i) => ({ question, answer, area: s.questions[i].area }))); next(); } });
+      submit: (_b, list) => {
+        askDrafts.delete(key);
+        s.suggested += list.filter(({ answer }, i) => { const o = s.questions[i].options[s.questions[i].recommended]; return o && (answer === o.label || answer.startsWith(`${o.label} (`)); }).length;
+        s.answers.push(...list.map(({ question, answer }, i) => ({ question, answer, area: s.questions[i].area })));
+        next();
+      } });
   };
   const showDraft = () => {
     const x = s.draft;
@@ -5522,7 +5527,7 @@ function newItemDialog() {
     d.replaceChildren(asForm(async () => {
       let i = null;
       const done = await act(ok, async () => {
-        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, requirements: s.requirements, ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
+        i = await api("POST", `/api/projects/${pid}/issues`, { title: title.value, description: desc.value, kind: kind.value, requirements: s.requirements, ...(s.answers.length ? { asked: { n: s.answers.length, suggested: s.suggested } } : {}), ...(kind.value === "bug" && sev.value ? { severity: sev.value } : {}) });
       });
       if (!done) return;
       d.close();
