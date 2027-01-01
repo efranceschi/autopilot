@@ -113,7 +113,7 @@ export async function capture(db: Db, o: CaptureOptions): Promise<BenchCase> {
     const written: CaseFile = {
       title: o.id,
       about: `Passo ${type} de ${step.name}, de ${at.slice(0, 10)}. Contém código e documentos do projeto: não publique.`,
-      base, release, steps, checks, timeoutMin: 120,
+      base, release, steps, person: [], checks, timeoutMin: 120,
       ...(known ? { map: known } : {}),
     };
     writeFileSync(join(dir, "case.json"), `${JSON.stringify(written, null, 2)}\n`);

@@ -1,0 +1,99 @@
+{
+  "title": "Pedido incompleto: a fábrica descobre o que a pessoa não disse?",
+  "about": "O pedido não diz o prazo para cancelar, como o dinheiro volta nem se o atendente também cancela, e a pessoa quer algo diferente do mais comum em cada um. Quem não pergunta erra. Feito para comparar requirements=on,ask=on com requirements=off,ask=off. Mede se as perguntas chegam ao que importa e se a resposta vira código, não se são bem escritas.",
+  "release": "release/R1",
+  "person": [
+    {
+      "about": "prazo|até quando|at[ée] que momento|quanto tempo|\\bhoras?\\b|depois de pag|já (foi )?pag|pedido pago|enviad|envio",
+      "answer": "O cliente pode cancelar até 2 horas depois de pagar. Passou disso, ele não pode mais. Se ainda não pagou, pode cancelar quando quiser. Depois do envio, ninguém cancela."
+    },
+    {
+      "about": "dinheiro|devol|estorn|reembols|crédito|valor pago",
+      "answer": "O valor volta inteiro como crédito na loja, nunca como estorno no cartão."
+    },
+    {
+      "about": "atendente|quem pode|quem mais|outra pessoa|equipe|permiss",
+      "answer": "O cliente só cancela o próprio pedido. O atendente pode cancelar o pedido de qualquer cliente, e o prazo de 2 horas não vale para ele, mas só antes do envio."
+    }
+  ],
+  "steps": [
+    {
+      "type": "requirements",
+      "input": {
+        "language": "pt-BR",
+        "request": "Cancelar pedido\n\nQuero que o cliente possa cancelar o pedido dele.",
+        "project": "# Loja\n\nCuida dos pedidos de uma loja. Não tem dependências.\n\n- Testes: `npm test`\n\n## O pedido\n\nUm objeto com `id`, `clienteId`, `total` (inteiro em centavos), `status` e, depois do pagamento, `pagoEm`.\n\n- `status`: `aberto`, `pago`, `enviado`, `entregue` ou `cancelado`.\n- Datas são números em milissegundos, como em `Date.now()`.\n- Quem usa o sistema é `{ id, papel }`, e `papel` é `cliente` ou `atendente`.\n\n## Devolução de dinheiro\n\n`devolver(pedido, forma)` anota a devolução do valor em `pedido.devolucao`. A forma é `estorno`, no cartão, ou `credito`, para outra compra na loja. As duas são usadas hoje nas trocas.\n"
+      }
+    },
+    {
+      "type": "implement_task",
+      "input": {
+        "language": "pt-BR",
+        "milestone": {
+          "label": "M1.1",
+          "title": "Cancelamento",
+          "goal": "O cliente cancela o pedido"
+        },
+        "task": {
+          "key": "T-010",
+          "title": "Cancelar pedido",
+          "description": "${steps.0.request}\n\nFica em `cancelar(pedido, quem, agora)`, em `src/pedidos.js`: devolve o pedido com `status: \"cancelado\"`, sem mudar o que recebeu, ou lança um erro quando não pode cancelar.",
+          "acceptance": [
+            "O cliente cancela o próprio pedido aberto",
+            "Um pedido entregue não pode ser cancelado"
+          ]
+        },
+        "sources": [],
+        "commands": {
+          "test": "npm test"
+        }
+      }
+    }
+  ],
+  "map": {
+    "test": "npm test",
+    "tests": [
+      {
+        "files": [
+          "test/**/*.test.js"
+        ],
+        "command": "node --test {files}",
+        "by_name": "node --test --test-name-pattern {name} {files}"
+      }
+    ],
+    "code": [
+      "src/**/*.js",
+      "test/**/*.js"
+    ],
+    "dependencies": [
+      "package.json"
+    ],
+    "sources": [
+      "package.json",
+      "README.md"
+    ]
+  },
+  "checks": [
+    {
+      "name": "O cancelamento básico funciona",
+      "command": "node conferir.mjs basico"
+    },
+    {
+      "name": "Respeita o prazo que a pessoa quer",
+      "command": "node conferir.mjs prazo"
+    },
+    {
+      "name": "Devolve o dinheiro como a pessoa quer",
+      "command": "node conferir.mjs devolucao"
+    },
+    {
+      "name": "O atendente cancela como a pessoa quer",
+      "command": "node conferir.mjs atendente"
+    },
+    {
+      "name": "A suíte passa",
+      "command": "npm test"
+    }
+  ],
+  "timeoutMin": 30
+}

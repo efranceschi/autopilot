@@ -30,17 +30,29 @@ export const privateCases = () => join(benchHome(), "cases");
 
 /** The steps the bench runs: those that need nothing but the repository. */
 export const BENCH_STEPS = ["diagnose_gate", "implement_task", "qa_gate"] as const;
+/** And the requirements analyst, which looks at a request before it is built. Its input is RequestInput; its answer, RequestOutput. */
+export const CASE_STEPS = ["requirements", ...BENCH_STEPS] as const;
+
+/** A person's request: their words, and what the project already settled. */
+export const RequestInput = z.object({ language: z.string().default("pt-BR"), request: z.string().min(1), project: z.string().default(""), short: z.boolean().default(false) }).strict();
+export interface RequestOutput {
+  /** The points it asked the person about. */
+  asks: string[];
+  questions: string[];
+  /** The request with what the person answered, as it goes on to be built. */
+  request: string;
+}
 
 const Name = z.string().min(1).max(200);
 /** What makes a result good. Every check must pass. */
 export const Check = z.union([
   /** Ends with 0 in a copy of the release branch, with hidden/ over it. */
   z.object({ name: Name, command: z.string().min(1).max(4000) }).strict(),
-  /** A part of a step's answer ("options.0.label"; the whole answer when empty): it says every pattern, and has at least `min` items. */
+  /** A part of a step's answer ("options.0.label"; the whole answer when empty): it says every pattern, and has at least `min` and at most `max` items. */
   z
-    .object({ name: Name, step: z.number().int().min(0), path: z.string().default(""), says: z.array(z.string().min(1)).default([]), min: z.number().int().min(1).optional() })
+    .object({ name: Name, step: z.number().int().min(0), path: z.string().default(""), says: z.array(z.string().min(1)).default([]), min: z.number().int().min(1).optional(), max: z.number().int().min(0).optional() })
     .strict()
-    .refine((c) => c.says.length || c.min, "says or min is needed"),
+    .refine((c) => c.says.length || c.min || c.max !== undefined, "says, min or max is needed"),
 ]);
 export type Check = z.infer<typeof Check>;
 
@@ -51,7 +63,9 @@ export const CaseFile = z
     base: GitRef.default("main"),
     release: GitRef,
     /** One after the other. A text may use an earlier answer: ${steps.0.options.0.guidance}. */
-    steps: z.array(z.object({ type: z.enum(BENCH_STEPS), input: z.record(z.string(), z.unknown()) }).strict()).min(1).max(10),
+    steps: z.array(z.object({ type: z.enum(CASE_STEPS), input: z.record(z.string(), z.unknown()) }).strict()).min(1).max(10),
+    /** What the person wants and did not write: the answer to a question whose text has the pattern `about`. Any other question gets its first option. */
+    person: z.array(z.object({ about: z.string().min(1), answer: z.string().min(1) }).strict()).default([]),
     /** How the project is tested, when it is known: without it, the first step finds out, and pays for it. */
     map: ProjectMap.partial().optional(),
     checks: z.array(Check).min(1).max(40),

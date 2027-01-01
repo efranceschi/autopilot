@@ -75,9 +75,9 @@ export function report(sides: Side[]): string {
   for (const id of cases) {
     out.push(`## ${id}`, "");
     const rows = sides.map((s) => ({ name: s.name, all: s.results.filter((r) => r.case === id) })).map((s) => ({ ...s, runs: valid(s.all) })).filter((s) => s.all.length);
-    out.push(`| | Passou | ${METRICS.map(([n]) => n).join(" | ")} |`, `|---|---|${METRICS.map(() => "---|").join("")}`);
+    out.push(`| | Passou | ${METRICS.map(([n]) => n).join(" | ")} | Perguntas |`, `|---|---|---|${METRICS.map(() => "---|").join("")}`);
     for (const s of rows) {
-      out.push(`| ${s.name} | ${s.runs.filter((r) => r.state === "passed").length} de ${s.runs.length} | ${METRICS.map(([, of, f]) => spread(s.runs.map(of), f)).join(" | ")} |`);
+      out.push(`| ${s.name} | ${s.runs.filter((r) => r.state === "passed").length} de ${s.runs.length} | ${METRICS.map(([, of, f]) => spread(s.runs.map(of), f)).join(" | ")} | ${spread(s.runs.map((r) => r.asked), (n) => `${n}`)} |`);
     }
     out.push("");
     const [first, ...others] = rows;

@@ -1,0 +1,42 @@
+[
+  {
+    "points": [
+      {
+        "area": "who",
+        "status": "untouched",
+        "text": "Os mesmos de hoje."
+      },
+      {
+        "area": "behavior",
+        "status": "said",
+        "quote": "Trocar o texto do botão de \"Enviar\" para \"Finalizar compra\"",
+        "text": "O botão mostra o novo texto."
+      },
+      {
+        "area": "rules",
+        "status": "untouched",
+        "text": "Só muda o texto."
+      },
+      {
+        "area": "exceptions",
+        "status": "untouched",
+        "text": "Só muda o texto."
+      },
+      {
+        "area": "permissions",
+        "status": "untouched",
+        "text": "Só muda o texto."
+      },
+      {
+        "area": "out",
+        "status": "untouched",
+        "text": "Só muda o texto."
+      },
+      {
+        "area": "done",
+        "status": "untouched",
+        "text": "Só muda o texto."
+      }
+    ]
+  }
+]

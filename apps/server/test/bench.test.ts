@@ -9,7 +9,7 @@ import { fillInput, loadCase, loadCases, PUBLIC_CASES } from "../bench/cases.js"
 import { checkCase, scripted } from "../bench/check.js";
 import { parseVariant } from "../bench/cli.js";
 import { fisher, lessVerdict, passVerdict, report } from "../bench/report.js";
-import { DEFAULT_VARIANT, runCase, type RunResult } from "../bench/run.js";
+import { DEFAULT_VARIANT, personSays, runCase, type RunResult } from "../bench/run.js";
 import { Db } from "../src/db/db.js";
 import { agentBuilt } from "./agent.js";
 import { freshDatabase, postgresAvailable } from "./helpers.js";
@@ -63,6 +63,39 @@ describe.skipIf(!agentBuilt())("the bench's cases", () => {
     const bad = (async () => { throw Object.assign(new Error("resposta inválida"), { usage: { turns: 4, tokens: 900, costUsd: 0.5 } }); }) as any;
     expect(await runCase(c, DEFAULT_VARIANT, 1, { claude: bad })).toMatchObject({ state: "failed", costUsd: 0.5, turns: 4 });
   }, 60_000);
+});
+
+describe.skipIf(!agentBuilt())("a request that lacks something", () => {
+  const c = cases.find((x) => x.id === "pedido-incompleto")!;
+  /** Plays the known solution and keeps what the task was told. */
+  const play = async (v = DEFAULT_VARIANT) => {
+    const told: any[] = [];
+    const solution = scripted(c, true);
+    const claude = (async (ctx: any, ...rest: [any, any, any]) => {
+      told.push(ctx.step);
+      // Without the analyst, the task is the first thing the model sees.
+      return ctx.step.type === "interview" ? solution(ctx, ...rest) : { output: { summary: "-", tests: "", setup_command: "" }, usage: { turns: 1 } };
+    }) as any;
+    return { r: await runCase(c, v, 1, { claude }), told };
+  };
+
+  it("reaches the task with what the person answered, or as it came when the analyst is off", async () => {
+    const on = await play();
+    expect(on.r.asked).toBe(3);
+    const input = on.told.at(-1).input;
+    expect(input.autoAnswer).toBe(false);
+    expect(input.task.description).toContain("crédito na loja, nunca como estorno");
+    expect(input.task.description).toContain("até 2 horas depois de pagar");
+    const off = await play(parseVariant("sem:requirements=off,ask=off"));
+    expect(off.r.asked).toBe(0);
+    expect(off.told.map((s) => s.type)).toEqual(["implement_task"]);
+    expect(off.told[0].input.autoAnswer).toBe(true);
+    expect(off.told[0].input.task.description).not.toContain("crédito");
+  }, 60_000);
+
+  it("gives the suggested option to a question the person has nothing to say about", () => {
+    expect(personSays(c, { header: "Cor", question: "Qual cor?", multiSelect: false, options: [{ label: "Azul", description: "" }] })).toBe("Azul");
+  });
 });
 
 describe("the bench's report", () => {
