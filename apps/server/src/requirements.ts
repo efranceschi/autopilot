@@ -102,7 +102,7 @@ export function analystPrompt(i: AnalystInput) {
       '- "said": the person\'s own words, or what the project already settled, answer it. `quote` is the exact passage, copied letter by letter from what the person wrote or answered (never the question they answered) or from <project> (never from <draft>); `text` says in one short sentence what it settles.',
       '- "untouched": the request does not change this point, or it makes no difference to what gets built; `text` says why, in a few words. Fixing a typo or a colour leaves most points untouched; charging someone leaves none. It is never for a point you had to decide: "only the customer does it, nobody else was mentioned" is an assumption about who may, and that is "missing".',
       '- "missing": different answers would give a different product, and nobody answered. `ask` is the question that settles it. The size of the questions follows the size of the request: do not ask what a sensible person would find obvious from what they wrote.',
-      '`open`, in every "said" and "untouched": before you settle a point, look for another answer that this same person could plausibly want, that would give a different product and that their words do not rule out (someone else with a role in <project> who may also do it, another limit, another outcome). What was not mentioned is not decided. When there is one, the status is "missing" and you ask. Otherwise leave `open` empty. If you still settle the point, write that answer in `open`, in at most 12 words, and the person will be asked. Do not go looking for rare cases, for more features, or for what the product already does today and the request keeps.',
+      '`open`, in every "said" and "untouched": before you settle a point, look for another answer that this same person could plausibly want, that would give a different product and that their words do not rule out (someone else with a role in <project> who may also do it, another limit, another outcome). What was not mentioned is not decided. When there is one, the status is "missing" and you ask. Otherwise leave `open` empty. If you still settle the point, write that answer in `open`, in at most 12 words, as a statement and not as a question, and the person will be asked. Do not go looking for rare cases, for more features, or for what the product already does today and the request keeps.',
       "A technical matter (libraries, structure, storage, names, performance) is never missing: whoever builds it decides.",
     ].join("\n"),
     i.built
@@ -140,11 +140,14 @@ export function judge(i: AnalystInput, o: AnalystOutput): Found {
   const corpus = ` ${plain([...i.said, ...(i.answers ?? []).map((a) => a.answer), i.project].join(" \n "))} `;
   const settled: Requirement[] = [];
   const missing: AreaQuestion[] = [];
+  // Who else may do it is the question of `permissions`: when that one is asked, `who` does not ask it again.
+  const may = areasOf(i).includes("permissions") && o.points.some((x) => x.area === "permissions" && x.status === "missing" && x.ask);
   for (const area of areasOf(i)) {
     const p = o.points.find((x) => x.area === area);
     const quote = plain(p?.quote ?? "");
-    if (p?.open?.trim()) missing.push(question(area, i.language, p));
-    else if (p?.status === "said" && quote && corpus.includes(` ${quote} `)) settled.push({ area, how: "said", text: p.text.trim() || p.quote.trim() });
+    const said = p?.status === "said" && !!quote && corpus.includes(` ${quote} `);
+    if (p?.open?.trim() && !(area === "who" && said && may)) missing.push(question(area, i.language, p));
+    else if (p && said) settled.push({ area, how: "said", text: p.text.trim() || p.quote.trim() });
     else if (p?.status === "untouched") settled.push({ area, how: "na", text: p.text.trim() });
     else missing.push(question(area, i.language, p));
   }
@@ -168,7 +171,7 @@ function question(area: Area, language: string, p?: AnalystOutput["points"][numb
     return { area, header, question: p.ask.question, multiSelect: false, options };
   }
   // It took for granted something nobody wrote: the person says whether it is so.
-  const open = p?.open?.trim().replace(/\.$/, "").slice(0, 160);
+  const open = p?.open?.trim().replace(/[.?]+$/, "").slice(0, 160); // an option, even when it comes as a question
   if (p?.text.trim())
     return {
       area, header, multiSelect: false,

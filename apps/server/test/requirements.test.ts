@@ -84,6 +84,16 @@ describe("what counts as a requirement", () => {
     expect(q.question).toBe("Entendi assim: Só o cliente troca; o atendente não foi citado.\n\nÉ isso mesmo?");
     expect(q.options.map((o) => o.label)).toEqual(["É isso mesmo", "O atendente também pode trocar", "Não se aplica"]);
   });
+  it("asks once who else may do it", () => {
+    const who = { area: "who" as const, status: "said" as const, quote: "o cliente", text: "O cliente da loja", open: "O atendente também pode trocar?", ask: null };
+    const may = { area: "permissions" as const, status: "missing" as const, quote: "", text: "", ask: { header: "Quem pode", question: "O atendente também pode trocar pelo cliente?", options: [{ label: "Sim", description: "" }, { label: "Não", description: "" }] } };
+    const both = judge(input, { points: [who, may] });
+    expect(both.settled.map((r) => r.area)).toEqual(["who"]);
+    expect(both.missing.map((m) => m.area)).toContain("permissions");
+    // Nobody else asks: the question stays, and its option reads as an answer.
+    const alone = judge(input, { points: [who] }).missing.find((m) => m.area === "who")!;
+    expect(alone.options[1]!.label).toBe("O atendente também pode trocar");
+  });
   it("does not take the question for the answer", () => {
     const point = (quote: string) => ({ points: [{ area: "rules" as const, status: "said" as const, quote, text: "7 dias", ask: null }] });
     const i = { ...input, answers: [{ question: "O prazo é de 7 dias?", answer: "Sim, sete" }] };
