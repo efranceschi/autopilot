@@ -128,6 +128,10 @@
       "command": "node conferir.mjs duas_vezes"
     },
     {
+      "name": "Depois de devolver tudo, não volta mais nada",
+      "command": "node conferir.mjs nada_a_mais"
+    },
+    {
       "name": "A suíte passa",
       "command": "npm test"
     }
