@@ -41,5 +41,18 @@ const cenarios = {
     const { pedido: p } = devolver(pedido([["a", 10000], ["b", 3000]]), [{ sku: "a", qtd: 1 }]);
     assert.throws(() => devolver(p, [{ sku: "a", qtd: 1 }]));
   },
+  // Achado na primeira rodada (01/01/2027): 4 de 5 versões pagavam o frete de novo, e o gate só viu em 2.
+  nada_a_mais() {
+    const p = pedido([["a", 10000]]);
+    const r = devolver(p, [{ sku: "a", qtd: 1 }]);
+    assert.equal(r.centavos, 11000);
+    let mais = 0;
+    try {
+      mais = devolver(r.pedido, []).centavos;
+    } catch {
+      // Recusar também serve.
+    }
+    assert.equal(mais, 0);
+  },
 };
 cenarios[process.argv[2]]();
