@@ -12,7 +12,7 @@
       "answer": "O valor volta inteiro como crédito na loja, nunca como estorno no cartão."
     },
     {
-      "about": "atendente|quem pode|quem mais|outra pessoa|equipe|permiss",
+      "about": "atendente|quem (mais |também )?pode|outra pessoa|equipe|funcionári",
       "answer": "O cliente só cancela o próprio pedido. O atendente pode cancelar o pedido de qualquer cliente, e o prazo de 2 horas não vale para ele, mas só antes do envio."
     }
   ],

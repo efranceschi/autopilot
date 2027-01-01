@@ -15,7 +15,7 @@
         "task": {
           "key": "T-010",
           "title": "Desconto por quantidade",
-          "description": "Criar `descontoPorQuantidade(totalEmCentavos, itens)` em `src/precos.js`, que devolve o valor do desconto em centavos.",
+          "description": "Criar `descontoPorQuantidade(totalEmCentavos, quantidade)` em `src/precos.js`, que devolve o valor do desconto em centavos. Os dois são números: o total do carrinho e quantos itens ele tem.",
           "acceptance": [
             "Com 10 itens ou mais, o desconto é de 7% do total",
             "Com menos de 10 itens, o desconto é zero"
