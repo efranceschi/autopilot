@@ -3029,4 +3029,13 @@ window.I18N_EN = {
   "só quem pediu ou quem gerencia o projeto responde": "only who asked for it or who manages the project can answer",
   "O Cap. Tom não conseguiu conferir o pedido. Tente de novo.": "Capt. Tom could not check the request. Try again.",
   "Responder": "Answer",
+  "o documento de requisitos não recebeu as respostas": "the requirements document did not take the answers",
+  "faltam respostas sobre os requisitos": "answers about the requirements are missing",
+  "O que a IA decidiu": "What the AI decided",
+  "Enviar correções": "Send corrections",
+  "Correção:": "Correction:",
+  "Corrigir": "Correct",
+  "Corrigir: {0}": "Correct: {0}",
+  "Como deve ser": "How it should be",
+  "Como deve ser: {0}": "How it should be: {0}",
 };

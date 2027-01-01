@@ -3511,6 +3511,8 @@ function renderCheckpoint(pid, cp) {
     h("div", { class: "attention-head" }, icon("hand"), h("h2", { id: "cpTitle", text: title })),
     cp.kind === "rounds_exhausted" ? haikuSummary("checkpoint", cp.id) : null,
     cp.review ? roundReview(cp) : h("div", { class: "summary md-box" }, mdView(cp.summary)));
+  const made = cp.stage === "prd_checkpoint" ? decidedButton(pid, { label: true }) : null;
+  if (made) c.append(h("div", {}, made));
   if (cp.kind === "confirm" && cp.change) c.append(h("div", {}, btn(_t("Ver o que mudou"), () => docChangeDialog(pid, cp.change), { ic: "columns", variant: "ghost" })));
   if (release) c.append(h("div", { class: "stack-sm" }, prLine(release), h("div", {}, btn(_t("Ver mudanças"), () => releaseChanges(release), { ic: "branch", variant: "ghost" }))));
   if (!allowed) { c.append(tomWait(h("p", { class: "small muted", text: _t("Aguardando quem pode decidir. Você será avisado aqui quando houver novidade.") }), { mood: "tom-thinking", live: false }), h("div", {}, explainButton("checkpoint", cp.id))); return c; }
@@ -3532,6 +3534,45 @@ function renderCheckpoint(pid, cp) {
   // A missing note field must not reach append(): the DOM turns null into the text "null".
   c.append(...[noteField, h("div", { class: "btn-group" }, ...buttons, explainButton("checkpoint", cp.id))].filter(Boolean));
   return c;
+}
+
+/** Opens what the AI decided in the requirements without anyone asking; null when there is nothing. */
+function decidedButton(pid, { label = false } = {}) {
+  const doc = state.lifecycle && state.lifecycle.project.id === pid && state.lifecycle.artifacts.find((a) => a.kind === "prd");
+  const list = (doc && doc.decided) || [];
+  if (!list.length) return null;
+  const name = _t("O que a IA decidiu");
+  return btn(label ? `${name} (${list.length})` : "", () => decidedDialog(pid, list), { ic: "sparkle", variant: "ghost", ...(label ? {} : { size: "sm", title: name, ariaLabel: name }) });
+}
+/** The rules the AI made up, each one correctable: now, while the requirements wait for confirmation; later, as a request. */
+function decidedDialog(pid, list) {
+  let d = $("decidedDialog");
+  if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "decidedDialog", "aria-labelledby": "decidedDialogTitle" }); document.body.append(d); }
+  const { x, head } = dialogHead(d, { title: _t("O que a IA decidiu"), id: "decidedDialogTitle" });
+  const cp = state.lifecycle && state.lifecycle.openCheckpoint;
+  const waiting = cp && cp.stage === "prd_checkpoint" && canDecide(cp) ? cp : null;
+  const allowed = waiting || (state.lifecycle.project.engine !== "idle" && canReport());
+  const notes = list.map(() => null);
+  const written = () => list.map((r, i) => ({ r, text: notes[i] ? notes[i].value.trim() : "" })).filter((n) => n.text);
+  const send = btn(_t("Enviar correções"), async () => {
+    const text = written().map(({ r, text }) => `- ${r.text}\n  ${_t("Correção:")} ${text}`).join("\n");
+    if (!waiting) { d.close(); newItemDialog({ text, kind: "change" }); return; }
+    if (await act(send, async () => { await api("POST", `/api/projects/${pid}/checkpoints/${waiting.id}/decide`, { decision: "request_changes", note: text }); }, _t("Decisão registrada."))) { d.close(); await refreshLifecycle(); }
+  }, { variant: "primary" });
+  send.disabled = true;
+  const row = (r, i) => {
+    const li = h("li", { class: "stack-sm" });
+    const edit = allowed ? btn("", () => {
+      if (notes[i]) { notes[i].focus(); return; }
+      notes[i] = h("textarea", { class: "textarea", rows: 2, maxlength: 2000, placeholder: _t("Como deve ser"), "aria-label": _t("Como deve ser: {0}", r.text), oninput: () => { send.disabled = !written().length; } });
+      li.append(notes[i]); notes[i].focus();
+    }, { variant: "ghost", size: "sm", ic: "edit", title: _t("Corrigir"), ariaLabel: _t("Corrigir: {0}", r.text) }) : null;
+    li.append(h("div", { class: "decided-rule" }, h("span", { class: "grow", text: r.text }), edit));
+    return li;
+  };
+  d.replaceChildren(head, h("div", { class: "dialog-body" }, h("ul", { class: "decided-list" }, ...list.map(row))),
+    ...(allowed ? [h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), send)] : []));
+  d.showModal(); x.focus();
 }
 
 /** What the person was choosing on each gate's decision: the card is drawn again while the diagnosis comes. */
@@ -5217,7 +5258,7 @@ function docView(pid, a) {
     try { d = await api("GET", `/api/projects/${pid}/artifacts/${a.kind}/${a.version}`); }
     catch (e) { state.docBox = null; body.replaceChildren(h("div", { class: "file-md" }, errorCard(e, () => renderProject(true)))); return; }
     const open = a.kind === "mockup" ? btn("", () => mockupDialog(pid), { variant: "ghost", size: "sm", ic: "monitor", title: _t("Ver o mockup"), ariaLabel: _t("Ver o mockup") }) : null;
-    const show = () => { body.replaceChildren(h("div", { class: "file-md" }, mdView(d.content))); actions.replaceChildren(...[open, edit].filter(Boolean)); };
+    const show = () => { body.replaceChildren(h("div", { class: "file-md" }, mdView(d.content))); actions.replaceChildren(...[open, a.kind === "prd" ? decidedButton(pid) : null, edit].filter(Boolean)); };
     const edit = can("edit_specs") && a.kind !== "plan" && a.kind !== "mockup" ? btn("", () => {
       const ta = h("textarea", { class: "textarea mono", rows: 22, "aria-label": _t("Texto de {0}", DOCS[a.kind] || a.kind) }); ta.value = d.content;
       const save = btn(_t("Salvar nova versão"), () => act(save, async () => { await api("PUT", `/api/projects/${pid}/artifacts/${a.kind}`, { content: ta.value }); await refreshLifecycle(); }, _t("Documento salvo.")), { variant: "primary" });
@@ -5444,11 +5485,11 @@ const CHANGE_HINT = _t("Refaz os requisitos e o plano antes de construir.");
  * Never filed as typed: the Pilot interviews the person first (questions with options from the
  * project, one suggested), then writes the card, which the person reviews before creating it.
  */
-function newItemDialog() {
+function newItemDialog({ text = "", kind = "" } = {}) {
   let d = $("newItemDialog");
   if (!d) { d = h("dialog", { class: "dialog dialog-wide", id: "newItemDialog", "aria-labelledby": "newItemDialogTitle" }); document.body.append(d); }
   const pid = state.project.id;
-  const s = { text: "", kind: "", answers: [], suggested: 0, round: 0, questions: null, draft: null, met: undefined, requirements: null };
+  const s = { text, kind, answers: [], suggested: 0, round: 0, questions: null, draft: null, met: undefined, requirements: null };
   const frame = (title, body, actions, eyebrow) => {
     const { head } = dialogHead(d, { title, eyebrow, id: "newItemDialogTitle" });
     return [head, h("div", { class: "dialog-body stack" }, ...[].concat(body)), h("div", { class: "dialog-actions" }, btn(_t("Cancelar"), () => d.close(), { variant: "ghost" }), ...[].concat(actions))];

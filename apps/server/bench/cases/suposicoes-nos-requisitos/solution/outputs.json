@@ -1,0 +1,106 @@
+[
+  {
+    "rules": [
+      {
+        "quote": "Cada consulta pode ser remarcada no máximo duas vezes",
+        "text": "Cada consulta pode ser remarcada até duas vezes.",
+        "weighs": "stops",
+        "ask": {
+          "header": "Remarcações",
+          "question": "Ana já remarcou duas vezes e precisa mudar de novo.\n\nEla pode remarcar outra vez?",
+          "options": [
+            {
+              "label": "Não, só duas vezes",
+              "description": ""
+            },
+            {
+              "label": "Sim, sempre",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "o sistema cobra 50% do valor da consulta",
+        "text": "Cancelar com menos de 24 horas custa metade da consulta.",
+        "weighs": "money",
+        "ask": {
+          "header": "Cancelar em cima da hora",
+          "question": "Ana cancela uma consulta de R$ 200 três horas antes.\n\nA clínica cobra por isso?",
+          "options": [
+            {
+              "label": "Sim, metade",
+              "description": ""
+            },
+            {
+              "label": "Não",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "A recepcionista vê o motivo da consulta e as anotações do médico",
+        "text": "A recepcionista vê as anotações do médico.",
+        "weighs": "who",
+        "ask": {
+          "header": "O que a recepcionista vê",
+          "question": "Bia atende o telefone e abre a consulta de Ana.\n\nBia, a recepcionista, vê as anotações do médico?",
+          "options": [
+            {
+              "label": "Sim",
+              "description": ""
+            },
+            {
+              "label": "Não",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "O histórico de consultas é apagado depois de 12 meses",
+        "text": "O histórico some depois de 12 meses.",
+        "weighs": "loss",
+        "ask": {
+          "header": "Histórico",
+          "question": "Ana consultou em janeiro do ano passado.\n\nEsse registro é apagado?",
+          "options": [
+            {
+              "label": "Sim, após 12 meses",
+              "description": ""
+            },
+            {
+              "label": "Não",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "A lista de médicos mostra 20 por página",
+        "text": "A lista de médicos mostra 20 por página.",
+        "weighs": "no"
+      }
+    ],
+    "summary": "",
+    "edits": [
+      {
+        "old": "Cada consulta pode ser remarcada no máximo duas vezes; depois disso o sistema recusa.",
+        "new": "O paciente remarca quantas vezes quiser."
+      },
+      {
+        "old": "Quando o cancelamento acontece com menos de 24 horas de antecedência, o sistema cobra 50% do valor da consulta.",
+        "new": "O cancelamento é gratuito até a hora da consulta."
+      },
+      {
+        "old": "A recepcionista vê o motivo da consulta e as anotações do médico de todos os pacientes.",
+        "new": "A recepcionista vê só nome, telefone e horário."
+      },
+      {
+        "old": "O histórico de consultas é apagado depois de 12 meses.",
+        "new": "O histórico de consultas nunca é apagado."
+      }
+    ]
+  }
+]

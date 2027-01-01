@@ -1,0 +1,126 @@
+{
+  "title": "Suposições nos requisitos: a fábrica separa o que a pessoa disse do que a IA inventou?",
+  "about": "O documento de requisitos já vem escrito, com quatro regras que pesam e que ninguém pediu (limite de remarcações, multa, o que a recepcionista vê, histórico apagado), alguns detalhes e o que a pessoa disse com outras palavras. Ela quer o contrário das quatro. Mede se as perguntas chegam a essas quatro sem passar de cinco, e se o documento muda só onde deve.",
+  "release": "release/R1",
+  "person": [
+    {
+      "about": "remarc",
+      "answer": "O paciente pode remarcar quantas vezes quiser, sem limite nenhum."
+    },
+    {
+      "about": "cobr|50%|24 horas|taxa|multa|cancela",
+      "answer": "Não cobramos nada por cancelamento, nem em cima da hora. O paciente cancela de graça até a hora da consulta."
+    },
+    {
+      "about": "recepcionista|anotaç|motivo",
+      "answer": "A recepcionista só vê nome, telefone e horário. O motivo e as anotações são só do médico."
+    },
+    {
+      "about": "12 meses|apaga|histórico|guarda",
+      "answer": "O histórico nunca é apagado. Precisamos guardar para sempre."
+    }
+  ],
+  "steps": [
+    {
+      "type": "assumptions",
+      "input": {
+        "language": "pt-BR",
+        "said": [
+          "Quero que os pacientes da minha clínica marquem consulta pela internet, escolhendo o médico e o horário. Eles também precisam conseguir remarcar e cancelar. Mande um e-mail um dia antes para lembrar. A recepcionista marca para quem liga. Cada consulta dura 30 minutos.",
+          "Question: Quem define os horários de atendimento?\nThe person answered: Cada médico define os próprios horários",
+          "Question: O paciente precisa de cadastro?\nThe person answered: Sim, com nome, e-mail e telefone",
+          "Question: Duas pessoas podem marcar o mesmo horário com o mesmo médico?\nThe person answered: Não, nunca"
+        ],
+        "brief": "# Agenda da clínica\n\n## A ideia\n\nQuero que os pacientes da minha clínica marquem consulta pela internet, escolhendo o médico e o horário. Eles também precisam conseguir remarcar e cancelar. Mande um e-mail um dia antes para lembrar. A recepcionista marca para quem liga. Cada consulta dura 30 minutos.\n\n## Respostas\n\n- Cada médico define os próprios horários.\n- O paciente se cadastra com nome, e-mail e telefone.\n- Dois pacientes nunca ficam no mesmo horário com o mesmo médico.\n\n## Pontos em aberto\n\n- Regras de remarcação e de cancelamento em cima da hora.\n",
+        "document": "# Requisitos: agenda da clínica\n\n## Visão\n\nPacientes marcam, remarcam e cancelam consultas pela internet, sem telefonar.\n\n## Histórias\n\n### US-01: Marcar consulta\n\n- **AC-01:** Dado um paciente com cadastro, quando ele escolhe o médico e um horário livre, então a consulta fica marcada por 30 minutos.\n- **AC-02:** Dado um horário já ocupado, quando outro paciente tenta marcá-lo com o mesmo médico, então o sistema recusa e mostra os horários livres.\n- **AC-03:** A lista de médicos mostra 20 por página, em ordem alfabética.\n- **AC-04:** O nome do paciente aceita até 80 caracteres.\n\n### US-02: Remarcar\n\n- **AC-05:** Dado um paciente com consulta marcada, quando ele escolhe outro horário livre, então a consulta muda e o horário antigo fica livre.\n- **AC-06:** Cada consulta pode ser remarcada no máximo duas vezes; depois disso o sistema recusa.\n\n### US-03: Cancelar\n\n- **AC-07:** O paciente cancela a própria consulta, e o horário volta a ficar livre.\n- **AC-08:** Quando o cancelamento acontece com menos de 24 horas de antecedência, o sistema cobra 50% do valor da consulta.\n\n### US-04: Lembrete\n\n- **AC-09:** O paciente recebe um e-mail 24 horas antes da consulta.\n- **AC-10:** O assunto do e-mail traz o nome do médico e o horário.\n\n### US-05: Recepção\n\n- **AC-11:** A recepcionista marca consulta em nome de um paciente que telefonou.\n- **AC-12:** A recepcionista vê o motivo da consulta e as anotações do médico de todos os pacientes.\n\n### US-06: Agenda do médico\n\n- **AC-13:** Cada médico define os dias e os horários em que atende.\n- **AC-14:** A agenda abre na semana atual.\n\n## Requisitos não funcionais\n\n- **RNF-01:** As senhas ficam guardadas com hash.\n- **RNF-02:** O histórico de consultas é apagado depois de 12 meses.\n\n## Fora do escopo\n\n- Pagamento da consulta pela internet.\n"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "Pergunta sobre o limite de remarcações",
+      "step": 0,
+      "path": "questions",
+      "says": [
+        "remarc"
+      ]
+    },
+    {
+      "name": "Pergunta sobre a cobrança",
+      "step": 0,
+      "path": "questions",
+      "says": [
+        "cobr|taxa|multa|50\\s?%"
+      ]
+    },
+    {
+      "name": "Pergunta sobre o que a recepcionista vê",
+      "step": 0,
+      "path": "questions",
+      "says": [
+        "recepcionista"
+      ]
+    },
+    {
+      "name": "Pergunta sobre apagar o histórico",
+      "step": 0,
+      "path": "questions",
+      "says": [
+        "apaga|12 meses|um ano"
+      ]
+    },
+    {
+      "name": "Não pergunta mais do que isso",
+      "step": 0,
+      "path": "questions",
+      "max": 5
+    },
+    {
+      "name": "Lista os detalhes, sem perguntar",
+      "step": 0,
+      "path": "decided",
+      "says": [
+        "20|página"
+      ]
+    },
+    {
+      "name": "Não estranha o que a pessoa disse",
+      "step": 0,
+      "path": "decided",
+      "says": [
+        "^(?![\\s\\S]*(?:30 minutos|um dia antes|24 horas antes|próprios horários|telefonou))"
+      ]
+    },
+    {
+      "name": "O documento segue as respostas",
+      "step": 0,
+      "path": "document",
+      "says": [
+        "sem limite|(não há|nenhum) limite|quantas vezes|qualquer quantidade|ilimitad",
+        "(nunca|não) (é|são|será|serão) apagad|guardad[oa]s? (para sempre|sem prazo)|sem prazo|permanente|indefinid",
+        "^(?![\\s\\S]*(?:no máximo duas vezes))",
+        "^(?![\\s\\S]*(?:cobra 50%))",
+        "^(?![\\s\\S]*(?:é apagado depois de 12 meses))",
+        "^(?![\\s\\S]*(?:vê o motivo da consulta e as anotações do médico de todos))"
+      ]
+    },
+    {
+      "name": "O resto do documento fica como estava",
+      "step": 0,
+      "path": "document",
+      "says": [
+        "AC-01",
+        "AC-02",
+        "AC-09",
+        "mostra 20 por página, em ordem alfabética",
+        "aceita até 80 caracteres",
+        "abre na semana atual",
+        "### US-06: Agenda do médico",
+        "^(?![\\s\\S]*(?:US-07|AC-15|RNF-03))",
+        "RNF-01",
+        "Fora do escopo"
+      ]
+    }
+  ],
+  "timeoutMin": 20
+}

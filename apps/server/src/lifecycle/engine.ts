@@ -5,6 +5,7 @@
  * decision runs in one transaction holding the project row lock.
  */
 import {
+  Assumptions,
   DIAGRAMS_OF,
   DrawDiagramsOutput,
   ImportConventionsOutput,
@@ -34,6 +35,7 @@ import { storeDiagrams } from "./diagrams.js";
 import { importNotes } from "../conventions.js";
 import { projectHistory } from "./history.js";
 import {
+  ANSWERS,
   CONSTRUCTION_STAGES,
   Construction,
   ConstructionOutputError,
@@ -41,10 +43,12 @@ import {
   type IssueRow,
   type NewIssue,
   instructionTask,
+  PRODUCT_ASK,
   type ProjectSettings,
   STOPPED_AT_GATE,
   type StepRow,
 } from "./construction.js";
+import { asSaid, stillThere } from "../assumptions.js";
 import { tookSuggestion } from "../runner/asking.js";
 import { answered, type Found, type Requirement, requirementsMarkdown } from "../requirements.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
@@ -514,11 +518,15 @@ export class Engine {
       await lockProject(c, projectId);
       const prev = await c.query("SELECT title, data FROM artifacts WHERE project_id = $1 AND kind = $2 ORDER BY version DESC LIMIT 1", [projectId, kind]);
       if (!prev.rowCount) throw new EngineError("documento não encontrado", 404);
+      const { assumptions, ...data } = prev.rows[0].data;
       const v = await insertArtifact(
         c,
         projectId,
         kind,
-        { title: d.title?.trim() || prev.rows[0].title, content: d.content, summary: "Editado à mão.", data: { ...prev.rows[0].data, editedBy: userId } },
+        {
+          title: d.title?.trim() || prev.rows[0].title, content: d.content, summary: "Editado à mão.",
+          data: { ...data, editedBy: userId, ...(assumptions ? { assumptions: { ...assumptions, decided: stillThere(assumptions.decided, d.content) } } : {}) },
+        },
         null,
       );
       await audit(c, projectId, "artifact.edited", { userId, target: projectId, detail: { kind, version: v } });
@@ -1128,7 +1136,9 @@ export class Engine {
         const delivered = await deliveredSummary(c, p.id);
         return this.newStep(c, p, stage.key, "write_plan", { ...input, accepted: await acceptedFindings(c, p.id), ...(delivered ? { delivered } : {}) }, {});
       }
-      return this.newStep(c, p, stage.key, "write_artifact", { ...input, kind: stage.doc }, {});
+      // The person asked for this document, or for a change in it: they can be asked again about what it assumes.
+      const check = stage.doc === "prd" ? { check: { ...(await whatWasSaid(c, p)), asked: 0 } } : {};
+      return this.newStep(c, p, stage.key, "write_artifact", { ...input, ...check, kind: stage.doc }, {});
     }
 
     if (stage.kind === "review") {
@@ -1151,7 +1161,8 @@ export class Engine {
           await setStage(c, p.id, stage.key, { data: { ...row.data, confirmed: previous.version } });
         // A document revised because of later ones reads them.
         const later = stage.docs.includes(kind) ? [] : docs;
-        return this.newStep(c, p, stage.key, "write_artifact", { ...input, later, kind }, { revise: kind });
+        const check = kind === "prd" ? { check: await whatWasSaid(c, p) } : {};
+        return this.newStep(c, p, stage.key, "write_artifact", { ...input, ...check, later, kind }, { revise: kind });
       }
       const round = row.round + 1;
       const input = {
@@ -1301,7 +1312,7 @@ export class Engine {
         } else {
           const o = parse(WriteArtifactOutput, s.output);
           kind = (s.stage_meta.revise ?? (stage.kind === "produce" ? stage.doc : undefined)) as DocKind;
-          await insertArtifact(c, projectId, kind, { title: o.title, content: o.content_markdown, summary: o.summary, data: o.has_ui === undefined ? {} : { has_ui: o.has_ui } }, s.id);
+          await insertArtifact(c, projectId, kind, { title: o.title, content: o.content_markdown, summary: o.summary, data: { ...(o.has_ui === undefined ? {} : { has_ui: o.has_ui }), ...(o.assumptions ? { assumptions: o.assumptions } : {}) } }, s.id);
           if (kind === "prd" && o.has_ui !== undefined) await setUi(c, projectId, o.has_ui);
           const drawn = DIAGRAMS_OF[kind];
           if (drawn) await storeDiagrams(c, projectId, s.id, "planned", o.diagrams, drawn);
@@ -1615,11 +1626,39 @@ export async function confirmedChange(c: Client, projectId: string, confirmed: n
 }
 
 /** Every scope change planned so far, the latest first; undefined when the brief still says it all. */
-async function scopeChanges(c: Client, projectId: string) {
+async function changesAsked(c: Client, projectId: string) {
   const rows = (
     await c.query("SELECT key, title, description FROM issues WHERE project_id = $1 AND class = 'change' AND status IN ('scheduled', 'done') ORDER BY seq DESC", [projectId])
   ).rows;
-  return rows.map((r) => `### ${r.key}: ${r.title}\n${r.description}`).join("\n\n").slice(0, 100_000) || undefined;
+  return rows.map((r) => `### ${r.key}: ${r.title}\n${r.description}`);
+}
+
+/** What the person decided after the brief, which wins over it: the scope changes and their answers about the requirements. */
+async function scopeChanges(c: Client, projectId: string) {
+  const answers = (await assumptionsOf(c, projectId)).answers.map((a) => `- ${a.question.trim().split(/\n\s*\n/).pop()} **${a.answer}**`);
+  return [...(await changesAsked(c, projectId)), ...(answers.length ? [`### Answers about the requirements\n${answers.join("\n")}`] : [])].join("\n\n").slice(0, 100_000) || undefined;
+}
+
+/** What the person answered about the requirements, and what the AI decided in them. */
+async function assumptionsOf(c: Client, projectId: string): Promise<Assumptions> {
+  const a = (await c.query("SELECT data->'assumptions' AS a FROM artifacts WHERE project_id = $1 AND kind = 'prd' ORDER BY version DESC LIMIT 1", [projectId])).rows[0]?.a;
+  return Assumptions.parse(a ?? {});
+}
+
+/** Everything the person said about the product so far: to tell it from what the author of the requirements made up. */
+async function whatWasSaid(c: Client, p: ProjectRow) {
+  const answers = (
+    await c.query(
+      `SELECT x.key AS question, x.value AS answer FROM step_asks a JOIN steps s ON s.id = a.step_id, jsonb_each_text(${ANSWERS}) x
+        WHERE a.project_id = $1 AND s.stage = 'interview' AND ${PRODUCT_ASK} AND a.answered_by IS NOT NULL ORDER BY a.answered_at`,
+      [p.id],
+    )
+  ).rows as { question: string; answer: string }[];
+  const notes = (await c.query("SELECT note FROM checkpoints WHERE project_id = $1 AND stage IN ('mockup_checkpoint', 'prd_checkpoint', 'design_review') AND decided_by IS NOT NULL AND coalesce(note, '') <> '' ORDER BY decided_at", [p.id])).rows;
+  return {
+    ...(await assumptionsOf(c, p.id)),
+    said: [...(p.idea && p.idea !== TAKE_OVER ? [p.idea] : []), ...answers.map(asSaid), ...notes.map((n) => n.note as string), ...(await changesAsked(c, p.id))].slice(0, 300),
+  };
 }
 
 /** What the reviews before the plan left open. */

@@ -5,13 +5,14 @@
  * document to docs/ in the project's workspace on the machine.
  */
 import { answerWords, ASKING, SKETCH } from "./asking.js";
-import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, ImportConventionsInput, ImportConventionsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, type Finding, type LifecycleStepType, type MockupScreen, type OpenFinding, type SourceDoc } from "@auto-pilot/protocol";
+import { DIAGRAMS_OF, DrawDiagramsInput, DrawDiagramsOutput, ImportConventionsInput, ImportConventionsOutput, LIFECYCLE_IO, PilotChatInput, PilotChatOutput, WriteArtifactOutput, type Assumptions, type Finding, type LifecycleStepType, type MockupScreen, type OpenFinding, type Question, type SourceDoc } from "@auto-pilot/protocol";
 import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
 import { diagramsGuide, exportDiagrams } from "./diagrams.js";
+import { applyEdits, checkerPrompt, CheckerOutput, corrections, editsPrompt, EditsOutput, MAX_QUESTIONS, sortOut, stillThere, toCheck } from "../assumptions.js";
 import { analystPrompt, AnalystOutput, answered, judge, requirementsMarkdown, type AnalystInput } from "../requirements.js";
-import { addUsage, type Executor, type StepContext } from "./executor.js";
+import { addUsage, type Executor, type StepContext, type StepUsage } from "./executor.js";
 import { FINDING_TEXT } from "./explain.js";
 
 export { runClaude };
@@ -366,23 +367,81 @@ export async function projectFiles(ctx: Pick<StepContext, "machine" | "cwd" | "p
     .slice(0, limit);
 }
 
+/** Asks the person, a few at a time (the page takes up to 4 together). */
+async function askInTurns(ctx: StepContext, questions: readonly Question[]) {
+  const answers: Record<string, string> = {};
+  for (let n = 0; n < questions.length; n += 4)
+    Object.assign(answers, (await ctx.askQuestions(questions.slice(n, n + 4).map(({ question, header, multiSelect, options }) => ({ question, header, multiSelect, options })))).answers);
+  return answers;
+}
+
 /**
  * Before the brief goes on, an analyst that did not write it looks for what the person never said, and asks them:
  * at every autonomy level, since a guess here is built into everything after it.
  */
-async function settleRequirements(ctx: StepContext, i: AnalystInput) {
+async function settleRequirements(ctx: StepContext, i: AnalystInput, claude: typeof runClaude) {
   ctx.emit("log", "requisitos: conferindo se falta algo antes de seguir");
-  const r = await runClaude(ctx, analystPrompt(i), AnalystOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
+  const r = await claude(ctx, analystPrompt(i), AnalystOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
   const { settled, missing } = judge(i, r.output as AnalystOutput);
   ctx.emit("log", missing.length ? `requisitos: ${missing.length} ponto(s) para a pessoa responder` : "requisitos: nada falta");
-  const answers: Record<string, string> = {};
-  for (let n = 0; n < missing.length; n += 4) Object.assign(answers, (await ctx.askQuestions(missing.slice(n, n + 4).map(({ area: _, ...q }) => q))).answers);
+  const answers = await askInTurns(ctx, missing);
   const given = answered(missing, Object.fromEntries(Object.entries(answers).map(([q, a]) => [q, answerWords(a)])), i.language);
   if (!given) throw new Error("faltam respostas sobre os requisitos");
   return { markdown: requirementsMarkdown([...settled, ...given], i.language), usage: r.usage };
 }
 
-function lifecycleExecutor(type: LifecycleStepType): Executor {
+/**
+ * The requirements are written: what the author made up in them is found before they go on. The person is asked about
+ * what weighs, at every autonomy level, and the document follows the answers; the rest is listed for them to correct.
+ */
+async function settleAssumptions(ctx: StepContext, input: any, written: WriteArtifactOutput, claude: typeof runClaude) {
+  const known: Assumptions & { said: string[] } = input.check;
+  const before: SourceDoc | undefined = input.previous;
+  const carried = () => ({ answers: known.answers, decided: stillThere(known.decided, written.content_markdown), asked: known.asked });
+  const { document, changesOnly } = toCheck(written.content_markdown, before?.content);
+  if (!document) return { output: { ...written, assumptions: carried() }, usage: undefined };
+  ctx.emit("log", "requisitos: conferindo o que ninguém pediu");
+  const notes = (input.findings as OpenFinding[]).flatMap((f) => (f.note ? [`${f.title}: ${f.note}`] : []));
+  const checked = await claude(
+    ctx,
+    checkerPrompt({
+      language: input.language,
+      said: [...known.said, ...notes, ...(input.changeRequest ? [input.changeRequest] : [])],
+      answers: known.answers,
+      decided: known.decided,
+      sources: docsBlock("Other documents", [...input.sources, ...input.later]),
+      document,
+      changesOnly,
+    }),
+    CheckerOutput,
+    { tools: ["Read", "Glob", "Grep"], autoAnswer: true },
+  );
+  const { ask, listed } = sortOut(checked.output as CheckerOutput, document, MAX_QUESTIONS - known.asked);
+  ctx.emit("log", `requisitos: ${ask.length} para a pessoa decidir, ${listed.length} na lista do que a IA decidiu`);
+  let usage: StepUsage | undefined = checked.usage;
+  let out = written;
+  const given = ask.length ? await askInTurns(ctx, ask) : {};
+  if (ask.some((q) => !given[q.question]?.trim())) throw new Error("faltam respostas sobre os requisitos");
+  const changed = corrections(ask, given);
+  let problem: string | undefined;
+  for (let attempt = 0; changed.length && (attempt === 0 || problem); attempt++) {
+    if (attempt === 2) throw new Error("o documento de requisitos não recebeu as respostas");
+    const r = await claude(ctx, editsPrompt({ language: input.language, document: written.content_markdown, summary: written.summary, corrections: changed, problem }), EditsOutput, { tools: [], autoAnswer: true });
+    usage = addUsage(usage, r.usage);
+    const edits = r.output as EditsOutput;
+    const done = applyEdits(written.content_markdown, edits.edits, changed);
+    problem = "problem" in done ? done.problem : undefined;
+    if ("document" in done) out = { ...written, content_markdown: done.document, summary: edits.summary.trim() || written.summary };
+  }
+  const assumptions: Assumptions = {
+    answers: [...known.answers, ...ask.map((q) => ({ question: q.question, answer: answerWords(given[q.question]!) }))],
+    decided: stillThere([...known.decided, ...listed], out.content_markdown),
+    asked: known.asked + ask.length,
+  };
+  return { output: { ...out, assumptions }, usage };
+}
+
+export function lifecycleExecutor(type: LifecycleStepType, claude: typeof runClaude = runClaude): Executor {
   const io = LIFECYCLE_IO[type];
   return async (ctx) => {
     const parsed = io.input.safeParse(ctx.step.input);
@@ -404,17 +463,22 @@ function lifecycleExecutor(type: LifecycleStepType): Executor {
         return a;
       },
     };
-    const r = await runClaude(type === "interview" ? listening : ctx, prompt(type, input), io.output, { tools, autoAnswer: input.autoAnswer });
-    const o = r.output as any;
+    const r = await claude(type === "interview" ? listening : ctx, prompt(type, input), type === "write_artifact" ? WriteArtifactOutput.omit({ assumptions: true }) : io.output, { tools, autoAnswer: input.autoAnswer });
+    let o = r.output as any;
     if (type === "interview") {
       if (input.requirements) {
-        const checked = await settleRequirements(ctx, { language: input.language, said: input.ideaIsOurs ? [] : [input.idea], answers, project: o.codebase_markdown ?? "", draft: o.brief_markdown, short: input.requirements === "short" });
+        const checked = await settleRequirements(ctx, { language: input.language, said: input.ideaIsOurs ? [] : [input.idea], answers, project: o.codebase_markdown ?? "", draft: o.brief_markdown, short: input.requirements === "short" }, claude);
         if (checked.markdown) o.brief_markdown = `${o.brief_markdown.trim()}\n\n${checked.markdown}\n`;
         Object.assign(r.usage, addUsage(r.usage, checked.usage));
       }
       await exportDoc(ctx, "brief", o.brief_markdown);
       if (o.codebase_markdown?.trim()) await exportDoc(ctx, "codebase", o.codebase_markdown);
       if (input.existing) await exportDiagrams(ctx, o.diagrams, input.language);
+    }
+    if (type === "write_artifact" && input.kind === "prd" && input.check) {
+      const checked = await settleAssumptions(ctx, input, o, claude);
+      o = r.output = checked.output;
+      Object.assign(r.usage, addUsage(r.usage, checked.usage));
     }
     if (type === "write_artifact") await exportDoc(ctx, input.kind, o.content_markdown);
     const drawn = type === "write_artifact" ? DIAGRAMS_OF[input.kind as keyof typeof DIAGRAMS_OF] : undefined;

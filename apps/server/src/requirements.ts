@@ -133,7 +133,7 @@ export function parseAnalyst(text: string | null): AnalystOutput | null {
   }
 }
 
-const plain = (s: string) => s.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export const plain = (s: string) => s.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /** What the analyst found, checked: a quote nobody wrote settles nothing, nor does a point it left open, and a point it skipped is missing. */
 export function judge(i: AnalystInput, o: AnalystOutput): Found {
