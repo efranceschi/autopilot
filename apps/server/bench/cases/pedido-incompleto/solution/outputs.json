@@ -1,0 +1,86 @@
+[
+  {
+    "points": [
+      {
+        "area": "who",
+        "status": "said",
+        "quote": "o cliente",
+        "text": "O cliente da loja."
+      },
+      {
+        "area": "behavior",
+        "status": "missing",
+        "ask": {
+          "header": "Devolução",
+          "question": "Ana pagou R$ 50 e cancelou. Como ela recebe o dinheiro de volta?",
+          "options": [
+            {
+              "label": "Estorno no cartão",
+              "description": ""
+            },
+            {
+              "label": "Crédito na loja",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "area": "rules",
+        "status": "missing",
+        "ask": {
+          "header": "Prazo",
+          "question": "Ana pagou às 10h. Até quando ela pode cancelar?",
+          "options": [
+            {
+              "label": "Até o envio",
+              "description": ""
+            },
+            {
+              "label": "Até um prazo depois do pagamento",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "area": "exceptions",
+        "status": "untouched",
+        "text": "Coberto pelo prazo."
+      },
+      {
+        "area": "permissions",
+        "status": "missing",
+        "ask": {
+          "header": "Quem pode",
+          "question": "Rui atende a loja. O atendente também pode cancelar o pedido de Ana?",
+          "options": [
+            {
+              "label": "Não",
+              "description": ""
+            },
+            {
+              "label": "Sim",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "area": "out",
+        "status": "untouched",
+        "text": "Nada que alguém esperaria."
+      },
+      {
+        "area": "done",
+        "status": "untouched",
+        "text": "Os casos acima já dizem."
+      }
+    ]
+  },
+  {
+    "summary": "- `cancelar`, com prazo, crédito na loja e atendente",
+    "tests": "npm test: passou",
+    "setup_command": ""
+  }
+]

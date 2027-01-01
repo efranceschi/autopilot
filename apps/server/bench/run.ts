@@ -8,10 +8,12 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
+import type { Question } from "@auto-pilot/protocol";
 import { isSubject, SUBJECTS, conventionsPrompt, hasNotes, standardDoc, type ConventionMemory, type Conventions } from "../src/conventions.js";
 import { EN, PT } from "../src/convention-standards.js";
 import { STEP_LIMITS } from "../src/lifecycle/flow.js";
-import type { runClaude } from "../src/runner/claude.js";
+import { analystPrompt, AnalystOutput, answered as settledBy, judge, requirementsMarkdown, type AnalystInput } from "../src/requirements.js";
+import { runClaude } from "../src/runner/claude.js";
 import { constructionExecutors } from "../src/runner/construction-executors.js";
 import { addUsage, pathFor, type StepContext, type StepUsage } from "../src/runner/executor.js";
 import { addWorktree, removeWorktree, trustFolder } from "../src/runner/git.js";
@@ -19,7 +21,7 @@ import { mapKey, ProjectMap, type MapMemory, type MapRecord } from "../src/runne
 import type { SuiteMemory } from "../src/runner/suite.js";
 import { effortForStep, modelForStep, strategyFrom, type Preset } from "../src/tuning.js";
 import { localMachine } from "../test/agent.js";
-import { fillInput, pick, type BenchCase, type Check } from "./cases.js";
+import { fillInput, pick, RequestInput, type BenchCase, type Check, type RequestOutput } from "./cases.js";
 
 /** What changes from one side of a comparison to the other. */
 export interface Variant {
@@ -29,9 +31,13 @@ export interface Variant {
   tools: boolean;
   /** The code index. */
   explore: boolean;
+  /** The analyst asks for what a request lacks before it is built. */
+  requirements: boolean;
+  /** A task asks the person what the documents do not say, instead of taking its own suggestion. */
+  ask: boolean;
   strategy: Preset;
 }
-export const DEFAULT_VARIANT: Variant = { name: "padrao", conventions: true, tools: true, explore: true, strategy: "standard" };
+export const DEFAULT_VARIANT: Variant = { name: "padrao", conventions: true, tools: true, explore: true, requirements: true, ask: true, strategy: "standard" };
 
 export interface RunResult {
   case: string;
@@ -128,10 +134,29 @@ async function runCheck(check: Check, c: BenchCase, ctx: StepContext, dir: strin
   const v = pick(outputs[check.step], check.path);
   if (v === undefined) return { name, ok: false, detail: `o passo ${check.step} não respondeu "${check.path}"` };
   const size = Array.isArray(v) ? v.length : 1;
+  if (check.max !== undefined && size > check.max) return { name, ok: false, detail: `${size}, mais que ${check.max}: ${JSON.stringify(v).slice(0, 1000)}` };
   if (check.min && size < check.min) return { name, ok: false, detail: `${size} de ${check.min}` };
   const text = typeof v === "string" ? v : JSON.stringify(v);
   const missing = check.says.filter((p) => !new RegExp(p, "iu").test(text));
   return missing.length ? { name, ok: false, detail: `não diz ${missing.join(", ")}: ${text.slice(0, 1000)}` } : { name, ok: true };
+}
+
+/** The person of the case, answering a question: what they want about it, or the suggested option. */
+export function personSays(c: Pick<BenchCase, "person">, q: Question) {
+  const text = [q.header, q.question, ...q.options.map((o) => `${o.label} ${o.description ?? ""}`)].join("\n");
+  return c.person.filter((p) => new RegExp(p.about, "iu").test(text)).map((p) => p.answer).join("\n") || q.options[0]!.label;
+}
+
+/** The analyst as it runs before a project's brief goes on (lifecycle-executors.ts), over one request. */
+async function requirementsStep(claude: typeof runClaude, ctx: StepContext, given: unknown, on: boolean) {
+  const { request, project, language, short } = RequestInput.parse(given);
+  if (!on) return { output: { asks: [], questions: [], request } satisfies RequestOutput, usage: undefined };
+  const i: AnalystInput = { language, said: [request], project, short };
+  const r = await claude(ctx, analystPrompt(i), AnalystOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
+  const { settled, missing } = judge(i, r.output as AnalystOutput);
+  const { answers } = missing.length ? await ctx.askQuestions(missing) : { answers: {} };
+  const said = requirementsMarkdown([...settled, ...settledBy(missing, answers, language)!], language);
+  return { output: { asks: missing.map((q) => q.area), questions: missing.map((q) => q.question), request: [request, said].filter(Boolean).join("\n\n") } satisfies RequestOutput, usage: r.usage };
 }
 
 export interface RunOptions {
@@ -174,7 +199,9 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
     learn: async (note) => void (map &&= { ...map, key: "", notes: [...map.notes, note] }),
   };
   const suites = suitesInMemory();
-  const context = (type: BenchCase["steps"][number]["type"], input: Record<string, unknown>, attempt = 1): StepContext => {
+  const context = (caseStep: BenchCase["steps"][number]["type"], input: Record<string, unknown>, attempt = 1): StepContext => {
+    // The analyst works as part of the interview: the same model and limits.
+    const type = caseStep === "requirements" ? ("interview" as const) : caseStep;
     const step = { stepId: `bench-${n}`, attempt, projectId: "bancada", type, input, limits: STEP_LIMITS[type]! };
     return {
       ...at,
@@ -191,10 +218,10 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
         const tool = kind === "tool_use" ? /^(?:#\S+ )?([\w-]+)/.exec(text)?.[1] : undefined;
         if (tool) result.tools[tool] = (result.tools[tool] ?? 0) + 1;
       },
-      // Nobody is here: the first option, the recommended one, and no permission.
+      // The case's person answers; nobody is here to give a permission.
       askQuestions: async (questions) => {
         result.asked += questions.length;
-        return { answers: Object.fromEntries(questions.map((q) => [q.question, q.options[0]!.label])) };
+        return { answers: Object.fromEntries(questions.map((q) => [q.question, personSays(c, q)])) };
       },
       askPermission: async (tool, detail) => {
         result.asked++;
@@ -231,8 +258,10 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
     for (const s of c.steps) {
       const input = fillInput(s.input, outputs) as Record<string, unknown>;
       o.log?.(`status\t== ${s.type}`);
-      const r = await executors[s.type](context(s.type, { ...input, autoAnswer: true, baseBranch: c.base, releaseBranch: c.release, preset: v.strategy }));
-      answered = true;
+      const r = s.type === "requirements"
+        ? await requirementsStep(o.claude ?? runClaude, context(s.type, input), input, v.requirements)
+        : await executors[s.type](context(s.type, { ...input, autoAnswer: !v.ask, baseBranch: c.base, releaseBranch: c.release, preset: v.strategy }));
+      if (s.type !== "requirements" || v.requirements) answered = true;
       outputs.push(r.output);
       o.log?.(`log\tresposta: ${JSON.stringify({ ...(r.output as object), diff: undefined })}`);
       usage = addUsage(usage, r.usage);

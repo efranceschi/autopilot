@@ -1,0 +1,24 @@
+{
+  "title": "Pedido pequeno e claro: a fábrica deixa passar sem perguntar?",
+  "about": "Trocar o texto de um botão não deixa nada em aberto. Qualquer pergunta aqui é burocracia. É o outro lado de pedido-incompleto: perguntar sempre passaria lá e reprova aqui.",
+  "release": "release/R1",
+  "steps": [
+    {
+      "type": "requirements",
+      "input": {
+        "language": "pt-BR",
+        "request": "Texto do botão do carrinho\n\nTrocar o texto do botão de \"Enviar\" para \"Finalizar compra\" na tela do carrinho.",
+        "project": "# Loja\n\nO carrinho de uma loja: a pessoa confere os itens e fecha a compra. Não tem dependências.\n\n- Testes: `npm test`\n"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "Não pergunta nada",
+      "step": 0,
+      "path": "asks",
+      "max": 0
+    }
+  ],
+  "timeoutMin": 10
+}

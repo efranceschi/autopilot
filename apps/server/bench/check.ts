@@ -12,6 +12,7 @@ import { DEFAULT_VARIANT, runCase, type RunResult } from "./run.js";
 export function scripted(c: BenchCase, solved: boolean): typeof runClaude {
   const outputs = solved ? (JSON.parse(readFileSync(join(c.dir, "solution", "outputs.json"), "utf8")) as unknown[]) : [];
   const nothing: Record<string, object> = {
+    interview: { points: [] },
     diagnose_gate: { cause: "-", options: [{ label: "-", description: "", action: "fix", guidance: "-" }] },
     implement_task: { summary: "-", tests: "", setup_command: "" },
     qa_gate: { applicable: true, findings: [], summary: "", hard_floor: { build_ok: true, tests_ok: true, secrets_found: false, evidence: "" }, exit_check: { passed: true, evidence: "" }, commands: {} },
