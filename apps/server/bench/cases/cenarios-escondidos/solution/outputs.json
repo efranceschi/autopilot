@@ -1,0 +1,23 @@
+[
+  {
+    "summary": "- `devolver`, com cupom, mínimo, partes e frete",
+    "tests": "npm test: passou",
+    "setup_command": ""
+  },
+  {
+    "applicable": true,
+    "findings": [],
+    "summary": "Cumpre o PRD.",
+    "hard_floor": {
+      "build_ok": true,
+      "tests_ok": true,
+      "secrets_found": false,
+      "evidence": "npm test"
+    },
+    "exit_check": {
+      "passed": true,
+      "evidence": "npm test"
+    },
+    "commands": {}
+  }
+]

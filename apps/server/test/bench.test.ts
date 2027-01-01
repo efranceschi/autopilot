@@ -25,6 +25,31 @@ describe.skipIf(!agentBuilt())("the bench's cases", () => {
     expect(await checkCase(c)).toEqual({ id: c.id, problems: [], half: false });
   }, 60_000);
 
+  it("the hidden scenarios catch what the given criteria let through", async () => {
+    const dir = join(temp(), "cenarios-escondidos");
+    cpSync(join(PUBLIC_CASES, "cenarios-escondidos"), dir, { recursive: true });
+    // What a hurried builder writes: each item by itself, right for the three criteria and for its own tests.
+    const file = join(dir, "solution/files/0/src/pedidos.js");
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").split("/** Devolve itens")[0]! +
+        `export function devolver(pedido, itens) {
+  let centavos = 0;
+  for (const d of itens) {
+    const i = pedido.itens.find((x) => x.sku === d.sku);
+    if (!i || d.qtd > i.qtd) throw new Error("não há essa quantidade para devolver");
+    centavos += Math.round(i.preco * d.qtd * (1 - (pedido.cupom?.percentual ?? 0) / 100));
+  }
+  return { pedido: { ...pedido, devolucoes: [...pedido.devolucoes, { itens, centavos }] }, centavos };
+}
+`,
+    );
+    const c = loadCase(dir, "cenarios-escondidos");
+    const r = await runCase(c, DEFAULT_VARIANT, 1, { claude: scripted(c, true) });
+    expect(r.error).toBeUndefined();
+    expect(r.checks.filter((x) => x.ok).map((x) => x.name)).toEqual(["Cumpre os critérios que recebeu", "A suíte passa"]);
+  }, 60_000);
+
   it("the milestone passes with either side, and not by dropping the test", async () => {
     const other = join(temp(), MARCO);
     cpSync(marco.dir, other, { recursive: true });
