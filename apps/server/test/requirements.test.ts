@@ -71,6 +71,19 @@ describe("what counts as a requirement", () => {
     expect(missing[1]!.options.map((o) => o.label)).toEqual(["Até 7 dias", "Até 30 dias", "Não se aplica"]);
     for (const q of missing) expect(q.options.length).toBeGreaterThanOrEqual(2);
   });
+  it("asks about what the analyst settled and still left open", () => {
+    const { settled, missing } = judge(input, {
+      points: [
+        { area: "permissions", status: "untouched", quote: "", text: "Só o cliente troca; o atendente não foi citado.", open: "O atendente também pode trocar.", ask: null },
+        { area: "who", status: "said", quote: "o cliente", text: "O cliente da loja", open: " ", ask: null },
+        { area: "out", status: "untouched", quote: "", text: "nada", open: null, ask: null },
+      ],
+    });
+    expect(settled.map((r) => r.area)).toEqual(["who", "out"]);
+    const q = missing.find((m) => m.area === "permissions")!;
+    expect(q.question).toBe("Entendi assim: Só o cliente troca; o atendente não foi citado.\n\nÉ isso mesmo?");
+    expect(q.options.map((o) => o.label)).toEqual(["É isso mesmo", "O atendente também pode trocar", "Não se aplica"]);
+  });
   it("does not take the question for the answer", () => {
     const point = (quote: string) => ({ points: [{ area: "rules" as const, status: "said" as const, quote, text: "7 dias", ask: null }] });
     const i = { ...input, answers: [{ question: "O prazo é de 7 dias?", answer: "Sim, sete" }] };
