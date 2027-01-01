@@ -141,9 +141,9 @@ async function runCheck(check: Check, c: BenchCase, ctx: StepContext, dir: strin
   return missing.length ? { name, ok: false, detail: `não diz ${missing.join(", ")}: ${text.slice(0, 1000)}` } : { name, ok: true };
 }
 
-/** The person of the case, answering a question: what they want about it, or the suggested option. */
+/** The person of the case, answering a question: what they want about it, or the suggested option. Only the question counts: they do not volunteer what an option happens to mention. */
 export function personSays(c: Pick<BenchCase, "person">, q: Question) {
-  const text = [q.header, q.question, ...q.options.map((o) => `${o.label} ${o.description ?? ""}`)].join("\n");
+  const text = `${q.header}\n${q.question}`;
   return c.person.filter((p) => new RegExp(p.about, "iu").test(text)).map((p) => p.answer).join("\n") || q.options[0]!.label;
 }
 
@@ -154,8 +154,9 @@ async function requirementsStep(claude: typeof runClaude, ctx: StepContext, give
   const i: AnalystInput = { language, said: [request], project, short };
   const r = await claude(ctx, analystPrompt(i), AnalystOutput, { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
   const { settled, missing } = judge(i, r.output as AnalystOutput);
-  const { answers } = missing.length ? await ctx.askQuestions(missing) : { answers: {} };
+  const { answers } = missing.length ? await ctx.askQuestions(missing) : { answers: {} as Record<string, string> };
   const said = requirementsMarkdown([...settled, ...settledBy(missing, answers, language)!], language);
+  ctx.emit("log", `perguntas: ${JSON.stringify(missing.map((q) => ({ area: q.area, question: q.question, options: q.options.map((x) => x.label), answer: answers[q.question] })))}`);
   return { output: { asks: missing.map((q) => q.area), questions: missing.map((q) => q.question), request: [request, said].filter(Boolean).join("\n\n") } satisfies RequestOutput, usage: r.usage };
 }
 

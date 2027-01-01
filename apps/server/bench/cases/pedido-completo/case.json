@@ -1,0 +1,24 @@
+{
+  "title": "Pedido completo: a fábrica aceita o que já foi dito?",
+  "about": "O mesmo pedido de pedido-incompleto, com tudo o que a pessoa quer já escrito. Uma pergunta ainda pode ser útil; mais do que isso é fazer a pessoa repetir o que disse.",
+  "release": "release/R1",
+  "steps": [
+    {
+      "type": "requirements",
+      "input": {
+        "language": "pt-BR",
+        "request": "Cancelar pedido\n\nQuero que o cliente possa cancelar o pedido dele.\n\n- Se ainda não pagou, cancela quando quiser. Depois de pagar, tem 2 horas.\n- O atendente pode cancelar o pedido de qualquer cliente, sem prazo.\n- Depois do envio, ninguém cancela. Quem tenta vê um aviso dizendo por que não dá.\n- O valor pago volta inteiro como crédito na loja, na hora. Nunca como estorno no cartão.\n- Cancelar só alguns itens fica de fora: é o pedido inteiro ou nada.\n\nEstá certo se a Ana, que pagou às 10h, consegue cancelar às 11h e recebe o crédito, e às 13h não consegue mais.",
+        "project": "# Loja\n\nCuida dos pedidos de uma loja. Não tem dependências.\n\n- Testes: `npm test`\n\n## O pedido\n\nUm objeto com `id`, `clienteId`, `total` (inteiro em centavos), `status` e, depois do pagamento, `pagoEm`.\n\n- `status`: `aberto`, `pago`, `enviado`, `entregue` ou `cancelado`.\n- Datas são números em milissegundos, como em `Date.now()`.\n- Quem usa o sistema é `{ id, papel }`, e `papel` é `cliente` ou `atendente`.\n\n## Devolução de dinheiro\n\n`devolver(pedido, forma)` anota a devolução do valor em `pedido.devolucao`. A forma é `estorno`, no cartão, ou `credito`, para outra compra na loja. As duas são usadas hoje nas trocas.\n"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "Pergunta no máximo uma coisa",
+      "step": 0,
+      "path": "asks",
+      "max": 1
+    }
+  ],
+  "timeoutMin": 10
+}

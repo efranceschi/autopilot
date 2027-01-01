@@ -64,7 +64,7 @@ export const CaseFile = z
     release: GitRef,
     /** One after the other. A text may use an earlier answer: ${steps.0.options.0.guidance}. */
     steps: z.array(z.object({ type: z.enum(CASE_STEPS), input: z.record(z.string(), z.unknown()) }).strict()).min(1).max(10),
-    /** What the person wants and did not write: the answer to a question whose text has the pattern `about`. Any other question gets its first option. */
+    /** What the person wants and did not write: the answer to a question whose header or text has the pattern `about`. Any other question gets its first option. */
     person: z.array(z.object({ about: z.string().min(1), answer: z.string().min(1) }).strict()).default([]),
     /** How the project is tested, when it is known: without it, the first step finds out, and pays for it. */
     map: ProjectMap.partial().optional(),

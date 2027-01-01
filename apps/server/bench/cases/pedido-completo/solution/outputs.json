@@ -1,0 +1,48 @@
+[
+  {
+    "points": [
+      {
+        "area": "who",
+        "status": "said",
+        "quote": "o cliente possa cancelar o pedido dele",
+        "text": "O cliente, e também o atendente."
+      },
+      {
+        "area": "behavior",
+        "status": "said",
+        "quote": "O valor pago volta inteiro como crédito na loja",
+        "text": "O pedido é cancelado e o valor vira crédito."
+      },
+      {
+        "area": "rules",
+        "status": "said",
+        "quote": "Depois de pagar, tem 2 horas",
+        "text": "Duas horas depois do pagamento."
+      },
+      {
+        "area": "exceptions",
+        "status": "said",
+        "quote": "Quem tenta vê um aviso dizendo por que não dá",
+        "text": "Um aviso com o motivo."
+      },
+      {
+        "area": "permissions",
+        "status": "said",
+        "quote": "O atendente pode cancelar o pedido de qualquer cliente",
+        "text": "O dono do pedido e o atendente."
+      },
+      {
+        "area": "out",
+        "status": "said",
+        "quote": "Cancelar só alguns itens fica de fora",
+        "text": "Cancelar parte do pedido."
+      },
+      {
+        "area": "done",
+        "status": "said",
+        "quote": "às 13h não consegue mais",
+        "text": "Ana cancela às 11h e não às 13h."
+      }
+    ]
+  }
+]
