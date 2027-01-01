@@ -50,6 +50,8 @@ type fence struct {
 	extra []string
 	home  string // stands for the home folder
 	tmp   string // stands for /tmp
+	// macOS: the system's own temporary and cache folders, which many tools use whatever TMPDIR says.
+	user  userDirs
 	tools []string
 	// git's folder when it is outside the project's (a worktree, a subfolder of a repository).
 	git []string
@@ -156,6 +158,7 @@ func newFence(root string, extra []string) (*fence, error) {
 			links[rel] = real
 		}
 	}
+	f.user = userDirsOf(filepath.Base(base))
 	f.findGit()
 	fenceMu.Lock()
 	defer fenceMu.Unlock()
@@ -247,6 +250,9 @@ func CleanIsolated() {
 	dirs, _ := filepath.Glob(filepath.Join(Home(), "isolated", "*"))
 	for _, d := range dirs {
 		_ = os.RemoveAll(filepath.Join(d, "tmp"))
+		for _, u := range darwinDirs() {
+			_ = os.RemoveAll(filepath.Join(u, "autopilot-"+filepath.Base(d)))
+		}
 		if b, err := os.ReadFile(filepath.Join(d, "project")); err == nil && !exists(string(b)) {
 			// Some caches are read-only folders, which can't be emptied as they are.
 			_ = filepath.WalkDir(d, func(p string, e os.DirEntry, err error) error {
@@ -439,9 +445,64 @@ func (f *fence) env(env []string) []string {
 	out = append(out, "HOME="+f.home)
 	if runtime.GOOS == "darwin" {
 		out = append(out, "TMPDIR="+f.tmp+"/")
+		if f.user.suffix != "" {
+			out = append(out, dirSuffixEnv+"="+f.user.suffix)
+		}
 	}
 	return out
 }
+
+// userDirs are the folders macOS gives each user under /private/var/folders (confstr). Every program of
+// the person shares them, so the project gets a folder of its own inside each, through the suffix the system
+// reads from the environment.
+type userDirs struct {
+	suffix string
+	// What can be written there.
+	dirs []string
+	// Where the system ignores the suffix: the shared folders, in which only the names of common tools are open.
+	shared []string
+}
+
+const dirSuffixEnv = "DIRHELPER_USER_DIR_SUFFIX"
+
+var darwinDirs = sync.OnceValue(func() []string {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	var out []string
+	for _, k := range []string{"DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"} {
+		if b, err := exec.Command("/usr/bin/getconf", k).Output(); err == nil && strings.HasPrefix(strings.TrimSpace(string(b)), "/") {
+			out = append(out, realPath(strings.TrimSpace(string(b))))
+		}
+	}
+	return out
+})
+
+func userDirsOf(id string) userDirs {
+	u := userDirs{suffix: "autopilot-" + id}
+	for _, d := range darwinDirs() {
+		own := filepath.Join(d, u.suffix)
+		if os.MkdirAll(own, 0o700) == nil {
+			u.dirs = append(u.dirs, own)
+		}
+	}
+	if len(u.dirs) > 0 && !suffixWorks() {
+		return userDirs{shared: darwinDirs()}
+	}
+	return u
+}
+
+var suffixWorks = sync.OnceValue(func() bool {
+	const name = "autopilot-probe"
+	for _, d := range darwinDirs() {
+		defer os.Remove(filepath.Join(d, name))
+		_ = os.Mkdir(filepath.Join(d, name), 0o700)
+	}
+	cmd := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR")
+	cmd.Env = append(os.Environ(), dirSuffixEnv+"="+name)
+	b, err := cmd.Output()
+	return err == nil && strings.HasSuffix(strings.TrimRight(strings.TrimSpace(string(b)), "/"), "/"+name)
+})
 
 func (f *fence) wrap(argv []string, cwd string) []string {
 	if runtime.GOOS == "darwin" {
@@ -490,7 +551,7 @@ func (f *fence) profile() string {
 		}
 		b.WriteString(")\n")
 	}
-	write := slices.Concat([]string{f.root, f.home, f.tmp, "/private/tmp"}, f.extra, f.git)
+	write := slices.Concat([]string{f.root, f.home, f.tmp, "/private/tmp"}, f.extra, f.git, f.user.dirs)
 	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n")
 	rule("deny file-read*", "subpath", "/Users", "/Volumes", "/private/var/folders", "/private/var/root", "/private/var/mobile", realPath(Home()))
 	rule("deny file-read*", "subpath", f.hide()...)
@@ -509,6 +570,10 @@ func (f *fence) profile() string {
 	rule("allow file-read-metadata", "literal", above...)
 	rule("allow file-read*", "subpath", f.tools...)
 	rule("allow file-read* file-write*", "subpath", write...)
+	for _, d := range f.user.shared {
+		fmt.Fprintf(&b, "(allow file-read* file-write* (regex #\"^%s/(tmp\\.|xcrun_db|clang(/|$)|swift)\"))\n", regexp.QuoteMeta(d))
+		rule("allow file-read-metadata", "literal", d)
+	}
 	b.WriteString(`(allow file-write* (regex #"^/dev/(null|zero|tty.*|pty.*|ptmx|fd/.*|stdout|stderr|dtracehelper)$"))` + "\n")
 	// The ssh-agent's socket.
 	b.WriteString(`(deny file-read* file-write* (regex #"^/private/tmp/com\.apple\.launchd\."))` + "\n")

@@ -109,6 +109,13 @@ func TestIsolatedCommandSeesOnlyTheProject(t *testing.T) {
 	w.works("echo x > ~/visto && cat ~/visto && ls -A ~", "visto")
 	w.works("echo t > /tmp/ap-isolado && cat /tmp/ap-isolado; rm /tmp/ap-isolado", "t")
 	w.works(`f=$(mktemp) && echo m > "$f" && cat "$f"`, "m")
+	if runtime.GOOS == "darwin" {
+		w.works("mktemp -d && mktemp -t x && getconf DARWIN_USER_CACHE_DIR", "/")
+		w.fails("ls \"$(HOME= ; cd /var/folders && pwd)\"")
+		if has("swiftc") {
+			w.works("echo 'print(\"ola\")' > m.swift && swiftc m.swift -o m && ./m", "ola")
+		}
+	}
 	w.works(`echo "[$SSH_AUTH_SOCK]"`, "[]")
 	w.works(`cat "$SSL_CERT_FILE"`, "certificado")
 	w.works("echo a | cat > /dev/null; (echo sub) | cat", "sub")
