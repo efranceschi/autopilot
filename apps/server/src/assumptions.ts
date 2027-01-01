@@ -79,7 +79,7 @@ export function checkerPrompt(i: CheckInput) {
       "- `text`: the rule in one plain sentence of at most 20 words, for someone who does not read the document. No ids.",
       '- `weighs`: why the person should decide it before it is built: "who" (who may or may not do or see something), "money" (amounts, charges, refunds), "loss" (something of theirs is deleted, replaced or can no longer be recovered), "stops" (someone is kept from doing something they would expect to do). "no" when they would not mind finding it done and could change it later: page sizes, lengths of a name, order of a list, wording, the usual behaviour of a form. Be strict: when in doubt between "no" and another, think whether this person would be upset to find it built. Most rules are "no".',
       `- \`ask\`, only when it weighs: the question for the person, with \`header\` (at most 40 characters), \`question\` and 2 or 3 \`options\` ({label, description, preview}). The FIRST option is what the document says today; the others are real alternatives.\n${ASKING}`,
-      "Put the ones that weigh most first. Do not look for a number of rules: an honest document has few, and an empty list is a good answer.",
+      "Put the ones that weigh most first, and report the small ones (\"no\") too: nobody is asked about them, the person only reads them in a list. Go through the document from start to end once more before you answer. Do not look for a number of rules: an empty list is a good answer when everything in it was said.",
     ].join("\n"),
     `Write every text in ${i.language}.`,
     i.changesOnly ? "<document> has only what was added or changed since the last check, line by line (`+`), under its headings (`@@`). Judge only that." : "",
