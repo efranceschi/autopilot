@@ -304,6 +304,24 @@ export const WriteMockupOutput = MockupPages.extend({
 });
 
 // ---- write_artifact (prd, architecture, ux, ui) ---------------------------------
+/** What the requirements say that nobody asked for, and what became of it (apps/server/src/assumptions.ts). */
+export const Assumption = z.object({
+  /** The rule in one plain sentence. */
+  text: z.string().min(1).max(500),
+  /** Where the document says it, copied from it. */
+  quote: z.string().max(2000).default(""),
+});
+export type Assumption = z.infer<typeof Assumption>;
+export const Assumptions = z.object({
+  /** What the person answered about the ones that weigh. */
+  answers: z.array(z.object({ question: z.string().max(6000), answer: z.string().max(10_000) })).max(200).default([]),
+  /** The others: the AI decided, and the person may correct. */
+  decided: z.array(Assumption).max(200).default([]),
+  /** Questions already put to the person about this document since they last asked for it. */
+  asked: z.number().int().min(0).default(0),
+});
+export type Assumptions = z.infer<typeof Assumptions>;
+
 export const WritableKind = z.enum(["prd", "architecture", "ux", "ui"]);
 export const WriteArtifactInput = z.object({
   ...Common,
@@ -317,6 +335,8 @@ export const WriteArtifactInput = z.object({
   /** Documents written after this one, when what they decided is why it changes. */
   later: z.array(SourceDoc).max(6).default([]),
   changeRequest: z.string().max(20_000).optional(),
+  /** Requirements only: what the person said so far, to tell it from what the author made up. */
+  check: Assumptions.extend({ said: z.array(z.string().max(100_000)).max(300) }).optional(),
 });
 export const WriteArtifactOutput = z.object({
   title: z.string().min(1).max(200),
@@ -326,7 +346,10 @@ export const WriteArtifactOutput = z.object({
   has_ui: z.boolean().optional(),
   /** Architecture and UX only (DIAGRAMS_OF): the diagrams of the system they describe. */
   ...Diagrams,
+  /** Set by the executor (never by Claude). */
+  assumptions: Assumptions.optional(),
 });
+export type WriteArtifactOutput = z.infer<typeof WriteArtifactOutput>;
 
 // ---- review_artifact -------------------------------------------------------------
 export const ReviewInput = z.object({

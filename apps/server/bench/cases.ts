@@ -30,8 +30,21 @@ export const privateCases = () => join(benchHome(), "cases");
 
 /** The steps the bench runs: those that need nothing but the repository. */
 export const BENCH_STEPS = ["diagnose_gate", "implement_task", "qa_gate"] as const;
-/** And the requirements analyst, which looks at a request before it is built. Its input is RequestInput; its answer, RequestOutput. */
-export const CASE_STEPS = ["requirements", ...BENCH_STEPS] as const;
+/**
+ * And the two that look at what the person never said: the requirements analyst, over a request before it is built
+ * (RequestInput, RequestOutput), and the check of a requirements document already written (DocumentInput, DocumentOutput).
+ */
+export const CASE_STEPS = ["requirements", "assumptions", ...BENCH_STEPS] as const;
+
+/** A requirements document as its author left it, and what the person really said. */
+export const DocumentInput = z.object({ language: z.string().default("pt-BR"), said: z.array(z.string()).min(1), brief: z.string().min(1), document: z.string().min(1) }).strict();
+export interface DocumentOutput {
+  questions: string[];
+  /** What was listed for the person to correct. */
+  decided: string[];
+  /** The document after the answers. */
+  document: string;
+}
 
 /** A person's request: their words, and what the project already settled. */
 export const RequestInput = z.object({ language: z.string().default("pt-BR"), request: z.string().min(1), project: z.string().default(""), short: z.boolean().default(false) }).strict();

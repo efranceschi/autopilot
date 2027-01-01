@@ -1,0 +1,90 @@
+[
+  {
+    "rules": [
+      {
+        "quote": "Cada consulta pode ser remarcada no máximo duas vezes",
+        "text": "Cada consulta pode ser remarcada até duas vezes.",
+        "weighs": "stops",
+        "ask": {
+          "header": "Remarcações",
+          "question": "Ana já remarcou duas vezes e precisa mudar de novo.\n\nEla pode remarcar outra vez?",
+          "options": [
+            {
+              "label": "Não, só duas vezes",
+              "description": ""
+            },
+            {
+              "label": "Sim, sempre",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "o sistema cobra 50% do valor da consulta",
+        "text": "Cancelar com menos de 24 horas custa metade da consulta.",
+        "weighs": "money",
+        "ask": {
+          "header": "Cancelar em cima da hora",
+          "question": "Ana cancela uma consulta de R$ 200 três horas antes.\n\nA clínica cobra por isso?",
+          "options": [
+            {
+              "label": "Sim, metade",
+              "description": ""
+            },
+            {
+              "label": "Não",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "A recepcionista vê o motivo da consulta e as anotações do médico",
+        "text": "A recepcionista vê as anotações do médico.",
+        "weighs": "who",
+        "ask": {
+          "header": "O que a recepcionista vê",
+          "question": "Bia atende o telefone e abre a consulta de Ana.\n\nBia, a recepcionista, vê as anotações do médico?",
+          "options": [
+            {
+              "label": "Sim",
+              "description": ""
+            },
+            {
+              "label": "Não",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "O histórico de consultas é apagado depois de 12 meses",
+        "text": "O histórico some depois de 12 meses.",
+        "weighs": "loss",
+        "ask": {
+          "header": "Histórico",
+          "question": "Ana consultou em janeiro do ano passado.\n\nEsse registro é apagado?",
+          "options": [
+            {
+              "label": "Sim, após 12 meses",
+              "description": ""
+            },
+            {
+              "label": "Não",
+              "description": ""
+            }
+          ]
+        }
+      },
+      {
+        "quote": "A lista de médicos mostra 20 por página",
+        "text": "A lista de médicos mostra 20 por página.",
+        "weighs": "no"
+      }
+    ],
+    "title": "Requisitos",
+    "content_markdown": "# Requisitos: agenda da clínica\n\n## Visão\n\nPacientes marcam, remarcam e cancelam consultas pela internet, sem telefonar.\n\n## Histórias\n\n### US-01: Marcar consulta\n\n- **AC-01:** Dado um paciente com cadastro, quando ele escolhe o médico e um horário livre, então a consulta fica marcada por 30 minutos.\n- **AC-02:** Dado um horário já ocupado, quando outro paciente tenta marcá-lo com o mesmo médico, então o sistema recusa e mostra os horários livres.\n- **AC-03:** A lista de médicos mostra 20 por página, em ordem alfabética.\n- **AC-04:** O nome do paciente aceita até 80 caracteres.\n\n### US-02: Remarcar\n\n- **AC-05:** Dado um paciente com consulta marcada, quando ele escolhe outro horário livre, então a consulta muda e o horário antigo fica livre.\n- **AC-06:** O paciente remarca quantas vezes quiser.\n\n### US-03: Cancelar\n\n- **AC-07:** O paciente cancela a própria consulta, e o horário volta a ficar livre.\n- **AC-08:** O cancelamento é gratuito até a hora da consulta.\n\n### US-04: Lembrete\n\n- **AC-09:** O paciente recebe um e-mail 24 horas antes da consulta.\n- **AC-10:** O assunto do e-mail traz o nome do médico e o horário.\n\n### US-05: Recepção\n\n- **AC-11:** A recepcionista marca consulta em nome de um paciente que telefonou.\n- **AC-12:** A recepcionista vê só nome, telefone e horário.\n\n### US-06: Agenda do médico\n\n- **AC-13:** Cada médico define os dias e os horários em que atende.\n- **AC-14:** A agenda abre na semana atual.\n\n## Requisitos não funcionais\n\n- **RNF-01:** As senhas ficam guardadas com hash.\n- **RNF-02:** O histórico de consultas nunca é apagado.\n\n## Fora do escopo\n\n- Pagamento da consulta pela internet.\n",
+    "summary": ""
+  }
+]

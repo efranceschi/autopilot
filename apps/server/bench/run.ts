@@ -8,12 +8,13 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import type { Question } from "@auto-pilot/protocol";
+import type { Question, WriteArtifactOutput } from "@auto-pilot/protocol";
 import { isSubject, SUBJECTS, conventionsPrompt, hasNotes, standardDoc, type ConventionMemory, type Conventions } from "../src/conventions.js";
 import { EN, PT } from "../src/convention-standards.js";
 import { STEP_LIMITS } from "../src/lifecycle/flow.js";
 import { analystPrompt, AnalystOutput, answered as settledBy, judge, requirementsMarkdown, type AnalystInput } from "../src/requirements.js";
 import { runClaude } from "../src/runner/claude.js";
+import { lifecycleExecutor } from "../src/runner/lifecycle-executors.js";
 import { constructionExecutors } from "../src/runner/construction-executors.js";
 import { addUsage, pathFor, type StepContext, type StepUsage } from "../src/runner/executor.js";
 import { addWorktree, removeWorktree, trustFolder } from "../src/runner/git.js";
@@ -21,7 +22,7 @@ import { mapKey, ProjectMap, type MapMemory, type MapRecord } from "../src/runne
 import type { SuiteMemory } from "../src/runner/suite.js";
 import { effortForStep, modelForStep, strategyFrom, type Preset } from "../src/tuning.js";
 import { localMachine } from "../test/agent.js";
-import { fillInput, pick, RequestInput, type BenchCase, type Check, type RequestOutput } from "./cases.js";
+import { DocumentInput, fillInput, pick, type DocumentOutput, RequestInput, type BenchCase, type Check, type RequestOutput } from "./cases.js";
 
 /** What changes from one side of a comparison to the other. */
 export interface Variant {
@@ -160,6 +161,30 @@ async function requirementsStep(claude: typeof runClaude, ctx: StepContext, give
   return { output: { asks: missing.map((q) => q.area), questions: missing.map((q) => q.question), request: [request, said].filter(Boolean).join("\n\n") } satisfies RequestOutput, usage: r.usage };
 }
 
+/** The check of a document right after it was written (lifecycle-executors.ts): only the writing itself is given. */
+async function assumptionsStep(claude: typeof runClaude, ctx: StepContext, given: unknown, on: boolean) {
+  const { language, said, brief, document } = DocumentInput.parse(given);
+  const questions: string[] = [];
+  let written = false;
+  const author = (async (...a: Parameters<typeof runClaude>) => {
+    if (written) return claude(...a);
+    written = true;
+    return { output: { title: "Requisitos", content_markdown: document, summary: "" }, usage: { costUsd: 0, durationMs: 0, turns: 0, tokens: 0 } };
+  }) as typeof runClaude;
+  const r = await lifecycleExecutor("write_artifact", author)({
+    ...ctx,
+    step: { ...ctx.step, input: { kind: "prd", language, sources: [{ kind: "brief", version: 1, content: brief }], ...(on ? { check: { said } } : {}) } },
+    askQuestions: async (qs) => {
+      const a = await ctx.askQuestions(qs);
+      questions.push(...qs.map((q) => q.question));
+      ctx.emit("log", `perguntas: ${JSON.stringify(qs.map((q) => ({ question: q.question, options: q.options.map((x) => x.label), answer: a.answers[q.question] })))}`);
+      return a;
+    },
+  });
+  const o = r.output as WriteArtifactOutput;
+  return { output: { questions, decided: o.assumptions?.decided.map((d) => d.text) ?? [], document: o.content_markdown } satisfies DocumentOutput, usage: r.usage };
+}
+
 export interface RunOptions {
   claude?: typeof runClaude;
   /** Every event of the steps, as the step's page shows them. */
@@ -202,7 +227,7 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
   const suites = suitesInMemory();
   const context = (caseStep: BenchCase["steps"][number]["type"], input: Record<string, unknown>, attempt = 1): StepContext => {
     // The analyst works as part of the interview: the same model and limits.
-    const type = caseStep === "requirements" ? ("interview" as const) : caseStep;
+    const type = caseStep === "requirements" ? ("interview" as const) : caseStep === "assumptions" ? ("write_artifact" as const) : caseStep;
     const step = { stepId: `bench-${n}`, attempt, projectId: "bancada", type, input, limits: STEP_LIMITS[type]! };
     return {
       ...at,
@@ -261,8 +286,10 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
       o.log?.(`status\t== ${s.type}`);
       const r = s.type === "requirements"
         ? await requirementsStep(o.claude ?? runClaude, context(s.type, input), input, v.requirements)
+        : s.type === "assumptions"
+        ? await assumptionsStep(o.claude ?? runClaude, context(s.type, input), input, v.requirements)
         : await executors[s.type](context(s.type, { ...input, autoAnswer: !v.ask, baseBranch: c.base, releaseBranch: c.release, preset: v.strategy }));
-      if (s.type !== "requirements" || v.requirements) answered = true;
+      if ((s.type !== "requirements" && s.type !== "assumptions") || v.requirements) answered = true;
       outputs.push(r.output);
       o.log?.(`log\tresposta: ${JSON.stringify({ ...(r.output as object), diff: undefined })}`);
       usage = addUsage(usage, r.usage);

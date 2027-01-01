@@ -1631,3 +1631,8 @@ body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6))
 .shot-nav .decision-count { color: var(--text-muted); }
 .delivery .decision-foot { flex-wrap: wrap; }
 .delivery h3 + ul.small { margin: 0; padding-left: var(--space-5); }
+/* What the AI decided in the requirements: one rule per line, each with its correction. */
+.decided-list { list-style: none; margin: 0; padding: 0; }
+.decided-list > li { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.decided-list > li:last-child { border-bottom: 0; }
+.decided-rule { display: flex; align-items: center; gap: var(--space-3); }

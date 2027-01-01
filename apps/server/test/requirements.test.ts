@@ -147,6 +147,62 @@ describe("the brief of a new project", () => {
   });
 });
 
+describe("the requirements document", () => {
+  const isChecker = (p: string) => p.startsWith("You check a requirements document");
+  const doc = "# Requisitos\n\n- **AC-1:** O cliente troca o produto.\n- **AC-2:** A troca vale por 7 dias.\n- **AC-3:** A lista mostra 20 por página.";
+  const rules = [
+    { quote: "A troca vale por 7 dias", text: "A troca vale por 7 dias.", weighs: "stops", ask: late.ask },
+    { quote: "A lista mostra 20 por página.", text: "A lista mostra 20 trocas por página.", weighs: "no" },
+    { quote: "O frete é grátis", text: "O frete da troca é grátis.", weighs: "money", ask: stock.ask },
+  ];
+  const run = async (input: object, answer: (q: any) => string) => {
+    const asked: any[] = [], written: string[] = [];
+    claude.runs.length = 0;
+    const ctx: any = {
+      step: { id: "s", projectId: "p", type: "write_artifact", input: { kind: "prd", language: "pt-BR", autoAnswer: true, sources: [{ kind: "brief", version: 1, content: "# Brief" }], ...input } },
+      cwd: "/ws", path: posix, signal: new AbortController().signal, emit: () => {},
+      askQuestions: async (qs: any[]) => (asked.push(...qs), { answers: Object.fromEntries(qs.map((q) => [q.question, answer(q)])) }),
+      machine: { id: "m", call: async (_op: string, a: any) => (written.push(a.content), { sha256: "", size: 0 }) },
+    };
+    const o = (await lifecycleExecutors.write_artifact(ctx)).output as any;
+    return { o, asked, written };
+  };
+  it("asks about what weighs at every autonomy level, lists the rest and follows the answer", async () => {
+    claude.reply = (p) => (isChecker(p) ? { rules } : { title: "Requisitos", content_markdown: p.includes("**Até 30") || p.includes("Até 30 dias") ? doc.replace("7 dias", "30 dias") : doc, summary: "" });
+    const check = { said: ["Uma loja com trocas"] };
+    const other = await run({ check }, (q) => q.options[1].label);
+    expect(other.asked.map((q) => q.header)).toEqual(["Prazo para trocar"]); // never about words the document does not have
+    expect(claude.runs).toHaveLength(3);
+    expect(claude.runs[2]!.prompt).toContain("The person answered: Até 30 dias");
+    expect(other.o.content_markdown).toContain("vale por 30 dias");
+    expect(other.written).toEqual([`${other.o.content_markdown}\n`]);
+    expect(other.o.assumptions).toEqual({ asked: 1, answers: [{ question: late.ask.question, answer: "Até 30 dias" }], decided: [{ text: rules[1]!.text, quote: rules[1]!.quote }] });
+    // Kept as it is: nothing to write again.
+    const same = await run({ check }, (q) => `${q.options[0].label} (${q.options[0].description})`);
+    expect(claude.runs).toHaveLength(2);
+    expect(same.o.content_markdown).toBe(doc);
+    await expect(run({ check }, () => "")).rejects.toThrow("faltam respostas");
+  });
+  it("looks only at what a revision brought in, and stops asking past the limit", async () => {
+    const check = { said: [], asked: 5, answers: [], decided: [{ text: "antiga", quote: "A lista mostra 20 por página." }, { text: "saiu", quote: "Trocas por carta" }] };
+    claude.reply = (p) => (isChecker(p) ? { rules } : { title: "Requisitos", content_markdown: doc, summary: "" });
+    const before = { kind: "prd", version: 1, content: doc.replace("- **AC-2:** A troca vale por 7 dias.\n", "- Trocas por carta\n") };
+    const r = await run({ check, previous: before }, () => "x");
+    expect(r.asked).toEqual([]);
+    const seen = claude.runs[1]!.prompt.split("<document>\n")[1]!;
+    expect(seen).toContain("AC-2");
+    expect(seen).not.toMatch(/AC-1|AC-3|por carta/);
+    expect(r.o.assumptions.decided.map((d: any) => d.text)).toEqual(["antiga", rules[0]!.text]);
+    await run({ check, previous: { ...before, content: doc } }, () => "x");
+    expect(claude.runs).toHaveLength(1); // nothing changed, nothing to check
+  });
+  it("leaves the other documents alone", async () => {
+    claude.reply = () => ({ title: "Arquitetura", content_markdown: doc, summary: "" });
+    expect((await run({ kind: "architecture" }, () => "x")).o.assumptions).toBeUndefined();
+    expect(claude.runs).toHaveLength(1);
+  });
+});
+
 const fakes: Record<string, Executor> = {
   interview: async () => ok({ title: "Loja", brief_markdown: "# Brief", has_ui: false }),
   write_artifact: async (c) => ok({ title: (c.step.input as any).kind, content_markdown: "# doc", summary: "", has_ui: false }),

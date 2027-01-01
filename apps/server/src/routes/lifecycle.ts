@@ -112,7 +112,7 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       ).rows;
       const artifacts = (
         await c.query(
-          `SELECT DISTINCT ON (kind) kind, version, title, summary, created_at AS "createdAt"
+          `SELECT DISTINCT ON (kind) kind, version, title, summary, created_at AS "createdAt", data->'assumptions'->'decided' AS decided
              FROM artifacts WHERE project_id = $1 ORDER BY kind, version DESC`,
           [projectId],
         )
