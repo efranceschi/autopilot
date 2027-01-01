@@ -58,6 +58,8 @@ export interface StepContext {
   codeSearch?: boolean;
   /** The machine follows commands without a time limit (it tells when one ends or goes idle). */
   follow?: boolean;
+  /** Commands on the machine see only the project's folder (isolation.ts). */
+  isolated?: boolean;
   /** Whole test runs already made on the same content, to not repeat them. */
   suites?: SuiteMemory;
   /** How the project builds and tests, kept between steps (project-map.ts). */

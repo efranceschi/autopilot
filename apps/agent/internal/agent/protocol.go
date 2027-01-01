@@ -40,6 +40,8 @@ type helloInfo struct {
 	Follow bool `json:"follow"`
 	// This agent has the operations behind Auto Pilot's own tools (edit_files, port, port_wait, http).
 	Tools bool `json:"tools"`
+	// This agent can limit what a command sees to the project (isolate in a call).
+	Isolate bool `json:"isolate"`
 }
 
 type helloMsg struct {
@@ -91,6 +93,8 @@ type callPayload struct {
 	Op     string          `json:"op"`
 	Args   json.RawMessage `json:"args"`
 	Ts     float64         `json:"ts"`
+	// Limits the call to one project (isolate.go); absent: this machine's allowed folders.
+	Isolate *Isolation `json:"isolate"`
 }
 
 // ---- operation arguments ------------------------------------------------------

@@ -65,7 +65,10 @@ const EXPLORE_INSTRUCTIONS =
  * comes first and is read from the cache by the next one; the folder, which
  * changes from task to task, comes after the boundary.
  */
-export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }, context = "", conventions = "") {
+const ISOLATED =
+  "Commands run isolated: of this machine they see only the system's programs, the tools of the PATH and the workspace. The home folder (`~`) and /tmp are the project's own, git's configuration and hooks are read-only, and Docker and the ssh-agent are not reachable. When something is missing because of it, do not look for a way around: go on without it, or say which folder the person should free in the project's settings.";
+
+export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }, context = "", conventions = "", isolated = false) {
   const shared = [
     "You are a software engineer working through Auto Pilot. The project lives on a remote machine; your tools act there.",
     own ? "Do not use git to commit, push or change branches unless the task says so." : "Look at a file before you change it, and read it with the read tool before you overwrite it with write. Do not use git to commit, push or change branches unless the task says so.",
@@ -78,7 +81,7 @@ export function systemPrompt(root: string, platform: string, instructions: strin
   return [
     shared,
     SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
-    `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.`,
+    `Workspace on the machine: ${root} (platform: ${platform}). Use absolute paths inside it, or paths relative to it; never change files outside it.${isolated ? ` ${ISOLATED}` : ""}`,
     // They grow while a milestone is built: before the boundary, each note would undo the cache of what comes with it.
     ...(conventions ? [conventions] : []),
   ];
@@ -262,7 +265,7 @@ export async function runClaude(ctx: StepContext, prompt: string, output: z.ZodT
   }
   try {
     const platform = ctx.path.sep === "\\" ? "win32" : "posix";
-    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined, context, conventions ?? "");
+    const system = systemPrompt(root, platform, await projectInstructions(ctx, root), ctx.codeSearch, ctx.ownTools ? { tools: ownToolNames(o.tools), role: o.role } : undefined, context, conventions ?? "", ctx.isolated);
     /** Claude Code's session, to continue it after the plan's limit resets. */
     let sessionId: string | undefined;
     /** What the earlier rounds spent (a round ends at the plan's limit or when its turns run out). */

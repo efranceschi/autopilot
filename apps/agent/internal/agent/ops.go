@@ -49,7 +49,10 @@ type Ops struct {
 	rg        bool
 	bwrap     bool
 
-	mu   sync.Mutex
+	// Set on a view limited to one project (isolate.go).
+	fence *fence
+
+	mu   *sync.Mutex
 	jobs map[string]*job
 	apps map[string]*app
 
@@ -58,7 +61,7 @@ type Ops struct {
 
 // NewOps prepares the operations for a configuration. auditFile "" turns the audit log off.
 func NewOps(cfg *Config, auditFile string) *Ops {
-	o := &Ops{cfg: cfg, auditFile: auditFile, jobs: map[string]*job{}, apps: map[string]*app{}}
+	o := &Ops{cfg: cfg, auditFile: auditFile, mu: &sync.Mutex{}, jobs: map[string]*job{}, apps: map[string]*app{}}
 	patterns := cfg.DenyRead
 	if patterns == nil {
 		patterns = DefaultDenyRead
@@ -106,6 +109,19 @@ func (o *Ops) sandboxMode() string {
 		return "bwrap"
 	}
 	return "none"
+}
+
+// RunIsolated runs one operation limited to what isolate says; nil: as Run.
+func (o *Ops) RunIsolated(ctx context.Context, isolate *Isolation, op string, raw json.RawMessage, stepID *string, onOutput OutputFunc) (any, error) {
+	if isolate == nil {
+		return o.Run(ctx, op, raw, stepID, onOutput)
+	}
+	v, err := o.view(isolate)
+	if err != nil {
+		o.audit(stepID, op, "isolated: "+isolate.Root, false)
+		return nil, err
+	}
+	return v.Run(ctx, op, raw, stepID, onOutput)
 }
 
 // Run validates the arguments of one operation and runs it.
@@ -384,6 +400,9 @@ func (o *Ops) checkPath(p string) (string, error) {
 		if isInside(r, real) {
 			return real, nil
 		}
+	}
+	if o.fence != nil {
+		return "", deny("outside this project's folder, and its commands are isolated: %s (a person can free a folder in the project's settings)", p)
 	}
 	return "", deny("outside the folders allowed on this machine: %s", p)
 }

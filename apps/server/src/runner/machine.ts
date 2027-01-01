@@ -1,4 +1,4 @@
-import type { OpArgs, OpResult, ToolOp } from "@auto-pilot/protocol";
+import type { Isolation, OpArgs, OpResult, ToolOp } from "@auto-pilot/protocol";
 
 /** A failed operation. `denied`: the machine's own policy refused it. */
 export class MachineError extends Error {
@@ -13,6 +13,8 @@ export class MachineError extends Error {
 export interface CallOptions {
   signal?: AbortSignal;
   onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
+  /** Limits the call to one project (isolation.ts); set by the relay. */
+  isolate?: Isolation;
 }
 
 /** One machine, as the step runner sees it: a set of operations it can run there. */

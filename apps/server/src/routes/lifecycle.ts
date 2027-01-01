@@ -34,6 +34,7 @@ import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { gitCommit, gitLog, gitOverview, LOG_REF } from "../runner/git-view.js";
 import { GitHubError, prStatus } from "../runner/github.js";
+import { IsolationSettings } from "../isolation.js";
 import { NO_FOLDER } from "../project-folder.js";
 import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
 import { ModelStrategy, STRATEGIES, strategyFrom } from "../tuning.js";
@@ -465,6 +466,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         tools: z.object({ mode: z.enum(["off", "strict"]) }).optional(),
         // The project's conventions, read and noted by every step (conventions.ts); on when absent.
         conventions: z.object({ enabled: z.boolean() }).optional(),
+        // Commands see only the project's folder and the ones freed here; off when absent.
+        isolation: IsolationSettings.optional(),
         // "Permitir sempre" rules; the page sends the list without the ones removed.
         allowRules: z.array(AllowRule).max(100).optional(),
         // Empty: the repository's default branch.
@@ -482,6 +485,14 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       if (cur && cur.engine !== "idle" && cur.quality_preset === "prototype" && preset !== "prototype")
         return reply.code(409).send({ error: "o Econômico não muda depois do início: use Passar para Equilibrado" });
       economy = !!cur && cur.engine !== "idle" && cur.quality_preset !== "prototype" && preset === "prototype";
+    }
+    if (rest.isolation?.enabled) {
+      // Turned on only where it works: a project that can't run its commands would stop at its next step.
+      const on = (await db.tx(req.params.projectId, (c) => c.query("SELECT (settings->'isolation'->>'enabled')::boolean AS on FROM projects WHERE id = $1", [req.params.projectId]))).rows[0]?.on;
+      const agents = (
+        await db.pool.query("SELECT m.info->>'isolate' = 'true' AS able FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id WHERE mp.project_id = $1 AND m.revoked_at IS NULL", [req.params.projectId])
+      ).rows;
+      if (!on && agents.some((m) => !m.able)) return reply.code(409).send({ error: "O agente deste projeto não consegue isolar os comandos. Atualize o agente; no Linux, ele também precisa do bubblewrap." });
     }
     const settings = await db.tx(req.params.projectId, async (c) => {
       if (level) await c.query("UPDATE projects SET autonomy = $2, presence = $3 WHERE id = $1", [req.params.projectId, level, presenceOf(level)]);

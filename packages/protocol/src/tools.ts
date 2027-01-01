@@ -413,6 +413,10 @@ export const ToolOpName = z.enum(Object.keys(TOOL_OPS) as [ToolOp, ...ToolOp[]])
 export type OpArgs<O extends ToolOp> = z.input<(typeof TOOL_OPS)[O]["args"]>;
 export type OpResult<O extends ToolOp> = z.infer<(typeof TOOL_OPS)[O]["result"]>;
 
+/** Limits a call to one project: its folder and the ones freed for it (agents whose hello says `isolate`). */
+export const Isolation = z.object({ root: Path, extra: z.array(Path).max(50).default([]) });
+export type Isolation = z.input<typeof Isolation>;
+
 /** What the server signs. Sent as a JSON string so both sides verify the same bytes. */
 export const ToolCallPayload = z.object({
   callId: z.string().min(1).max(128),
@@ -422,6 +426,7 @@ export const ToolCallPayload = z.object({
   args: z.unknown(),
   /** Server clock, ms. The agent refuses calls too far from it. */
   ts: z.number(),
+  isolate: Isolation.optional(),
 });
 export type ToolCallPayload = z.infer<typeof ToolCallPayload>;
 
