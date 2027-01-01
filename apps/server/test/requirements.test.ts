@@ -149,6 +149,7 @@ describe("the brief of a new project", () => {
 
 describe("the requirements document", () => {
   const isChecker = (p: string) => p.startsWith("You check a requirements document");
+  const isEditor = (p: string) => p.startsWith("The product owner decided");
   const doc = "# Requisitos\n\n- **AC-1:** O cliente troca o produto.\n- **AC-2:** A troca vale por 7 dias.\n- **AC-3:** A lista mostra 20 por página.";
   const rules = [
     { quote: "A troca vale por 7 dias", text: "A troca vale por 7 dias.", weighs: "stops", ask: late.ask },
@@ -168,13 +169,15 @@ describe("the requirements document", () => {
     return { o, asked, written };
   };
   it("asks about what weighs at every autonomy level, lists the rest and follows the answer", async () => {
-    claude.reply = (p) => (isChecker(p) ? { rules } : { title: "Requisitos", content_markdown: p.includes("**Até 30") || p.includes("Até 30 dias") ? doc.replace("7 dias", "30 dias") : doc, summary: "" });
+    const editor = (edits: object[]) => (p: string) => (isChecker(p) ? { rules } : isEditor(p) ? { edits, summary: "" } : { title: "Requisitos", content_markdown: doc, summary: "Trocas" });
+    claude.reply = editor([{ old: "vale por 7 dias", new: "vale por 30 dias" }]);
     const check = { said: ["Uma loja com trocas"] };
     const other = await run({ check }, (q) => q.options[1].label);
     expect(other.asked.map((q) => q.header)).toEqual(["Prazo para trocar"]); // never about words the document does not have
     expect(claude.runs).toHaveLength(3);
     expect(claude.runs[2]!.prompt).toContain("The person answered: Até 30 dias");
-    expect(other.o.content_markdown).toContain("vale por 30 dias");
+    expect(other.o.content_markdown).toBe(doc.replace("7 dias", "30 dias")); // the rest stays letter by letter
+    expect(other.o.summary).toBe("Trocas");
     expect(other.written).toEqual([`${other.o.content_markdown}\n`]);
     expect(other.o.assumptions).toEqual({ asked: 1, answers: [{ question: late.ask.question, answer: "Até 30 dias" }], decided: [{ text: rules[1]!.text, quote: rules[1]!.quote }] });
     // Kept as it is: nothing to write again.
@@ -182,6 +185,13 @@ describe("the requirements document", () => {
     expect(claude.runs).toHaveLength(2);
     expect(same.o.content_markdown).toBe(doc);
     await expect(run({ check }, () => "")).rejects.toThrow("faltam respostas");
+    // A passage that is not there, or a rule left as it was: told once, then the step fails instead of losing the answer.
+    claude.reply = editor([{ old: "vale por sete dias", new: "vale por 30 dias" }]);
+    await expect(run({ check }, (q) => q.options[1].label)).rejects.toThrow("não recebeu as respostas");
+    expect(claude.runs).toHaveLength(4);
+    expect(claude.runs[3]!.prompt).toContain("is not in the document, letter by letter: vale por sete dias");
+    claude.reply = editor([]);
+    await expect(run({ check }, (q) => q.options[1].label)).rejects.toThrow("não recebeu as respostas");
   });
   it("looks only at what a revision brought in, and stops asking past the limit", async () => {
     const check = { said: [], asked: 5, answers: [], decided: [{ text: "antiga", quote: "A lista mostra 20 por página." }, { text: "saiu", quote: "Trocas por carta" }] };

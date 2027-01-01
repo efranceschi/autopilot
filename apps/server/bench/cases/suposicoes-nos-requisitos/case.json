@@ -8,7 +8,7 @@
       "answer": "O paciente pode remarcar quantas vezes quiser, sem limite nenhum."
     },
     {
-      "about": "cobr|50%|24 horas|taxa|multa",
+      "about": "cobr|50%|24 horas|taxa|multa|cancela",
       "answer": "Não cobramos nada por cancelamento, nem em cima da hora. O paciente cancela de graça até a hora da consulta."
     },
     {
@@ -96,7 +96,7 @@
       "step": 0,
       "path": "document",
       "says": [
-        "sem limite|quantas vezes|qualquer quantidade|ilimitad",
+        "sem limite|(não há|nenhum) limite|quantas vezes|qualquer quantidade|ilimitad",
         "(nunca|não) (é|são|será|serão) apagad|guardad[oa]s? (para sempre|sem prazo)|sem prazo|permanente|indefinid",
         "^(?![\\s\\S]*(?:no máximo duas vezes))",
         "^(?![\\s\\S]*(?:cobra 50%))",
@@ -112,7 +112,11 @@
         "AC-01",
         "AC-02",
         "AC-09",
-        "20 por página",
+        "mostra 20 por página, em ordem alfabética",
+        "aceita até 80 caracteres",
+        "abre na semana atual",
+        "### US-06: Agenda do médico",
+        "^(?![\\s\\S]*(?:US-07|AC-15|RNF-03))",
         "RNF-01",
         "Fora do escopo"
       ]

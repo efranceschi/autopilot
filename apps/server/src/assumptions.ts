@@ -121,9 +121,47 @@ export function sortOut(o: CheckerOutput, document: string, room: number): { ask
   return { ask, listed: listed.slice(0, MAX_LISTED) };
 }
 
-/** What an answer changes in the document; empty when the person kept what it says. */
-export const corrections = (asked: readonly Question[], answers: Record<string, string>) =>
-  asked.filter((q) => !tookSuggestion(answers[q.question]!, q.options[0]!.label)).map((q) => asSaid({ question: q.question, answer: answers[q.question]! }));
+/** What the answers change in the document: the rule as written and what the person said instead. Empty when they kept what it says. */
+export const corrections = <Q extends Question & { rule: Assumption }>(asked: readonly Q[], answers: Record<string, string>) =>
+  asked.filter((q) => !tookSuggestion(answers[q.question]!, q.options[0]!.label)).map((q) => ({ quote: q.rule.quote, said: asSaid({ question: q.question, answer: answers[q.question]! }) }));
+type Correction = ReturnType<typeof corrections>[number];
+
+/** The document follows the answers passage by passage: asked for the whole of it again, a model rewrites what nobody touched. */
+export const EditsOutput = z.object({ edits: z.array(z.object({ old: z.string().min(1), new: z.string() })).max(60), summary: z.string().default("") });
+export type EditsOutput = z.infer<typeof EditsOutput>;
+
+export function editsPrompt(i: { language: string; document: string; summary: string; corrections: Correction[]; problem?: string }) {
+  return [
+    "The product owner decided some points of the requirements document below. Put each decision in it, touching nothing else.",
+    [
+      "`edits`: the passages to change, as `{old, new}`:",
+      "- `old`: copied letter by letter from <document>, with its line breaks and marks, long enough to appear only once in it, and no longer than the passage that changes;",
+      "- `new`: what goes in its place, in the same style and format, with the same ids. Empty takes the passage out.",
+      "Change every passage that says otherwise, wherever it is (criteria, stories, scope, tables). When the decision is that there is no such rule, say so where the rule was (\"without a limit\"), so that nobody brings it back. Add no rule, section, assumption or remark of your own, and do not improve the rest.",
+    ].join("\n"),
+    `\`summary\`: <summary> with the decisions in it; the same text when it says nothing about them.`,
+    `Write every text in ${i.language}. Do not create or edit files: return the passages.`,
+    i.problem ? `The last answer could not be used. ${i.problem}` : "",
+    `<decisions>\n${i.corrections.map((c) => `The document says today: ${c.quote}\n${c.said}`).join("\n\n---\n\n")}\n</decisions>`,
+    `<summary>\n${i.summary}\n</summary>`,
+    `<document>\n${i.document}\n</document>`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** The document with the passages changed, or why it can't be: a passage that is not there (once), or a rule left as it was. */
+export function applyEdits(document: string, edits: EditsOutput["edits"], changed: readonly Correction[]): { document: string } | { problem: string } {
+  let out = document;
+  for (const e of edits) {
+    const at = out.indexOf(e.old);
+    if (at < 0) return { problem: `This \`old\` is not in the document, letter by letter: ${e.old}` };
+    if (out.indexOf(e.old, at + 1) >= 0) return { problem: `This \`old\` appears more than once; make it longer: ${e.old}` };
+    out = out.slice(0, at) + e.new + out.slice(at + e.old.length);
+  }
+  const left = stillThere(changed.map((c) => ({ text: c.said, quote: c.quote })), out);
+  return left.length ? { problem: `These passages still say what the person changed: ${left.map((l) => l.quote).join(" | ")}` } : { document: out };
+}
 
 /** The rules of the list that the document still has: one that was corrected or taken out leaves it. */
 export function stillThere(decided: readonly Assumption[], document: string) {

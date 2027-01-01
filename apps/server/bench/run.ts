@@ -176,7 +176,7 @@ async function assumptionsStep(claude: typeof runClaude, ctx: StepContext, given
     step: { ...ctx.step, input: { kind: "prd", language, sources: [{ kind: "brief", version: 1, content: brief }], ...(on ? { check: { said } } : {}) } },
     askQuestions: async (qs) => {
       const a = await ctx.askQuestions(qs);
-      questions.push(...qs.map((q) => q.question));
+      questions.push(...qs.map((q) => `${q.question}\n${q.options.map((x) => `- ${x.label}`).join("\n")}`));
       ctx.emit("log", `perguntas: ${JSON.stringify(qs.map((q) => ({ question: q.question, options: q.options.map((x) => x.label), answer: a.answers[q.question] })))}`);
       return a;
     },

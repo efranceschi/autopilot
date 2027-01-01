@@ -10,7 +10,7 @@ import { z } from "zod";
 import { DIAGRAM_STEMS } from "../diagrams/drawio.js";
 import { runClaude } from "./claude.js";
 import { diagramsGuide, exportDiagrams } from "./diagrams.js";
-import { checkerPrompt, CheckerOutput, corrections, MAX_QUESTIONS, sortOut, stillThere, toCheck } from "../assumptions.js";
+import { applyEdits, checkerPrompt, CheckerOutput, corrections, editsPrompt, EditsOutput, MAX_QUESTIONS, sortOut, stillThere, toCheck } from "../assumptions.js";
 import { analystPrompt, AnalystOutput, answered, judge, requirementsMarkdown, type AnalystInput } from "../requirements.js";
 import { addUsage, type Executor, type StepContext, type StepUsage } from "./executor.js";
 import { FINDING_TEXT } from "./explain.js";
@@ -423,17 +423,15 @@ async function settleAssumptions(ctx: StepContext, input: any, written: WriteArt
   const given = ask.length ? await askInTurns(ctx, ask) : {};
   if (ask.some((q) => !given[q.question]?.trim())) throw new Error("faltam respostas sobre os requisitos");
   const changed = corrections(ask, given);
-  if (changed.length) {
-    const revision = {
-      ...input,
-      previous: { kind: "prd", version: (before?.version ?? 0) + 1, content: written.content_markdown },
-      findings: [],
-      later: [],
-      changeRequest: `The product owner decided the points below. Change only what they ask for, wherever the document says otherwise, and add no rule of your own.\n\n${changed.join("\n\n")}`,
-    };
-    const r = await claude(ctx, prompt("write_artifact", revision), WriteArtifactOutput.omit({ assumptions: true }), { tools: ["Read", "Glob", "Grep"], autoAnswer: true });
-    out = r.output as WriteArtifactOutput;
+  let problem: string | undefined;
+  for (let attempt = 0; changed.length && (attempt === 0 || problem); attempt++) {
+    if (attempt === 2) throw new Error("o documento de requisitos não recebeu as respostas");
+    const r = await claude(ctx, editsPrompt({ language: input.language, document: written.content_markdown, summary: written.summary, corrections: changed, problem }), EditsOutput, { tools: [], autoAnswer: true });
     usage = addUsage(usage, r.usage);
+    const edits = r.output as EditsOutput;
+    const done = applyEdits(written.content_markdown, edits.edits, changed);
+    problem = "problem" in done ? done.problem : undefined;
+    if ("document" in done) out = { ...written, content_markdown: done.document, summary: edits.summary.trim() || written.summary };
   }
   const assumptions: Assumptions = {
     answers: [...known.answers, ...ask.map((q) => ({ question: q.question, answer: answerWords(given[q.question]!) }))],
