@@ -354,27 +354,6 @@ export class Engine {
     return issue;
   }
 
-  /** Brings in GitHub issues not imported yet; each is routed like a reported issue. Returns how many came in. */
-  async importIssues(projectId: string, userId: string, list: NewIssue[]) {
-    const n = await this.deps.db.tx(projectId, async (c) => {
-      const p = await lockProject(c, projectId);
-      if (p.engine === "idle") throw new EngineError("inicie o ciclo de vida do projeto antes de importar issues");
-      const known = new Set(
-        (await c.query("SELECT (external->>'number')::int AS n FROM issues WHERE project_id = $1 AND external->>'source' = 'github'", [projectId])).rows.map((r) => r.n as number),
-      );
-      let added = 0;
-      for (const i of list) {
-        if (!i.external || known.has(i.external.number)) continue;
-        const issue = await this.construction.reportIssue(c, projectId, userId, i);
-        await this.afterRouting(c, await lockProject(c, projectId), issue);
-        added++;
-      }
-      return added;
-    });
-    if (n) await this.advance(projectId);
-    return n;
-  }
-
   /** The analyst found nothing missing in a request, or a person answered what was: it goes on. */
   async settle(projectId: string, issueId: string, requirements: Requirement[], userId: string | null = null) {
     await this.deps.db.tx(projectId, async (c) => {

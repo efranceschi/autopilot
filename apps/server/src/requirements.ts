@@ -254,7 +254,7 @@ export interface RequirementsHost {
 export const WAITS = `CASE WHEN i.requirements IS NOT NULL OR i.status NOT IN ('open', 'done') OR (i.status = 'open' AND i.class = 'expedite') THEN NULL
   WHEN i.missing IS NOT NULL THEN 'answers' WHEN i.status = 'open' THEN 'analyst' END`;
 
-/** Looks at the requests that came without the interview (GitHub, a message, the API), and at hotfixes once they are out. */
+/** Looks at the requests that came without the interview (a message, the API), and at hotfixes once they are out. */
 export class RequirementsAnalyst {
   private readonly busy = new Set<string>();
   /** Requests it could not read, and how many times it tried. */

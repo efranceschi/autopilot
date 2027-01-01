@@ -87,39 +87,7 @@ export async function mergePr(r: Remote, ws: string, n: number) {
   await gh(r, ws, ["pr", "merge", String(n), "--merge"]);
 }
 
-export interface GitHubIssue {
-  number: number;
-  title: string;
-  body: string;
-  url: string;
-  labels: string[];
-}
-
-export async function openIssues(r: Remote, ws: string, limit = 100): Promise<GitHubIssue[]> {
-  const list = JSON.parse((await gh(r, ws, ["issue", "list", "--state", "open", "--limit", String(limit), "--json", "number,title,body,url,labels"])) || "[]");
-  return list.map((i: { number: number; title: string; body?: string; url: string; labels?: { name: string }[] }) => ({
-    number: i.number,
-    title: i.title,
-    body: i.body ?? "",
-    url: i.url,
-    labels: (i.labels ?? []).map((l) => l.name.toLowerCase()),
-  }));
-}
-
+/** Closes the issue a request came from, back when they could be imported. */
 export async function closeIssue(r: Remote, ws: string, n: number, comment: string) {
   await gh(r, ws, ["issue", "close", String(n), "--comment", comment]);
-}
-
-/** Kind and severity of an imported issue, from its labels. */
-export function classifyLabels(labels: string[]) {
-  const has = (...names: string[]) => labels.some((l) => names.some((n) => l === n || l.includes(n)));
-  const kind = has("bug", "defeito", "erro") ? ("bug" as const) : ("improvement" as const);
-  const severity = has("critical", "crítico", "critico", "p0", "sev1")
-    ? ("critical" as const)
-    : has("high", "alta", "p1", "sev2")
-      ? ("high" as const)
-      : has("low", "baixa", "p3")
-        ? ("low" as const)
-        : ("medium" as const);
-  return { kind, severity };
 }
