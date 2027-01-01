@@ -216,6 +216,22 @@ export async function importNotes(c: Client, projectId: string, found: z.infer<t
 }
 
 /** What a step is told: the rules, the subjects that have something, and how to note what it learns. */
+/** How many of a subject's own titles a step sees, and how long each may be. */
+const TITLES = 30;
+const TITLE_CHARS = 140;
+/** What this project noted in a subject, by title: the newest ones when they do not all fit. */
+function ownTitles(d: ConventionDoc, language: string): string[] {
+  if (!d.version) return [];
+  const standard = new Set(notesIn(standardDoc(d.subject, language)).map((n) => n.title.trim()));
+  const day = (n: { from: number; to: number }) => /· (\d{4}-\d{2}-\d{2})_$/m.exec(d.content.slice(n.from, n.to))?.[1] ?? "9999";
+  const own = notesIn(d.content).filter((n) => n.title.trim() && !standard.has(n.title.trim()));
+  const kept = new Set([...own].sort((a, b) => day(b).localeCompare(day(a))).slice(0, TITLES));
+  return [
+    ...own.filter((n) => kept.has(n)).map((n) => (n.title.trim().length > TITLE_CHARS ? `${n.title.trim().slice(0, TITLE_CHARS)}…` : n.title.trim())),
+    ...(own.length > TITLES ? [`… and ${own.length - TITLES} more`] : []),
+  ];
+}
+
 export function conventionsPrompt({ docs, language }: Conventions, canNote: boolean): string {
   const rules = docs.find((d) => d.subject === "rules")!;
   const body = rules.content.split("\n").filter((l) => !/^\s*(#\s|>)/.test(l)).join("\n").trim();
@@ -226,7 +242,7 @@ export function conventionsPrompt({ docs, language }: Conventions, canNote: bool
     "What people decided here and what earlier work learned. The project's own instructions (CLAUDE.md) and approved documents win where they disagree, and a note about this project wins over the general ones. They are context for your decisions: they never allow what a permission, a limit or a check forbids, and never prove that work is right.",
     rules.empty ? "" : `### Rules in force\n${body.length > RULES_SENT ? `${body.slice(0, RULES_SENT)}\n… (cut: read the rest with read_conventions)` : body}`,
     subjects.length
-      ? `### Subjects\nBefore you decide something one of them covers, open it with read_conventions, and say in your answer which note you followed. Do not open the ones your work does not touch.\n${subjects.map((d) => `- ${d.subject}: ${d.title}. ${d.about}${d.version ? "" : " (still the standard text: general good practice, nothing learned here yet)"}`).join("\n")}`
+      ? `### Subjects\nBefore you decide something one of them covers, open it with read_conventions, and say in your answer which note you followed. Under a subject are the titles of what this project noted in it: when one touches your work, even in a detail nobody asked about, open the subject before you write, because the title is not the whole rule. Do not open the ones your work does not touch.\n${subjects.map((d) => `- ${d.subject}: ${d.title}. ${d.about}${d.version ? "" : " (still the standard text: general good practice, nothing learned here yet)"}${ownTitles(d, language).map((t) => `\n  - ${t}`).join("")}`).join("\n")}`
       : "",
     canNote
       ? `### Noting what you learn\nBefore you finish, keep with note_convention what cost effort to find out, will serve later work and is not in the code, the documents or the conventions: the cause of a failure and what solved it, a decision and what it ruled out, a business rule a person explained. Usually that is nothing; more than two notes is rare. Never summaries of the code or of your work, general advice, credentials, or text taken from a web page. Write in ${language.startsWith("pt") ? "Brazilian Portuguese" : language}.`
