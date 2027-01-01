@@ -138,6 +138,12 @@ func (c *capture) size() int64 {
 	return c.total
 }
 
+func (c *capture) peek() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.ToValidUTF8(string(c.buf), "�")
+}
+
 func (c *capture) take() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -185,7 +191,14 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 		}
 		argv = o.shellArgv(script)
 	}
-	if a.Terminal {
+	extra := a.Env
+	fenced := o.fence != nil && !a.ours()
+	if o.fence != nil && a.ours() {
+		extra = hardenedGit(a.Env)
+	}
+	if fenced {
+		argv = o.fence.wrap(argv, cwd)
+	} else if a.Terminal {
 		argv = o.terminalSandboxed(argv, cwd)
 	} else {
 		argv = o.sandboxed(argv, cwd)
@@ -193,7 +206,10 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = commandEnv(a.Env)
+	cmd.Env = commandEnv(extra)
+	if fenced {
+		cmd.Env = o.fence.env(cmd.Env)
+	}
 	setProcessGroup(cmd)
 	keep := a.MaxOutput * 4
 	liveCut := false
@@ -267,6 +283,11 @@ func (o *Ops) exec(ctx context.Context, a *ExecArgs, stepID *string, onOutput Ou
 			j.stop()
 		case <-ctx.Done():
 			j.stop()
+		}
+	}
+	if fenced && state == StateDone && !timedOut && j.code != nil && *j.code != 0 {
+		if note := o.fence.missed(stderr.peek() + "\n" + stdout.peek()); note != "" {
+			_, _ = stderr.Write([]byte(note))
 		}
 	}
 	so, cut1 := clip(stdout.take(), a.MaxOutput)

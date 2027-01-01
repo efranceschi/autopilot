@@ -7615,17 +7615,32 @@ function settingsExecution(l) {
     h("label", { class: "check" }, deploy, _t("Fazer deploy depois de cada release aprovada")),
     deployCmd);
 }
-/** "Permitir sempre" rules left on permission requests. */
+/** What commands see of the machine: everything, or only the project and the folders freed here. */
+function isolationCard(l) {
+  const cur = (l.project.settings || {}).isolation || {}, on = !!cur.enabled, folders = cur.folders || [];
+  const save = async (next) => { const ok = await settingsPatch({ isolation: { enabled: on, folders, ...next } }, refreshLifecycle); if (ok) renderProject(true); return ok; };
+  const box = onChange(h("input", { type: "checkbox", checked: on }), async (v) => { if (!(await save({ enabled: v }))) renderProject(true); });
+  const input = h("input", { class: "input mono", id: "freeFolder", placeholder: "~/.cache/ms-playwright", maxlength: 1000, spellcheck: false, autocapitalize: "off", autocomplete: "off" });
+  const add = btn("", null, { variant: "secondary", ic: "plus", type: "submit", title: _t("Liberar pasta"), ariaLabel: _t("Liberar pasta") });
+  return card({ class: "stack", id: "isolationCard" }, cardHead(_t("Isolamento")),
+    h("label", { class: "check" }, box, _t("Os comandos da IA só enxergam a pasta deste projeto")),
+    on && folders.length ? h("ul", { class: "plain-list stack-sm" }, ...folders.map((f) => h("li", { class: "row-between rule-row" },
+      h("span", { class: "row" }, icon("folder"), h("code", { text: f })),
+      btn("", () => save({ folders: folders.filter((x) => x !== f) }), { variant: "ghost", size: "sm", ic: "trash", title: _t("Deixar de liberar"), ariaLabel: _t("Deixar de liberar {0}", f) })))) : null,
+    on ? h("form", { class: "field", onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v && !folders.includes(v)) save({ folders: [...folders, v] }); } },
+      h("label", { for: "freeFolder", text: _t("Liberar outra pasta") }), h("div", { class: "input-with-btn" }, input, add)) : null);
+}
+/** What commands may see, and the "Permitir sempre" rules left on permission requests. */
 function settingsPermissions(l) {
   const st = l.project.settings || {}, patch = settingsPatch;
   const rules = Array.isArray(st.allowRules) ? st.allowRules : [];
-  if (!rules.length) return card({}, empty("check-circle", _t("Nenhum comando sempre permitido"), _t("Ao autorizar um comando, escolha Permitir sempre para ele aparecer aqui.")));
+  if (!rules.length) return [isolationCard(l), card({}, empty("check-circle", _t("Nenhum comando sempre permitido"), _t("Ao autorizar um comando, escolha Permitir sempre para ele aparecer aqui.")))];
   const ruleRows = rules.map((r, i) => h("li", { class: "row-between rule-row" },
     h("span", { class: "row" }, icon("check-circle"), r.match === "site" ? h("span", {}, _t("Leituras em "), h("code", { text: r.text })) : h("code", { text: r.match === "prefix" ? `${r.text} …` : r.text })),
     btn("", async () => {
       if (await patch({ allowRules: rules.filter((_, j) => j !== i) }, refreshLifecycle)) renderProject(true);
     }, { variant: "ghost", size: "sm", ic: "trash", title: _t("Remover regra"), ariaLabel: _t("Remover a regra {0}", r.text) })));
-  return card({ class: "stack" }, h("ul", { class: "plain-list stack-sm" }, ...ruleRows));
+  return [isolationCard(l), card({ class: "stack" }, cardHead(_t("Sempre permitidos")), h("ul", { class: "plain-list stack-sm" }, ...ruleRows))];
 }
 /**
  * The base branch, picked from the repository's branches (read from the

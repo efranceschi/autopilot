@@ -22,7 +22,7 @@ const HELP = `Bancada: roda casos conhecidos com o harness de verdade e diz se u
       --times 3                           quantas vezes cada um
       --label nome                        nome do resultado (padrão: o commit)
       --variant nome:chave=valor,...      um lado da comparação; repita para mais de um
-          conventions=on|off  tools=on|off  explore=on|off  requirements=on|off  ask=on|off
+          conventions=on|off  tools=on|off  explore=on|off  requirements=on|off  ask=on|off  isolate=on|off
           strategy=${PRESETS.join("|")}
       --max-usd 10                        não começa outra execução depois de gastar isso
   pnpm bench compare <a> <b>              compara dois resultados (nome ou arquivo)
@@ -40,7 +40,7 @@ export function parseVariant(text: string): Variant {
   const v: Variant = { ...DEFAULT_VARIANT, name };
   for (const pair of text.includes(":") ? rest.split(",").filter(Boolean) : []) {
     const [key, value] = pair.split("=").map((x) => x.trim());
-    if ((key === "conventions" || key === "tools" || key === "explore" || key === "requirements" || key === "ask") && (value === "on" || value === "off")) v[key] = value === "on";
+    if ((key === "conventions" || key === "tools" || key === "explore" || key === "requirements" || key === "ask" || key === "isolate") && (value === "on" || value === "off")) v[key] = value === "on";
     else if (key === "strategy" && (PRESETS as readonly string[]).includes(value ?? "")) v.strategy = value as Variant["strategy"];
     else throw new Error(`variante ${name}: não entendi "${pair}"`);
   }
@@ -82,7 +82,7 @@ async function run(names: string[], o: { times?: string; label?: string; variant
   const commit = git("rev-parse", "--short", "HEAD");
   const at = new Date().toISOString();
   const file: BenchFile = { label: o.label ?? commit, at, commit, dirty: !!git("status", "--porcelain"), variants, results: [] };
-  const name = `${at.replace(/[:.]/g, "-")}-${file.label.replace(/[^\w-]+/g, "_")}`;
+  const name = `${at.replace(/[:.]/g, "-")}-${process.pid}-${file.label.replace(/[^\w-]+/g, "_")}`;
   const logs = join(results(), name);
   mkdirSync(logs, { recursive: true, mode: 0o700 });
   const abort = new AbortController();

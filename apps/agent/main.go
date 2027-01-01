@@ -239,6 +239,7 @@ func run(args []string) error {
 			},
 		})
 		t.Ops.DropExploreCommand()
+		agent.CleanIsolated()
 		err = t.Run(ctx)
 		if t.Restarting() && next == "" {
 			// Asked to restart (not an update): the same binary again.

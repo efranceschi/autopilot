@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { OpArgs, OpResult, ToolOp } from "@auto-pilot/protocol";
+import type { Isolation, OpArgs, OpResult, ToolOp } from "@auto-pilot/protocol";
 import { MachineError, type Machine } from "../src/runner/machine.js";
 
 const exec = promisify(execFile);
@@ -92,12 +92,12 @@ export function localMachine(roots: string[], extra: Record<string, unknown> = {
   });
   return {
     id: `local-${roots[0]}`,
-    call<O extends ToolOp>(op: O, args: OpArgs<O>, opts: { signal?: AbortSignal; onOutput?: (s: "stdout" | "stderr", c: string) => void } = {}): Promise<OpResult<O>> {
+    call<O extends ToolOp>(op: O, args: OpArgs<O>, opts: { signal?: AbortSignal; onOutput?: (s: "stdout" | "stderr", c: string) => void; isolate?: Isolation } = {}): Promise<OpResult<O>> {
       const id = String(++next);
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject, onOutput: opts.onOutput });
         opts.signal?.addEventListener("abort", () => child.stdin!.write(JSON.stringify({ cancel: id }) + "\n"), { once: true });
-        child.stdin!.write(JSON.stringify({ id, op, args }) + "\n");
+        child.stdin!.write(JSON.stringify({ id, op, args, isolate: opts.isolate }) + "\n");
       });
     },
     close() {

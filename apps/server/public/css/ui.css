@@ -1065,7 +1065,7 @@ form[role="search"] .input[type="search"]::-webkit-search-cancel-button { displa
 .plain-list { list-style: none; margin: 0; padding: 0; }
 .rule-row { padding: var(--space-1) 0; }
 .rule-row + .rule-row { border-top: 1px solid var(--border); }
-.rule-row .icon { color: var(--success); }
+.rule-row .row .icon { color: var(--success); }
 /* On a phone the answer to a permission request stays under the thumb while the command scrolls. */
 @media (max-width: 767px) {
   .ask-card .ask-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 calc(var(--space-4) * -1) calc(var(--space-4) * -1); padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-card) var(--radius-card); }

@@ -21,6 +21,7 @@ import { addWorktree, removeWorktree, trustFolder } from "../src/runner/git.js";
 import { mapKey, ProjectMap, type MapMemory, type MapRecord } from "../src/runner/project-map.js";
 import type { SuiteMemory } from "../src/runner/suite.js";
 import { effortForStep, modelForStep, strategyFrom, type Preset } from "../src/tuning.js";
+import type { Machine } from "../src/runner/machine.js";
 import { localMachine } from "../test/agent.js";
 import { DocumentInput, fillInput, pick, type DocumentOutput, RequestInput, type BenchCase, type Check, type RequestOutput } from "./cases.js";
 
@@ -34,11 +35,13 @@ export interface Variant {
   explore: boolean;
   /** The analyst asks for what a request lacks before it is built. */
   requirements: boolean;
+  /** Commands see only the case's project (isolation.ts). */
+  isolate: boolean;
   /** A task asks the person what the documents do not say, instead of taking its own suggestion. */
   ask: boolean;
   strategy: Preset;
 }
-export const DEFAULT_VARIANT: Variant = { name: "padrao", conventions: true, tools: true, explore: true, requirements: true, ask: true, strategy: "standard" };
+export const DEFAULT_VARIANT: Variant = { name: "padrao", conventions: true, tools: true, explore: true, requirements: true, isolate: false, ask: true, strategy: "standard" };
 
 export interface RunResult {
   case: string;
@@ -217,7 +220,8 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
   let usage: StepUsage | undefined;
   const outputs: unknown[] = [];
   const strategy = strategyFrom(undefined, v.strategy);
-  const at = { machine, path: process.platform === "win32" ? pathFor("win32") : posix, cwd: ws, signal: abort.signal };
+  const own: Machine = v.isolate ? { id: machine.id, call: (op, args, opts) => machine.call(op, args, { ...opts, isolate: { root: ws } }) } : machine;
+  const at = { machine: own, path: process.platform === "win32" ? pathFor("win32") : posix, cwd: ws, signal: abort.signal };
   let map: MapRecord | null = null;
   const maps: MapMemory = {
     load: async () => map,
@@ -233,6 +237,7 @@ export async function runCase(c: BenchCase, v: Variant, n: number, o: RunOptions
       ...at,
       step,
       follow: true,
+      isolated: v.isolate,
       codeSearch: v.explore,
       ownTools: v.tools ? "strict" : undefined,
       suites,

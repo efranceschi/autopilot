@@ -3,6 +3,7 @@
  * step (the changes of a release, the state of a pull request). Uses the first
  * online agent assigned to the project.
  */
+import { isolationOf, type Limits } from "../isolation.js";
 import { NO_FOLDER } from "../project-folder.js";
 import type { Db } from "../db/db.js";
 import type { Relay } from "../relay.js";
@@ -25,8 +26,12 @@ export async function projectRemote(db: Db, relay: Relay, projectId: string, sig
   });
   if (!found.key || !found.machine) return { offline: found.assigned ? "offline" : "no_agent" };
   if (!found.machine.path) return { offline: "no_folder" };
-  const machine = relay.machine(found.machine.id, null);
+  const limits: Limits = { commandsOnly: true };
+  const machine = relay.machine(found.machine.id, null, undefined, limits);
   const ws = await machine.call("workspace", { projectKey: found.key, path: found.machine.path }, { signal });
+  // Our own git runs without what a file of the project could make it run.
+  const isolation = await db.tx(projectId, (c) => isolationOf(c, projectId, found.machine!.id));
+  if (isolation?.able) limits.isolate = { root: ws.path, extra: isolation.extra };
   return { machine, path: pathFor(ws.platform), signal, cwd: ws.path };
 }
 

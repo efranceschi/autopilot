@@ -29,10 +29,11 @@ func ServeStdio(ctx context.Context, ops *Ops, in io.Reader, out io.Writer) erro
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for sc.Scan() {
 		var req struct {
-			ID     string          `json:"id"`
-			Op     string          `json:"op"`
-			Args   json.RawMessage `json:"args"`
-			Cancel string          `json:"cancel"`
+			ID      string          `json:"id"`
+			Op      string          `json:"op"`
+			Args    json.RawMessage `json:"args"`
+			Cancel  string          `json:"cancel"`
+			Isolate *Isolation      `json:"isolate"`
 		}
 		if json.Unmarshal(sc.Bytes(), &req) != nil {
 			continue
@@ -58,7 +59,7 @@ func ServeStdio(ctx context.Context, ops *Ops, in io.Reader, out io.Writer) erro
 				delete(running, req.ID)
 				mu.Unlock()
 			}()
-			r, err := ops.Run(cctx, req.Op, req.Args, nil, func(stream, chunk string) {
+			r, err := ops.RunIsolated(cctx, req.Isolate, req.Op, req.Args, nil, func(stream, chunk string) {
 				write(map[string]any{"id": req.ID, "event": "output", "stream": stream, "chunk": chunk})
 			})
 			if err != nil {

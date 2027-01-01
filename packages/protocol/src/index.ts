@@ -93,6 +93,8 @@ export const AgentHello = z.object({
     follow: z.boolean().optional(),
     /** The agent has the operations of Auto Pilot's own tools (edit_files, port, port_wait, http). */
     tools: z.boolean().optional(),
+    /** The agent can limit what a command sees to the project's folder (isolate in a call). */
+    isolate: z.boolean().optional(),
     maxParallelSteps: z.number().int().min(1).max(16),
   }),
 });

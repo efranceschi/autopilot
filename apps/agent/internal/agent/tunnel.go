@@ -275,7 +275,7 @@ func (t *Tunnel) session(ctx context.Context) (wasUp bool, err error) {
 				return wasUp, err
 			}
 			host, _ := os.Hostname()
-			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps)), TLSTrust: true, Explore: true, Follow: true, Tools: true}}); err != nil {
+			if err := t.send(sctx, c, helloMsg{Type: "hello", Protocol: ProtocolVersion, AgentID: t.cfg.AgentID, Info: helloInfo{Hostname: host, Platform: Platform(), AgentVersion: Version, Arch: runtime.GOARCH, MaxParallelSteps: max(1, min(16, t.cfg.MaxParallelSteps)), TLSTrust: true, Explore: true, Follow: true, Tools: true, Isolate: CanIsolate()}}); err != nil {
 				return wasUp, err
 			}
 			if err := t.send(sctx, c, authMsg{Type: "auth", Signature: b64(ed25519.Sign(key, []byte(f.Nonce)))}); err != nil {
@@ -420,7 +420,7 @@ func (t *Tunnel) runCall(ctx context.Context, payload, sig string) {
 		return
 	}
 	out := &outputBatch{t: t, callID: call.CallID}
-	result, err := t.Ops.Run(cctx, call.Op, call.Args, call.StepID, out.add)
+	result, err := t.Ops.RunIsolated(cctx, call.Isolate, call.Op, call.Args, call.StepID, out.add)
 	out.flush() // all output goes before the result
 	if r, ok := result.(*ExecResult); ok && err == nil && r.JobID == "" {
 		var opt struct {

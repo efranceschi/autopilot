@@ -27,6 +27,7 @@ import type { Executors } from "./runner/index.js";
 import { MachineError, type CallOptions, type Machine } from "./runner/machine.js";
 import type { RunCredentialOrMissing } from "./model-provider.js";
 import { ReadCache, TrafficMeter, clipOutput, type CallMeter } from "./traffic.js";
+import { CANNOT_ISOLATE, isolationOf, limitOf, type Limits } from "./isolation.js";
 import { NO_FOLDER } from "./project-folder.js";
 import { suiteMemory } from "./suite-runs.js";
 import { mapMemory } from "./project-map-store.js";
@@ -502,7 +503,7 @@ export class Relay {
             const m = await this.db.one<{ max_parallel: number | null }>(
               "UPDATE machines SET last_seen = now(), info = info || $2::jsonb WHERE id = $1 RETURNING max_parallel",
               // An agent from before a capability says nothing about it: it does not have it.
-              [machineId, JSON.stringify({ explore: false, follow: false, tools: false, ...info })],
+              [machineId, JSON.stringify({ explore: false, follow: false, tools: false, isolate: false, ...info })],
             );
             this.setMachineMax(machineId, machineParallel(m?.max_parallel, info?.maxParallelSteps));
             send({ type: "welcome", agentId: machineId, heartbeatSec: this.heartbeatSec, serverKey: this.serverKey, serverTime: Date.now() });
@@ -712,7 +713,7 @@ export class Relay {
     await this.waitOnline(machineId, stepId, opts.signal);
     if (opts.signal?.aborted) throw new Error("cancelled");
     const callId = `call_${randomUUID()}`;
-    const payload = JSON.stringify({ callId, stepId, op, args, ts: Date.now() });
+    const payload = JSON.stringify({ callId, stepId, op, args, ts: Date.now(), ...(opts.isolate ? { isolate: opts.isolate } : {}) });
     const sig = sign(null, Buffer.from(payload), this.opts.signingKey).toString("base64");
     const frame = JSON.stringify({ type: "tool.call", payload, sig } satisfies ServerMessage);
     const meter = meterOf(Buffer.byteLength(frame));
@@ -761,11 +762,11 @@ export class Relay {
   }
 
   /** A machine as one step sees it; background commands it starts are noted in `jobs`. */
-  machine(machineId: string, stepId: string | null, jobs?: Set<string>): Machine {
+  machine(machineId: string, stepId: string | null, jobs?: Set<string>, limits?: Limits): Machine {
     return {
       id: machineId,
       call: async (op, args, opts) => {
-        const res = await this.call(machineId, stepId, op, args, opts);
+        const res = await this.call(machineId, stepId, op, args, { ...opts, isolate: limitOf(limits, op) });
         if (jobs && op === "exec") {
           const jobId = (res as { jobId?: string }).jobId;
           if (jobId) jobs.add(jobId);
@@ -904,7 +905,8 @@ export class Relay {
       let theClock = clock;
       const executor = this.opts.executors[s.type as StepType];
       if (!executor) throw new Error(`step type ${s.type} is not enabled on this server`);
-      const machine = this.machine(s.machineId, s.stepId, r.jobs);
+      const fence: Limits = {};
+      const machine = this.machine(s.machineId, s.stepId, r.jobs, fence);
       // The project's folder chosen for this agent; empty means the agent's allowed folder itself
       // ("." relative to it, which older agents understand too). The agent checks it.
       const chosen = await this.db.tx(s.projectId, async (c) =>
@@ -913,6 +915,9 @@ export class Relay {
       // Never in the agent's whole shared folder: a project without a folder of its own does not run.
       if (!chosen) throw new Error(NO_FOLDER);
       const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen }, { signal: r.abort.signal });
+      const isolation = await this.db.tx(projectId, (c) => isolationOf(c, projectId, s.machineId));
+      if (isolation && !isolation.able) throw new Error(CANNOT_ISOLATE);
+      if (isolation) fence.isolate = { root: ws.path, extra: isolation.extra };
       r.putFile = (name, data) => putInFolder(machine, pathFor(ws.platform), ws.path, { name, data });
       // While a person is asked, the step gives its place to other steps and takes one again when answered.
       let asking = 0;
@@ -983,6 +988,7 @@ export class Relay {
         machine,
         codeSearch,
         follow,
+        isolated: !!isolation,
         suites: suiteMemory(this.db, projectId, s.machineId),
         projectMap: mapMemory(this.db, projectId),
         conventions: conventionMemory(this.db, projectId, s),
