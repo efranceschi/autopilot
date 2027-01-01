@@ -90,8 +90,8 @@ const AUTONOMY = [
   null,
   { name: "Passo a passo", desc: _t("Você confirma cada documento e responde a cada pergunta.") },
   { name: "Técnica", desc: _t("Decide sozinho o que é técnico; o produto fica com você.") },
-  { name: "Entregas", desc: _t("Decide tudo pela recomendação; você aprova cada release.") },
-  { name: "Máxima", desc: _t("Também aprova as releases que passaram em todos os gates.") },
+  { name: "Entregas", desc: _t("Decide pela recomendação e só pergunta o que falta no pedido; você aprova cada release.") },
+  { name: "Máxima", desc: _t("Só pergunta o que falta no pedido, e também aprova as releases que passaram em todos os gates.") },
 ];
 const autonomyOf = (pr) => pr.autonomy || (pr.presence === "unattended" ? 3 : 1);
 /** The autonomy slider: four stops, the chosen one named and explained below. */
