@@ -19,7 +19,6 @@ case "$1 $2" in
     tmp=$(mktemp -d); git clone -q "$FAKE_GH_ORIGIN" "$tmp/c"; cd "$tmp/c"
     git -c user.email=gh@x -c user.name=gh merge -q --no-ff -m "Merge pull request #7" origin/release/R1
     git push -q origin HEAD:main; git rev-parse HEAD > "$S/merge"; echo MERGED > "$S/pr" ;;
-  "issue list") echo '[{"number":12,"title":"Erro no login","body":"quebra","url":"https://github.com/acme/app/issues/12","labels":[{"name":"bug"}]}]' ;;
   "issue close") echo "$3" >> "$S/closed" ;;
   *) echo "fake gh: $*" >&2; exit 1 ;;
 esac

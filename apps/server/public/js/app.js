@@ -5780,13 +5780,6 @@ function tabIssues(l) {
   const pid = state.project.id;
   const out = [];
   const buttons = h("div", { class: "row" });
-  if (canManage() && l.project.engine !== "idle" && l.project.settings && l.project.settings.github && l.project.settings.github.enabled) {
-    const imp = btn(_t("Importar do GitHub"), () => act(imp, async () => {
-      const r = await api("POST", `/api/projects/${pid}/issues/import`);
-      toast(r.imported ? (r.imported === 1 ? _t("1 issue importada.") : _t("{0} issues importadas.", r.imported)) : _t("Nenhuma issue nova no GitHub.")); await refreshLifecycle();
-    }), { variant: "secondary", ic: "branch" });
-    buttons.append(imp);
-  }
   if (l.project.engine !== "idle" && canReport()) buttons.append(btn(_t("Novo pedido"), () => newItemDialog(), { variant: "primary", ic: "plus" }));
   const head = h("div", { class: "row-between" }, h("div", { class: "row" }, iconLink(`#/p/${pid}/backlog`, "chevron-left", _t("Voltar ao Backlog")), h("h2", { text: _t("Problemas relatados") })),
     buttons.children.length ? buttons : null);

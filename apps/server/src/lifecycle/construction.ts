@@ -489,9 +489,9 @@ export class Construction {
     const n = (await c.query("SELECT coalesce(max(seq), 0) + 1 AS n FROM issues WHERE project_id = $1", [projectId])).rows[0].n as number;
     const issue = (
       await c.query(
-        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, external, requirements, origin_release_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $6 = 'bug' THEN ${LAST_RELEASED} END) RETURNING *`,
-        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId, i.external ? JSON.stringify(i.external) : null,
+        `INSERT INTO issues(project_id, key, seq, title, description, kind, severity, class, reported_by, requirements, origin_release_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $6 = 'bug' THEN ${LAST_RELEASED} END) RETURNING *`,
+        [projectId, `I-${String(n).padStart(3, "0")}`, n, i.title, i.description, i.kind, i.severity ?? null, cls, userId,
           // What Auto Pilot files by itself, or a server without an analyst, has nobody to ask.
           i.requirements ? JSON.stringify(i.requirements) : userId && this.host.asksRequirements() ? null : "[]"],
       )
@@ -928,6 +928,7 @@ export class Construction {
 
   private async finalizeInput(c: Client, p: ConstructionProject, release: { id: string; version: string; review_markdown: string | null; pr: { number: number } | null }, branch: string) {
     const viaGitHub = p.settings.github?.enabled && release.pr?.number;
+    // Issues imported from GitHub before the import was removed.
     const closeIssues = viaGitHub
       ? (
           await c.query(
@@ -1081,8 +1082,6 @@ export interface NewIssue {
   kind: "bug" | "improvement" | "change";
   severity?: "critical" | "high" | "medium" | "low";
   class?: IssueClass;
-  /** Where it came from, when imported (GitHub). */
-  external?: { source: "github"; number: number; url: string };
   /** What the person said or confirmed of it (requirements.ts); without it the analyst looks before it is built. */
   requirements?: Requirement[] | null;
 }

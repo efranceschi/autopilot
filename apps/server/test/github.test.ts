@@ -1,6 +1,6 @@
 /**
- * GitHub through the project's agent (a fake gh on its PATH): importing open
- * issues, the release's pull request and publishing by merging it.
+ * GitHub through the project's agent (a fake gh on its PATH): the release's
+ * pull request, publishing by merging it and closing the issues imported before.
  */
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,18 +62,17 @@ describe.skipIf(!pgUp || !agentBuilt())("GitHub", () => {
     await env?.drop();
   });
 
-  it("imports issues once, opens the release's PR and publishes through it, closing the imported issues", async () => {
+  it("opens the release's PR and publishes through it, closing the issues imported before", async () => {
     const id = (await owner.post(`/api/projects`, { key: "app", name: "App" })).body.id as string;
     const base = `/api/projects/${id}`;
     await owner.put(`/api/machines/${machineId}/projects`, { projectIds: [id] });
     expect((await owner.patch(`${base}/settings`, { github: { enabled: true } })).body.github).toEqual({ enabled: true });
-    expect((await owner.post(`${base}/issues/import`)).status).toBe(409); // the lifecycle has not started
-    // Supervised: it stops at the first confirmation, so the import below joins the queue.
+    // Supervised: it stops at the first confirmation, so the request below joins the queue.
     expect((await owner.post(`${base}/lifecycle/start`, { idea: "um app com login", presence: "supervised" })).status).toBe(201);
 
-    const imp = await owner.post(`${base}/issues/import`);
-    expect(imp.body).toEqual({ imported: 1, found: 1 });
-    expect((await owner.post(`${base}/issues/import`)).body).toEqual({ imported: 0, found: 1 }); // not twice
+    // A request imported from GitHub by an earlier version: it keeps its link.
+    await owner.post(`${base}/issues`, { title: "Erro no login", description: "quebra", kind: "bug", severity: "medium" });
+    await env.db.tx(id, (c) => c.query("UPDATE issues SET external = $2 WHERE project_id = $1", [id, JSON.stringify({ source: "github", number: 12, url: "https://github.com/acme/app/issues/12" })]));
     let l = (await projectView(owner, base));
     expect(l.issues[0]).toMatchObject({ key: "I-001", title: "Erro no login", kind: "bug", severity: "medium", class: "standard", external: { source: "github", number: 12 } });
 

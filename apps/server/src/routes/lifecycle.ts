@@ -33,7 +33,7 @@ import { checkoutChanges, createBranch, deleteBranches, detectBase, diff, ensure
 import { offlineMessage, projectRemote } from "../runner/workspace.js";
 import { baseConflict, DirtyCheckoutError, listBranches, mergeBase, pullBase, pushBase, repoStatus, resolveBaseConflict } from "../runner/repo-sync.js";
 import { gitCommit, gitLog, gitOverview, LOG_REF } from "../runner/git-view.js";
-import { classifyLabels, GitHubError, openIssues, prStatus } from "../runner/github.js";
+import { GitHubError, prStatus } from "../runner/github.js";
 import { NO_FOLDER } from "../project-folder.js";
 import { DEVKIT_IMPORT_LAST_DAY, DevkitImportError, devkitImportOpen, hasDevkit, parseDevkit, readDevkit } from "../lifecycle/devkit-import.js";
 import { ModelStrategy, STRATEGIES, strategyFrom } from "../tuning.js";
@@ -1359,30 +1359,6 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     let opened: string | null = null;
     if (!(await run(reply, async () => (opened = await engine.answerRequirements(projectId, issueId, req.user!.id, answers))))) return;
     return { ok: true, opened };
-  });
-
-  /** Imports the repository's open GitHub issues (gh on the project's agent). */
-  app.post<Params>(`${P}/issues/import`, async (req, reply) => {
-    if (!(await guard(req as Req, reply, "manage_project"))) return;
-    const remote = await projectRemote(db, relay, req.params.projectId, AbortSignal.timeout(120_000)).catch(() => null);
-    if (!remote) return reply.code(409).send({ error: "Não foi possível falar com o agente do projeto." });
-    if ("offline" in remote) return reply.code(409).send({ error: offlineMessage(remote) });
-    let list;
-    try {
-      list = await openIssues(remote, remote.cwd);
-    } catch (e) {
-      if (e instanceof GitHubError) return reply.code(409).send({ error: e.message });
-      throw e;
-    }
-    const issues = list.map((i) => ({
-      title: i.title.slice(0, 300).padEnd(3, "."),
-      description: `${i.body.slice(0, 19_000)}\n\n${i.url}`.trim(),
-      ...classifyLabels(i.labels),
-      external: { source: "github" as const, number: i.number, url: i.url },
-    }));
-    let imported = 0;
-    if (!(await run(reply, async () => (imported = await engine.importIssues(req.params.projectId, req.user!.id, issues))))) return;
-    return { imported, found: list.length };
   });
 
   app.patch<{ Params: { projectId: string; issueId: string } }>(`${P}/issues/:issueId`, async (req, reply) => {
