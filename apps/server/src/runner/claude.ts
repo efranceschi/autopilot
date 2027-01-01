@@ -66,7 +66,7 @@ const EXPLORE_INSTRUCTIONS =
  * changes from task to task, comes after the boundary.
  */
 const ISOLATED =
-  "Commands run isolated: of this machine they see only the system's programs, the tools of the PATH and the workspace. The home folder (`~`) and /tmp are the project's own, git's configuration and hooks are read-only, and Docker and the ssh-agent are not reachable. A tool that starts a sandbox of its own (a browser, a package manager) may need its option to turn it off. When something is missing because of it, do not look for a way around: go on without it, or say which folder the person should free in the project's settings.";
+  "Commands run isolated: of this machine they see only the system's programs, the tools of the PATH and the workspace. The home folder (`~`) and /tmp are the project's own, git's configuration and hooks are read-only, and Docker and the ssh-agent are not reachable. A tool that starts a sandbox of its own (a browser, a package manager) may need its option to turn it off. On macOS, `couldn't create cache file ... xcrun_db` is harmless, and a temporary file goes in $TMPDIR. When something is missing because of it, do not look for a way around: go on without it, or say which folder the person should free in the project's settings.";
 
 export function systemPrompt(root: string, platform: string, instructions: string, explore = false, own?: { tools: readonly OwnTool[]; role?: string }, context = "", conventions = "", isolated = false) {
   const shared = [
