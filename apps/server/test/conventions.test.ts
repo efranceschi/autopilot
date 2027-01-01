@@ -87,10 +87,11 @@ describe.skipIf(!pgUp)("the project's conventions", () => {
     expect(c).not.toContain("O banco sobe antes");
     expect(c).toContain("### O banco sobe sozinho");
     expect(c.indexOf("O banco sobe sozinho")).toBeLessThan(c.indexOf("## Testes"));
-    // The subject is announced, not sent; the step opens it.
+    // The subject and the titles of its notes are announced, the text is not sent; the step opens it.
     const told = (await conventionMemory(env.db, p.id, { type: "qa_gate", input: {} }).prompt())!;
     expect(told).toMatch(/- environment: Ambiente\.[^(]*$/m);
-    expect(told).not.toContain("sobe sozinho");
+    expect(told).toContain("  - O banco sobe sozinho");
+    expect(told).not.toContain("Desde a T-040.");
     expect(told).not.toContain("note_convention");
     expect(await p.task.read(["environment"])).toContain("sobe sozinho");
   });
@@ -182,6 +183,19 @@ describe.skipIf(!pgUp)("the project's conventions", () => {
     expect(sys[0]).toContain("DOCS");
     expect(sys[0]).not.toContain("Conventions of this project");
     expect(sys.at(-1)).toContain("Conventions of this project");
+  });
+
+  it("show a step the titles of what the project noted, never the standard ones nor too many", () => {
+    const doc = (subject: "business" | "code", extra: string) => ({ subject, title: subject, about: "", version: extra ? 1 : 0, content: `${standardDoc(subject, "pt-BR")}${extra}`, empty: false, updatedAt: null, by: null });
+    const of = (business: string) => conventionsPrompt({ enabled: true, language: "pt-BR", docs: [{ ...doc("code", ""), subject: "rules", content: "", empty: true }, doc("business", business), doc("code", "")] }, false);
+    const text = of("\n### Fração de centavo é do cliente\n\nSobe.\n\n_Origem: T-004 · 2026-11-03_\n");
+    expect(text).toContain("- business: business. \n  - Fração de centavo é do cliente\n- code: code.");
+    expect(text).not.toContain("Sobe.");
+    expect(text.match(/^  - /gm)).toHaveLength(1);
+    const many = of(Array.from({ length: 35 }, (_, i) => `\n### Nota ${i}\n\nx\n\n_Origem: T-1 · 2026-${i < 5 ? "01" : "02"}-01_\n`).join(""));
+    expect(many).toContain("  - … and 5 more");
+    expect(many).not.toContain("  - Nota 4\n");
+    expect(many).toContain("  - Nota 34\n");
   });
 
   it.runIf(shots)("are read, edited, accepted and turned off on the page (SHOTS=<dir>)", async () => {
