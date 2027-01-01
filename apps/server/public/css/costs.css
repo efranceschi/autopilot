@@ -60,7 +60,9 @@
 .time-split { display: flex; gap: 1px; height: var(--space-2); min-width: 8rem; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-sunken); }
 
 /* ── Project: Assertividade tab ── */
-.acc-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.acc-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.acc-kpis .costs-kpi > * { white-space: normal; }
+@media (max-width: 1365px) { .acc-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .acc-trend { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-3) var(--space-4); align-items: end; padding: 0 var(--space-4) var(--space-4); }
 .acc-row { display: contents; }
 .acc-cols, .acc-marks { display: grid; gap: 2px; }
@@ -71,6 +73,7 @@
 .acc-good { background: var(--success); }
 .acc-warn { background: var(--warning); }
 .acc-bad { background: var(--danger); }
+.acc-ask { background: var(--info); }
 .acc-cost { background: var(--text-subtle); }
 .acc-value { text-align: right; }
 .acc-mark { display: flex; flex-wrap: wrap; justify-content: center; color: var(--text-muted); }

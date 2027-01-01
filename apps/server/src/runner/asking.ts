@@ -25,6 +25,9 @@ export const ASKING = [
   "Leave out ids, file names, document names and technical terms.",
 ].join("\n");
 
+/** Whether a person's answer is the one that was suggested, as the page sends it: the label, with its effect or not. */
+export const tookSuggestion = (answer: string, suggested = "") => !!suggested && (answer.trim() === suggested || answer.trim().startsWith(`${suggested} (`));
+
 const FILES_NOTE = "\n\nThe person sent";
 /** The person's words of an answer, without the note about its files. */
 export const answerWords = (answer: string) => answer.split(FILES_NOTE)[0]!;

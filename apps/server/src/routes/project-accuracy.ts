@@ -4,6 +4,7 @@ import { requireUser, type AppContext } from "../app.js";
 import type { Client } from "../db/db.js";
 import { audit } from "../steps-repo.js";
 import { ANSWERS, PRODUCT_ASK } from "../lifecycle/construction.js";
+import { tookSuggestion } from "../runner/asking.js";
 import { projectAccess, type Req } from "./projects.js";
 import { DAY, periodOf } from "./project-costs.js";
 
@@ -12,10 +13,10 @@ const LISTED = 50;
 
 /** One indicator: how many went right (or, for rework and bugs, how many there were) out of how many. */
 type Ratio = { ok: number; n: number };
-const INDICATORS = ["first", "rework", "release", "request", "escaped"] as const;
+const INDICATORS = ["first", "rework", "release", "request", "escaped", "asked"] as const;
 type Indicator = (typeof INDICATORS)[number];
 type Bucket = Record<Indicator, Ratio> & { costUsd: number };
-const bucket = (): Bucket => ({ first: { ok: 0, n: 0 }, rework: { ok: 0, n: 0 }, release: { ok: 0, n: 0 }, request: { ok: 0, n: 0 }, escaped: { ok: 0, n: 0 }, costUsd: 0 });
+const bucket = (): Bucket => ({ first: { ok: 0, n: 0 }, rework: { ok: 0, n: 0 }, release: { ok: 0, n: 0 }, request: { ok: 0, n: 0 }, escaped: { ok: 0, n: 0 }, asked: { ok: 0, n: 0 }, costUsd: 0 });
 
 /** What counted: which indicator, when, and whether it went right. */
 interface Fact {
@@ -25,7 +26,7 @@ interface Fact {
 }
 
 /**
- * Everything the five indicators count, from `since` on:
+ * What the indicators count (but the questions, in `questions`), from `since` on:
  * - first: a milestone's first gate, passed or not;
  * - rework: a task that is done, `ok` when it only corrects what a gate or a release review sent back;
  * - release: the first answer a person gave to a release, approved or sent back;
@@ -59,6 +60,39 @@ async function facts(c: Client, projectId: string, since: Date | null): Promise<
   ).rows;
 }
 
+/** The questions the person answered: how many each time, how many took the suggestion and how long they waited (null: the person was there). */
+interface Asked {
+  at: Date;
+  n: number;
+  suggested: number;
+  waitMs: number | null;
+}
+
+/** Those of the steps (the interview, a task, a gate), and those about a request ("Novo pedido" and its requirements). */
+async function questions(c: Client, projectId: string, since: Date | null): Promise<Asked[]> {
+  const asks = (
+    await c.query(
+      `SELECT a.answered_at AS at, (extract(epoch FROM a.answered_at - a.created_at) * 1000)::float8 AS "waitMs",
+              (SELECT jsonb_agg(jsonb_build_object('answer', x.value, 'labels', (SELECT jsonb_agg(o->>'label') FROM jsonb_array_elements(q->'options') o)))
+                 FROM jsonb_array_elements(a.payload->'questions') q JOIN jsonb_each_text(${ANSWERS}) x ON x.key = q->>'question') AS list
+         FROM step_asks a WHERE a.project_id = $1 AND ${PRODUCT_ASK} AND a.answered_by IS NOT NULL AND ($2::timestamptz IS NULL OR a.answered_at >= $2)`,
+      [projectId, since],
+    )
+  ).rows as { at: Date; waitMs: number; list: { answer: string; labels: string[] | null }[] | null }[];
+  const requests = (
+    await c.query(
+      `SELECT at, (detail->>'n')::int AS n, (detail->>'suggested')::int AS suggested, (detail->>'waitMs')::float8 AS "waitMs"
+         FROM audit_log WHERE project_id = $1 AND action = 'questions.answered' AND ($2::timestamptz IS NULL OR at >= $2)`,
+      [projectId, since],
+    )
+  ).rows as Asked[];
+  // The suggested option comes first.
+  return [...asks.map(({ at, waitMs, list }) => ({ at, waitMs, n: list?.length ?? 0, suggested: (list ?? []).filter((q) => tookSuggestion(q.answer, q.labels?.[0])).length })), ...requests];
+}
+
+/** The one in the middle: a question left over a weekend does not speak for the others. */
+const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)]! : null);
+
 /** Monday of a day's week. */
 const weekOf = (d: string) => {
   const t = Date.parse(d);
@@ -67,7 +101,7 @@ const weekOf = (d: string) => {
 
 /**
  * The project's Assertividade tab: how often it gets things right, in five
- * indicators over time, with what it spent beside them and when the strategy or
+ * indicators over time, how much it asks the person, with what it spent beside them and when the strategy or
  * Auto Pilot changed. Always counts, so a percentage of three cases shows as such.
  */
 export function registerProjectAccuracyRoutes({ app, db }: AppContext) {
@@ -82,7 +116,8 @@ export function registerProjectAccuracyRoutes({ app, db }: AppContext) {
     const updates = (await db.tx(null, (c) => c.query("SELECT at FROM audit_log WHERE project_id IS NULL AND action = 'server.update_started' ORDER BY at DESC LIMIT 500"))).rows as { at: Date }[];
 
     return db.tx(projectId, async (c) => {
-      const all = await facts(c, projectId, since);
+      const asked = await questions(c, projectId, since);
+      const all = [...(await facts(c, projectId, since)), ...asked.flatMap((a): Fact[] => Array.from({ length: a.n }, (_, i) => ({ what: "asked", at: a.at, ok: i < a.suggested })))];
       const costs = (
         await c.query(
           `SELECT s.finished_at AS at, usage_cost(s.usage)::float8 AS usd, coalesce(t.kind = 'fix' AND t.issue_id IS NULL, false) AS rework
@@ -167,6 +202,7 @@ export function registerProjectAccuracyRoutes({ app, db }: AppContext) {
         total,
         previous: days ? previous : null,
         reworkUsd,
+        askedWaitMs: median(asked.filter((a) => a.waitMs !== null && dayOf(a.at) >= first).map((a) => a.waitMs!)),
         series: [...series.values()],
         marks: [...marks.values()],
         releases: (await c.query("SELECT seq, title FROM releases WHERE project_id = $1 AND status = 'released' ORDER BY seq DESC", [projectId])).rows as { seq: number; title: string }[],

@@ -1322,6 +1322,8 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         severity: z.enum(["critical", "high", "medium", "low"]).optional(),
         class: z.enum(["expedite", "current", "standard", "intangible", "change"]).optional(),
         requirements: Requirements.optional(),
+        /** The questions of the interview behind it, and how many took the suggestion. */
+        asked: z.object({ n: z.number().int().min(1).max(40), suggested: z.number().int().min(0).max(40) }).refine((a) => a.suggested <= a.n).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "dados inválidos" });
@@ -1330,8 +1332,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
     if (body.data.requirements && !complete(body.data.requirements, prototype)) delete body.data.requirements;
     // Only who manages the project may pick the class; others get dev-kit's proposal.
     if (body.data.class && !canProject(r.admin, r.roles, "manage_project")) return reply.code(403).send({ error: "só quem gerencia o projeto escolhe a classe" });
+    const { asked, ...asks } = body.data;
     let issue: { id: string; kind: string } | undefined;
-    if (!(await run(reply, async () => (issue = await engine.reportIssue(req.params.projectId, req.user!.id, body.data))))) return;
+    if (!(await run(reply, async () => (issue = await engine.reportIssue(req.params.projectId, req.user!.id, asks))))) return;
+    if (asked) await db.tx(req.params.projectId, (c) => audit(c, req.params.projectId, "questions.answered", { userId: req.user!.id, target: issue!.id, detail: asked }));
     // Nobody waits for it: the bug already has the last release as its origin until the model says better.
     if (haiku && issue?.kind === "bug") void suggestOrigin({ db, credentials, haiku }, req.params.projectId, req.user!.id, issue.id).catch((e) => app.log.warn(e, "bug origin not suggested"));
     return reply.code(201).send(issue);

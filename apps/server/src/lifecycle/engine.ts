@@ -45,6 +45,7 @@ import {
   STOPPED_AT_GATE,
   type StepRow,
 } from "./construction.js";
+import { tookSuggestion } from "../runner/asking.js";
 import { answered, type Found, type Requirement, requirementsMarkdown } from "../requirements.js";
 import { deleteRelease, moveItem, organizeInput, PlanningError, renameRelease, type MoveTarget } from "./planning.js";
 import { NO_FOLDER } from "../project-folder.js";
@@ -407,7 +408,7 @@ export class Engine {
     const found = await this.deps.db.tx(projectId, async (c) => {
       const i = (
         await c.query("SELECT i.key, i.title, i.status, i.missing, p.language FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = $1 AND i.project_id = $2 AND i.requirements IS NULL", [issueId, projectId])
-      ).rows[0] as { key: string; title: string; status: string; missing: Found | null; language: string } | undefined;
+      ).rows[0] as { key: string; title: string; status: string; missing: (Found & { at?: string }) | null; language: string } | undefined;
       if (!i?.missing) throw new EngineError("não há perguntas abertas neste pedido");
       return { ...i, missing: i.missing };
     });
@@ -415,10 +416,20 @@ export class Engine {
     if (!given) throw new EngineError("responda a todas as perguntas", 400);
     const requirements = [...found.missing.settled, ...given];
     await this.settle(projectId, issueId, requirements, userId);
+    await this.deps.db.tx(projectId, (c) =>
+      audit(c, projectId, "questions.answered", {
+        userId, target: issueId,
+        detail: {
+          n: found.missing.missing.length,
+          suggested: found.missing.missing.filter((q) => tookSuggestion(answers[q.question]!, q.options[0]!.label)).length,
+          ...(found.missing.at ? { waitMs: Math.max(0, Date.now() - Date.parse(found.missing.at)) } : {}),
+        },
+      }),
+    );
     if (found.status !== "done") return null;
     const different = given.filter((g, n) => {
-      const built = found.missing.missing[n]!.options[0]!.label, said = answers[found.missing.missing[n]!.question]!.trim();
-      return g.how === "answered" && said !== built && !said.startsWith(`${built} (`);
+      const q = found.missing.missing[n]!;
+      return g.how === "answered" && !tookSuggestion(answers[q.question]!, q.options[0]!.label);
     });
     if (!different.length) return null;
     const pt = found.language.toLowerCase().startsWith("pt");
