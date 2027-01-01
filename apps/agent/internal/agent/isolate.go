@@ -52,6 +52,7 @@ type fence struct {
 	tmp   string // stands for /tmp
 	// macOS: the system's own temporary and cache folders, which many tools use whatever TMPDIR says.
 	user  userDirs
+	bin   string // commands put before the system's own
 	tools []string
 	// git's folder when it is outside the project's (a worktree, a subfolder of a repository).
 	git []string
@@ -165,6 +166,16 @@ func newFence(root string, extra []string) (*fence, error) {
 	for _, d := range []string{f.home, f.tmp} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		f.bin = filepath.Join(base, "bin")
+		f.tools = append(f.tools, f.bin)
+		if shim := filepath.Join(f.bin, "mktemp"); !exists(shim) {
+			_ = os.MkdirAll(f.bin, 0o700)
+			if err := os.WriteFile(shim, []byte(mktempShim), 0o700); err != nil {
+				return nil, err
+			}
 		}
 	}
 	sig, _ := json.Marshal(links) // keys in order
@@ -437,6 +448,9 @@ func (f *fence) env(env []string) []string {
 		if outsideEnv[k] {
 			continue
 		}
+		if k == "PATH" && f.bin != "" {
+			v = f.bin + ":" + v
+		}
 		if k != "PATH" && h != "" && strings.HasPrefix(v, h+"/") && !f.sees(v) {
 			v = f.home + v[len(h):]
 		}
@@ -444,23 +458,19 @@ func (f *fence) env(env []string) []string {
 	}
 	out = append(out, "HOME="+f.home)
 	if runtime.GOOS == "darwin" {
-		out = append(out, "TMPDIR="+f.tmp+"/")
-		if f.user.suffix != "" {
-			out = append(out, dirSuffixEnv+"="+f.user.suffix)
-		}
+		out = append(out, f.appleEnv()...)
 	}
 	return out
 }
 
 // userDirs are the folders macOS gives each user under /private/var/folders (confstr). Every program of
 // the person shares them, so the project gets a folder of its own inside each, through the suffix the system
-// reads from the environment.
+// reads from the environment. Apple's own commands ignore it and stay shut out of the shared folders, where other
+// programs keep their files: appleEnv and mktempShim send the ones that matter elsewhere.
 type userDirs struct {
 	suffix string
 	// What can be written there.
 	dirs []string
-	// Where the system ignores the suffix: the shared folders, in which only the names of common tools are open.
-	shared []string
 }
 
 const dirSuffixEnv = "DIRHELPER_USER_DIR_SUFFIX"
@@ -486,23 +496,28 @@ func userDirsOf(id string) userDirs {
 			u.dirs = append(u.dirs, own)
 		}
 	}
-	if len(u.dirs) > 0 && !suffixWorks() {
-		return userDirs{shared: darwinDirs()}
-	}
 	return u
 }
 
-var suffixWorks = sync.OnceValue(func() bool {
-	const name = "autopilot-probe"
-	for _, d := range darwinDirs() {
-		defer os.Remove(filepath.Join(d, name))
-		_ = os.Mkdir(filepath.Join(d, name), 0o700)
-	}
-	cmd := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR")
-	cmd.Env = append(os.Environ(), dirSuffixEnv+"="+name)
-	b, err := cmd.Output()
-	return err == nil && strings.HasSuffix(strings.TrimRight(strings.TrimSpace(string(b)), "/"), "/"+name)
-})
+// mktempShim is macOS's mktemp made to follow TMPDIR, as it does on Linux.
+const mktempShim = `#!/bin/sh
+d= q= u= t= p=
+while getopts dqut:p: o 2>/dev/null; do
+  case $o in
+    d) d=-d ;; q) q=-q ;; u) u=-u ;; t) t=$OPTARG ;; p) p=$OPTARG ;;
+    *) exec /usr/bin/mktemp "$@" ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -gt 0 ] && exec /usr/bin/mktemp $d $q $u ${p:+-p "$p"} "$@"
+dir=${p:-${TMPDIR:-/tmp}}
+exec /usr/bin/mktemp $d $q $u "${dir%/}/${t:-tmp}.XXXXXXXXXX"
+`
+
+// appleEnv keeps the caches of Apple's compilers in the project's home.
+func (f *fence) appleEnv() []string {
+	return []string{"TMPDIR=" + f.tmp + "/", dirSuffixEnv + "=" + f.user.suffix, "CLANG_MODULE_CACHE_PATH=" + filepath.Join(f.home, "Library", "Caches", "clang"), "xcrun_nocache=1"}
+}
 
 func (f *fence) wrap(argv []string, cwd string) []string {
 	if runtime.GOOS == "darwin" {
@@ -570,10 +585,6 @@ func (f *fence) profile() string {
 	rule("allow file-read-metadata", "literal", above...)
 	rule("allow file-read*", "subpath", f.tools...)
 	rule("allow file-read* file-write*", "subpath", write...)
-	for _, d := range f.user.shared {
-		fmt.Fprintf(&b, "(allow file-read* file-write* (regex #\"^%s/(tmp\\.|xcrun_db|clang(/|$)|swift)\"))\n", regexp.QuoteMeta(d))
-		rule("allow file-read-metadata", "literal", d)
-	}
 	b.WriteString(`(allow file-write* (regex #"^/dev/(null|zero|tty.*|pty.*|ptmx|fd/.*|stdout|stderr|dtracehelper)$"))` + "\n")
 	// The ssh-agent's socket.
 	b.WriteString(`(deny file-read* file-write* (regex #"^/private/tmp/com\.apple\.launchd\."))` + "\n")
@@ -604,7 +615,7 @@ func (f *fence) hide() []string {
 
 // sees says whether a path exists inside.
 func (f *fence) sees(p string) bool {
-	return insideAny(systemDirs(), p) || insideAny(f.tools, p) || insideAny(f.extra, p) || insideAny(f.git, p) ||
+	return insideAny(systemDirs(), p) || insideAny(f.tools, p) || insideAny(f.extra, p) || insideAny(f.git, p) || insideAny(f.user.dirs, p) ||
 		insideAny([]string{f.root, f.home, f.tmp, "/tmp", "/private/tmp", "/proc", "/dev"}, p)
 }
 

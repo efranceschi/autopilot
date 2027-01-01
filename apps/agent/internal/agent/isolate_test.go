@@ -111,7 +111,15 @@ func TestIsolatedCommandSeesOnlyTheProject(t *testing.T) {
 	w.works(`f=$(mktemp) && echo m > "$f" && cat "$f"`, "m")
 	if runtime.GOOS == "darwin" {
 		w.works("mktemp -d && mktemp -t x && getconf DARWIN_USER_CACHE_DIR", "/")
-		w.fails("ls \"$(HOME= ; cd /var/folders && pwd)\"")
+		neighbour, err := os.MkdirTemp(darwinDirs()[0], "tmp.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(neighbour)
+		put := filepath.Join(neighbour, "s.txt")
+		_ = os.WriteFile(put, []byte("segredo"), 0o644)
+		w.fails("cat " + put)
+		w.fails("echo x >> " + put)
 		if has("swiftc") {
 			w.works("echo 'print(\"ola\")' > m.swift && swiftc m.swift -o m && ./m", "ola")
 		}
@@ -268,5 +276,26 @@ func TestIsolatedBackground(t *testing.T) {
 	r, err = w.call("exec", map[string]any{"command": "cd sub", "cwd": w.project, "trackCwd": true})
 	if err != nil || r.(*ExecResult).Cwd != filepath.Join(w.project, "sub") {
 		t.Errorf("cwd: %v %+v", err, r)
+	}
+}
+
+func TestMktempShim(t *testing.T) {
+	if runtime.GOOS == "windows" || !exists("/usr/bin/mktemp") {
+		t.Skip("no mktemp")
+	}
+	dir := realPath(t.TempDir())
+	shim := filepath.Join(dir, "mktemp")
+	_ = os.WriteFile(shim, []byte(mktempShim), 0o755)
+	tmp := filepath.Join(dir, "t m p")
+	_ = os.Mkdir(tmp, 0o755)
+	for args, want := range map[string]string{"": tmp + "/tmp.", "-d": tmp + "/tmp.", "-t x": tmp + "/x.", "-dt y": tmp + "/y.", "-d " + dir + "/z.XXXXXX": dir + "/z."} {
+		cmd := exec.Command(shim, strings.Fields(args)...)
+		cmd.Env = append(os.Environ(), "TMPDIR="+tmp+"/")
+		out, err := cmd.Output()
+		got := strings.TrimSpace(string(out))
+		st, serr := os.Stat(got)
+		if err != nil || serr != nil || !strings.HasPrefix(got, want) || st.IsDir() != strings.Contains(args, "-d") {
+			t.Errorf("mktemp %s: %q %v", args, got, err)
+		}
 	}
 }

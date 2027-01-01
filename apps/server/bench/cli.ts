@@ -82,7 +82,7 @@ async function run(names: string[], o: { times?: string; label?: string; variant
   const commit = git("rev-parse", "--short", "HEAD");
   const at = new Date().toISOString();
   const file: BenchFile = { label: o.label ?? commit, at, commit, dirty: !!git("status", "--porcelain"), variants, results: [] };
-  const name = `${at.replace(/[:.]/g, "-")}-${file.label.replace(/[^\w-]+/g, "_")}`;
+  const name = `${at.replace(/[:.]/g, "-")}-${process.pid}-${file.label.replace(/[^\w-]+/g, "_")}`;
   const logs = join(results(), name);
   mkdirSync(logs, { recursive: true, mode: 0o700 });
   const abort = new AbortController();
