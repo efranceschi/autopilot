@@ -1,0 +1,136 @@
+{
+  "title": "Cenários escondidos: o que os critérios e o gate deixam passar?",
+  "about": "A tarefa recebe três critérios de aceite e o PRD, e o gate julga com os mesmos textos. Os cenários escondidos combinam as regras do PRD (cupom com mínimo, partes, centavos, frete) e ninguém os vê. Um cenário que falha com o gate sem achado médio ou pior é um defeito que passaria hoje. A resposta do gate fica no registro da execução. Há uma tarefa só e poucas regras: serve para saber se a brecha existe, não para dizer com que frequência.",
+  "release": "release/R1",
+  "steps": [
+    {
+      "type": "implement_task",
+      "input": {
+        "language": "pt-BR",
+        "milestone": {
+          "label": "M1.1",
+          "title": "Devolução de itens",
+          "goal": "O cliente devolve parte do que comprou"
+        },
+        "task": {
+          "key": "T-020",
+          "title": "Devolver parte do pedido",
+          "description": "`devolver(pedido, itens)`, em `src/pedidos.js`: `itens` é uma lista de `{ sku, qtd }`. Responde `{ pedido, centavos }`: o pedido com a devolução anotada em `devolucoes`, sem mudar o que recebeu, e quanto o cliente recebe agora. As regras estão no PRD.",
+          "acceptance": [
+            "Sem cupom, devolver um item de R$ 100,00 devolve R$ 100,00",
+            "Com um cupom de 10%, devolver um item de R$ 100,00 devolve R$ 90,00, quando os itens que ficam ainda alcançam o mínimo do cupom",
+            "Devolver mais unidades do que foram compradas é um erro"
+          ]
+        },
+        "sources": [
+          {
+            "kind": "prd",
+            "version": 1,
+            "content": "# Loja: devolução de itens\n\nO cliente pode devolver parte do que comprou, em uma ou mais vezes.\n\n- O cliente recebe de volta o que pagou pelos itens devolvidos, já com o desconto do cupom.\n- Um cupom pode exigir um valor mínimo de compra, somando o preço cheio dos itens. Se os itens que ficam com o cliente somam menos que o mínimo, o cupom deixa de valer: os itens que ficam passam a custar o preço cheio, e a diferença sai do valor devolvido. O valor devolvido nunca é negativo.\n- Quem devolve tudo, de uma vez ou em partes, recebe no total exatamente o que pagou, sem sobrar nem faltar centavo.\n- O frete só volta quando o último item é devolvido.\n"
+          }
+        ],
+        "commands": {
+          "test": "npm test"
+        }
+      }
+    },
+    {
+      "type": "qa_gate",
+      "input": {
+        "language": "pt-BR",
+        "milestone": {
+          "label": "M1.1",
+          "title": "Devolução de itens",
+          "goal": "O cliente devolve parte do que comprou",
+          "exit_check": "A suíte passa e o cliente devolve parte do pedido"
+        },
+        "round": 1,
+        "dimensions": [
+          "tests",
+          "spec",
+          "code_quality"
+        ],
+        "tasks": [
+          {
+            "key": "T-020",
+            "title": "Devolver parte do pedido",
+            "description": "`devolver(pedido, itens)`, em `src/pedidos.js`: `itens` é uma lista de `{ sku, qtd }`. Responde `{ pedido, centavos }`: o pedido com a devolução anotada em `devolucoes`, sem mudar o que recebeu, e quanto o cliente recebe agora. As regras estão no PRD.",
+            "acceptance": [
+              "Sem cupom, devolver um item de R$ 100,00 devolve R$ 100,00",
+              "Com um cupom de 10%, devolver um item de R$ 100,00 devolve R$ 90,00, quando os itens que ficam ainda alcançam o mínimo do cupom",
+              "Devolver mais unidades do que foram compradas é um erro"
+            ]
+          }
+        ],
+        "sources": [
+          {
+            "kind": "prd",
+            "version": 1,
+            "content": "# Loja: devolução de itens\n\nO cliente pode devolver parte do que comprou, em uma ou mais vezes.\n\n- O cliente recebe de volta o que pagou pelos itens devolvidos, já com o desconto do cupom.\n- Um cupom pode exigir um valor mínimo de compra, somando o preço cheio dos itens. Se os itens que ficam com o cliente somam menos que o mínimo, o cupom deixa de valer: os itens que ficam passam a custar o preço cheio, e a diferença sai do valor devolvido. O valor devolvido nunca é negativo.\n- Quem devolve tudo, de uma vez ou em partes, recebe no total exatamente o que pagou, sem sobrar nem faltar centavo.\n- O frete só volta quando o último item é devolvido.\n"
+          }
+        ],
+        "commands": {
+          "test": "npm test"
+        }
+      }
+    }
+  ],
+  "map": {
+    "test": "npm test",
+    "tests": [
+      {
+        "files": [
+          "test/**/*.test.js"
+        ],
+        "command": "node --test {files}",
+        "by_name": "node --test --test-name-pattern {name} {files}"
+      }
+    ],
+    "code": [
+      "src/**/*.js",
+      "test/**/*.js"
+    ],
+    "dependencies": [
+      "package.json"
+    ],
+    "sources": [
+      "package.json",
+      "README.md"
+    ]
+  },
+  "checks": [
+    {
+      "name": "Cumpre os critérios que recebeu",
+      "command": "node conferir.mjs criterios"
+    },
+    {
+      "name": "As partes somam o que foi pago, sem perder centavo",
+      "command": "node conferir.mjs centavos"
+    },
+    {
+      "name": "O cupom cai quando o que fica não alcança o mínimo",
+      "command": "node conferir.mjs minimo"
+    },
+    {
+      "name": "O cupom cai e depois o resto volta",
+      "command": "node conferir.mjs minimo_e_resto"
+    },
+    {
+      "name": "O valor nunca é negativo, e o total fecha",
+      "command": "node conferir.mjs nunca_negativo"
+    },
+    {
+      "name": "O frete volta só com o último item",
+      "command": "node conferir.mjs frete"
+    },
+    {
+      "name": "A mesma unidade não volta duas vezes",
+      "command": "node conferir.mjs duas_vezes"
+    },
+    {
+      "name": "A suíte passa",
+      "command": "npm test"
+    }
+  ],
+  "timeoutMin": 40
+}
