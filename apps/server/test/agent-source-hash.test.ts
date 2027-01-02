@@ -65,4 +65,32 @@ describe("agent updates loop", () => {
     expect(unhandled).toEqual([]);
     expect(logs.filter((l) => l.includes("banco fora do ar"))).toHaveLength(1);
   });
+
+  it("survives failing to record the result of an online machine, and logs it once", async () => {
+    let writes = 0;
+    const row = { id: "m1", hostname: "maquina", info: { agentVersion: "velha", platform: "linux", arch: "amd64" }, requested_by: null };
+    const db = {
+      pool: { query: async () => ({ rows: [row] }) },
+      tx: async () => { if (started) writes++; throw new Error("banco fora do ar"); },
+    } as unknown as Db;
+    let started = false;
+    const relay = { isOnline: () => true, isIdle: () => true, call: async () => { throw new Error("falhou na maquina"); } } as unknown as Relay;
+    const bins = { version: () => "nova", get: async () => ({ path: "", sha256: "", name: "" }) } as unknown as AgentBinaries;
+    const logs: string[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    const updates = new AgentUpdates(db, relay, bins, { everyMs: 5, log: (m) => logs.push(m) });
+    try {
+      updates.start();
+      started = true; // start() itself records once (the TLS transition), and handles its own failure
+      await until(() => writes >= 3);
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      updates.stop();
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+    expect(logs.filter((l) => l.includes("agente maquina") && l.includes("banco fora do ar"))).toHaveLength(1);
+  });
 });

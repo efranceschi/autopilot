@@ -29,8 +29,8 @@ export class AgentUpdates {
   private readonly inFlight = new Set<string>();
   private readonly restarting = new Map<string, number>();
   private ticking: Promise<void> | null = null;
-  /** The last failure logged: the same one, round after round, is logged once. */
-  private lastError = "";
+  /** The last failure logged of the loop ("") and of each machine: the same one, round after round, is logged once. */
+  private readonly lastErrors = new Map<string, string>();
 
   constructor(
     private readonly db: Db,
@@ -126,12 +126,17 @@ export class AgentUpdates {
 
   /** A round no one waits for: a failure is logged and the next round tries again. */
   private poke() {
-    this.tick().then(
-      () => (this.lastError = ""),
+    this.guard("", "atualização dos agentes", this.tick());
+  }
+
+  /** Work no one waits for: a rejection left alone would take the server down. */
+  private guard(key: string, what: string, work: Promise<void>) {
+    work.then(
+      () => this.lastErrors.delete(key),
       (e) => {
-        const msg = (e as Error).message;
-        if (msg !== this.lastError) this.opts.log?.(`atualização dos agentes: ${msg}`);
-        this.lastError = msg;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg !== this.lastErrors.get(key)) this.opts.log?.(`${what}: ${msg}`);
+        this.lastErrors.set(key, msg);
       },
     );
   }
@@ -159,7 +164,7 @@ export class AgentUpdates {
         continue;
       }
       if (this.inFlight.has(m.id) || !this.relay.isIdle(m.id)) continue;
-      void this.send(m, version);
+      this.guard(m.id, `atualização do agente ${m.hostname}`, this.send(m, version));
     }
   }
 
