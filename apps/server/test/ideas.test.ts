@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pictureType } from "../src/pictures.js";
 import { AREAS } from "../src/requirements.js";
+import { lifecycleExecutor } from "../src/runner/lifecycle-executors.js";
 import { withPictures } from "../src/runner/pictures.js";
 import type { Executor } from "../src/runner/executor.js";
 import { agentBuilt, pairAgent, type AgentHandle } from "./agent.js";
@@ -53,6 +54,28 @@ describe("pictures", () => {
     for await (const m of withPictures("oi", [{ mime: "image/png", data: Buffer.from(PNG, "base64") }]) as AsyncIterable<any>) sent.push(m);
     expect(sent).toHaveLength(1);
     expect(sent[0].message.content.map((x: any) => x.type)).toEqual(["text", "text", "image"]);
+  });
+});
+
+describe("the look of a prototype", () => {
+  const promptFor = async (extra: object) => {
+    let prompt = "";
+    const claude = async (_c: unknown, p: string) => ((prompt = p), { output: {}, usage: {} });
+    const sources = [{ kind: "ui", version: 1, content: "# UI: botões verdes" }];
+    await lifecycleExecutor("write_mockup", claude as any)({ step: { input: { language: "pt-BR", sources, ...extra } }, emit: () => {} } as any);
+    return prompt;
+  };
+  it("is the product's for an idea: its screens first, then the UX and UI documents", async () => {
+    const p = await promptFor({ idea: "bloquear feriados" });
+    expect(p).toContain("where a document and a screen that exists disagree, the screen wins");
+    expect(p).toContain("# UI: botões verdes");
+    expect(p).toContain("Where the prototype departs from the product's look");
+    expect(p).not.toMatch(/clean draft|one accent colour|System fonts only/);
+  });
+  it("is a clean draft for a new product, which has no screens yet", async () => {
+    const p = await promptFor({});
+    expect(p).toMatch(/clean draft[\s\S]*System fonts only/);
+    expect(p).not.toContain("the screen wins");
   });
 });
 
