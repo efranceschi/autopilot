@@ -226,8 +226,10 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
       const advice = (await strategyAdvice(c, projectId)).map(({ strategy, ...a }) => a);
       // One level up, down or back, from the milestones that just closed (calibration.ts).
       const calibrationOffer = await calibration(c, projectId);
+      // Whether the project's agent can isolate its commands; null without an agent.
+      const isolates = (await c.query("SELECT bool_and(coalesce(m.info->>'isolate' = 'true', false)) AS able FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id WHERE mp.project_id = $1 AND m.revoked_at IS NULL", [projectId])).rows[0].able as boolean | null;
       // maxParallel: the server's limit on tasks at once; the project's form offers no more than that.
-      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages: showFix(stages, fix), openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, awaitingStart: awaiting ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, maxParallel: serverSettings.maxParallel };
+      return { project: p, strategy: strategyFrom(p.settings?.strategy, p.settings?.economy ? "prototype" : p.quality_preset), strategyId: p.settings?.economy ? "prototype" : p.quality_preset, costs, releases, stages: showFix(stages, fix), openCheckpoint, checkpoints, artifacts, plan, currentReleaseSeq: current?.seq ?? null, awaitingStart: awaiting ?? null, counts, diagrams, diagramsStep, phases, advice, calibration: calibrationOffer, isolates, maxParallel: serverSettings.maxParallel };
     });
   });
 
@@ -498,9 +500,9 @@ export function registerLifecycleRoutes({ app, db, engine, relay, summaries, int
         return reply.code(409).send({ error: "o Econômico não muda depois do início: use Passar para Equilibrado" });
       economy = !!cur && cur.engine !== "idle" && cur.quality_preset !== "prototype" && preset === "prototype";
     }
-    if (rest.isolation?.enabled) {
+    if (rest.isolation?.enabled && !rest.isolation.auto) {
       // Turned on only where it works: a project that can't run its commands would stop at its next step.
-      const on = (await db.tx(req.params.projectId, (c) => c.query("SELECT (settings->'isolation'->>'enabled')::boolean AS on FROM projects WHERE id = $1", [req.params.projectId]))).rows[0]?.on;
+      const on = (await db.tx(req.params.projectId, (c) => c.query("SELECT (settings->'isolation'->>'enabled')::boolean AND NOT settings->'isolation' ? 'auto' AS on FROM projects WHERE id = $1", [req.params.projectId]))).rows[0]?.on;
       const agents = (
         await db.pool.query("SELECT m.info->>'isolate' = 'true' AS able FROM machine_projects mp JOIN machines m ON m.id = mp.machine_id WHERE mp.project_id = $1 AND m.revoked_at IS NULL", [req.params.projectId])
       ).rows;

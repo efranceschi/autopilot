@@ -1,3 +1,4 @@
+import { NEW_PROJECT_ISOLATION } from "../isolation.js";
 import { ruleFor, sameRule, siteRules, type AllowRule } from "../allow-rules.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -180,6 +181,7 @@ export function registerProjectRoutes({ app, db, relay, engine, opts, haiku, cre
             [id, body.data.key, body.data.name, body.data.description, req.user.id],
           )
         ).rows[0];
+        await c.query("UPDATE projects SET settings = settings || $2::jsonb WHERE id = $1", [id, JSON.stringify({ isolation: NEW_PROJECT_ISOLATION })]);
         await c.query("INSERT INTO project_memberships(project_id, user_id, role) VALUES ($1,$2,'manager')", [id, req.user.id]);
         await audit(c, id, "project.created", { userId: req.user.id, target: row.id, detail: { key: row.key } });
         if (machineId) {

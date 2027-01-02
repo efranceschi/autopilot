@@ -7803,12 +7803,13 @@ function settingsExecution(l) {
 /** What commands see of the machine: everything, or only the project and the folders freed here. */
 function isolationCard(l) {
   const cur = (l.project.settings || {}).isolation || {}, on = !!cur.enabled, folders = cur.folders || [];
-  const save = async (next) => { const ok = await settingsPatch({ isolation: { enabled: on, folders, ...next } }, refreshLifecycle); if (ok) renderProject(true); return ok; };
-  const box = onChange(h("input", { type: "checkbox", checked: on }), async (v) => { if (!(await save({ enabled: v }))) renderProject(true); });
+  const save = async (next) => { const ok = await settingsPatch({ isolation: { ...cur, enabled: on, folders, ...next } }, refreshLifecycle); if (ok) renderProject(true); return ok; };
+  const box = onChange(h("input", { type: "checkbox", checked: on }), async (v) => { if (!(await save({ enabled: v, auto: undefined }))) renderProject(true); });
   const input = h("input", { class: "input mono", id: "freeFolder", placeholder: "~/.cache/ms-playwright", maxlength: 1000, spellcheck: false, autocapitalize: "off", autocomplete: "off" });
   const add = btn("", null, { variant: "secondary", ic: "plus", type: "submit", title: _t("Liberar pasta"), ariaLabel: _t("Liberar pasta") });
   return card({ class: "stack", id: "isolationCard" }, cardHead(_t("Isolamento")),
     h("label", { class: "check" }, box, _t("Os comandos da IA só enxergam a pasta deste projeto")),
+    on && l.isolates === false ? h("p", { class: "row small" }, icon("alert"), h("span", { text: _t("Ainda sem efeito: atualize o agente. No Linux, ele também precisa do bubblewrap.") })) : null,
     on && folders.length ? h("ul", { class: "plain-list stack-sm" }, ...folders.map((f) => h("li", { class: "row-between rule-row" },
       h("span", { class: "row" }, icon("folder"), h("code", { text: f })),
       btn("", () => save({ folders: folders.filter((x) => x !== f) }), { variant: "ghost", size: "sm", ic: "trash", title: _t("Deixar de liberar"), ariaLabel: _t("Deixar de liberar {0}", f) })))) : null,
