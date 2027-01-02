@@ -29,6 +29,8 @@ export class AgentUpdates {
   private readonly inFlight = new Set<string>();
   private readonly restarting = new Map<string, number>();
   private ticking: Promise<void> | null = null;
+  /** The last failure logged of the loop ("") and of each machine: the same one, round after round, is logged once. */
+  private readonly lastErrors = new Map<string, string>();
 
   constructor(
     private readonly db: Db,
@@ -40,7 +42,7 @@ export class AgentUpdates {
   start() {
     void this.requestTlsTransition().catch((e) => this.opts.log?.(`transição dos agentes: ${(e as Error).message}`));
     const every = this.opts.everyMs ?? 5000;
-    this.timer = setInterval(() => void this.tick(), every);
+    this.timer = setInterval(() => this.poke(), every);
     this.timer.unref();
   }
 
@@ -71,7 +73,7 @@ export class AgentUpdates {
       return r.rows.map((m) => m.id);
     });
     for (const id of asked) this.restarting.delete(id);
-    if (asked.length) void this.tick();
+    if (asked.length) this.poke();
     return asked.length;
   }
 
@@ -100,7 +102,7 @@ export class AgentUpdates {
     });
     if (asked.length) {
       this.opts.log?.(`${asked.length} agente(s) de antes da fixação do certificado: atualização pedida`);
-      void this.tick();
+      this.poke();
     }
     return asked.length;
   }
@@ -120,6 +122,23 @@ export class AgentUpdates {
   tick(): Promise<void> {
     this.ticking ??= this.step().finally(() => (this.ticking = null));
     return this.ticking;
+  }
+
+  /** A round no one waits for: a failure is logged and the next round tries again. */
+  private poke() {
+    this.guard("", "atualização dos agentes", this.tick());
+  }
+
+  /** Work no one waits for: a rejection left alone would take the server down. */
+  private guard(key: string, what: string, work: Promise<void>) {
+    work.then(
+      () => this.lastErrors.delete(key),
+      (e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg !== this.lastErrors.get(key)) this.opts.log?.(`${what}: ${msg}`);
+        this.lastErrors.set(key, msg);
+      },
+    );
   }
 
   private changed() {
@@ -145,7 +164,7 @@ export class AgentUpdates {
         continue;
       }
       if (this.inFlight.has(m.id) || !this.relay.isIdle(m.id)) continue;
-      void this.send(m, version);
+      this.guard(m.id, `atualização do agente ${m.hostname}`, this.send(m, version));
     }
   }
 

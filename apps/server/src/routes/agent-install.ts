@@ -14,7 +14,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,17 +29,23 @@ export const TARGETS = ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/ar
 
 const fileName = (os: string, arch: string) => `autopilot-agent-${os}-${arch}${os === "windows" ? ".exe" : ""}`;
 
-/** Hash of the agent's sources: a new build when they change. */
-function sourceHash() {
+/**
+ * Hash of the agent's sources: a new build when they change. Links and a
+ * node_modules left from the old JavaScript agent are not sources: a broken
+ * link must not fail this, nor a stray file change the version.
+ */
+export function sourceHash(root = AGENT_SRC) {
   const h = createHash("sha256");
   const walk = (dir: string) => {
     for (const name of readdirSync(dir).sort()) {
+      if (name === "node_modules") continue;
       const p = join(dir, name);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (/\.(go|mod|sum|txt)$/.test(name)) h.update(relative(AGENT_SRC, p)).update(readFileSync(p));
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile() && /\.(go|mod|sum|txt)$/.test(name)) h.update(relative(root, p)).update(readFileSync(p));
     }
   };
-  walk(AGENT_SRC);
+  walk(root);
   return h.digest("hex").slice(0, 12);
 }
 
