@@ -917,8 +917,8 @@ export class Relay {
       if (!chosen) throw new Error(NO_FOLDER);
       const ws = await machine.call("workspace", { projectKey: s.projectKey, path: chosen }, { signal: r.abort.signal });
       const isolation = await this.db.tx(projectId, (c) => isolationOf(c, projectId, s.machineId));
-      if (isolation && !isolation.able) throw new Error(CANNOT_ISOLATE);
-      if (isolation) fence.isolate = { root: ws.path, extra: isolation.extra };
+      if (isolation?.must && !isolation.able) throw new Error(CANNOT_ISOLATE);
+      if (isolation?.able) fence.isolate = { root: ws.path, extra: isolation.extra };
       r.putFile = (name, data) => putInFolder(machine, pathFor(ws.platform), ws.path, { name, data });
       // While a person is asked, the step gives its place to other steps and takes one again when answered.
       let asking = 0;
@@ -989,7 +989,7 @@ export class Relay {
         machine,
         codeSearch,
         follow,
-        isolated: !!isolation,
+        isolated: !!isolation?.able,
         suites: suiteMemory(this.db, projectId, s.machineId),
         projectMap: mapMemory(this.db, projectId),
         conventions: conventionMemory(this.db, projectId, s),

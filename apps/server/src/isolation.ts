@@ -1,7 +1,7 @@
 /**
  * Isolation of what a project runs: its commands see only the project's folder
- * and the folders a person freed for it. The agent builds it (isolate.go); the
- * project turns it on (off when absent).
+ * and the folders a person freed for it. The agent builds it (isolate.go). A new
+ * project comes with it on; one from before has nothing saved, which is off.
  */
 import { z } from "zod";
 import type { Isolation } from "@auto-pilot/protocol";
@@ -14,12 +14,17 @@ export const FreedFolder = z
   .max(1000)
   .transform((p) => p.replace(/\/+$/, ""))
   .refine((p) => /^(~\/|\/)[^\0\n]+$/.test(p) && !p.split("/").includes(".."));
-export const IsolationSettings = z.object({ enabled: z.boolean(), folders: z.array(FreedFolder).max(50).default([]) });
+/**
+ * auto: on because new projects are, not by a person's choice. An agent that can't isolate then runs without it, and the
+ * settings say so; once the agent can, it is isolated by itself. Turned on by a person, it never runs without it.
+ */
+export const IsolationSettings = z.object({ enabled: z.boolean(), auto: z.literal(true).optional(), folders: z.array(FreedFolder).max(50).default([]) });
+export const NEW_PROJECT_ISOLATION: z.infer<typeof IsolationSettings> = { enabled: true, auto: true, folders: [] };
 
 export const CANNOT_ISOLATE = "O agente deste projeto não consegue isolar os comandos. Atualize o agente (no Linux, ele precisa do bubblewrap) ou desligue o isolamento em Configurações.";
 
 /** The project's isolation on a machine: undefined when it is off. `able` says whether the agent can do it. */
-export async function isolationOf(c: Pick<Client, "query">, projectId: string, machineId: string): Promise<{ able: boolean; extra: string[] } | undefined> {
+export async function isolationOf(c: Pick<Client, "query">, projectId: string, machineId: string): Promise<{ able: boolean; must: boolean; extra: string[] } | undefined> {
   const r = (
     await c.query<{ isolation: unknown; able: boolean }>(
       `SELECT settings->'isolation' AS isolation, coalesce((SELECT info->>'isolate' = 'true' FROM machines WHERE id = $2), false) AS able
@@ -28,7 +33,7 @@ export async function isolationOf(c: Pick<Client, "query">, projectId: string, m
     )
   ).rows[0];
   const s = IsolationSettings.safeParse(r?.isolation);
-  return s.success && s.data.enabled ? { able: r!.able, extra: s.data.folders } : undefined;
+  return s.success && s.data.enabled ? { able: r!.able, must: !s.data.auto, extra: s.data.folders } : undefined;
 }
 
 /** What a call to the machine is limited to: everything a step does there, and only commands for a page (which runs Auto Pilot's own git). */

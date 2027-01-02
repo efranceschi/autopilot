@@ -61,9 +61,21 @@ describe.skipIf(!pgUp || !agentBuilt() || process.platform === "win32")("isolate
   });
   afterAll(async () => { agent?.stop(); await srv?.app.close(); await env?.drop(); if (top) rmSync(top, { recursive: true, force: true }); });
 
-  it("is off until the project turns it on", async () => {
+  it("comes on with a new project, and waits for an agent that can", async () => {
+    const open = { isolated: false, other: { code: 0, text: "segredo" }, read: "lido", own: { code: 0 } };
+    const can = (await env.db.pool.query("SELECT info->>'isolate' = 'true' AS v FROM machines")).rows[0].v;
+    if (can) { await run(); expect(seen.at(-1)).toMatchObject({ isolated: true, read: "recusado" }); }
+    await able(false);
+    expect((await run()).state).toBe("succeeded");
+    expect(seen.at(-1)).toMatchObject(open);
+    expect((await owner.get(`${base}/lifecycle`)).body).toMatchObject({ isolates: false, project: { settings: { isolation: { enabled: true, auto: true } } } });
+    await able(can);
+  });
+
+  it("stays off in a project from before", async () => {
+    await env.db.tx(id, (c) => c.query("UPDATE projects SET settings = settings - 'isolation' WHERE id = $1", [id]));
     await run();
-    expect(seen.at(-1)).toMatchObject({ isolated: false, other: { code: 0, text: "segredo" }, read: "lido", own: { code: 0 } });
+    expect(seen.at(-1)).toMatchObject({ isolated: false, other: { code: 0, text: "segredo" }, read: "lido" });
   });
 
   it("refuses an agent that cannot do it, and stops instead of running without it", async () => {
@@ -113,11 +125,18 @@ describe.skipIf(!pgUp || !agentBuilt() || process.platform === "win32")("isolate
       const p = await ctx.newPage();
       await p.route("**/api/**", async (r: any) => (r.request().method() === "GET" ? r.continue() : r.fulfill({ response: await r.fetch({ headers: { ...r.request().headers(), origin: "http://127.0.0.1:0" } }) })));
       const errors: string[] = [];
+      await save({ enabled: true, auto: true });
+      await able(false);
       p.on("pageerror", (e: Error) => errors.push(e.message));
       await p.goto(`${srv.base}/#/p/${id}/settings/permissions`);
       const card = p.locator("#isolationCard"), check = card.getByRole("checkbox");
       const saved = async () => (await env.db.tx(id, (c) => c.query("SELECT settings->'isolation' AS i FROM projects WHERE id = $1", [id]))).rows[0].i;
-      await able(false);
+      await card.getByText("Ainda sem efeito").waitFor();
+      expect(await check.isChecked()).toBe(true);
+      if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, "isolamento-sem-efeito.png") });
+      await check.click();
+      await until(async () => (await saved()).enabled === false);
+      await card.getByText("Ainda sem efeito").waitFor({ state: "detached" });
       await check.click();
       await p.getByText("não consegue isolar os comandos").first().waitFor();
       await until(async () => !(await check.isChecked()));

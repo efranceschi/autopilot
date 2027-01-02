@@ -84,6 +84,8 @@ describe.skipIf(!pgUp || !agentBuilt())("remote execution", () => {
   it("runs the step on the server and its operations on the machine, inside the allowed folder", async () => {
     await owner.signup("dono@example.com");
     projectId = (await owner.post(`/api/projects`, { key: "notas", name: "Notas" })).body.id;
+    // The agent's own fence; the project's isolation, which comes before it, has its tests in isolation.test.ts.
+    expect((await owner.patch(`/api/projects/${projectId}/settings`, { isolation: { enabled: false } })).status).toBe(200);
     const code = (await owner.post(`/api/pairing-codes`)).body.code;
     root = realpathSync(mkdtempSync(join(tmpdir(), "ap-remote-")));
     const cfg = await pairAgent(srv.base, code, root);

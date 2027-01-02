@@ -1284,6 +1284,7 @@ window.I18N_EN = {
   "Fazer deploy depois de cada release aprovada": "Deploy after each approved release",
   "Isolamento": "Isolation",
   "Os comandos da IA só enxergam a pasta deste projeto": "The AI's commands only see this project's folder",
+  "Ainda sem efeito: atualize o agente. No Linux, ele também precisa do bubblewrap.": "Not in effect yet: update the agent. On Linux it also needs bubblewrap.",
   "Liberar pasta": "Free folder",
   "Liberar outra pasta": "Free another folder",
   "Deixar de liberar": "Stop freeing",
