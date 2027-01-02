@@ -241,7 +241,7 @@ describe.skipIf(!pgUp || !agentBuilt())("nothing is built before the answers", (
 
   beforeAll(async () => {
     env = await freshDatabase();
-    srv = await startServer(env.db, { executors: fakes, requirements: undefined, publicUrl: "http://127.0.0.1:4637", haiku: async (_e, p) => { if (!isAnalyst(p)) return null; prompts.push(p); const o = analyst(p); return o && JSON.stringify(o); } });
+    srv = await startServer(env.db, { executors: fakes, requirements: undefined, holdReleases: true, publicUrl: "http://127.0.0.1:4637", haiku: async (_e, p) => { if (!isAnalyst(p)) return null; prompts.push(p); const o = analyst(p); return o && JSON.stringify(o); } });
     owner = srv.client();
     await owner.signup("dono@example.com");
     await owner.post("/api/me/tips", { seen: ["welcome", "preflight", "tour", "route", "first.decision"] });
@@ -255,6 +255,8 @@ describe.skipIf(!pgUp || !agentBuilt())("nothing is built before the answers", (
     await until(() => srv.relay.isOnline(agent.agentId));
     await owner.put("/api/me/claude-credential/token", { token: "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-wxyz" });
     await owner.post(`${base}/lifecycle/start`, { idea: "uma loja de calçados", presence: "unattended" });
+    await until(async () => (await life()).awaitingStart, 15000);
+    expect((await owner.post(`${base}/backlog/start`)).status).toBe(200);
     await approve();
     await owner.patch(`${base}/settings`, { autonomy: 2 });
     if (process.env.PW_PATH) browser = await (await import(process.env.PW_PATH)).chromium.launch();
@@ -331,6 +333,27 @@ describe.skipIf(!pgUp || !agentBuilt())("nothing is built before the answers", (
     expect(await item(r.opened)).toMatchObject({ waits: null, kind: "improvement", description: expect.stringContaining("Aparece separado") });
     expect((await item(bug.key))).toMatchObject({ waits: null, status: "done" });
   }, 40_000);
+
+  it("while a release is planned, a request joins it only once it is answered", async () => {
+    analyst = (p) => (p.includes("embrulho") ? rest(late) : rest());
+    const all = AREAS.map((area) => ({ area, how: "said", text: "ok" }));
+    const first = await report("Mostrar o prazo de entrega", { requirements: all });
+    const { release } = (await owner.post(`${base}/backlog/move`, { key: first.key, to: { newRelease: true, title: "Entrega" } })).body;
+    await until(async () => (await life()).awaitingStart?.seq === release);
+    const ready = await report("Mostrar o frete", { requirements: all });
+    expect(ready.status).toBe("scheduled");
+    const gift = await report("Oferecer embrulho para presente");
+    await until(async () => (await item(gift.key)).waits === "answers");
+    expect(await item(gift.key)).toMatchObject({ status: "open", releaseSeq: null });
+    // What waits for an answer is not offered with the rest when the release starts.
+    const pool = (await owner.get(`${base}/backlog/plan`)).body.pool;
+    expect(pool.ready).toBe(pool.items.filter((x: any) => !x.waits).length);
+    expect(pool.total).toBeGreaterThan(pool.ready);
+    expect((await owner.post(`${base}/issues/${gift.id}/requirements`, { answers: { [late.ask.question]: "Até 7 dias" } })).status).toBe(200);
+    expect(await item(gift.key)).toMatchObject({ status: "scheduled", releaseSeq: release });
+    expect((await owner.del(`${base}/backlog/releases/${release}`)).status).toBe(200);
+    await until(async () => (await life()).project.engine === "done");
+  });
 
   describe.skipIf(!process.env.PW_PATH)("on the page", () => {
     for (const [name, lang, viewport, colorScheme] of [["claro", "pt-BR", { width: 1440, height: 900 }, "light"], ["escuro", "en", { width: 390, height: 844 }, "dark"]] as const)

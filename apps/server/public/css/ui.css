@@ -1636,3 +1636,17 @@ body.has-dock .main { padding-bottom: calc(var(--dock-h, 48px) + var(--space-6))
 .decided-list > li { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
 .decided-list > li:last-child { border-bottom: 0; }
 .decided-rule { display: flex; align-items: center; gap: var(--space-3); }
+
+/* ── Pictures of a request, and the confirmation of a release ── */
+.pics { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.pic, .pic-add { position: relative; width: 132px; height: 88px; border-radius: var(--radius-control); }
+.pic { display: block; border: 1px solid var(--border); background: var(--surface-sunken); }
+.pic img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.pic .btn { position: absolute; top: 4px; right: 4px; background: var(--surface); border: 1px solid var(--border); }
+.pic-wait { display: grid; place-items: center; }
+.pic-add { display: grid; place-content: center; justify-items: center; gap: var(--space-1); border: 2px dashed var(--border-strong); color: var(--text-muted); font-size: var(--text-xs); text-decoration: none; cursor: pointer; }
+.pic-add:hover, .pic-add:focus-within, .pic-add:focus-visible, .is-over .pic-add { border-color: var(--accent); color: var(--accent); }
+.start-sum { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.start-sum li { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); }
+.start-sum .num { white-space: nowrap; }
+.pcard-idea { width: 100%; font: inherit; text-align: left; color: inherit; }

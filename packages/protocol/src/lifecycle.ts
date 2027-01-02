@@ -262,6 +262,9 @@ export const InterviewOutput = z.object({
   ...Diagrams,
 });
 
+/** Pictures the person sent with a request (request_images), shown to the model with the prompt. */
+const ImageIds = z.array(z.uuid()).max(6).default([]);
+
 // ---- write_mockup --------------------------------------------------------------
 export const MockupScreen = z.object({
   /** Links between screens are `href="#<id>"`. */
@@ -287,6 +290,9 @@ export type MockupPages = z.infer<typeof MockupPages>;
  */
 export const WriteMockupInput = z.object({
   ...Common,
+  /** A request being tried before it is made, in the product that exists; absent: the mockup of a whole new product. */
+  idea: z.string().max(5000).optional(),
+  images: ImageIds,
   sources: z.array(SourceDoc).max(10),
   /** What the person already asked for in earlier versions, oldest first: a new request does not undo it. */
   history: z.array(z.string().max(20_000)).max(30).default([]),
@@ -337,6 +343,7 @@ export const WriteArtifactInput = z.object({
   changeRequest: z.string().max(20_000).optional(),
   /** Requirements only: what the person said so far, to tell it from what the author made up. */
   check: Assumptions.extend({ said: z.array(z.string().max(100_000)).max(300) }).optional(),
+  images: ImageIds,
 });
 export const WriteArtifactOutput = z.object({
   title: z.string().min(1).max(200),
@@ -458,6 +465,9 @@ export const ImplementInput = z.object({
   commands: Commands.default({}),
   decisions: z.array(Decision).max(30).default([]),
   recurring: z.array(Recurring).max(20).default([]),
+  images: ImageIds,
+  /** The prototype the person tried and approved before asking for this, in words. */
+  prototype: z.string().max(100_000).optional(),
 });
 /** How many changed files a task keeps in its record. */
 export const MAX_TASK_FILES = 500;
