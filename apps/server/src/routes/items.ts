@@ -6,6 +6,7 @@
  * project's files (GET files/find).
  */
 import { WAITS } from "../requirements.js";
+import { shownWith } from "../ideas.js";
 import type { FastifyReply } from "fastify";
 import { requireUser, type AppContext } from "../app.js";
 import type { Client } from "../db/db.js";
@@ -86,10 +87,12 @@ export function registerItemRoutes({ app, db }: AppContext) {
             [projectId, key, req.user!.id],
           )
         ).rows[0];
-        return issue && {
+        if (!issue) return null;
+        const { images, idea } = await shownWith(c, issue.id);
+        return {
           type: "issue",
           key,
-          issue,
+          issue: { ...issue, images, prototype: idea && { idea: idea.id, version: idea.version } },
           // The ones a bug may have come from.
           releases: issue.kind === "bug" ? (await c.query("SELECT seq, title FROM releases WHERE project_id = $1 AND status = 'released' ORDER BY seq DESC", [projectId])).rows : [],
         };

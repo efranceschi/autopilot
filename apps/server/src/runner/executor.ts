@@ -66,6 +66,8 @@ export interface StepContext {
   projectMap?: MapMemory;
   /** What people decided and earlier work learned, by subject (conventions.ts). */
   conventions?: ConventionMemory;
+  /** The pictures a request came with (request_images), to show to Claude. */
+  pictures?(ids: string[]): Promise<Picture[]>;
   /** Claude works with Auto Pilot's own tools and bash is the exception; strict refuses in bash what a tool covers. */
   ownTools?: "guide" | "strict";
   /** The project's workspace folder on the machine. */

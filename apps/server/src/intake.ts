@@ -15,6 +15,7 @@ import { ASKING, SKETCH_CHARS } from "./runner/asking.js";
 import type { Haiku } from "./runner/explain.js";
 import { analyse, answered, AREAS, complete, projectSettled, Requirements, type Requirement } from "./requirements.js";
 import { projectStrategy } from "./tuning.js";
+import { imageIds, imagesById, lastDrawing, MAX_IMAGES } from "./ideas.js";
 
 /** Rounds of questions before the card is written; the last one always writes it. */
 export const INTAKE_ROUNDS = 3;
@@ -32,6 +33,10 @@ export const IntakeInput = z.object({
   language: z.string().max(10).optional(),
   /** The type the person picked; without it the model proposes one. */
   kind: z.enum(["bug", "improvement", "change"]).optional(),
+  /** Pictures sent with it, already uploaded. */
+  images: z.array(z.uuid()).max(MAX_IMAGES).default([]),
+  /** The idea it was: the prototype the person tried says what they want. */
+  ideaId: z.uuid().optional(),
 });
 export type IntakeInput = z.infer<typeof IntakeInput>;
 
@@ -85,13 +90,17 @@ export class Intake {
     const language = input.language || context.language;
     const settled = input.met && this.settled(input, language, context.prototype);
     const mustWrite = !!settled || input.round >= INTAKE_ROUNDS;
-    const prompt = intakePrompt({ ...input, language }, context.text, mustWrite);
+    const shown = await this.db.tx(projectId, async (c) => ({
+      pictures: await imagesById(c, projectId, input.ideaId ? await imageIds(c, { idea: input.ideaId }) : input.images),
+      prototype: input.ideaId ? (await lastDrawing(c, input.ideaId))?.content : undefined,
+    }));
+    const prompt = intakePrompt({ ...input, language }, context.text, mustWrite, shown.prototype);
     const model = (await this.db.tx(projectId, (c) => projectStrategy(c, projectId))).models.docs || undefined;
     let reply: IntakeReply | null = null;
     try {
       // Two tries: a reply that is not the JSON asked for is asked again once.
       for (let n = 0; n < 2 && !reply; n++) {
-        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(model), { maxChars: 80_000, timeoutMs: 240_000 });
+        const text = await this.ask(credential.env, prompt, credential.observe, credential.model?.(model), { maxChars: 80_000, timeoutMs: 240_000, pictures: shown.pictures });
         if (!text) break;
         reply = parseReply(text);
         if (reply && "questions" in reply && (mustWrite || (input.round === 0 && reply.questions.length < 2))) reply = null;
@@ -108,7 +117,7 @@ export class Intake {
       if (settled) return { ...reply, requirements: settled };
       // The card is written; before the person sees it, someone else looks for what is missing.
       const found = await analyse(this.credentials, this.ask, userId, model, {
-        language, short: context.prototype, said: [input.text], answers: input.answers, project: await projectSettled(this.db, projectId), draft: reply.draft.description,
+        language, short: context.prototype, said: [input.text, ...(shown.prototype ? [`The prototype the person tried and approved:\n${shown.prototype.slice(0, 15_000)}`] : [])], answers: input.answers, project: await projectSettled(this.db, projectId), draft: reply.draft.description,
       });
       if (!found) throw new IntakeError("O Cap. Tom não conseguiu conferir o pedido. Tente de novo.");
       if (!found.missing.length) return { ...reply, requirements: found.settled };
@@ -151,7 +160,7 @@ export class Intake {
 
 const KIND_WORDS = { bug: "a bug", improvement: "an improvement (not a scope change)", change: "a scope change" } as const;
 
-export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean) {
+export function intakePrompt(i: Omit<IntakeInput, "images" | "ideaId">, context: string, mustWrite: boolean, prototype?: string) {
   const lang = i.language || "pt-BR";
   const qa = i.answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n");
   const step = mustWrite
@@ -168,6 +177,7 @@ export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean
     `- Draw (\`preview\`) at most two of the questions of a round, the ones where seeing it helps most.`,
     `- Use "multi": true only when several options can hold at once.`,
     `- The card leaves no technical matter open: what the person did not settle becomes a decision, stated as such. What changes the product (who, rules, exceptions, permissions, limits) and nobody settled is never decided for them: ask while there are rounds left, or leave it out of the card.`,
+    prototype ? `- The person already tried this as a clickable prototype and approved it. What it shows is settled: never ask about it, write it in the card. Ask only what it does not tell.` : "",
     `- If it duplicates a request already in the backlog, say so in a question with options (join it, keep both, …).`,
     i.kind ? `- The person says this request is ${KIND_WORDS[i.kind]}: the card's "kind" is "${i.kind}". Do not ask about its type.${i.kind === "bug" ? " Ask how serious it is if that is not clear." : ""}` : "",
     `- Write everything (questions, options, title, description) in ${lang}. Short, plain words.`,
@@ -177,6 +187,7 @@ export function intakePrompt(i: IntakeInput, context: string, mustWrite: boolean
     ``,
     `<project>\n${context}\n</project>`,
     `<request>\n${i.text}\n</request>`,
+    prototype ? `<prototype>\n${prototype.slice(0, 15_000)}\n</prototype>` : "",
     qa ? `<interview>\n${qa}\n</interview>` : "",
   ]
     .filter((l) => l !== "")
