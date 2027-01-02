@@ -190,28 +190,41 @@ const APPROVED_MOCKUP = [
 const IDEA_MOCKUP =
   "You are the product designer of Auto Pilot. A person has an idea for the product described in the sources and wants to try it before asking for it. Make a clickable prototype of that idea, inside the product as it is, so they can find out whether it is worth building. Do not add anything they did not ask for.";
 
+/** The idea has to look like the product the person knows: the screens that exist, then the UX and UI documents. */
+const IDEA_LOOK = [
+  "- It has to look and speak like the product people already use. Before drawing, look at the project's own screens, styles and texts with Glob, Grep and Read, and take its values (colours, spacing, sizes, radius, component shapes, menu, names) from there:",
+  "  - a screen that exists: draw it as it is today, its navigation and the rest of its content included (a few rows are enough for a long list), with the idea inside it;",
+  "  - a new screen: the same page structure and components as the others, following the UX and UI documents of the sources when there are any (colours, components, states, texts);",
+  "  - where a document and a screen that exists disagree, the screen wins; where neither says anything, take the simplest solution that fits with the rest.",
+  "  A change the product owner asks for, or a picture they sent of how they want it, wins over all of these.",
+  "- The product's own font does not load here: name it first and a system font of the same kind after it.",
+].join("\n");
+
 function mockupPrompt(input: any) {
   return [
     input.idea ? IDEA_MOCKUP : "You are the product designer of Auto Pilot. Make a clickable mockup of the product in the brief. It is a prototype: the product owner and the people who will use it try it to find out whether it would work in real life, before anything is specified. The final product may look different.",
     [
       "What to make:",
       input.idea
-        ? "- 1 to 4 screens, only what the idea adds or changes and what is needed to reach it, in the order a person goes through them. Look at the project's own screens and styles with Glob, Grep and Read first, so the prototype looks and speaks like the product they already use."
+        ? "- 1 to 4 screens, only what the idea adds or changes and what is needed to reach it, in the order a person goes through them."
         : "- 3 to 5 screens of the ONE main flow, in the order a person goes through them, from arriving to getting the value. No sign-in, settings or admin screens unless they are the point of the product.",
       "- Real-looking, made-up data in every screen (names, dates, amounts that fit the domain); never lorem ipsum, never real people or companies.",
-      "- Put the effort in what a person has to see and do at each step, in realistic situations. The look is a clean draft: a clear hierarchy, consistent spacing, one accent colour, readable contrast, no decoration.",
+      `- Put the effort in what a person has to see and do at each step, in realistic situations.${input.idea ? "" : " The look is a clean draft: a clear hierarchy, consistent spacing, one accent colour, readable contrast, no decoration."}`,
+      input.idea ? IDEA_LOOK : "",
       "- Works on a phone (390px) and on a computer (1280px): fluid layout and media queries, no horizontal scrolling.",
-    ].join("\n"),
+    ].filter(Boolean).join("\n"),
     [
       "How to return it:",
-      "- styles: one plain CSS style sheet shared by all screens. System fonts only.",
+      `- styles: one plain CSS style sheet shared by all screens.${input.idea ? "" : " System fonts only."}`,
       "- screens: each with id (lowercase letters, digits and hyphens), title (1-3 words) and html (only the content of the body). The first one is where the flow starts.",
       "- Everything that moves the flow on is a link to another screen, styled as a button when it is one: <a href=\"#screen-id\">. Every screen is reachable and none is a dead end.",
       "- It runs in a sealed page: no scripts, no event handlers, no external files, fonts or images. Draw pictures and icons with inline SVG or CSS.",
       "- Keep it light: write only the markup the screen needs.",
     ].join("\n"),
     `content_markdown describes the mockup for the authors of the next documents: the flow; each screen with its purpose, what it shows and what the person can do; the look in one short paragraph; and a section with the decisions of the product owner: everything they asked for in the change requests so far, one per line. ${MARKDOWN_DOC}`,
+    input.idea ? "In content_markdown, tell apart what the idea adds or changes from what the product already has: only the first is being asked for." : "",
     "summary: 2 or 3 short Markdown bullet points (`- `) for the product owner: what the flow lets a person do, and what to test in it to know whether it would work in real life. No headings.",
+    input.idea ? "Where the prototype departs from the product's look or from the UX and UI documents in a way the person would notice and did not ask for, say where and why in one short sentence: in summary in the first version, in changes in a revision. Say nothing when it does not." : "",
     "changes: only in a revision. Answer the product owner in 1 to 3 short sentences: what you changed for each thing they asked and, if something was not done as asked, why.",
     "Do not create or edit files: return everything in the structured output.",
     LANGUAGE(input.language),
